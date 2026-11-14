@@ -127,23 +127,21 @@ struct Rule {
     specificity: u32,
     declarations: Vec<(String, String, bool)>,
 }
-#[derive(Default, Clone)]
+#[derive(Clone)]
 pub struct Sheet {
     rules: Vec<Rule>,
+    columns: usize,
+}
+impl Default for Sheet {
+    fn default() -> Self {
+        Self::new(80)
+    }
 }
 fn declarations(text: &str) -> Vec<(String, String, bool)> {
     let mut result = Vec::new();
-    for part in text.split(';') {
-        let Some((name, value)) = part.split_once(':') else {
-            continue;
-        };
-        let name = name.trim().to_ascii_lowercase();
-        let value = value.trim();
-        let important = value.ends_with("!important");
-        let value = value
-            .trim_end_matches("!important")
-            .trim()
-            .to_ascii_lowercase();
+    for (name, value, important) in crate::css_rules::declarations(text) {
+        let name = name.to_ascii_lowercase();
+        let value = value.to_ascii_lowercase();
         if name == "background" {
             let color = if crate::colors::rgb(&value).is_some() {
                 Some(value.as_str())
@@ -234,40 +232,38 @@ fn specificity(selector: &str) -> u32 {
     ((ids.min(255) as u32) << 16) | ((classes.min(255) as u32) << 8) | (types.min(255) as u32)
 }
 impl Sheet {
+    pub fn new(columns: usize) -> Self {
+        Self {
+            rules: Vec::new(),
+            columns: columns.clamp(10, 240),
+        }
+    }
+    pub fn matches_media(&self, text: Option<&str>) -> bool {
+        text.is_none_or(|text| crate::css_rules::media(text, self.columns))
+    }
     pub fn add(&mut self, text: &str) {
-        if text.len() > 200_000 {
+        self.add_nested(text, 0);
+    }
+    fn add_nested(&mut self, text: &str, depth: usize) {
+        if text.len() > 200_000 || depth >= 16 {
             return;
         }
-        // Remove comments before processing the supported flat qualified rules.
-        let mut cleaned = String::new();
-        let mut rest = text;
-        while let Some((prefix, tail)) = rest.split_once("/*") {
-            cleaned.push_str(prefix);
-            match tail.split_once("*/") {
-                Some((_, after)) => rest = after,
-                None => {
-                    rest = "";
-                    break;
+        for rule in crate::css_rules::rules(text) {
+            if rule.media {
+                if self.matches_media(Some(&rule.prelude)) {
+                    self.add_nested(&rule.body, depth + 1);
                 }
-            }
-        }
-        cleaned.push_str(rest);
-        for part in cleaned.split('}') {
-            let Some((selectors, body)) = part.split_once('{') else {
-                continue;
-            };
-            if selectors.contains('@') || body.contains('{') {
                 continue;
             }
-            for selector in selectors.split(',') {
+            for selector in crate::css_rules::selectors(&rule.prelude) {
                 if self.rules.len() >= 2048 {
                     return;
                 }
                 if let Ok(parsed) = Selector::parse(selector.trim()) {
                     self.rules.push(Rule {
                         selector: parsed,
-                        specificity: specificity(selector),
-                        declarations: declarations(body),
+                        specificity: specificity(&selector),
+                        declarations: declarations(&rule.body),
                     });
                 }
             }

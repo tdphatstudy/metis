@@ -1016,13 +1016,13 @@ pub fn render_with_policy(
         .tree
         .nodes()
         .any(|n| ElementRef::wrap(n).is_some_and(|e| e.value().name() == "script"));
-    let mut sheet = crate::css::Sheet::default();
+    let mut sheet = crate::css::Sheet::new(width);
     let mut requested = Vec::new();
     for node in
         document.select(&Selector::parse("style,link,script[src]").expect("static selector"))
     {
         match node.value().name() {
-            "style" => {
+            "style" if sheet.matches_media(node.value().attr("media")) => {
                 let text = node.text().collect::<String>();
                 if policy.inline(&text, false, false, node.value().attr("nonce")) {
                     sheet.add(&text);
@@ -1040,9 +1040,11 @@ pub fn render_with_policy(
                         .is_ok_and(|u| policy.resource(&u, false, node.value().attr("nonce")))
                     {
                         if let Some(content) = resources.get(href).filter(|body| {
-                            node.value()
-                                .attr("integrity")
-                                .is_none_or(|s| crate::csp::integrity_matches(s, body))
+                            sheet.matches_media(node.value().attr("media"))
+                                && node
+                                    .value()
+                                    .attr("integrity")
+                                    .is_none_or(|s| crate::csp::integrity_matches(s, body))
                         }) {
                             sheet.add(content);
                         }
@@ -1121,6 +1123,32 @@ pub fn render_with_policy(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn media_rules_and_link_media_reflow_at_viewport_width() {
+        let html=b"<style>/* heading */ .wide{display:none} @supports (bad:value){p{display:none}} @media screen and (min-width:640px){@media (max-width:1200px){.wide{display:block;color:/*tone*/red}}} @media print{p{display:none}}</style><style media='print'>p{display:none}</style><link rel=stylesheet href='/wide.css' media='(min-width:640px)'><p class=wide>Wide only</p><p class=always>Always visible</p>";
+        let resources = std::collections::BTreeMap::from([(
+            "/wide.css".into(),
+            ".always{font-weight:bold}".into(),
+        )]);
+        let wide = render_resources(html, 100, &resources).unwrap();
+        let narrow = render_resources(html, 60, &resources).unwrap();
+        assert!(wide.text().contains("Wide only"));
+        assert!(wide
+            .runs
+            .iter()
+            .any(|r| r.style.color.as_deref() == Some("red")));
+        assert!(wide.runs.iter().any(|r| r.style.bold));
+        assert!(!narrow.text().contains("Wide only"));
+        assert!(!narrow.runs.iter().any(|r| r.style.bold));
+        assert!(narrow.text().contains("Always visible"));
+        assert_eq!(
+            narrow.resources.len(),
+            1,
+            "retain stylesheet reference so future resize can use cached bytes"
+        );
+        wide.validate().unwrap();
+        narrow.validate().unwrap();
+    }
     #[test]
     fn images_remap_through_columns_and_trailing_images_remain_valid() {
         let html = b"<div style='display:grid;grid-template-columns:1fr 1fr'><div><p>Above</p><img src='/left.png' alt='Left image'></div><table><tr><td><img src='/right.png' alt='Right image'></td></tr></table></div><img src='/hidden.png' hidden><img src='/trailing.png'>";
