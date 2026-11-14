@@ -15,6 +15,22 @@ import unicodedata
 
 BINARY = pathlib.Path(os.environ.get("METIS_TEST_BINARY",str(pathlib.Path(__file__).resolve().parents[1] / "target/debug/metis")))
 
+def terminal_clusters(text):
+    """Clusters used by these fixtures: combining marks, emoji joins/modifiers and flags."""
+    cluster=''
+    for char in text:
+        extends=unicodedata.category(char).startswith('M')or char in ('\ufe0f','\ufe0e','\u200d')or 0x1f3fb<=ord(char)<=0x1f3ff
+        flag_pair=len(cluster)==1 and 0x1f1e6<=ord(cluster)<=0x1f1ff and 0x1f1e6<=ord(char)<=0x1f1ff
+        if cluster and (extends or cluster.endswith('\u200d')or flag_pair):cluster+=char
+        else:
+            if cluster:yield cluster
+            cluster=char
+    if cluster:yield cluster
+
+def terminal_width(cluster):
+    if any(0x1f1e6<=ord(c)<=0x1f1ff for c in cluster)or'\u200d'in cluster or'\ufe0f'in cluster:return 2
+    return max((2 if unicodedata.east_asian_width(c)in('W','F')else 1 for c in cluster if not unicodedata.category(c).startswith('M')),default=0)
+
 class Session:
     def __init__(self, data, term="xterm-256color", no_color=False):
         self.master, slave = pty.openpty()
@@ -74,17 +90,21 @@ class Session:
                     rows[y][x:]=[" "]*(110-x)
                     for following in range(y+1,30):rows[following]=[" "]*110
                 continue
-            for char in token:
+            for char in terminal_clusters(token):
                 if char == "\n": y = min(29, y + 1)
                 elif char == "\r": x = 0
                 elif char >= " " and x < 110:
-                    if unicodedata.combining(char) or char in ('\ufe0f','\ufe0e'):
+                    if terminal_width(char)==0:
                         previous=max(0,x-1)
                         if not rows[y][previous] and previous:previous-=1
                         rows[y][previous]+=char
                         continue
+                    # Overwriting either half of a wide cell clears its old partner.
+                    if rows[y][x]=='':
+                        if x:rows[y][x-1]=' '
+                    if x+1<110 and rows[y][x+1]=='':rows[y][x+1]=' '
                     rows[y][x] = char
-                    width=2 if unicodedata.east_asian_width(char)in ('W','F')else 1
+                    width=terminal_width(char)
                     if width==2 and x+1<110:rows[y][x+1]=''
                     x += width
         return ["".join(row) for row in rows]

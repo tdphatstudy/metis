@@ -5,6 +5,7 @@ mod config;
 mod cookies;
 mod downloads;
 mod forms;
+mod input;
 mod media_view;
 mod network;
 mod profiles;
@@ -15,6 +16,7 @@ mod worker;
 use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand};
 use crossterm::{
+    event::{DisableBracketedPaste, EnableBracketedPaste},
     execute,
     terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen},
 };
@@ -133,7 +135,7 @@ struct Screen;
 impl Drop for Screen {
     fn drop(&mut self) {
         let _ = disable_raw_mode();
-        let _ = execute!(io::stdout(), LeaveAlternateScreen);
+        let _ = execute!(io::stdout(), DisableBracketedPaste, LeaveAlternateScreen);
     }
 }
 fn main() -> Result<()> {
@@ -172,7 +174,7 @@ fn main() -> Result<()> {
     }
     enable_raw_mode()?;
     let _screen = Screen;
-    execute!(io::stdout(), EnterAlternateScreen)?;
+    execute!(io::stdout(), EnterAlternateScreen, EnableBracketedPaste)?;
     let mut terminal = Terminal::new(CrosstermBackend::new(io::stdout()))?;
     let (profile, _lock) = if let Some(name) = args.profile {
         if !valid_name(&name) {

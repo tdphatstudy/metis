@@ -145,7 +145,14 @@ pub fn choose<B: Backend<Error = std::io::Error>>(
             );
             f.render_widget(Paragraph::new(message.as_str()), rows[3]);
         })?;
-        if let Event::Key(key) = event::read()? {
+        let event = event::read()?;
+        if let Event::Paste(text) = &event {
+            if creating {
+                crate::input::append(&mut name, text, 64);
+            }
+            continue;
+        }
+        if let Event::Key(key) = event {
             if key.kind == KeyEventKind::Release {
                 continue;
             }
@@ -159,10 +166,10 @@ pub fn choose<B: Backend<Error = std::io::Error>>(
                         message.clear();
                     }
                     KeyCode::Backspace => {
-                        name.pop();
+                        crate::input::backspace(&mut name);
                     }
                     KeyCode::Char(c) => {
-                        name.push(c);
+                        crate::input::append(&mut name, c.encode_utf8(&mut [0; 4]), 64);
                     }
                     KeyCode::Enter => match create(base, &name).and_then(|()| open(base, &name)) {
                         Ok(lock) => return Ok(Some((name, lock))),

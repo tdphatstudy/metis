@@ -721,7 +721,7 @@ pub fn run<B: Backend<Error = std::io::Error>>(
             let monochrome = settings.theme == crate::config::Theme::Monochrome
                 || std::env::var_os("NO_COLOR").is_some();
             let address = if mode == Mode::Address {
-                input.as_str()
+                crate::input::tail(&input, areas[1].width.saturating_sub(3) as usize)
             } else {
                 t.url.as_str()
             };
@@ -925,7 +925,7 @@ pub fn run<B: Backend<Error = std::io::Error>>(
                 f.set_cursor_position((
                     areas[1].x
                         + 1
-                        + (unicode_width::UnicodeWidthStr::width(input.as_str()) as u16)
+                        + (unicode_width::UnicodeWidthStr::width(address) as u16)
                             .min(areas[1].width - 3),
                     areas[1].y + 1,
                 ));
@@ -938,6 +938,17 @@ pub fn run<B: Backend<Error = std::io::Error>>(
         if let Event::Resize(width, _) = event {
             if !tabs[active].page.url.is_empty() {
                 tabs[active].reflow = Some(width as usize);
+            }
+            continue;
+        }
+        if let Event::Paste(text) = &event {
+            if matches!(
+                mode,
+                Mode::Address | Mode::Find | Mode::SettingValue | Mode::Hints
+            ) {
+                crate::input::append(&mut input, text, 8192);
+            } else if mode == Mode::Form {
+                editor.paste(text);
             }
             continue;
         }
@@ -1254,12 +1265,10 @@ pub fn run<B: Backend<Error = std::io::Error>>(
                     }
                 }
                 KeyCode::Backspace => {
-                    input.pop();
+                    crate::input::backspace(&mut input);
                 }
                 KeyCode::Char(c) if !ctrl && !alt => {
-                    if input.len() < 8192 {
-                        input.push(c);
-                    }
+                    crate::input::append(&mut input, c.encode_utf8(&mut [0; 4]), 8192);
                 }
                 KeyCode::Enter => {
                     if mode == Mode::Hints {

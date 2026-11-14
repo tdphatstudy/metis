@@ -13,6 +13,7 @@ python3 tests/experience.py
 python3 tests/downloads.py
 python3 tests/images.py
 python3 tests/suggestions.py
+python3 tests/unicode_input.py
 python3 tests/security_browser.py
 python3 tests/terminals.py
 python3 tests/limits.py

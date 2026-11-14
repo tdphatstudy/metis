@@ -95,6 +95,11 @@ impl Editor {
             area,
         );
     }
+    pub fn paste(&mut self, text: &str) {
+        if self.editing {
+            crate::input::append(&mut self.value, text, 8192);
+        }
+    }
     pub fn key(&mut self, key: KeyEvent, forms: &mut [Form]) -> Outcome {
         let forms_count = forms.len();
         let Some(form) = forms.get_mut(self.form) else {
@@ -105,12 +110,10 @@ impl Editor {
             match key.code {
                 KeyCode::Esc => self.editing = false,
                 KeyCode::Backspace => {
-                    self.value.pop();
+                    crate::input::backspace(&mut self.value);
                 }
                 KeyCode::Char(c) => {
-                    if self.value.len() < 8192 {
-                        self.value.push(c);
-                    }
+                    crate::input::append(&mut self.value, c.encode_utf8(&mut [0; 4]), 8192);
                 }
                 KeyCode::Enter => {
                     if let Some(&index) = visible.get(self.selected) {

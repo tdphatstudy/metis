@@ -10,7 +10,7 @@ The previous alpha's narrow acceptance tests did not establish the browsing expe
 | YouTube opens with meaningful rendered content | Baseline reproduced blank body and failed classic scripts; F8 diagnostics now exposes actual errors | Implement the necessary general DOM/runtime/resource APIs and verify actual navigation; do not substitute a site API client |
 | HTML/CSS layout and available colors | Basic responsive grid/flex columns, gaps, page canvas, named/hex/RGB/HSL colors added | Broader real-site layouts, CSS variables/media queries and block styling; visual inspection at multiple terminal sizes |
 | JavaScript works visibly | Existing DOM events/timers retained, error messages exposed | General browser APIs needed by the live target sites; no silent no-op shims that pretend compatibility |
-| Multilingual Unicode | UTF-8 graphemes retained; HTTP charsets decoded with encoding_rs; Windows-1252 and Shift-JIS PTY checks added | RTL/bidi/shaping behavior, combining-mark editing and pasted/IME input; test terminal/font limits explicitly |
+| Multilingual Unicode | UTF-8 layout, legacy HTTP charsets, grapheme backspace and bounded bracketed paste in address/form/profile editors; wide address edit tail | RTL/bidi/shaping and terminal/IME/font behavior still require broader implementation and evidence |
 | TUI identity and loading | Text/block logo in picker and home; animated spinner with ASCII fallback | Review contrast, small terminals and selected-link affordances on actual TUI |
 | History | F4 history, grouped URLs, titles, visit counts and UTC timestamps; keyboard navigation | Visible filtering/management and persistence workflows as needed for a complete history experience |
 | Search suggestions | Local history/bookmark dropdown plus opt-in asynchronous OpenSearch JSON suggestions, 250 ms debounce, stale isolation, provider settings | Local-provider PTY and failure checks pass; eventual distro/release evidence still required |
@@ -55,3 +55,11 @@ The previous alpha's narrow acceptance tests did not establish the browsing expe
 ## Live site follow-up (2026-11-14)
 
 Google's home page and its native search form render with decoded Vietnamese text and centered controls. An actual form submission reached `/search`, but Google returned a JavaScript enablement/challenge document; results did not render. This is explicitly **not** a passing Google search acceptance result. YouTube remains unverified beyond the previously captured blank/skeleton body and missing general web APIs. These targets remain open; character image previews and suggestion fixtures do not satisfy them.
+
+## Unicode input checkpoint
+
+- Backspace removes a Unicode grapheme cluster, preserving combining sequences, joined family emoji and flags as one edit unit. Address, form and profile text entry use shared UTF-8 byte bounds. The address editor keeps the trailing graphemes and cursor visible when text exceeds its width.
+- The terminal enables bracketed paste and disables it on exit. Paste appends text to an active editor without sending Enter or browser commands; newline/tab whitespace becomes spaces in these single-line editors, and control bytes are removed. Paste outside editors is ignored. Multiline textarea editing and a dedicated IME integration are not implemented.
+- `tests/unicode_input.py` checks profile creation by paste, combining/emoji deletion, Vietnamese and Japanese search/form submission, multiline paste and long wide-character input. The independent PTY observer now handles the tested emoji/flag clusters and clears a wide cell's partner on overwrite, avoiding stale continuation cells in screenshots. It remains a small fixture observer, not a complete Unicode terminal emulator.
+
+- At this checkpoint, 53 Rust unit tests, formatting/Clippy, the input PTY test and startup/browser/security/experience/suggestion/image/terminal regression checks passed. The lockfile audit remains free of reported vulnerabilities and warnings. RTL shaping and video/real-site acceptance are still open.
