@@ -1,6 +1,6 @@
 # Metis architecture
 
-Running `metis` opens the profile picker. Selecting or creating a profile acquires its exclusive lock, opens its storage and starts the browser TUI. The address bar accepts domains, HTTP(S) URLs and configured search queries. Browsing stays inside that process until the user quits.
+Running `metis` opens the profile picker. Selecting or creating a profile acquires its exclusive lock, opens its storage and starts the browser TUI. The lock guard explicitly releases the profile lock on drop, even if a concurrently spawning process briefly inherits a duplicate file descriptor. The address bar accepts domains, HTTP(S) URLs and configured search queries. Browsing stays inside that process until the user quits.
 
 ```mermaid
 flowchart LR

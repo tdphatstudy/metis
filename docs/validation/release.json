@@ -1,7 +1,7 @@
 {
-  "timestamp_utc": "2026-11-14T00:23:51.786444+00:00",
-  "binary_sha256": "78f18af0b7802dbb3569fc7fff3af88fa4e383ba08e5dc9f24a72503ad494525",
-  "source_fingerprint_sha256": "699fb9272a0ff1eb92aa60b7f57d91c07ee11fc9c8e57e775e0eb004c843ecb4",
+  "timestamp_utc": "2026-11-14T06:09:28.327085+00:00",
+  "binary_sha256": "4bc25cf9404a5ba92eb18019a80f6153849ae8e62a3beb6d36556de36f8b039f",
+  "source_fingerprint_sha256": "140bde8677e15ba6a5643d2bf47f172ab5b3cf75b73afc1b02f4ce125990d0a5",
   "tests": [
     {
       "test": "startup.py",
@@ -29,7 +29,7 @@
     },
     {
       "test": "memory.py",
-      "output": "{\n  \"fixture_pages\": 5,\n  \"navigation_rounds\": 25,\n  \"startup_rss_kib\": 7856,\n  \"five_tabs_rss_kib\": 21760,\n  \"end_rss_kib\": 22672,\n  \"peak_total_rss_kib\": 22724,\n  \"max_live_workers\": 1,\n  \"limit_kib\": 256000\n}"
+      "output": "{\n  \"fixture_pages\": 5,\n  \"navigation_rounds\": 25,\n  \"startup_rss_kib\": 7744,\n  \"five_tabs_rss_kib\": 21940,\n  \"end_rss_kib\": 22572,\n  \"peak_total_rss_kib\": 22696,\n  \"max_live_workers\": 1,\n  \"limit_kib\": 256000\n}"
     },
     {
       "test": "github_smoke.py",

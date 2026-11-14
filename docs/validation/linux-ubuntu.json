@@ -1,6 +1,6 @@
 {
-  "timestamp_utc": "2026-11-14T00:24:11.129349+00:00",
-  "binary_sha256": "78f18af0b7802dbb3569fc7fff3af88fa4e383ba08e5dc9f24a72503ad494525",
+  "timestamp_utc": "2026-11-14T06:09:53.790253+00:00",
+  "binary_sha256": "4bc25cf9404a5ba92eb18019a80f6153849ae8e62a3beb6d36556de36f8b039f",
   "glibc": "glibc 2.39",
   "os_release": "PRETTY_NAME=\"Ubuntu 24.04.5 LTS\"\nNAME=\"Ubuntu\"\nVERSION_ID=\"24.04\"\nVERSION=\"24.04.5 LTS (Noble Numbat)\"\nVERSION_CODENAME=noble\nID=ubuntu\nID_LIKE=debian\nHOME_URL=\"https://www.ubuntu.com/\"\nSUPPORT_URL=\"https://help.ubuntu.com/\"\nBUG_REPORT_URL=\"https://bugs.launchpad.net/ubuntu/\"\nPRIVACY_POLICY_URL=\"https://www.ubuntu.com/legal/terms-and-policies/privacy-policy\"\nUBUNTU_CODENAME=noble\nLOGO=ubuntu-logo\n",
   "image": {

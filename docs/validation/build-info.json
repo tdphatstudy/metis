@@ -1,8 +1,8 @@
 {
   "version": "0.1.0-alpha.1",
   "target": "x86_64-unknown-linux-gnu",
-  "binary_sha256": "78f18af0b7802dbb3569fc7fff3af88fa4e383ba08e5dc9f24a72503ad494525",
-  "source_fingerprint_sha256": "699fb9272a0ff1eb92aa60b7f57d91c07ee11fc9c8e57e775e0eb004c843ecb4",
+  "binary_sha256": "4bc25cf9404a5ba92eb18019a80f6153849ae8e62a3beb6d36556de36f8b039f",
+  "source_fingerprint_sha256": "140bde8677e15ba6a5643d2bf47f172ab5b3cf75b73afc1b02f4ce125990d0a5",
   "lockfile_sha256": "0fb5f88e6b446e873da99618537878aa7a894842c86012f2e14777d8231ec9ff",
   "rustc": "rustc 1.100.0 (0ef1bc386 2026-11-09)\nbinary: rustc\ncommit-hash: 0ef1bc386059596dada8fb65b50425aab2ea637a\ncommit-date: 2026-11-09\nhost: x86_64-unknown-linux-gnu\nrelease: 1.100.0\nLLVM version: 23.1.5",
   "build_userspace": {

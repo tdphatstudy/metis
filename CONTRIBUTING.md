@@ -12,6 +12,7 @@ python3 tests/browsing.py
 python3 tests/security_browser.py
 python3 tests/terminals.py
 python3 tests/limits.py
+python3 tests/oci_transport.py
 python3 tests/fuzz_worker.py
 python3 tests/memory.py
 ```

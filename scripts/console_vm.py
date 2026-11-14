@@ -38,7 +38,7 @@ collect() {
     printf '%s ' "$1"
     for task in /proc/"$1"/task/*/children; do
         [ -r "$task" ] || continue
-        for child in $(cat "$task"); do collect "$child"; done
+        for child in $(cat "$task" 2>/dev/null); do collect "$child"; done
     done
 }
 (
