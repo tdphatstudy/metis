@@ -53,6 +53,7 @@ jobs:
             sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           fi
       - run: cargo fetch --locked
+      - run: python3 tests/oci_transport.py
       - run: python3 scripts/linux_validation.py build debian
       - run: python3 scripts/package.py --binary .validation-cache/linux/debian/target/release/metis
       - uses: actions/upload-artifact@v4

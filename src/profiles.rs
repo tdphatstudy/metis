@@ -48,7 +48,17 @@ pub fn create(base: &Path, name: &str) -> Result<()> {
     Ok(())
 }
 
-pub fn open(base: &Path, name: &str) -> Result<File> {
+pub struct ProfileLock(File);
+
+impl Drop for ProfileLock {
+    fn drop(&mut self) {
+        // Explicitly release the lock even if a concurrently spawning child
+        // briefly inherits a duplicate of the same open file description.
+        let _ = FileExt::unlock(&self.0);
+    }
+}
+
+pub fn open(base: &Path, name: &str) -> Result<ProfileLock> {
     if !valid_name(name) {
         bail!("Invalid profile name");
     }
@@ -65,13 +75,13 @@ pub fn open(base: &Path, name: &str) -> Result<File> {
     lock.try_lock_exclusive().map_err(|_| {
         anyhow::anyhow!("Profile '{name}' is already in use. Choose another or create a new one.")
     })?;
-    Ok(lock)
+    Ok(ProfileLock(lock))
 }
 
 pub fn choose<B: Backend<Error = std::io::Error>>(
     terminal: &mut Terminal<B>,
     base: &Path,
-) -> Result<Option<(String, File)>> {
+) -> Result<Option<(String, ProfileLock)>> {
     let mut names = list(base)?;
     let mut selected = 0usize;
     let mut creating = names.is_empty();
@@ -187,5 +197,24 @@ pub fn choose<B: Backend<Error = std::io::Error>>(
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn guard_releases_lock_with_inherited_file_description() {
+        let base = std::env::temp_dir().join(format!("metis-lock-guard-{}", std::process::id()));
+        create(&base, "work").unwrap();
+        let lock = open(&base, "work").unwrap();
+        let inherited = lock.0.try_clone().unwrap();
+        assert!(open(&base, "work").is_err());
+        drop(lock);
+        let reopened = open(&base, "work").unwrap();
+        drop(reopened);
+        drop(inherited);
+        std::fs::remove_dir_all(base).unwrap();
     }
 }

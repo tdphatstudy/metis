@@ -11,13 +11,27 @@ import shutil
 import subprocess
 import tarfile
 import urllib.request
+import urllib.parse
+import urllib.error
 
 REPO=Path(__file__).resolve().parents[1]
 CACHE=Path(os.environ.get('METIS_LINUX_CACHE',str(REPO/'.validation-cache/linux')))
 IMAGES={'debian':'library/debian:bookworm-slim','ubuntu':'library/ubuntu:24.04','fedora':'library/fedora:latest','arch':'library/archlinux:base'}
 ACCEPT=', '.join(['application/vnd.oci.image.index.v1+json','application/vnd.docker.distribution.manifest.list.v2+json','application/vnd.oci.image.manifest.v1+json','application/vnd.docker.distribution.manifest.v2+json'])
+class RegistryRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self,req,fp,code,msg,headers,newurl):
+        before=urllib.parse.urlsplit(req.full_url);after=urllib.parse.urlsplit(newurl)
+        if before.scheme=='https' and after.scheme!='https':
+            raise urllib.error.HTTPError(req.full_url,code,'HTTPS redirect downgrade refused',headers,fp)
+        redirected=super().redirect_request(req,fp,code,msg,headers,newurl)
+        if redirected is not None and (before.scheme,before.netloc.lower())!=(after.scheme,after.netloc.lower()):
+            for name,_ in redirected.header_items():
+                if name.lower() in ['authorization','proxy-authorization','cookie']:redirected.remove_header(name)
+        return redirected
+
 def get(url,headers=None):
-    return urllib.request.urlopen(urllib.request.Request(url,headers=headers or {}),timeout=60)
+    request=urllib.request.Request(url,headers={'User-Agent':'metis-validation/0.1','Cache-Control':'no-cache',**(headers or {})})
+    return urllib.request.build_opener(RegistryRedirect()).open(request,timeout=60)
 
 def remove(path):
     if path.is_symlink() or path.is_file():path.unlink()
