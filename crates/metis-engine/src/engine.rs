@@ -26,6 +26,8 @@ pub struct Page {
     pub policies: Vec<String>,
     pub base_url: String,
     pub has_timers: bool,
+    #[serde(default)]
+    pub canvas: TextStyle,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Resource {
@@ -61,6 +63,13 @@ impl Page {
     }
     /// A worker is untrusted even when its JSON is syntactically valid.
     pub fn validate(&self) -> Result<()> {
+        if [&self.canvas.color, &self.canvas.background]
+            .into_iter()
+            .flatten()
+            .any(|s| s.len() > 64 || unsafe_text(s))
+        {
+            bail!("Invalid canvas style");
+        }
         if self.policies.len() > 32
             || self
                 .policies
@@ -343,11 +352,6 @@ impl Layout {
         parent: &crate::css::Style,
         depth: usize,
     ) -> Result<bool> {
-        struct Cell {
-            lines: Vec<String>,
-            runs: Vec<TextRun>,
-            links: Vec<(usize, usize)>,
-        }
         let element = ElementRef::wrap(node).expect("table element");
         let selector = Selector::parse("tr").expect("selector");
         let rows: Vec<Vec<_>> = element
@@ -380,12 +384,18 @@ impl Layout {
         {
             return Ok(false);
         }
-        self.boundary()?;
-        let table_base = self.page.lines.len();
         let left = self.left;
         let limit = self.width;
+        let presentation = element.value().attr("role") == Some("presentation")
+            || (element.value().attr("cellspacing") == Some("0")
+                && element.value().attr("cellpadding") == Some("0")
+                && element
+                    .select(&Selector::parse("input,select,textarea").expect("selector"))
+                    .next()
+                    .is_some());
+        let separator = if presentation { "  " } else { " | " };
         let available = limit
-            .saturating_sub(left + 3 * (columns - 1))
+            .saturating_sub(left + separator.len() * (columns - 1))
             .max(columns * 3);
         let mut widths = vec![3usize; columns];
         for row in &rows {
@@ -394,6 +404,54 @@ impl Layout {
                 let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
                 let width = unicode_width::UnicodeWidthStr::width(text.as_str());
                 widths[col] = widths[col].max(width.clamp(3, 40));
+                // Replaced controls/images contribute intrinsic width even
+                // though their DOM text is empty (notably search forms).
+                for control in cell.select(
+                    &Selector::parse("input:not([type=hidden]),textarea,select,img")
+                        .expect("selector"),
+                ) {
+                    let preferred = if control.value().name() == "img" {
+                        control
+                            .value()
+                            .attr("alt")
+                            .map_or(8, UnicodeWidthStr::width)
+                    } else {
+                        24
+                    };
+                    widths[col] = widths[col].max(preferred.clamp(3, 40));
+                }
+            }
+        }
+        let requested: Vec<_> = (0..columns)
+            .map(|col| {
+                rows.iter().filter_map(|row| row.get(col)).find_map(|cell| {
+                    self.sheet
+                        .style_allowed(
+                            *cell,
+                            parent,
+                            self.policy.inline(
+                                cell.value().attr("style").unwrap_or(""),
+                                false,
+                                true,
+                                None,
+                            ),
+                        )
+                        .width
+                })
+            })
+            .collect();
+        if requested.iter().any(Option::is_some) {
+            let fixed: usize = requested
+                .iter()
+                .flatten()
+                .map(|w| w.resolve(available))
+                .sum();
+            let flexible = requested.iter().filter(|w| w.is_none()).count();
+            for (col, request) in requested.iter().enumerate() {
+                widths[col] = request
+                    .map(|w| w.resolve(available))
+                    .unwrap_or_else(|| available.saturating_sub(fixed) / flexible.max(1))
+                    .max(3);
             }
         }
         while widths.iter().sum::<usize>() > available {
@@ -407,6 +465,28 @@ impl Layout {
             };
             widths[index] -= 1;
         }
+        self.columns(rows, parent, depth, widths, separator, 0)?;
+        Ok(true)
+    }
+    fn columns(
+        &mut self,
+        rows: Vec<Vec<ElementRef<'_>>>,
+        parent: &crate::css::Style,
+        depth: usize,
+        mut widths: Vec<usize>,
+        separator: &str,
+        row_gap: usize,
+    ) -> Result<()> {
+        struct Cell {
+            lines: Vec<String>,
+            runs: Vec<TextRun>,
+            links: Vec<(usize, usize)>,
+            align: u8,
+        }
+        self.boundary()?;
+        let table_base = self.page.lines.len();
+        let left = self.left;
+        let limit = self.width;
         let mut rendered = Vec::new();
         for row in rows {
             let mut cells = Vec::new();
@@ -432,7 +512,17 @@ impl Layout {
                     widths[column] =
                         widths[column].max(unicode_width::UnicodeWidthStr::width(line.as_str()));
                 }
-                cells.push(Cell { lines, runs, links });
+                let align = match cell.value().attr("align") {
+                    Some("center") => 1,
+                    Some("right") => 2,
+                    _ => 0,
+                };
+                cells.push(Cell {
+                    lines,
+                    runs,
+                    links,
+                    align,
+                });
             }
             rendered.push(cells);
         }
@@ -440,13 +530,20 @@ impl Layout {
         self.width = limit;
         self.style = TextStyle::default();
         for row in rendered {
-            let base = self.page.lines.len();
+            let base =
+                self.page.lines.len() + usize::from(self.page.lines.len() > table_base) * row_gap;
             let height = row.iter().map(|c| c.lines.len()).max().unwrap_or(1);
             for cell in &row {
                 for &(index, relative) in &cell.links {
                     self.page.links[index].line = base + relative;
                 }
             }
+            if base > table_base {
+                for _ in 0..row_gap {
+                    self.flush()?;
+                }
+            }
+            let base = self.page.lines.len();
             for y in 0..height {
                 if self.page.lines.len() >= MAX_LINES {
                     bail!("Table line limit exceeded");
@@ -454,10 +551,17 @@ impl Layout {
                 let mut line = " ".repeat(left);
                 for (col, cell) in row.iter().enumerate() {
                     if col > 0 {
-                        line.push_str(" | ");
+                        line.push_str(separator);
                     }
-                    let offset = line.len();
                     let text = cell.lines.get(y).map(String::as_str).unwrap_or("");
+                    let width = UnicodeWidthStr::width(text);
+                    let leading = match cell.align {
+                        1 => widths[col].saturating_sub(width) / 2,
+                        2 => widths[col].saturating_sub(width),
+                        _ => 0,
+                    };
+                    line.extend(std::iter::repeat_n(' ', leading));
+                    let offset = line.len();
                     line.push_str(text);
                     for run in cell.runs.iter().filter(|run| run.line == y) {
                         let mut run = run.clone();
@@ -467,13 +571,104 @@ impl Layout {
                         self.page.runs.push(run);
                     }
                     if col + 1 < row.len() {
-                        let width = unicode_width::UnicodeWidthStr::width(text);
-                        line.extend(std::iter::repeat_n(' ', widths[col].saturating_sub(width)));
+                        line.extend(std::iter::repeat_n(
+                            ' ',
+                            widths[col].saturating_sub(width + leading),
+                        ));
                     }
                 }
                 self.page.lines.push(line);
             }
         }
+        Ok(())
+    }
+    fn grid(
+        &mut self,
+        node: NodeRef<'_, Node>,
+        style: &crate::css::Style,
+        depth: usize,
+    ) -> Result<bool> {
+        use crate::css::Track;
+        if !style.flex && !style.grid {
+            return Ok(false);
+        }
+        if node
+            .children()
+            .any(|child| matches!(child.value(),Node::Text(text) if !text.trim().is_empty()))
+        {
+            return Ok(false);
+        }
+        let children: Vec<_> = node
+            .children()
+            .filter_map(ElementRef::wrap)
+            .filter(|child| {
+                !self
+                    .sheet
+                    .style_allowed(
+                        *child,
+                        style,
+                        self.policy.inline(
+                            child.value().attr("style").unwrap_or(""),
+                            false,
+                            true,
+                            None,
+                        ),
+                    )
+                    .hidden
+            })
+            .take(1025)
+            .collect();
+        if children.is_empty() || children.len() > 1024 {
+            return Ok(false);
+        }
+        let mut tracks = style
+            .columns
+            .clone()
+            .unwrap_or_else(|| vec![Track::Fraction(1); children.len().min(16)]);
+        let available = self.width.saturating_sub(self.left).max(1);
+        if available < tracks.len() * 8 + style.column_gap * tracks.len().saturating_sub(1) {
+            tracks = vec![Track::Fraction(1)];
+        }
+        let count = tracks.len();
+        let gap = style
+            .column_gap
+            .min(available.saturating_sub(count) / count.max(1));
+        let content = available.saturating_sub(gap * (count - 1)).max(count);
+        let fixed: usize = tracks
+            .iter()
+            .map(|t| match t {
+                Track::Fixed(n) => n.resolve(content),
+                _ => 0,
+            })
+            .sum();
+        let fractions: usize = tracks
+            .iter()
+            .map(|t| match t {
+                Track::Fraction(n) => *n,
+                _ => 0,
+            })
+            .sum();
+        let remaining = content.saturating_sub(fixed);
+        let mut widths: Vec<_> = tracks
+            .iter()
+            .map(|t| match t {
+                Track::Fixed(n) => n.resolve(content).max(1),
+                Track::Fraction(n) => (remaining * n / fractions.max(1)).max(1),
+            })
+            .collect();
+        while widths.iter().sum::<usize>() > content {
+            let Some((index, _)) = widths
+                .iter()
+                .enumerate()
+                .filter(|(_, w)| **w > 1)
+                .max_by_key(|(_, w)| **w)
+            else {
+                break;
+            };
+            widths[index] -= 1;
+        }
+        let rows = children.chunks(count).map(|row| row.to_vec()).collect();
+        self.columns(rows, style, depth, widths, &" ".repeat(gap), style.row_gap)?;
         Ok(true)
     }
     fn walk(
@@ -525,6 +720,9 @@ impl Layout {
                     background: style.background.clone(),
                     bold: style.bold,
                 };
+                if matches!(tag, "html" | "body") {
+                    self.page.canvas = self.style.clone();
+                }
                 if style.hidden {
                     return Ok(());
                 }
@@ -623,7 +821,35 @@ impl Layout {
                     self.normal(el.attr("alt").unwrap_or("[image]"))?;
                 }
                 if tag == "input" && el.attr("type") != Some("hidden") {
-                    self.normal("[input]")?;
+                    let kind = el.attr("type").unwrap_or("text");
+                    let value = el.attr("value").unwrap_or("");
+                    let display = match kind {
+                        "password" => "••••••••",
+                        "checkbox" | "radio" => {
+                            if el.attr("checked").is_some() {
+                                "x"
+                            } else {
+                                " "
+                            }
+                        }
+                        "submit" | "button" | "reset" => {
+                            if value.is_empty() {
+                                "Submit"
+                            } else {
+                                value
+                            }
+                        }
+                        _ => {
+                            if value.is_empty() {
+                                el.attr("placeholder")
+                                    .or_else(|| el.attr("aria-label"))
+                                    .unwrap_or("____________")
+                            } else {
+                                value
+                            }
+                        }
+                    };
+                    self.normal(&format!("[{display}]"))?;
                 }
                 if tag == "button" && el.attr("disabled").is_none() {
                     if let Some(id) = el.attr("data-metis-node-id").and_then(|s| s.parse().ok()) {
@@ -653,7 +879,9 @@ impl Layout {
             _ => {}
         }
         let table = ElementRef::wrap(node).is_some_and(|e| e.value().name() == "table");
-        if !table || !self.table(node, &style, depth + 1)? {
+        if !(table && self.table(node, &style, depth + 1)?
+            || !table && self.grid(node, &style, depth + 1)?)
+        {
             for child in node.children() {
                 self.walk(child, depth + 1, &style)?;
             }
@@ -833,6 +1061,61 @@ pub fn render_with_policy(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn responsive_columns_keep_unicode_links_and_canvas_colors() {
+        let html = "<style>body{background:#fff;color:rgb(32,33,36)}.layout{display:grid;grid-template-columns:12ch 1fr;gap:1ch 2ch}</style><main class=layout><aside><h2>目录</h2><a href='/next'>日本語</a></aside><article style='color:rebeccapurple'>Tiếng Việt 😀</article><div>Row two</div><div>Second column</div></main>";
+        let wide = render(html.as_bytes(), 60).unwrap();
+        assert_eq!(wide.canvas.background.as_deref(), Some("#fff"));
+        assert!(
+            wide.lines
+                .iter()
+                .any(|line| line.contains("目录") && line.contains("Tiếng Việt")),
+            "{}",
+            wide.text()
+        );
+        assert!(wide
+            .lines
+            .iter()
+            .any(|line| line.contains("Row two") && line.contains("Second column")));
+        assert!(wide.lines[wide.links[0].line].contains("日本語"));
+        assert!(wide
+            .runs
+            .iter()
+            .any(|run| run.style.color.as_deref() == Some("rebeccapurple")));
+        wide.validate().unwrap();
+        let narrow = render(html.as_bytes(), 12).unwrap();
+        assert!(narrow
+            .lines
+            .iter()
+            .all(|line| UnicodeWidthStr::width(line.as_str()) <= 12));
+        assert!(narrow.text().contains("目录"));
+        narrow.validate().unwrap();
+    }
+    #[test]
+    fn flex_column_and_background_cascade_are_stable() {
+        let html=b"<div style='display:flex;flex-direction:column;background:#123;background-color:white'><p>First</p><p>Second</p></div>";
+        for _ in 0..20 {
+            let page = render(html, 60).unwrap();
+            assert_eq!(page.lines, vec!["First", "Second"]);
+            assert!(page
+                .runs
+                .iter()
+                .all(|r| r.style.background.as_deref() == Some("white")));
+        }
+    }
+    #[test]
+    fn presentational_table_keeps_centered_search_controls() {
+        let page=render(b"<table cellpadding='0' cellspacing='0'><tr><td width='25%'></td><td align='center'><input value='Search'></td><td width='25%'><a href='/advanced'>Advanced</a></td></tr></table>",80).unwrap();
+        let line = page
+            .lines
+            .iter()
+            .find(|line| line.contains("[Search]"))
+            .unwrap();
+        assert!(!line.contains('|'));
+        assert!((30..45).contains(&line.find("[Search]").unwrap()), "{line}");
+        assert!(page.lines[page.links[0].line].contains("Advanced"));
+        page.validate().unwrap();
+    }
     #[test]
     fn content_links_and_hidden_nodes() {
         let p=render(b"<title>Title</title><h1>Hello</h1><p>A <a href='/next'>next</a> page</p><script>secret</script><div hidden>hidden</div><div style='display: none'>gone</div>",80).unwrap();

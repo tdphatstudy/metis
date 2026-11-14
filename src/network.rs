@@ -15,12 +15,31 @@ fn http_url(url: &url::Url) -> Result<()> {
     Ok(())
 }
 fn read(response: reqwest::blocking::Response, limit: usize) -> Result<String> {
+    let content_type = response
+        .headers()
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    let encoding = content_type
+        .split(';')
+        .find_map(|part| {
+            let (name, value) = part.trim().split_once('=')?;
+            name.eq_ignore_ascii_case("charset")
+                .then(|| {
+                    encoding_rs::Encoding::for_label(
+                        value.trim().trim_matches(['\'', '"']).as_bytes(),
+                    )
+                })
+                .flatten()
+        })
+        .unwrap_or(encoding_rs::UTF_8);
     let mut bytes = Vec::new();
     response.take((limit + 1) as u64).read_to_end(&mut bytes)?;
     if bytes.len() > limit {
         bail!("Resource exceeds byte limit");
     }
-    Ok(String::from_utf8_lossy(&bytes).into_owned())
+    let (decoded, _, _) = encoding.decode(&bytes);
+    Ok(decoded.into_owned())
 }
 #[derive(Clone)]
 pub struct Submission {

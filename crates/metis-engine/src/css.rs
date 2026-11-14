@@ -15,6 +15,16 @@ pub struct Style {
     pub min_width: Option<Length>,
     pub max_width: Option<Length>,
     pub height: Option<usize>,
+    pub columns: Option<Vec<Track>>,
+    pub flex: bool,
+    pub grid: bool,
+    pub column_gap: usize,
+    pub row_gap: usize,
+}
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Track {
+    Fixed(Length),
+    Fraction(usize),
 }
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Length {
@@ -62,6 +72,55 @@ fn spacing(value: &str, vertical: bool) -> Option<usize> {
         _ => None,
     }
 }
+fn tracks(value: &str) -> Option<Vec<Track>> {
+    let value = value.trim();
+    if let Some(arguments) = value
+        .strip_prefix("repeat(")
+        .and_then(|s| s.strip_suffix(')'))
+    {
+        let (count, track) = arguments.split_once(',')?;
+        let count = count.trim().parse::<usize>().ok()?.clamp(1, 16);
+        let parsed = tracks(track)?;
+        return Some(parsed.into_iter().cycle().take(count).collect());
+    }
+    let mut result = Vec::new();
+    let mut nesting = 0usize;
+    let mut start = 0;
+    let mut parts = Vec::new();
+    for (i, c) in value.char_indices() {
+        if c == '(' {
+            nesting += 1;
+        }
+        if c == ')' {
+            nesting = nesting.saturating_sub(1);
+        }
+        if c.is_whitespace() && nesting == 0 {
+            if start < i {
+                parts.push(&value[start..i]);
+            }
+            start = i + c.len_utf8();
+        }
+    }
+    if start < value.len() {
+        parts.push(&value[start..]);
+    }
+    for mut part in parts.into_iter().take(16) {
+        if let Some(inner) = part
+            .strip_prefix("minmax(")
+            .and_then(|s| s.strip_suffix(')'))
+        {
+            part = inner.split_once(',')?.1.trim();
+        }
+        result.push(if let Some(fraction) = part.strip_suffix("fr") {
+            Track::Fraction(fraction.parse::<usize>().ok()?.clamp(1, 100))
+        } else if matches!(part, "auto" | "min-content" | "max-content") {
+            Track::Fraction(1)
+        } else {
+            Track::Fixed(length(part, false)?)
+        });
+    }
+    (!result.is_empty()).then_some(result)
+}
 #[derive(Clone)]
 struct Rule {
     selector: Selector,
@@ -85,6 +144,31 @@ fn declarations(text: &str) -> Vec<(String, String, bool)> {
             .trim_end_matches("!important")
             .trim()
             .to_ascii_lowercase();
+        if name == "background" {
+            let color = if crate::colors::rgb(&value).is_some() {
+                Some(value.as_str())
+            } else {
+                value
+                    .split_whitespace()
+                    .find(|s| crate::colors::rgb(s).is_some())
+            };
+            if let Some(color) = color {
+                result.push(("background-color".into(), color.into(), important));
+            }
+            continue;
+        }
+        if name == "gap" {
+            let values: Vec<_> = value.split_whitespace().collect();
+            if let Some(first) = values.first() {
+                result.push(("row-gap".into(), (*first).into(), important));
+                result.push((
+                    "column-gap".into(),
+                    (*values.get(1).unwrap_or(first)).into(),
+                    important,
+                ));
+            }
+            continue;
+        }
         if matches!(name.as_str(), "margin" | "padding") {
             let values: Vec<_> = value.split_whitespace().collect();
             let four = match values.as_slice() {
@@ -106,6 +190,12 @@ fn declarations(text: &str) -> Vec<(String, String, bool)> {
                 | "white-space"
                 | "color"
                 | "background-color"
+                | "background"
+                | "grid-template-columns"
+                | "flex-direction"
+                | "gap"
+                | "column-gap"
+                | "row-gap"
                 | "font-weight"
                 | "width"
                 | "min-width"
@@ -222,12 +312,24 @@ impl Sheet {
         if let Some(inline) = element.value().attr("style").filter(|_| inline_allowed) {
             apply(&declarations(inline), 1 << 24, self.rules.len());
         }
+        let column = values
+            .get("flex-direction")
+            .is_some_and(|(_, v)| v.starts_with("column"));
         for (name, (_, value)) in values {
             match name.as_str() {
                 "display" => match value.as_str() {
                     "none" => style.hidden = true,
                     "block" => style.block = Some(true),
                     "inline" => style.block = Some(false),
+                    "flex" | "inline-flex" => {
+                        style.flex = true;
+                        style.block = Some(true);
+                    }
+                    "grid" | "inline-grid" => {
+                        style.grid = true;
+                        style.columns.get_or_insert(vec![Track::Fraction(1)]);
+                        style.block = Some(true);
+                    }
                     _ => {}
                 },
                 "visibility" if value == "hidden" => style.hidden = true,
@@ -244,6 +346,18 @@ impl Sheet {
                 "min-width" => style.min_width = length(&value, false),
                 "max-width" => style.max_width = length(&value, false),
                 "height" => style.height = spacing(&value, true),
+                "grid-template-columns" => style.columns = tracks(&value),
+                "flex-direction" if value.starts_with("column") => style.flex = false,
+                "gap" => {
+                    let values: Vec<_> = value.split_whitespace().collect();
+                    if let Some(first) = values.first() {
+                        style.row_gap = spacing(first, true).unwrap_or(0);
+                        style.column_gap =
+                            spacing(values.get(1).unwrap_or(first), false).unwrap_or(0);
+                    }
+                }
+                "column-gap" => style.column_gap = spacing(&value, false).unwrap_or(0),
+                "row-gap" => style.row_gap = spacing(&value, true).unwrap_or(0),
                 name if name.starts_with("margin-") || name.starts_with("padding-") => {
                     let side = match name.rsplit('-').next() {
                         Some("top") => 0,
@@ -260,8 +374,33 @@ impl Sheet {
                     }
                 }
                 "color" => style.color = Some(value),
-                "background-color" => style.background = Some(value),
+                "background-color" if crate::colors::rgb(&value).is_some() => {
+                    style.background = Some(value)
+                }
+                "background" => {
+                    if crate::colors::rgb(&value).is_some() {
+                        style.background = Some(value);
+                    } else if let Some(color) = value
+                        .split_whitespace()
+                        .find(|s| crate::colors::rgb(s).is_some())
+                    {
+                        style.background = Some(color.into());
+                    }
+                }
                 _ => {}
+            }
+        }
+        if column {
+            style.flex = false;
+        }
+        if style.width.is_none() {
+            if let Some(value) = element.value().attr("width") {
+                style.width = length(value, false).or_else(|| {
+                    value
+                        .parse::<usize>()
+                        .ok()
+                        .map(|px| Length::Cells(px.div_ceil(8).min(240)))
+                });
             }
         }
         style

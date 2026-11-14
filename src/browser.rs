@@ -35,7 +35,11 @@ struct Tab {
 }
 impl Tab {
     fn home(id: u64, profile: &str) -> Self {
-        Self { id, page: message(&format!("Welcome to Metis — {profile}\n\nType a website in the address bar and press Enter.\nExample: github.com\n\nCtrl+T new tab | Ctrl+W close tab | F6 next tab\nTab select link | Enter follow | Alt+Left/Right back/forward\n/ find | h history | B bookmarks | b add bookmark\n? keyboard help")), ..Self::default() }
+        Self {
+            id,
+            page: crate::chrome::home(profile),
+            ..Self::default()
+        }
     }
     fn navigate(&mut self, url: String, record: bool) {
         if record {
@@ -85,6 +89,7 @@ enum Mode {
     SettingValue,
     Form,
     Hints,
+    Diagnostics,
 }
 enum Task {
     Load,
@@ -163,6 +168,9 @@ pub fn run<B: Backend<Error = std::io::Error>>(
     profile: &str,
     initial: Option<String>,
 ) -> Result<()> {
+    db.execute_batch(
+        "CREATE TABLE IF NOT EXISTS page_metadata(url TEXT PRIMARY KEY,title TEXT NOT NULL)",
+    )?;
     let depth = crate::terminal::Depth::detect();
     let config_path = crate::config::path(profile)?;
     let mut settings = crate::config::load(&config_path)?;
@@ -235,6 +243,11 @@ pub fn run<B: Backend<Error = std::io::Error>>(
     let mut pending_initiator: Option<String> = None;
     let mut activation: Option<usize> = None;
     let mut last_tick = std::time::Instant::now();
+    let mut diagnostic_scroll = 0u16;
+    let mut suggestion_query = String::new();
+    let mut suggestions = Vec::<(String, String)>::new();
+    let mut suggestion_selected = None::<usize>;
+    let animation_clock = std::time::Instant::now();
     loop {
         let active_id = tabs[active].id;
         while let Ok(r) = responses.try_recv() {
@@ -290,10 +303,14 @@ pub fn run<B: Backend<Error = std::io::Error>>(
                                 status = if page.warnings.is_empty() {
                                     "Loaded".into()
                                 } else {
-                                    page.warnings.join("; ")
+                                    format!(
+                                        "Loaded · {} warnings · F8 details",
+                                        page.warnings.len()
+                                    )
                                 };
                             }
                             if r.navigation {
+                                db.execute("INSERT INTO page_metadata VALUES(?1,?2) ON CONFLICT(url) DO UPDATE SET title=excluded.title", params![if page.url.is_empty(){&t.url}else{&page.url}, page.title])?;
                                 t.accept(r.generation, Ok(page));
                                 db.execute(
                                     "INSERT INTO history VALUES(?1,unixepoch())",
@@ -446,6 +463,11 @@ pub fn run<B: Backend<Error = std::io::Error>>(
             );
             last_tick = std::time::Instant::now();
         }
+        if mode == Mode::Address && input != suggestion_query {
+            suggestion_query = input.clone();
+            suggestions = address_suggestions(db, &input)?;
+            suggestion_selected = None;
+        }
         let t = &tabs[active];
         terminal.draw(|f| {
             let base = match settings.theme {
@@ -461,6 +483,10 @@ pub fn run<B: Backend<Error = std::io::Error>>(
                 Constraint::Length(2),
             ])
             .split(f.area());
+            let spinner = crate::chrome::spinner(
+                animation_clock.elapsed().as_millis(),
+                settings.ascii_borders || crate::chrome::ascii(),
+            );
             let header = tabs
                 .iter()
                 .enumerate()
@@ -478,7 +504,7 @@ pub fn run<B: Backend<Error = std::io::Error>>(
                         } else {
                             &t.page.title
                         },
-                        if t.loading { " …" } else { "" }
+                        if t.loading { spinner } else { "" }
                     )
                 })
                 .collect::<Vec<_>>()
@@ -507,6 +533,18 @@ pub fn run<B: Backend<Error = std::io::Error>>(
                 ),
                 areas[1],
             );
+            let page_depth = if monochrome {
+                crate::terminal::Depth::Mono
+            } else {
+                depth
+            };
+            let mut canvas = Style::default();
+            if let Some(c) = color(&t.page.canvas.color).and_then(|c| page_depth.color(c)) {
+                canvas = canvas.fg(c);
+            }
+            if let Some(c) = color(&t.page.canvas.background).and_then(|c| page_depth.color(c)) {
+                canvas = canvas.bg(c);
+            }
             f.render_widget(
                 Paragraph::new(visible_lines(
                     &t.page,
@@ -518,9 +556,60 @@ pub fn run<B: Backend<Error = std::io::Error>>(
                         depth
                     },
                 ))
+                .style(canvas)
                 .scroll((0, t.horizontal)),
                 areas[2],
             );
+            if mode == Mode::Address && !suggestions.is_empty() {
+                let area = ratatui::layout::Rect::new(
+                    areas[2].x,
+                    areas[2].y,
+                    areas[2].width,
+                    (suggestions.len() as u16 + 2).min(areas[2].height),
+                );
+                let rows: Vec<_> = suggestions
+                    .iter()
+                    .enumerate()
+                    .map(|(i, (label, _))| {
+                        Line::from(Span::styled(
+                            format!(
+                                "{} {}",
+                                if suggestion_selected == Some(i) {
+                                    ">"
+                                } else {
+                                    " "
+                                },
+                                label
+                            ),
+                            if suggestion_selected == Some(i) {
+                                Style::default().add_modifier(Modifier::REVERSED)
+                            } else {
+                                Style::default()
+                            },
+                        ))
+                    })
+                    .collect();
+                f.render_widget(Clear, area);
+                f.render_widget(
+                    Paragraph::new(rows).block(
+                        Block::default()
+                            .border_set(crate::config::border(settings.ascii_borders))
+                            .borders(Borders::ALL)
+                            .title("Suggestions · Up/Down select · Enter opens"),
+                    ),
+                    area,
+                );
+            }
+            if mode == Mode::Diagnostics {
+                let mut lines = vec!["Page diagnostics".to_string(),t.url.clone(),format!("{} visible lines · {} links · {} resource references",t.page.lines.len(),t.page.links.len(),t.page.resources.len()),"Esc returns · Up/Down scroll".into(),String::new()];
+                lines.extend(t.page.warnings.iter().enumerate().map(|(i,w)|format!("{}. {w}",i+1)));
+                if t.page.warnings.is_empty(){lines.push("No document warnings".into());}
+                f.render_widget(Clear,areas[2]);
+                f.render_widget(Paragraph::new(lines.join("\n")).wrap(ratatui::widgets::Wrap{trim:false}).scroll((diagnostic_scroll,0)),areas[2]);
+            }
+            if t.page.lines.iter().all(|line|line.trim().is_empty()) && !t.loading && mode==Mode::Browse && !t.url.is_empty() {
+                f.render_widget(Paragraph::new("No visible page content.\nThis page may require web APIs that Metis does not support yet.\nF8 shows page/script diagnostics · r reloads · Ctrl+L opens another address."),areas[2]);
+            }
             if mode == Mode::Form {
                 editor.draw(f, areas[2], &t.page.forms);
             }
@@ -552,6 +641,7 @@ pub fn run<B: Backend<Error = std::io::Error>>(
                 f.render_widget(Clear, areas[2]);
                 f.render_widget(Paragraph::new(text), areas[2]);
             }
+            let loading_status = format!("Loading… {spinner}  Fetching and rendering");
             let link = t
                 .page
                 .links
@@ -565,8 +655,8 @@ pub fn run<B: Backend<Error = std::io::Error>>(
                     format!("Find: {input}\nEnter searches | Esc cancels")
                 } else {
                     format!(
-                        "Tab links | Enter open | Ctrl+T tab | ? help | {link}\n{}",
-                        if t.loading { "Loading…" } else { &status }
+                        "Tab links | F4 history | F2 settings | ? help | {link}\n{}",
+                        if t.loading { &loading_status } else { &status }
                     )
                 }),
                 areas[3],
@@ -601,6 +691,38 @@ pub fn run<B: Backend<Error = std::io::Error>>(
         let alt = key.modifiers.contains(KeyModifiers::ALT);
         if ctrl && key.code == KeyCode::Char('c') {
             break;
+        }
+        if key.code == KeyCode::F(8) {
+            mode = if mode == Mode::Diagnostics {
+                Mode::Browse
+            } else {
+                Mode::Diagnostics
+            };
+            diagnostic_scroll = 0;
+            continue;
+        }
+        if mode == Mode::Diagnostics {
+            match key.code {
+                KeyCode::Esc | KeyCode::Char('q') => mode = Mode::Browse,
+                KeyCode::Down | KeyCode::Char('j') => {
+                    diagnostic_scroll = diagnostic_scroll.saturating_add(1)
+                }
+                KeyCode::Up | KeyCode::Char('k') => {
+                    diagnostic_scroll = diagnostic_scroll.saturating_sub(1)
+                }
+                _ => {}
+            }
+            continue;
+        }
+        if key.code == KeyCode::F(4) || ctrl && key.code == KeyCode::Char('h') {
+            show_collection(&mut tabs[active], db, true)?;
+            mode = Mode::Browse;
+            continue;
+        }
+        if key.code == KeyCode::F(2) {
+            mode = Mode::Settings;
+            setting_index = 0;
+            continue;
         }
         if ctrl && key.code == KeyCode::Char('l') {
             mode = Mode::Address;
@@ -762,6 +884,19 @@ pub fn run<B: Backend<Error = std::io::Error>>(
         }
         if mode != Mode::Browse {
             match key.code {
+                KeyCode::Down if mode == Mode::Address && !suggestions.is_empty() => {
+                    suggestion_selected =
+                        Some(suggestion_selected.map_or(0, |i| (i + 1).min(suggestions.len() - 1)));
+                }
+                KeyCode::Up if mode == Mode::Address => {
+                    suggestion_selected = suggestion_selected.and_then(|i| i.checked_sub(1));
+                }
+                KeyCode::Tab if mode == Mode::Address => {
+                    if let Some((_, target)) = suggestion_selected.and_then(|i| suggestions.get(i))
+                    {
+                        input = target.clone();
+                    }
+                }
                 KeyCode::Esc => {
                     mode = if mode == Mode::SettingValue {
                         Mode::Settings
@@ -801,7 +936,12 @@ pub fn run<B: Backend<Error = std::io::Error>>(
                         }
                     } else if mode == Mode::Address {
                         pending_initiator = None;
-                        pending = Some(input.clone());
+                        pending = Some(
+                            suggestion_selected
+                                .and_then(|i| suggestions.get(i))
+                                .map(|(_, target)| target.clone())
+                                .unwrap_or_else(|| input.clone()),
+                        );
                     } else {
                         query = input.clone();
                         find(&mut tabs[active], &query, false, &mut status);
@@ -895,37 +1035,7 @@ pub fn run<B: Backend<Error = std::io::Error>>(
                 status = "Bookmark saved.".into();
             }
             KeyCode::Char('h') | KeyCode::Char('B') => {
-                let sql = if key.code == KeyCode::Char('h') {
-                    "SELECT url FROM history ORDER BY visited DESC LIMIT 100"
-                } else {
-                    "SELECT url FROM bookmarks ORDER BY url LIMIT 100"
-                };
-                let mut stmt = db.prepare(sql)?;
-                let urls = stmt
-                    .query_map([], |r| r.get::<_, String>(0))?
-                    .collect::<std::result::Result<Vec<_>, _>>()?;
-                // Invalidate pending responses before showing an internal page.
-                t.generation += 1;
-                t.loading = false;
-                t.page = message(if key.code == KeyCode::Char('h') {
-                    "History"
-                } else {
-                    "Bookmarks"
-                });
-                for url in urls {
-                    t.page.links.push(Link {
-                        target: url.clone(),
-                        form: None,
-                        node_id: None,
-                        click_only: false,
-                        line: t.page.lines.len(),
-                    });
-                    t.page
-                        .lines
-                        .push(format!("[{}] {}", t.page.links.len(), clean(&url)));
-                }
-                t.scroll = 0;
-                t.link = 0;
+                show_collection(t, db, key.code == KeyCode::Char('h'))?;
             }
             KeyCode::Char('?') => {
                 t.generation += 1;
@@ -939,6 +1049,87 @@ pub fn run<B: Backend<Error = std::io::Error>>(
     }
     Ok(())
 }
+fn show_collection(tab: &mut Tab, db: &Connection, history: bool) -> Result<()> {
+    let sql = if history {
+        "SELECT h.url,COALESCE(m.title,''),datetime(MAX(h.visited),'unixepoch'),COUNT(*) FROM history h LEFT JOIN page_metadata m ON m.url=h.url GROUP BY h.url ORDER BY MAX(h.visited) DESC LIMIT 200"
+    } else {
+        "SELECT b.url,COALESCE(m.title,''),'',0 FROM bookmarks b LEFT JOIN page_metadata m ON m.url=b.url ORDER BY b.url LIMIT 200"
+    };
+    let mut statement = db.prepare(sql)?;
+    let rows = statement
+        .query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, i64>(3)?,
+            ))
+        })?
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    tab.generation += 1;
+    tab.loading = false;
+    tab.scroll = 0;
+    tab.link = 0;
+    tab.page = message(&format!(
+        "{} — {} sites\nTab selects · Enter opens · / finds · Ctrl+L returns to address bar\n",
+        if history { "History" } else { "Bookmarks" },
+        rows.len()
+    ));
+    for (url, title, date, count) in rows {
+        tab.page.links.push(Link {
+            target: url.clone(),
+            form: None,
+            node_id: None,
+            click_only: false,
+            line: tab.page.lines.len(),
+        });
+        let index = tab.page.links.len();
+        tab.page.lines.push(format!(
+            "[{index}] {}",
+            clean(if title.is_empty() { &url } else { &title })
+        ));
+        tab.page.lines.push(format!("    {}", clean(&url)));
+        if history {
+            tab.page
+                .lines
+                .push(format!("    {date} UTC · {count} visits"));
+        }
+        tab.page.lines.push(String::new());
+    }
+    Ok(())
+}
+fn address_suggestions(db: &Connection, input: &str) -> Result<Vec<(String, String)>> {
+    if input.trim().is_empty() {
+        return Ok(Vec::new());
+    }
+    let needle = input.to_lowercase();
+    let mut statement=db.prepare("SELECT h.url,COALESCE(m.title,'') FROM history h LEFT JOIN page_metadata m ON m.url=h.url GROUP BY h.url ORDER BY MAX(h.visited) DESC LIMIT 200")?;
+    let mut result = Vec::new();
+    for row in statement.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))? {
+        let (url, title) = row?;
+        if url.to_lowercase().contains(&needle) || title.to_lowercase().contains(&needle) {
+            result.push((
+                format!("History · {} · {}", clean(&title), clean(&url)),
+                url,
+            ));
+            if result.len() == 6 {
+                break;
+            }
+        }
+    }
+    let mut statement = db.prepare("SELECT url FROM bookmarks ORDER BY url LIMIT 200")?;
+    for row in statement.query_map([], |r| r.get::<_, String>(0))? {
+        let url = row?;
+        if result.len() < 8
+            && url.to_lowercase().contains(&needle)
+            && !result.iter().any(|(_, target)| target == &url)
+        {
+            result.push((format!("Bookmark · {}", clean(&url)), url));
+        }
+    }
+    result.push((format!("Open / search · {}", clean(input)), input.into()));
+    Ok(result)
+}
 fn resolve_form(tab: &Tab, action: &str) -> std::result::Result<url::Url, url::ParseError> {
     let base = if action.is_empty() || tab.page.base_url.is_empty() {
         &tab.url
@@ -948,23 +1139,8 @@ fn resolve_form(tab: &Tab, action: &str) -> std::result::Result<url::Url, url::P
     url::Url::parse(base).and_then(|u| u.join(action))
 }
 fn color(value: &Option<String>) -> Option<Color> {
-    let value = value.as_deref()?;
-    Some(match value {
-        "black" => Color::Black,
-        "white" => Color::White,
-        "red" => Color::Red,
-        "green" => Color::Green,
-        "blue" => Color::Blue,
-        "yellow" => Color::Yellow,
-        "magenta" | "purple" => Color::Magenta,
-        "cyan" => Color::Cyan,
-        "gray" | "grey" => Color::Gray,
-        s if s.len() == 7 && s.starts_with('#') => {
-            let rgb = u32::from_str_radix(&s[1..], 16).ok()?;
-            Color::Rgb((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8)
-        }
-        _ => return None,
-    })
+    let (r, g, b) = metis_engine::colors::rgb(value.as_deref()?)?;
+    Some(Color::Rgb(r, g, b))
 }
 fn visible_lines(
     page: &Page,

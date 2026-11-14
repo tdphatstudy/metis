@@ -11,6 +11,7 @@ import subprocess
 import tempfile
 import termios
 import time
+import unicodedata
 
 BINARY = pathlib.Path(os.environ.get("METIS_TEST_BINARY",str(pathlib.Path(__file__).resolve().parents[1] / "target/debug/metis")))
 
@@ -64,13 +65,28 @@ class Session:
                     x = max(0, min(109, int(args[1] or 1) - 1)) if len(args) > 1 else 0
                 elif command == "J" and fields in ("2", "3"):
                     rows = [[" "] * 110 for _ in range(30)]
+                elif command == "K":
+                    mode=int(fields or 0)
+                    start=0 if mode in (1,2)else x
+                    end=110 if mode in (0,2)else x+1
+                    rows[y][start:end]=[" "]*(end-start)
+                elif command == "J" and fields in ("", "0"):
+                    rows[y][x:]=[" "]*(110-x)
+                    for following in range(y+1,30):rows[following]=[" "]*110
                 continue
             for char in token:
                 if char == "\n": y = min(29, y + 1)
                 elif char == "\r": x = 0
                 elif char >= " " and x < 110:
+                    if unicodedata.combining(char) or char in ('\ufe0f','\ufe0e'):
+                        previous=max(0,x-1)
+                        if not rows[y][previous] and previous:previous-=1
+                        rows[y][previous]+=char
+                        continue
                     rows[y][x] = char
-                    x += 1
+                    width=2 if unicodedata.east_asian_width(char)in ('W','F')else 1
+                    if width==2 and x+1<110:rows[y][x+1]=''
+                    x += width
         return ["".join(row) for row in rows]
 
     def screen_text(self):

@@ -2,6 +2,10 @@
 
 Experimental Rust terminal browser for Linux without a desktop. The alpha implements a deliberately limited web platform; see the compatibility contract and acceptance evidence below.
 
+## Development upgrade
+
+The current development branch improves rendering and TUI behavior. Google and YouTube compatibility, downloads, image/video previews and online suggestions are still being developed; the published alpha does not establish those capabilities. See [the active acceptance ledger](docs/EXPERIENCE_UPGRADE.md). Run the current source with `cargo run --locked`.
+
 ## Run
 
 The normal entry point is **`metis` with no arguments**:

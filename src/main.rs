@@ -1,5 +1,6 @@
 use metis_engine::{csp, engine, limits, protocol, runtime};
 mod browser;
+mod chrome;
 mod config;
 mod cookies;
 mod forms;

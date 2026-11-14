@@ -1,5 +1,7 @@
 # v0.1 completion ledger
 
+This ledger describes the published alpha snapshot, not completion of the user’s expanded browsing requirements. The active upgrade and its open Google/YouTube, rendering, download/media and suggestion gates are tracked in [EXPERIENCE_UPGRADE.md](EXPERIENCE_UPGRADE.md).
+
 The approved scope is the release contract. `metis` opens the profile picker/create form, then the browser TUI; URL/profile arguments are optional. The compatibility contract defines the supported terminal web platform. Gmail, Calendar, video, extensions and full SPA support remain future work.
 
 ## Implementation and acceptance

@@ -249,10 +249,19 @@ impl Session {
             if !policy.eval() {
                 ctx.eval::<(), _>(include_str!("lockdown.js"))?;
             }
-            for script in scripts.iter().take(100) {
+            for (index, script) in scripts.iter().take(100).enumerate() {
                 if ctx.eval::<(), _>(script.as_bytes()).is_err() {
-                    ctx.catch();
-                    warnings.push("Script failed or exceeded execution limit".into());
+                    let error = ctx.catch();
+                    let detail = error
+                        .as_exception()
+                        .and_then(|e| e.message())
+                        .unwrap_or_else(|| "execution failed".into());
+                    let detail: String = crate::engine::safe_text(&detail)
+                        .replace(['\n', '\t'], " ")
+                        .chars()
+                        .take(180)
+                        .collect();
+                    warnings.push(format!("Script {}: {detail}", index + 1));
                 }
                 if deadline
                     .lock()

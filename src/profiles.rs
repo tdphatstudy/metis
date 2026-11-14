@@ -90,16 +90,17 @@ pub fn choose<B: Backend<Error = std::io::Error>>(
     loop {
         terminal.draw(|f| {
             let rows = Layout::vertical([
-                Constraint::Length(4),
+                Constraint::Length(9),
                 Constraint::Min(1),
                 Constraint::Length(4),
                 Constraint::Length(2),
             ])
             .split(f.area());
             f.render_widget(
-                Paragraph::new(
-                    "METIS\nChoose a profile to start browsing. Each profile keeps its own data.",
-                ),
+                Paragraph::new(format!(
+                    "{}\nChoose a profile to start browsing. Each profile keeps its own data.",
+                    crate::chrome::logo(f.area().width < 55)
+                )),
                 rows[0],
             );
             let height = rows[1].height.saturating_sub(2) as usize;
