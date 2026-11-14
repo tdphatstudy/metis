@@ -1,0 +1,33 @@
+[workspace]
+members = ["crates/metis-engine"]
+default-members = [".", "crates/metis-engine"]
+resolver = "2"
+
+[package]
+name = "metis"
+version = "0.1.0-alpha.1"
+edition = "2021"
+license = "MIT"
+
+[dependencies]
+metis-engine = { path = "crates/metis-engine" }
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+crossterm = "0.29"
+ratatui = { version = "0.30.2", default-features = false, features = ["crossterm_0_29", "layout-cache"] }
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls", "cookies"] }
+unicode-width = "0.2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rusqlite = { version = "0.41", features = ["bundled"] }
+fs2 = "0.4"
+url = "2"
+libc = "0.2"
+toml = "0.8"
+cookie_store = "0.22"
+psl = "2"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"

@@ -1,0 +1,37 @@
+{
+  "timestamp_utc": "2026-11-14T00:24:19.152933+00:00",
+  "binary_sha256": "78f18af0b7802dbb3569fc7fff3af88fa4e383ba08e5dc9f24a72503ad494525",
+  "glibc": "glibc 2.44",
+  "os_release": "NAME=\"Fedora Linux\"\nVERSION=\"45 (Container Image)\"\nRELEASE_TYPE=stable\nID=fedora\nVERSION_ID=45\nVERSION_CODENAME=\"\"\nPRETTY_NAME=\"Fedora Linux 45 (Container Image)\"\nANSI_COLOR=\"0;38;2;60;110;180\"\nLOGO=fedora-logo-icon\nCPE_NAME=\"cpe:/o:fedoraproject:fedora:45\"\nDEFAULT_HOSTNAME=\"fedora\"\nHOME_URL=\"https://fedoraproject.org/\"\nDOCUMENTATION_URL=\"https://docs.fedoraproject.org/en-US/fedora/f45/\"\nSUPPORT_URL=\"https://ask.fedoraproject.org/\"\nBUG_REPORT_URL=\"https://bugzilla.redhat.com/\"\nREDHAT_BUGZILLA_PRODUCT=\"Fedora\"\nREDHAT_BUGZILLA_PRODUCT_VERSION=45\nREDHAT_SUPPORT_PRODUCT=\"Fedora\"\nREDHAT_SUPPORT_PRODUCT_VERSION=45\nSUPPORT_END=2027-12-08\nVARIANT=\"Container Image\"\nVARIANT_ID=container\n",
+  "image": {
+    "reference": "library/fedora:latest",
+    "index_digest": "sha256:a7d72ba2745b100a3351087472e5ee7b2450af7cf331e7673007e3817612839c",
+    "manifest_digest": "sha256:53d138f25f6738257c78553d51369b662efc0e0eb1cd1556a2fe0ad5a115be88",
+    "layers": [
+      "sha256:8e1cce5a4d4b849ae031c4df12641ca7150463010f40f0bff556209a8e3963c6"
+    ]
+  },
+  "doctor": "bubblewrap: true\nsandbox probe: true",
+  "tests": [
+    {
+      "test": "startup.py",
+      "output": "PASS: first launch, creation, reopen, profile lock, second profile, clean exit"
+    },
+    {
+      "test": "browsing.py",
+      "output": "PASS: domain navigation, link, code, back/forward, bookmarks, tabs, settings, sandboxed JavaScript, hostile script fallback, external resources, CSP, redirects, cookie persistence/isolation, POST form, live click/input/submit/preventDefault/timers/resize, close"
+    },
+    {
+      "test": "security_browser.py",
+      "output": "PASS: CSP nonce/hash/eval/meta/forms, SRI, plain MIME, terminal escape, limits and recovery"
+    },
+    {
+      "test": "terminals.py",
+      "output": "PASS: TERM=linux NO_COLOR=False, depth=16\nPASS: TERM=vt100 NO_COLOR=False, depth=0\nPASS: TERM=xterm-256color NO_COLOR=False, depth=256\nPASS: TERM=tmux-256color NO_COLOR=False, depth=256\nPASS: TERM=xterm-direct NO_COLOR=False, depth=24\nPASS: TERM=xterm-direct NO_COLOR=True, depth=0"
+    },
+    {
+      "test": "limits.py",
+      "output": "PASS: TOML tab/page/resource/worker/JS budgets, persistence and failure recovery"
+    }
+  ]
+}

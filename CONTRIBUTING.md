@@ -1,0 +1,23 @@
+# Development workflow
+
+Use a stable Rust toolchain and keep Cargo.lock committed. Start with a small behavior change and a reproducible test. Separate changes to sandbox/protocol/network/storage for review and describe what they allow, what they reject, and how failures recover.
+
+```sh
+cargo fmt --all --check
+cargo test --workspace --locked
+cargo clippy --workspace --locked --all-targets -- -D warnings
+cargo build --locked
+python3 tests/startup.py
+python3 tests/browsing.py
+python3 tests/security_browser.py
+python3 tests/terminals.py
+python3 tests/limits.py
+python3 tests/fuzz_worker.py
+python3 tests/memory.py
+```
+
+`tests/github_smoke.py` is an optional online check of current GitHub HTML. It is not a deterministic CI fixture. `scripts/linux_validation.py` prepares isolated userspaces without host-root package installs. See the release ledger before treating a build as ready for distribution.
+
+For AI-assisted work, give each change a concrete trigger, expected behavior, scope and verification command. Read the diff and test results before accepting a change. Passing unit tests alone does not establish sandbox safety, distro compatibility or real-site usability.
+
+The reusable engine crate is under `crates/metis-engine`; the executable owns TUI/network/storage/sandbox process control. Release validation, license notices, archive construction, distro and real SSH/tmux/serial-console commands are documented in [docs/RELEASE.md](docs/RELEASE.md). CI definitions are provided; a workflow file is not evidence of a successful hosted run.

@@ -1,0 +1,121 @@
+"""PTY smoke test. Run after cargo build: python3 tests/startup.py."""
+import errno
+import fcntl
+import os
+import pathlib
+import pty
+import re
+import select
+import struct
+import subprocess
+import tempfile
+import termios
+import time
+
+BINARY = pathlib.Path(os.environ.get("METIS_TEST_BINARY",str(pathlib.Path(__file__).resolve().parents[1] / "target/debug/metis")))
+
+class Session:
+    def __init__(self, data, term="xterm-256color", no_color=False):
+        self.master, slave = pty.openpty()
+        fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 30, 110, 0, 0))
+        env={**os.environ,"XDG_DATA_HOME":data,"XDG_CONFIG_HOME":str(pathlib.Path(data)/"config"),"TERM":term}
+        env.pop("COLORTERM",None)
+        env.pop("NO_COLOR",None)
+        if no_color:env["NO_COLOR"]="1"
+        self.process=subprocess.Popen([str(BINARY)],stdin=slave,stdout=slave,stderr=slave,env=env)
+        os.close(slave)
+        self.output = b""
+        self.screen_bytes = b""
+
+    def wait_for(self, text, timeout=10):
+        self.wait_until(lambda: text in self.screen_text(), timeout, text)
+
+    def wait_until(self, predicate, timeout=10, label="screen state"):
+        end = time.monotonic() + timeout
+        while not predicate():
+            if time.monotonic() > end:
+                raise AssertionError(f"Missing {label!r}: {self.screen_text()!r}")
+            if select.select([self.master], [], [], 0.1)[0]:
+                try:
+                    chunk = os.read(self.master, 65536)
+                except OSError as e:
+                    if e.errno == errno.EIO:
+                        raise AssertionError(f"Unexpected exit: {self.output!r}") from e
+                    raise
+                assert chunk, self.output
+                self.output += chunk
+                self.screen_bytes += chunk
+
+    def wait_loaded(self, address, timeout=30):
+        self.wait_until(lambda: address in self.screen_lines()[2] and "Ctrl+L address" in self.screen_lines()[1] and "Loading…" not in self.screen_lines()[29], timeout, "loaded " + address)
+
+    def screen_lines(self):
+        rows = [[" "] * 110 for _ in range(30)]
+        y = x = 0
+        for token in re.split(r"(\x1b\[[0-?]*[ -/]*[@-~])", self.screen_bytes.decode(errors="replace")):
+            if token.startswith("\x1b["):
+                command = token[-1]
+                fields = token[2:-1]
+                if command=="h" and fields=="?1049":
+                    rows=[[" "]*110 for _ in range(30)];y=x=0
+                elif command in ("H", "f"):
+                    args = fields.split(";")
+                    y = max(0, min(29, int(args[0] or 1) - 1))
+                    x = max(0, min(109, int(args[1] or 1) - 1)) if len(args) > 1 else 0
+                elif command == "J" and fields in ("2", "3"):
+                    rows = [[" "] * 110 for _ in range(30)]
+                continue
+            for char in token:
+                if char == "\n": y = min(29, y + 1)
+                elif char == "\r": x = 0
+                elif char >= " " and x < 110:
+                    rows[y][x] = char
+                    x += 1
+        return ["".join(row) for row in rows]
+
+    def screen_text(self):
+        return re.sub(r"\s+", " ", "\n".join(self.screen_lines()))
+
+    def send(self, keys):
+        self.output = b""
+        os.write(self.master, keys)
+
+    def close(self):
+        if self.process.poll() is None:
+            self.process.terminate()
+        self.process.wait(timeout=5)
+        os.close(self.master)
+
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory(prefix="metis-startup-") as data:
+        first = Session(data)
+        second = None
+        try:
+            first.wait_for("Create profile")
+            first.send(b"work\r")
+            first.wait_for("Welcome to Metis")
+            assert pathlib.Path(data, "metis/work/browser.sqlite").exists()
+            first.send(b"\x03")
+            assert first.process.wait(timeout=5) == 0
+            first.close()
+            first = Session(data)
+            first.wait_for("work")
+            first.send(b"\r")
+            first.wait_for("Welcome to Metis")
+            second = Session(data)
+            second.wait_for("work")
+            second.send(b"\r")
+            second.wait_for("already in use")
+            second.send(b"n")
+            second.wait_for("Create profile")
+            second.send(b"personal\r")
+            second.wait_for("Welcome to Metis")
+            second.send(b"\x03")
+            assert second.process.wait(timeout=5) == 0
+            first.send(b"\x03")
+            assert first.process.wait(timeout=5) == 0
+        finally:
+            first.close()
+            if second:
+                second.close()
+    print("PASS: first launch, creation, reopen, profile lock, second profile, clean exit")

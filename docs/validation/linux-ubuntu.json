@@ -1,0 +1,37 @@
+{
+  "timestamp_utc": "2026-11-14T00:24:11.129349+00:00",
+  "binary_sha256": "78f18af0b7802dbb3569fc7fff3af88fa4e383ba08e5dc9f24a72503ad494525",
+  "glibc": "glibc 2.39",
+  "os_release": "PRETTY_NAME=\"Ubuntu 24.04.5 LTS\"\nNAME=\"Ubuntu\"\nVERSION_ID=\"24.04\"\nVERSION=\"24.04.5 LTS (Noble Numbat)\"\nVERSION_CODENAME=noble\nID=ubuntu\nID_LIKE=debian\nHOME_URL=\"https://www.ubuntu.com/\"\nSUPPORT_URL=\"https://help.ubuntu.com/\"\nBUG_REPORT_URL=\"https://bugs.launchpad.net/ubuntu/\"\nPRIVACY_POLICY_URL=\"https://www.ubuntu.com/legal/terms-and-policies/privacy-policy\"\nUBUNTU_CODENAME=noble\nLOGO=ubuntu-logo\n",
+  "image": {
+    "reference": "library/ubuntu:24.04",
+    "index_digest": "sha256:2198e4c65076e9cb0b3d695219df667c0e3b0072da64ca3c2648aca17dcecaf5",
+    "manifest_digest": "sha256:77eb101c607d6e3d4f5ad0c8a02c2136c689b98aba1f359e6502ba517e5c57ec",
+    "layers": [
+      "sha256:26538842dfbfed820e62531e047bc6cfd3359a7e0a52f59c1a951ccc6ca787fe"
+    ]
+  },
+  "doctor": "bubblewrap: true\nsandbox probe: true",
+  "tests": [
+    {
+      "test": "startup.py",
+      "output": "PASS: first launch, creation, reopen, profile lock, second profile, clean exit"
+    },
+    {
+      "test": "browsing.py",
+      "output": "PASS: domain navigation, link, code, back/forward, bookmarks, tabs, settings, sandboxed JavaScript, hostile script fallback, external resources, CSP, redirects, cookie persistence/isolation, POST form, live click/input/submit/preventDefault/timers/resize, close"
+    },
+    {
+      "test": "security_browser.py",
+      "output": "PASS: CSP nonce/hash/eval/meta/forms, SRI, plain MIME, terminal escape, limits and recovery"
+    },
+    {
+      "test": "terminals.py",
+      "output": "PASS: TERM=linux NO_COLOR=False, depth=16\nPASS: TERM=vt100 NO_COLOR=False, depth=0\nPASS: TERM=xterm-256color NO_COLOR=False, depth=256\nPASS: TERM=tmux-256color NO_COLOR=False, depth=256\nPASS: TERM=xterm-direct NO_COLOR=False, depth=24\nPASS: TERM=xterm-direct NO_COLOR=True, depth=0"
+    },
+    {
+      "test": "limits.py",
+      "output": "PASS: TOML tab/page/resource/worker/JS budgets, persistence and failure recovery"
+    }
+  ]
+}

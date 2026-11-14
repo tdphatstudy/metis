@@ -1,0 +1,37 @@
+{
+  "timestamp_utc": "2026-11-14T00:23:59.907930+00:00",
+  "binary_sha256": "78f18af0b7802dbb3569fc7fff3af88fa4e383ba08e5dc9f24a72503ad494525",
+  "glibc": "glibc 2.36",
+  "os_release": "PRETTY_NAME=\"Debian GNU/Linux 12 (bookworm)\"\nNAME=\"Debian GNU/Linux\"\nVERSION_ID=\"12\"\nVERSION=\"12 (bookworm)\"\nVERSION_CODENAME=bookworm\nID=debian\nHOME_URL=\"https://www.debian.org/\"\nSUPPORT_URL=\"https://www.debian.org/support\"\nBUG_REPORT_URL=\"https://bugs.debian.org/\"\n",
+  "image": {
+    "reference": "library/debian:bookworm-slim",
+    "index_digest": "sha256:734a72b3d6142a71993b4bc580ca01d8ca687f77a2c422d96a961d3376b179bc",
+    "manifest_digest": "sha256:c67e92c8099ba22853ab4cfda7cfb494d253d6012ca82dee98ba8976772af018",
+    "layers": [
+      "sha256:dd051e1b8c92ff101fa3071ab97ea4924885942f15644e01c3dc095764e863e3"
+    ]
+  },
+  "doctor": "bubblewrap: true\nsandbox probe: true",
+  "tests": [
+    {
+      "test": "startup.py",
+      "output": "PASS: first launch, creation, reopen, profile lock, second profile, clean exit"
+    },
+    {
+      "test": "browsing.py",
+      "output": "PASS: domain navigation, link, code, back/forward, bookmarks, tabs, settings, sandboxed JavaScript, hostile script fallback, external resources, CSP, redirects, cookie persistence/isolation, POST form, live click/input/submit/preventDefault/timers/resize, close"
+    },
+    {
+      "test": "security_browser.py",
+      "output": "PASS: CSP nonce/hash/eval/meta/forms, SRI, plain MIME, terminal escape, limits and recovery"
+    },
+    {
+      "test": "terminals.py",
+      "output": "PASS: TERM=linux NO_COLOR=False, depth=16\nPASS: TERM=vt100 NO_COLOR=False, depth=0\nPASS: TERM=xterm-256color NO_COLOR=False, depth=256\nPASS: TERM=tmux-256color NO_COLOR=False, depth=256\nPASS: TERM=xterm-direct NO_COLOR=False, depth=24\nPASS: TERM=xterm-direct NO_COLOR=True, depth=0"
+    },
+    {
+      "test": "limits.py",
+      "output": "PASS: TOML tab/page/resource/worker/JS budgets, persistence and failure recovery"
+    }
+  ]
+}

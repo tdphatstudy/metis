@@ -1,0 +1,39 @@
+{
+  "timestamp_utc": "2026-11-14T00:23:51.786444+00:00",
+  "binary_sha256": "78f18af0b7802dbb3569fc7fff3af88fa4e383ba08e5dc9f24a72503ad494525",
+  "source_fingerprint_sha256": "699fb9272a0ff1eb92aa60b7f57d91c07ee11fc9c8e57e775e0eb004c843ecb4",
+  "tests": [
+    {
+      "test": "startup.py",
+      "output": "PASS: first launch, creation, reopen, profile lock, second profile, clean exit"
+    },
+    {
+      "test": "browsing.py",
+      "output": "PASS: domain navigation, link, code, back/forward, bookmarks, tabs, settings, sandboxed JavaScript, hostile script fallback, external resources, CSP, redirects, cookie persistence/isolation, POST form, live click/input/submit/preventDefault/timers/resize, close"
+    },
+    {
+      "test": "security_browser.py",
+      "output": "PASS: CSP nonce/hash/eval/meta/forms, SRI, plain MIME, terminal escape, limits and recovery"
+    },
+    {
+      "test": "terminals.py",
+      "output": "PASS: TERM=linux NO_COLOR=False, depth=16\nPASS: TERM=vt100 NO_COLOR=False, depth=0\nPASS: TERM=xterm-256color NO_COLOR=False, depth=256\nPASS: TERM=tmux-256color NO_COLOR=False, depth=256\nPASS: TERM=xterm-direct NO_COLOR=False, depth=24\nPASS: TERM=xterm-direct NO_COLOR=True, depth=0"
+    },
+    {
+      "test": "limits.py",
+      "output": "PASS: TOML tab/page/resource/worker/JS budgets, persistence and failure recovery"
+    },
+    {
+      "test": "fuzz_worker.py",
+      "output": "PASS: 300 seeded malformed HTML/CSS documents, limits, recovery and truncated framing"
+    },
+    {
+      "test": "memory.py",
+      "output": "{\n  \"fixture_pages\": 5,\n  \"navigation_rounds\": 25,\n  \"startup_rss_kib\": 7856,\n  \"five_tabs_rss_kib\": 21760,\n  \"end_rss_kib\": 22672,\n  \"peak_total_rss_kib\": 22724,\n  \"max_live_workers\": 1,\n  \"limit_kib\": 256000\n}"
+    },
+    {
+      "test": "github_smoke.py",
+      "output": "PASS: live GitHub repository -> src directory -> main.rs -> find function"
+    }
+  ]
+}

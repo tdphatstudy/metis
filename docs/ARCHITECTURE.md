@@ -1,0 +1,40 @@
+# Metis architecture
+
+Running `metis` opens the profile picker. Selecting or creating a profile acquires its exclusive lock, opens its storage and starts the browser TUI. The address bar accepts domains, HTTP(S) URLs and configured search queries. Browsing stays inside that process until the user quits.
+
+```mermaid
+flowchart LR
+    User[Terminal input] --> TUI[Browser TUI]
+    TUI --> Broker[Network and storage broker]
+    Broker --> HTTP[HTTP/HTTPS]
+    Broker --> Profile[Profile SQLite and TOML]
+    Broker <-->|Bounded numbered JSON frames| Worker[Sandboxed worker]
+    Worker --> Engine[HTML/CSS terminal layout]
+    Worker --> JS[QuickJS and DOM subset]
+    Worker --> Page[Validated page snapshot]
+    Page --> TUI
+```
+
+The executable owns trusted operations. `main.rs` selects a profile and sets up the terminal; `profiles.rs` manages creation and locks; `browser.rs` manages UI modes and tab state. `network.rs` is the serial broker, `cookies.rs` applies cookie policy, `config.rs` manages TOML settings, and `forms.rs` presents form controls. `worker.rs` owns child lifetime and IPC; `security.rs` applies syscall restrictions. The `terminal.rs` module selects color capability independently of page content.
+
+The `metis-engine` library owns document processing. `engine.rs` parses HTML and produces bounded lines, style runs, links and form metadata. `css.rs` implements the supported cascade and layout properties. `runtime/` holds the persistent QuickJS VM and its JavaScript DOM bridge. `csp.rs` evaluates the supported policy subset. `limits.rs` validates resource budgets and `protocol.rs` defines messages and frame limits. This library has no profile, network client or terminal backend dependency.
+
+## Navigation and document lifetime
+
+The TUI sends requests to the broker on a background thread, so slow requests do not block keyboard handling. Each tab has a stable ID and navigation generation. Responses update a tab only when both still match, preventing an old request from replacing a newer page.
+
+The broker first renders HTML without JavaScript to discover supported subresources and document policies. It loads bounded same-origin resources, then creates the active document worker. The active worker retains its VM between click, field-change, submit, timer and resize commands. A click or submit is dispatched before its default action; `preventDefault` suppresses navigation/submission. Dirty form fields remain pending until the corresponding response acknowledges them.
+
+Only one document worker remains active. Other tabs keep bounded source/resource snapshots and UI state. Activating one recreates its VM; arbitrary JavaScript heap state does not survive suspension. The five-tab contract does not promise background execution.
+
+## Trust boundaries
+
+Only the broker accesses the network and profile storage. Website HTML/CSS/JavaScript runs in a separate Bubblewrap process with no profile mounts or network namespace access. After startup, seccomp blocks file opens, sockets and new processes. Sandbox failure fails closed.
+
+Both directions of IPC are byte bounded and numbered. The broker validates returned page metadata, ranges and text before displaying it. Resource limits bound HTML, DOM complexity, scripts, timers, memory and execution time. Errors kill or discard the affected worker/document state and leave the browser able to navigate again.
+
+The DOM ID index is rebuilt in tree order after element or ID mutations. Text changes retain the index, avoiding repeated selector scans for scripts that update many nodes. Tests cover duplicate IDs, literal IDs, reordering, removal, renaming and detached elements.
+
+## Working on this project
+
+Use the compatibility contract to decide whether a feature belongs to v0.1. Add a minimal local HTTP fixture for visible browser behavior, and use engine tests for pure layout/runtime policy behavior. Run hostile input tests when changing parsing, scripting or IPC. Release checks use one binary hash across host, distro, transport and console evidence; scripts and reports are described in `RELEASE.md` and `IMPLEMENTATION.md`.

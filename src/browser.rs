@@ -1,0 +1,1063 @@
+use crate::{
+    clean,
+    engine::{Link, Page},
+};
+use anyhow::Result;
+use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
+use ratatui::{
+    backend::Backend,
+    layout::{Constraint, Layout},
+    style::{Color, Modifier, Style},
+    text::{Line, Span},
+    widgets::{Block, Borders, Clear, Paragraph},
+    Terminal,
+};
+use rusqlite::{params, Connection};
+use std::{sync::mpsc, time::Duration};
+
+#[derive(Default)]
+struct Tab {
+    id: u64,
+    generation: u64,
+    url: String,
+    page: Page,
+    scroll: u16,
+    horizontal: u16,
+    link: usize,
+    history: Vec<String>,
+    position: usize,
+    loading: bool,
+    busy: bool,
+    outstanding: usize,
+    reflow: Option<usize>,
+    dirty_fields: std::collections::BTreeMap<usize, crate::protocol::FieldUpdate>,
+    deferred: Option<After>,
+}
+impl Tab {
+    fn home(id: u64, profile: &str) -> Self {
+        Self { id, page: message(&format!("Welcome to Metis — {profile}\n\nType a website in the address bar and press Enter.\nExample: github.com\n\nCtrl+T new tab | Ctrl+W close tab | F6 next tab\nTab select link | Enter follow | Alt+Left/Right back/forward\n/ find | h history | B bookmarks | b add bookmark\n? keyboard help")), ..Self::default() }
+    }
+    fn navigate(&mut self, url: String, record: bool) {
+        if record {
+            if !self.history.is_empty() {
+                self.history.truncate(self.position + 1);
+            }
+            self.history.push(url.clone());
+            self.position = self.history.len() - 1;
+        }
+        self.url = url;
+        self.generation += 1;
+        self.loading = true;
+    }
+    fn accept(&mut self, generation: u64, result: std::result::Result<Page, String>) -> bool {
+        if self.generation != generation {
+            return false;
+        }
+        self.loading = false;
+        self.scroll = 0;
+        self.horizontal = 0;
+        self.link = 0;
+        if let Ok(page) = &result {
+            if !page.url.is_empty() {
+                self.url = page.url.clone();
+                if let Some(entry) = self.history.get_mut(self.position) {
+                    *entry = self.url.clone();
+                }
+            }
+        }
+        self.page = result.unwrap_or_else(|e| message(&format!("Unable to load page: {e}")));
+        true
+    }
+}
+fn message(text: &str) -> Page {
+    Page {
+        version: 1,
+        lines: clean(text).lines().map(str::to_owned).collect(),
+        ..Page::default()
+    }
+}
+#[derive(Clone, Copy, PartialEq)]
+enum Mode {
+    Browse,
+    Address,
+    Find,
+    Settings,
+    SettingValue,
+    Form,
+    Hints,
+}
+enum Task {
+    Load,
+    Worker(crate::protocol::Command),
+    Suspend,
+    Close,
+}
+enum After {
+    Navigate(String, String),
+    Submit(String, crate::network::Submission, Option<usize>),
+}
+struct Request {
+    task: Task,
+    after: Option<After>,
+    id: u64,
+    generation: u64,
+    url: String,
+    width: usize,
+    javascript: bool,
+    initiator: Option<String>,
+    submission: Option<crate::network::Submission>,
+}
+impl Request {
+    fn operation(tab: &Tab, task: Task, after: Option<After>) -> Self {
+        Self {
+            id: tab.id,
+            generation: tab.generation,
+            url: String::new(),
+            width: 0,
+            javascript: false,
+            initiator: None,
+            submission: None,
+            task,
+            after,
+        }
+    }
+}
+struct Response {
+    id: u64,
+    generation: u64,
+    result: std::result::Result<crate::protocol::Reply, String>,
+    navigation: bool,
+    acknowledged: Vec<crate::protocol::FieldUpdate>,
+    after: Option<After>,
+}
+fn send_command(
+    tx: &mpsc::SyncSender<Request>,
+    tab: &mut Tab,
+    command: crate::protocol::Command,
+    after: Option<After>,
+) -> bool {
+    if tab.loading
+        || (tab.busy
+            && matches!(
+                command,
+                crate::protocol::Command::Tick { .. } | crate::protocol::Command::Resize { .. }
+            ))
+    {
+        return false;
+    }
+    if tx
+        .try_send(Request::operation(tab, Task::Worker(command), after))
+        .is_ok()
+    {
+        tab.outstanding += 1;
+        tab.busy = true;
+        true
+    } else {
+        false
+    }
+}
+
+pub fn run<B: Backend<Error = std::io::Error>>(
+    terminal: &mut Terminal<B>,
+    db: &Connection,
+    profile: &str,
+    initial: Option<String>,
+) -> Result<()> {
+    let depth = crate::terminal::Depth::detect();
+    let config_path = crate::config::path(profile)?;
+    let mut settings = crate::config::load(&config_path)?;
+    let mut setting_index = 0usize;
+    let mut broker =
+        crate::network::Broker::new(&crate::root()?.join(profile), settings.limits.clone())?;
+    let (tx, rx) = mpsc::sync_channel::<Request>(8);
+    let (results, responses) = mpsc::sync_channel::<Response>(8);
+    std::thread::spawn(move || {
+        while let Ok(r) = rx.recv() {
+            broker.select((r.id, r.generation));
+            let navigation = matches!(r.task, Task::Load);
+            let acknowledged = match &r.task {
+                Task::Worker(crate::protocol::Command::Fields { fields, .. }) => fields.clone(),
+                _ => Vec::new(),
+            };
+            let result = match r.task {
+                Task::Load => broker
+                    .load(
+                        &r.url,
+                        r.width,
+                        r.javascript,
+                        r.initiator.as_deref(),
+                        r.submission,
+                    )
+                    .map(|page| crate::protocol::Reply {
+                        id: 0,
+                        page: Some(page),
+                        prevented: false,
+                        error: None,
+                    }),
+                Task::Worker(command) => broker.command(command),
+                Task::Suspend => {
+                    broker.suspend();
+                    continue;
+                }
+                Task::Close => {
+                    broker.close(r.id);
+                    continue;
+                }
+            }
+            .map_err(|e| format!("{e:#}"));
+            if results
+                .send(Response {
+                    id: r.id,
+                    generation: r.generation,
+                    result,
+                    navigation,
+                    acknowledged,
+                    after: r.after,
+                })
+                .is_err()
+            {
+                break;
+            }
+        }
+    });
+    let mut tabs = vec![Tab::home(1, profile)];
+    let mut active = 0usize;
+    let mut next_id = 2;
+    let mut mode = Mode::Address;
+    let mut input = String::new();
+    let mut status = String::new();
+    let mut pending =
+        initial.or_else(|| (!settings.homepage.is_empty()).then(|| settings.homepage.clone()));
+    let mut record = true;
+    let mut query = String::new();
+    let mut editor = crate::forms::Editor::default();
+    let mut pending_submission = None;
+    let mut pending_initiator: Option<String> = None;
+    let mut activation: Option<usize> = None;
+    let mut last_tick = std::time::Instant::now();
+    loop {
+        let active_id = tabs[active].id;
+        while let Ok(r) = responses.try_recv() {
+            if let Some(t) = tabs
+                .iter_mut()
+                .find(|t| t.id == r.id && t.generation == r.generation)
+            {
+                t.outstanding = t.outstanding.saturating_sub(1);
+                t.busy = t.outstanding > 0;
+                match r.result {
+                    Ok(reply) => {
+                        for field in r.acknowledged {
+                            if t.dirty_fields.get(&field.target) == Some(&field) {
+                                t.dirty_fields.remove(&field.target);
+                            }
+                        }
+                        let mut after = r.after;
+                        if let Some(mut page) = reply.page {
+                            let mut blocked_submit = false;
+                            if let Some(After::Submit(target, submission, Some(node))) = &mut after
+                            {
+                                if let Some(form) =
+                                    page.forms.iter().find(|f| f.node_id == Some(*node))
+                                {
+                                    blocked_submit = !form.supported;
+                                    submission.fields = form.params();
+                                    submission.method = form.method.clone();
+                                    if let Ok(url) = resolve_form(t, &form.action) {
+                                        *target = url.to_string();
+                                    }
+                                } else {
+                                    after = None;
+                                }
+                            }
+                            if blocked_submit {
+                                after = None;
+                                status = "Form action blocked or unsupported".into();
+                            }
+                            for form in &mut page.forms {
+                                for field in &mut form.fields {
+                                    if let Some(update) =
+                                        field.node_id.and_then(|id| t.dirty_fields.get(&id))
+                                    {
+                                        field.value = update.value.clone();
+                                        if let Some(checked) = update.checked {
+                                            field.checked = checked;
+                                        }
+                                    }
+                                }
+                            }
+
+                            if t.id == active_id {
+                                status = if page.warnings.is_empty() {
+                                    "Loaded".into()
+                                } else {
+                                    page.warnings.join("; ")
+                                };
+                            }
+                            if r.navigation {
+                                t.accept(r.generation, Ok(page));
+                                db.execute(
+                                    "INSERT INTO history VALUES(?1,unixepoch())",
+                                    params![t.url],
+                                )?;
+                            } else {
+                                t.page = page;
+                                t.link = t.link.min(t.page.links.len().saturating_sub(1));
+                            }
+                        }
+                        if !reply.prevented && after.is_some() {
+                            t.deferred = after;
+                        }
+                    }
+                    Err(error) => {
+                        t.page.has_timers = false;
+                        t.dirty_fields.clear();
+                        if r.navigation {
+                            t.accept(r.generation, Err(error.clone()));
+                        }
+                        if t.id == active_id {
+                            status = error;
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(index) = activation.take() {
+            let t = &mut tabs[active];
+            if let Some(link) = t.page.links.get(index) {
+                t.link = index;
+                if let Some(form) = link.form {
+                    if t.page.csp {
+                        status = "Form blocked by page security policy".into();
+                    } else {
+                        editor = crate::forms::Editor::new(form);
+                        mode = Mode::Form;
+                    }
+                } else {
+                    let target = url::Url::parse(if t.page.base_url.is_empty() {
+                        &t.url
+                    } else {
+                        &t.page.base_url
+                    })
+                    .and_then(|u| u.join(&link.target))
+                    .map(|u| u.to_string())
+                    .unwrap_or_else(|_| link.target.clone());
+                    if let Some(node_id) = link.node_id {
+                        let after =
+                            (!link.click_only).then_some(After::Navigate(target, t.url.clone()));
+                        let width = terminal.size()?.width as usize;
+                        if !send_command(
+                            &tx,
+                            t,
+                            crate::protocol::Command::Event {
+                                target: node_id,
+                                kind: "click".into(),
+                                value: None,
+                                width,
+                            },
+                            after,
+                        ) {
+                            status = "Request queue full; try again".into();
+                        }
+                    } else if !link.click_only {
+                        pending_initiator = Some(t.url.clone());
+                        pending = Some(target);
+                    }
+                }
+            } else {
+                status = "Link number is not on this page".into();
+            }
+        }
+        if let Some(after) = tabs[active].deferred.take() {
+            match after {
+                After::Navigate(url, source) => {
+                    pending = Some(url);
+                    pending_initiator = Some(source);
+                }
+                After::Submit(url, submission, _) => {
+                    pending = Some(url);
+                    pending_initiator = Some(submission.source.clone());
+                    pending_submission = Some(submission);
+                }
+            }
+        }
+        if let Some(url) = pending.take() {
+            match settings.destination(&url) {
+                Ok(url) => {
+                    let t = &mut tabs[active];
+                    let initiator = pending_initiator.take();
+                    t.dirty_fields.clear();
+                    t.navigate(url, record);
+                    t.outstanding = 0;
+                    t.busy = false;
+                    match tx.try_send(Request {
+                        task: Task::Load,
+                        after: None,
+                        id: t.id,
+                        generation: t.generation,
+                        url: t.url.clone(),
+                        width: terminal.size()?.width as usize,
+                        javascript: settings.javascript,
+                        initiator,
+                        submission: pending_submission.take(),
+                    }) {
+                        Ok(()) => status = "Loading…".into(),
+                        Err(_) => {
+                            t.loading = false;
+                            status = "Load queue full; press r to retry.".into();
+                        }
+                    }
+                    mode = Mode::Browse;
+                }
+                Err(e) => status = e.to_string(),
+            }
+            record = true;
+        }
+        if !tabs[active].busy && !tabs[active].loading && !tabs[active].dirty_fields.is_empty() {
+            let fields = tabs[active].dirty_fields.values().cloned().collect();
+            let width = terminal.size()?.width as usize;
+            send_command(
+                &tx,
+                &mut tabs[active],
+                crate::protocol::Command::Fields {
+                    fields,
+                    submit: None,
+                    width,
+                },
+                None,
+            );
+        }
+        if !tabs[active].busy && !tabs[active].loading {
+            if let Some(width) = tabs[active].reflow.take() {
+                send_command(
+                    &tx,
+                    &mut tabs[active],
+                    crate::protocol::Command::Resize { width },
+                    None,
+                );
+            }
+        }
+        if last_tick.elapsed() >= Duration::from_millis(100) && tabs[active].page.has_timers {
+            let width = terminal.size()?.width as usize;
+            send_command(
+                &tx,
+                &mut tabs[active],
+                crate::protocol::Command::Tick { width },
+                None,
+            );
+            last_tick = std::time::Instant::now();
+        }
+        let t = &tabs[active];
+        terminal.draw(|f| {
+            let base = match settings.theme {
+                crate::config::Theme::Dark => Style::default().fg(Color::White).bg(Color::Black),
+                crate::config::Theme::Light => Style::default().fg(Color::Black).bg(Color::White),
+                _ => Style::default(),
+            };
+            f.render_widget(Block::default().style(base), f.area());
+            let areas = Layout::vertical([
+                Constraint::Length(1),
+                Constraint::Length(3),
+                Constraint::Min(1),
+                Constraint::Length(2),
+            ])
+            .split(f.area());
+            let header = tabs
+                .iter()
+                .enumerate()
+                .map(|(i, t)| {
+                    format!(
+                        "{}{}: {}{}",
+                        if i == active { "> " } else { "" },
+                        i + 1,
+                        if t.page.title.is_empty() {
+                            if t.url.is_empty() {
+                                "New tab"
+                            } else {
+                                &t.url
+                            }
+                        } else {
+                            &t.page.title
+                        },
+                        if t.loading { " …" } else { "" }
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(" | ");
+            f.render_widget(Paragraph::new(clean(&header)), areas[0]);
+            let monochrome = settings.theme == crate::config::Theme::Monochrome
+                || std::env::var_os("NO_COLOR").is_some();
+            let address = if mode == Mode::Address {
+                input.as_str()
+            } else {
+                t.url.as_str()
+            };
+            f.render_widget(
+                Paragraph::new(address).block(
+                    Block::default()
+                        .border_set(crate::config::border(settings.ascii_borders))
+                        .borders(Borders::ALL)
+                        .title(format!(
+                            "Metis | {profile} | {}",
+                            if mode == Mode::Address {
+                                "Address — Enter opens"
+                            } else {
+                                "Ctrl+L address"
+                            }
+                        )),
+                ),
+                areas[1],
+            );
+            f.render_widget(
+                Paragraph::new(visible_lines(
+                    &t.page,
+                    t.scroll as usize,
+                    areas[2].height as usize,
+                    if monochrome {
+                        crate::terminal::Depth::Mono
+                    } else {
+                        depth
+                    },
+                ))
+                .scroll((0, t.horizontal)),
+                areas[2],
+            );
+            if mode == Mode::Form {
+                editor.draw(f, areas[2], &t.page.forms);
+            }
+            if matches!(mode, Mode::Settings | Mode::SettingValue) {
+                let entries = [
+                    format!("Homepage: {}", settings.homepage),
+                    format!("Search URL: {}", settings.search_url),
+                    format!("Theme: {:?}", settings.theme),
+                    format!("ASCII borders: {}", settings.ascii_borders),
+                    format!("JavaScript: {}", settings.javascript),
+                ];
+                let text = if mode == Mode::SettingValue {
+                    format!("Edit setting\n\n{input}\n\nEnter saves | Esc cancels")
+                } else {
+                    format!(
+                        "Settings\n\n{}\n\nUp/Down selects | Enter edits | Esc returns",
+                        entries
+                            .iter()
+                            .enumerate()
+                            .map(|(i, e)| format!(
+                                "{} {}",
+                                if i == setting_index { ">" } else { " " },
+                                e
+                            ))
+                            .collect::<Vec<_>>()
+                            .join("\n")
+                    )
+                };
+                f.render_widget(Clear, areas[2]);
+                f.render_widget(Paragraph::new(text), areas[2]);
+            }
+            let link = t
+                .page
+                .links
+                .get(t.link)
+                .map(|l| format!("[{}] {}", t.link + 1, l.target))
+                .unwrap_or_default();
+            f.render_widget(
+                Paragraph::new(if mode == Mode::Hints {
+                    format!("Open link number: {input}\nEnter opens | Esc cancels")
+                } else if mode == Mode::Find {
+                    format!("Find: {input}\nEnter searches | Esc cancels")
+                } else {
+                    format!(
+                        "Tab links | Enter open | Ctrl+T tab | ? help | {link}\n{}",
+                        if t.loading { "Loading…" } else { &status }
+                    )
+                }),
+                areas[3],
+            );
+            if mode == Mode::Address && areas[1].width > 2 {
+                f.set_cursor_position((
+                    areas[1].x
+                        + 1
+                        + (unicode_width::UnicodeWidthStr::width(input.as_str()) as u16)
+                            .min(areas[1].width - 3),
+                    areas[1].y + 1,
+                ));
+            }
+        })?;
+        if !event::poll(Duration::from_millis(50))? {
+            continue;
+        }
+        let event = event::read()?;
+        if let Event::Resize(width, _) = event {
+            if !tabs[active].page.url.is_empty() {
+                tabs[active].reflow = Some(width as usize);
+            }
+            continue;
+        }
+        let Event::Key(key) = event else {
+            continue;
+        };
+        if key.kind == KeyEventKind::Release {
+            continue;
+        }
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        let alt = key.modifiers.contains(KeyModifiers::ALT);
+        if ctrl && key.code == KeyCode::Char('c') {
+            break;
+        }
+        if ctrl && key.code == KeyCode::Char('l') {
+            mode = Mode::Address;
+            input.clear();
+            continue;
+        }
+        if ctrl && key.code == KeyCode::Char('t') {
+            if tabs.len() == settings.limits.max_tabs {
+                status = format!(
+                    "Maximum {} tabs for this profile.",
+                    settings.limits.max_tabs
+                );
+                continue;
+            }
+            let _ = tx.try_send(Request::operation(&tabs[active], Task::Suspend, None));
+            tabs.push(Tab::home(next_id, profile));
+            next_id += 1;
+            active = tabs.len() - 1;
+            mode = Mode::Address;
+            input.clear();
+            continue;
+        }
+        if ctrl && key.code == KeyCode::Char('w') {
+            let _ = tx.try_send(Request::operation(&tabs[active], Task::Close, None));
+            if tabs.len() == 1 {
+                tabs[0] = Tab::home(next_id, profile);
+                next_id += 1;
+                mode = Mode::Address;
+                input.clear();
+            } else {
+                tabs.remove(active);
+                active = active.min(tabs.len() - 1);
+                mode = Mode::Browse;
+            }
+            continue;
+        }
+        if key.code == KeyCode::F(6) || (ctrl && key.code == KeyCode::Tab) {
+            active = (active + 1) % tabs.len();
+            if !tabs[active].page.url.is_empty() {
+                let width = terminal.size()?.width as usize;
+                send_command(
+                    &tx,
+                    &mut tabs[active],
+                    crate::protocol::Command::Resize { width },
+                    None,
+                );
+            } else {
+                let _ = tx.try_send(Request::operation(&tabs[active], Task::Suspend, None));
+            }
+            mode = Mode::Browse;
+            continue;
+        }
+        if mode == Mode::Form {
+            let t = &mut tabs[active];
+            let before: std::collections::BTreeMap<_, _> = t
+                .page
+                .forms
+                .get(editor.form)
+                .map(|f| f.updates())
+                .unwrap_or_default()
+                .into_iter()
+                .map(|f| (f.target, f))
+                .collect();
+            let outcome = editor.key(key, &mut t.page.forms);
+            for update in t
+                .page
+                .forms
+                .get(editor.form)
+                .map(|f| f.updates())
+                .unwrap_or_default()
+            {
+                if before.get(&update.target) != Some(&update) {
+                    t.dirty_fields.insert(update.target, update);
+                }
+            }
+            match outcome {
+                crate::forms::Outcome::Cancel => mode = Mode::Browse,
+                crate::forms::Outcome::Continue => {}
+                crate::forms::Outcome::Submit => {
+                    if let Some(form) = t.page.forms.get(editor.form) {
+                        match resolve_form(t, &form.action) {
+                            Ok(target) => {
+                                let submission = crate::network::Submission {
+                                    source: t.url.clone(),
+                                    method: form.method.clone(),
+                                    fields: form.params(),
+                                };
+                                let node = form.node_id;
+                                let fields = form.updates();
+                                if let Some(node) = node {
+                                    let width = terminal.size()?.width as usize;
+                                    if send_command(
+                                        &tx,
+                                        t,
+                                        crate::protocol::Command::Fields {
+                                            fields,
+                                            submit: Some(node),
+                                            width,
+                                        },
+                                        Some(After::Submit(
+                                            target.to_string(),
+                                            submission,
+                                            Some(node),
+                                        )),
+                                    ) {
+                                        mode = Mode::Browse;
+                                    } else {
+                                        editor.message = "Request queue full; try again".into();
+                                    }
+                                } else {
+                                    t.deferred =
+                                        Some(After::Submit(target.to_string(), submission, None));
+                                    mode = Mode::Browse;
+                                }
+                            }
+                            Err(_) => editor.message = "Invalid form action URL".into(),
+                        }
+                    }
+                }
+            }
+            continue;
+        }
+        if mode == Mode::Settings {
+            match key.code {
+                KeyCode::Esc => mode = Mode::Browse,
+                KeyCode::Up | KeyCode::Char('k') => setting_index = setting_index.saturating_sub(1),
+                KeyCode::Down | KeyCode::Char('j') => setting_index = (setting_index + 1).min(4),
+                KeyCode::Enter => {
+                    match setting_index {
+                        0 | 1 => {
+                            mode = Mode::SettingValue;
+                            input = if setting_index == 0 {
+                                settings.homepage.clone()
+                            } else {
+                                settings.search_url.clone()
+                            };
+                        }
+                        2 => {
+                            settings.theme = match settings.theme {
+                                crate::config::Theme::Auto => crate::config::Theme::Dark,
+                                crate::config::Theme::Dark => crate::config::Theme::Light,
+                                crate::config::Theme::Light => crate::config::Theme::Monochrome,
+                                crate::config::Theme::Monochrome => crate::config::Theme::Auto,
+                            };
+                        }
+                        3 => settings.ascii_borders = !settings.ascii_borders,
+                        _ => settings.javascript = !settings.javascript,
+                    }
+                    if mode == Mode::Settings {
+                        status = match crate::config::save(&config_path, &settings) {
+                            Ok(()) => "Settings saved".into(),
+                            Err(e) => e.to_string(),
+                        };
+                    }
+                }
+                _ => {}
+            }
+            continue;
+        }
+        if mode != Mode::Browse {
+            match key.code {
+                KeyCode::Esc => {
+                    mode = if mode == Mode::SettingValue {
+                        Mode::Settings
+                    } else {
+                        Mode::Browse
+                    }
+                }
+                KeyCode::Backspace => {
+                    input.pop();
+                }
+                KeyCode::Char(c) if !ctrl && !alt => {
+                    if input.len() < 8192 {
+                        input.push(c);
+                    }
+                }
+                KeyCode::Enter => {
+                    if mode == Mode::Hints {
+                        match input.parse::<usize>().ok().and_then(|n| n.checked_sub(1)) {
+                            Some(index) => activation = Some(index),
+                            None => status = "Enter a valid link number".into(),
+                        };
+                        mode = Mode::Browse;
+                    } else if mode == Mode::SettingValue {
+                        let mut candidate = settings.clone();
+                        if setting_index == 0 {
+                            candidate.homepage = input.clone();
+                        } else {
+                            candidate.search_url = input.clone();
+                        }
+                        match crate::config::save(&config_path, &candidate) {
+                            Ok(()) => {
+                                settings = candidate;
+                                mode = Mode::Settings;
+                                status = "Settings saved".into();
+                            }
+                            Err(e) => status = e.to_string(),
+                        }
+                    } else if mode == Mode::Address {
+                        pending_initiator = None;
+                        pending = Some(input.clone());
+                    } else {
+                        query = input.clone();
+                        find(&mut tabs[active], &query, false, &mut status);
+                        mode = Mode::Browse;
+                    }
+                }
+                _ => {}
+            }
+            continue;
+        }
+        let t = &mut tabs[active];
+        match key.code {
+            KeyCode::Char('f') if !t.page.forms.is_empty() => {
+                if t.page.csp {
+                    status = "Form blocked by page security policy".into();
+                } else {
+                    editor = crate::forms::Editor::new(0);
+                    mode = Mode::Form;
+                }
+            }
+            KeyCode::Char('s') | KeyCode::F(2) => {
+                mode = Mode::Settings;
+                setting_index = 0;
+                status.clear();
+            }
+            KeyCode::Char('q') => break,
+            KeyCode::Char('o') => {
+                mode = Mode::Address;
+                input.clear();
+            }
+            KeyCode::Left if alt => {
+                if t.position > 0 {
+                    t.position -= 1;
+                    pending = Some(t.history[t.position].clone());
+                    record = false;
+                }
+            }
+            KeyCode::Right if alt => {
+                if t.position + 1 < t.history.len() {
+                    t.position += 1;
+                    pending = Some(t.history[t.position].clone());
+                    record = false;
+                }
+            }
+            KeyCode::Char('r') if !t.url.is_empty() => {
+                pending = Some(t.url.clone());
+                record = false;
+            }
+            KeyCode::Down | KeyCode::Char('j') => t.scroll = t.scroll.saturating_add(1),
+            KeyCode::Up | KeyCode::Char('k') => t.scroll = t.scroll.saturating_sub(1),
+            KeyCode::Right => t.horizontal = t.horizontal.saturating_add(4),
+            KeyCode::Left => t.horizontal = t.horizontal.saturating_sub(4),
+            KeyCode::PageDown => {
+                t.scroll = t
+                    .scroll
+                    .saturating_add(terminal.size()?.height.saturating_sub(6))
+            }
+            KeyCode::PageUp => {
+                t.scroll = t
+                    .scroll
+                    .saturating_sub(terminal.size()?.height.saturating_sub(6))
+            }
+            KeyCode::Char('g') => t.scroll = 0,
+            KeyCode::Char('G') => {
+                t.scroll = t.page.lines.len().saturating_sub(1).min(u16::MAX as usize) as u16
+            }
+            KeyCode::Tab | KeyCode::BackTab if !t.page.links.is_empty() => {
+                t.link = if key.code == KeyCode::Tab {
+                    (t.link + 1) % t.page.links.len()
+                } else {
+                    (t.link + t.page.links.len() - 1) % t.page.links.len()
+                };
+                t.scroll = t.page.links[t.link].line.min(u16::MAX as usize) as u16;
+            }
+            KeyCode::Enter if !t.page.links.is_empty() => activation = Some(t.link),
+            KeyCode::Char(c) if c.is_ascii_digit() && c != '0' => {
+                mode = Mode::Hints;
+                input = c.to_string();
+            }
+            KeyCode::Char('l') => {
+                mode = Mode::Hints;
+                input.clear();
+            }
+            KeyCode::Char('/') => {
+                mode = Mode::Find;
+                input.clear();
+            }
+            KeyCode::Char('n') => find(t, &query, true, &mut status),
+            KeyCode::Char('b') if !t.url.is_empty() => {
+                db.execute("INSERT OR IGNORE INTO bookmarks VALUES(?1)", params![t.url])?;
+                status = "Bookmark saved.".into();
+            }
+            KeyCode::Char('h') | KeyCode::Char('B') => {
+                let sql = if key.code == KeyCode::Char('h') {
+                    "SELECT url FROM history ORDER BY visited DESC LIMIT 100"
+                } else {
+                    "SELECT url FROM bookmarks ORDER BY url LIMIT 100"
+                };
+                let mut stmt = db.prepare(sql)?;
+                let urls = stmt
+                    .query_map([], |r| r.get::<_, String>(0))?
+                    .collect::<std::result::Result<Vec<_>, _>>()?;
+                // Invalidate pending responses before showing an internal page.
+                t.generation += 1;
+                t.loading = false;
+                t.page = message(if key.code == KeyCode::Char('h') {
+                    "History"
+                } else {
+                    "Bookmarks"
+                });
+                for url in urls {
+                    t.page.links.push(Link {
+                        target: url.clone(),
+                        form: None,
+                        node_id: None,
+                        click_only: false,
+                        line: t.page.lines.len(),
+                    });
+                    t.page
+                        .lines
+                        .push(format!("[{}] {}", t.page.links.len(), clean(&url)));
+                }
+                t.scroll = 0;
+                t.link = 0;
+            }
+            KeyCode::Char('?') => {
+                t.generation += 1;
+                t.loading = false;
+                t.page = Tab::home(0, profile).page;
+                t.scroll = 0;
+                t.link = 0;
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+fn resolve_form(tab: &Tab, action: &str) -> std::result::Result<url::Url, url::ParseError> {
+    let base = if action.is_empty() || tab.page.base_url.is_empty() {
+        &tab.url
+    } else {
+        &tab.page.base_url
+    };
+    url::Url::parse(base).and_then(|u| u.join(action))
+}
+fn color(value: &Option<String>) -> Option<Color> {
+    let value = value.as_deref()?;
+    Some(match value {
+        "black" => Color::Black,
+        "white" => Color::White,
+        "red" => Color::Red,
+        "green" => Color::Green,
+        "blue" => Color::Blue,
+        "yellow" => Color::Yellow,
+        "magenta" | "purple" => Color::Magenta,
+        "cyan" => Color::Cyan,
+        "gray" | "grey" => Color::Gray,
+        s if s.len() == 7 && s.starts_with('#') => {
+            let rgb = u32::from_str_radix(&s[1..], 16).ok()?;
+            Color::Rgb((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8)
+        }
+        _ => return None,
+    })
+}
+fn visible_lines(
+    page: &Page,
+    start: usize,
+    height: usize,
+    depth: crate::terminal::Depth,
+) -> Vec<Line<'_>> {
+    page.lines
+        .iter()
+        .enumerate()
+        .skip(start)
+        .take(height)
+        .map(|(index, text)| {
+            let mut spans = Vec::new();
+            let mut offset = 0;
+            let first = page.runs.partition_point(|r| r.line < index);
+            for run in page.runs[first..].iter().take_while(|r| r.line == index) {
+                if offset < run.start {
+                    spans.push(Span::raw(&text[offset..run.start]));
+                }
+                let mut style = Style::default();
+                if let Some(c) = color(&run.style.color).and_then(|c| depth.color(c)) {
+                    style = style.fg(c);
+                }
+                if let Some(c) = color(&run.style.background).and_then(|c| depth.color(c)) {
+                    style = style.bg(c);
+                }
+                if run.style.bold {
+                    style = style.add_modifier(Modifier::BOLD);
+                }
+                spans.push(Span::styled(&text[run.start..run.end], style));
+                offset = run.end;
+            }
+            if offset < text.len() {
+                spans.push(Span::raw(&text[offset..]));
+            }
+            Line::from(spans)
+        })
+        .collect()
+}
+fn find(tab: &mut Tab, query: &str, next: bool, status: &mut String) {
+    if query.is_empty() {
+        return;
+    }
+    let needle = query.to_lowercase();
+    let start = tab.scroll as usize + usize::from(next);
+    let found = (start..tab.page.lines.len())
+        .chain(0..start.min(tab.page.lines.len()))
+        .find(|&i| tab.page.lines[i].to_lowercase().contains(&needle));
+    match found {
+        Some(i) => {
+            tab.scroll = i.min(u16::MAX as usize) as u16;
+            *status = format!("Found: {query}");
+        }
+        None => *status = format!("No match: {query}"),
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn stale_response_cannot_replace_new_navigation() {
+        let mut t = Tab::home(1, "test");
+        t.navigate("https://one.test".into(), true);
+        let old = t.generation;
+        t.navigate("https://two.test".into(), true);
+        assert!(!t.accept(old, Ok(message("stale"))));
+        assert!(t.loading);
+        assert!(!t.page.text().contains("stale"));
+        assert!(t.accept(t.generation, Ok(message("new"))));
+        assert!(!t.loading);
+        assert_eq!(t.page.text(), "new");
+    }
+    #[test]
+    fn new_navigation_truncates_forward_history() {
+        let mut t = Tab::home(1, "test");
+        for url in ["one", "two", "three"] {
+            t.navigate(url.into(), true);
+        }
+        t.position = 0;
+        t.navigate("four".into(), true);
+        assert_eq!(t.history, vec!["one", "four"]);
+    }
+    #[test]
+    fn find_wraps_and_handles_missing_text() {
+        let mut t = Tab::home(1, "test");
+        t.page = message("Alpha\nbeta\nALPHA");
+        let mut status = String::new();
+        find(&mut t, "alpha", true, &mut status);
+        assert_eq!(t.scroll, 2);
+        find(&mut t, "alpha", true, &mut status);
+        assert_eq!(t.scroll, 0);
+        find(&mut t, "missing", true, &mut status);
+        assert!(status.contains("No match"));
+    }
+}

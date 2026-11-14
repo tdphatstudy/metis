@@ -1,0 +1,39 @@
+# v0.1 compatibility contract
+
+Metis is a browser with its own terminal layout engine and a deliberately limited web platform. Its first acceptance workflow is reading a public GitHub repository, navigating into a directory, opening a code file and finding text. Gmail, Google Calendar, video playback, extensions and full SPA compatibility are future work.
+
+## Terminal and Linux
+
+The x86_64 release is built against Debian 12's glibc baseline. Runtime requires glibc 2.36 or newer, Bubblewrap, Linux user namespaces and seccomp BPF. No desktop, display server or GPU is required. Debian 12, Ubuntu 24.04, Fedora and Arch userspace validation is tracked separately from host-kernel validation.
+
+Linux console/VT modes use ASCII borders and limited colors; modern terminals can use 256 colors or true color. `NO_COLOR` suppresses color. Unicode text wraps by grapheme width; preformatted code remains horizontally scrollable. TERM capability tests do not by themselves prove a physical console, SSH or tmux session; the release ledger records those checks separately.
+
+## HTML and layout
+
+Supported: headings, paragraphs, lists, links, code/pre, block/inline flow, image alt text, basic tables, and forms. Simple tables align and wrap columns; rowspan/colspan and more than 16 columns fall back to document flow. Images are not decoded.
+
+CSS supports type/class/id/descendant selectors through the selector library, cascade and specificity for the documented basic selectors, inheritance, display/visibility, whitespace, colors, font weight, margins/padding and bounded width/min-width/max-width/height. Flex/grid, animation, complex positioning and full CSS sizing semantics fall back to readable flow.
+
+Terminal units: `ch`, `em` and `rem` map to character cells; horizontal pixels map at 8 px/cell and vertical pixels at 16 px/line. Spacing and heights are bounded. Negative spacing and percentage spacing are unsupported. This is terminal layout rather than pixel fidelity.
+
+HTML and scripts are decoded as UTF-8 with replacement for invalid sequences. Other text MIME types are shown as literal preformatted text, never executed as HTML. Download attachments are not opened.
+
+## JavaScript and DOM
+
+QuickJS executes classic inline and same-origin external scripts. Each active document keeps one VM for click/input/change/submit events, Promise jobs, timeouts and intervals. Timers use elapsed monotonic time, pause when a tab is suspended and may be reset when its VM is recreated. Background tabs keep bounded source/resource snapshots and UI state; JavaScript heap state is not preserved across suspension.
+
+DOM subset: documentElement/head/body/title, getElementById, basic tag/class/id/descendant queries, createElement/createTextNode, textContent/innerText, attributes, classList, style, node insertion/removal, form values and bubbling events with preventDefault. Unsupported APIs fail in the script without granting native capabilities. Modules, fetch/XHR, WebSocket, workers, iframe execution and WebAssembly are not exposed.
+
+There are no Node.js, filesystem, shell or native networking bindings. Resource requests are handled by the broker under policy and byte limits.
+
+## Forms and storage
+
+The form editor supports URL-encoded GET/POST, text/password fields, hidden tokens, checkbox/radio, textarea and single-select controls. Disabled controls are omitted. Passwords are masked. Required fields receive basic validation. File upload, multipart forms, full HTML constraint validation and custom widgets are unsupported.
+
+Profile history, bookmarks and persistent cookies are stored in SQLite. Session cookies remain in memory. Secure, HttpOnly isolation from scripts, schemeful SameSite, cookie prefixes, public suffix rejection and cookie quotas are enforced. Data is protected by the profile directory's permissions, not encrypted on disk.
+
+## CSP and subresources
+
+The supported platform enforces conjunctive header/meta CSP for script/style element and attribute directives, default-src fallback, source origins/schemes/hosts/paths, nonces, SHA-256/384/512 inline hashes, unsafe-inline/unsafe-hashes, eval restrictions, form-action and base-uri. Unsupported sandbox origin modes fail closed. External SRI uses the strongest supported SHA algorithm. Dynamic script insertion, cross-origin subresource loading, CSP reporting and external module execution are unsupported.
+
+This contract is intentionally narrower than the complete HTML/CSS/DOM/CSP standards. A passing GitHub workflow does not imply general modern-web compatibility.

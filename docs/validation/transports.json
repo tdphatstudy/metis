@@ -1,0 +1,7 @@
+{
+  "timestamp_utc": "2026-11-14T00:23:52.656781+00:00",
+  "tmux": true,
+  "ssh": true,
+  "scope": "local tmux server and loopback SSH to Debian userspace",
+  "binary_sha256": "78f18af0b7802dbb3569fc7fff3af88fa4e383ba08e5dc9f24a72503ad494525"
+}

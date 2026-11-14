@@ -1,0 +1,328 @@
+//! One sandboxed renderer process; bounded, numbered frames preserve its VM.
+use crate::{
+    engine::{self, Page},
+    protocol::{self, Command, Envelope, RenderRequest, Reply},
+    runtime,
+};
+use anyhow::{bail, Context, Result};
+use std::{
+    io::{self, BufReader, Read, Write},
+    process::{Child, ChildStdin, Stdio},
+    sync::mpsc,
+    time::{Duration, Instant},
+};
+
+pub struct Worker {
+    child: Child,
+    input: Option<ChildStdin>,
+    replies: mpsc::Receiver<Result<Reply>>,
+    sequence: u64,
+    timeout: Duration,
+}
+impl Worker {
+    pub fn spawn(limits: &crate::limits::Limits) -> Result<Self> {
+        limits.validate()?;
+        let mut child = crate::sandbox()?
+            .arg("--worker-memory-mb")
+            .arg(limits.worker_memory_mb.to_string())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .context("Cannot start sandboxed renderer; check metis doctor")?;
+        let input = child.stdin.take();
+        let stdout = child.stdout.take().context("worker stdout")?;
+        let stderr = child.stderr.take().context("worker stderr")?;
+        let (send, replies) = mpsc::sync_channel(1);
+        std::thread::spawn(move || {
+            let mut reader = BufReader::new(stdout);
+            loop {
+                let result = protocol::frame(&mut reader, engine::MAX_OUTPUT)
+                    .and_then(|frame| frame.context("Renderer closed IPC stream"))
+                    .and_then(|data| {
+                        serde_json::from_slice::<Reply>(&data).context("Invalid renderer reply")
+                    });
+                let failed = result.is_err();
+                if send.send(result).is_err() || failed {
+                    break;
+                }
+            }
+        });
+        // Drain bounded chunks without retaining diagnostics containing page data.
+        std::thread::spawn(move || {
+            let mut reader = stderr;
+            let mut buffer = [0u8; 1024];
+            while matches!(reader.read(&mut buffer),Ok(n) if n>0) {}
+        });
+        Ok(Self {
+            child,
+            input,
+            replies,
+            sequence: 0,
+            timeout: Duration::from_millis(limits.worker_timeout_ms),
+        })
+    }
+    pub fn request(&mut self, payload: Command) -> Result<Reply> {
+        self.sequence += 1;
+        let mut encoded = serde_json::to_vec(&Envelope {
+            id: self.sequence,
+            payload,
+        })?;
+        encoded.push(b'\n');
+        if encoded.len() > protocol::MAX_REQUEST {
+            bail!("Renderer request too large");
+        }
+        let mut input = self.input.take().context("Renderer input unavailable")?;
+        let (sent, written) = mpsc::sync_channel(1);
+        // A compromised renderer cannot stall the broker by refusing stdin.
+        std::thread::spawn(move || {
+            let result = input.write_all(&encoded).and_then(|()| input.flush());
+            let _ = sent.send((input, result));
+        });
+        let start = Instant::now();
+        let result = (|| -> Result<Reply> {
+            let (input, result) = written
+                .recv_timeout(self.timeout)
+                .context("Renderer input deadline exceeded")?;
+            self.input = Some(input);
+            result?;
+            let remaining = self.timeout.saturating_sub(start.elapsed());
+            let reply = self
+                .replies
+                .recv_timeout(remaining)
+                .context("Renderer response deadline exceeded")??;
+            if reply.id != self.sequence {
+                bail!("Renderer reply sequence mismatch");
+            }
+            if let Some(error) = &reply.error {
+                bail!("Renderer: {}", crate::clean(error));
+            }
+            if let Some(page) = &reply.page {
+                page.validate()?;
+            }
+            Ok(reply)
+        })();
+        if result.is_err() {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+        result
+    }
+    pub fn render(&mut self, request: RenderRequest) -> Result<Page> {
+        request.validate()?;
+        self.request(Command::Render { request })?
+            .page
+            .context("Missing initial page")
+    }
+}
+impl Drop for Worker {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+struct Document {
+    request: RenderRequest,
+    vm: Option<runtime::Session>,
+    warnings: Vec<String>,
+    started: Instant,
+    last_html: Vec<u8>,
+}
+impl Document {
+    fn new(request: RenderRequest) -> Result<Self> {
+        request.validate()?;
+        let mut warnings = Vec::new();
+        let vm = if request.javascript {
+            match runtime::Session::new_policy(
+                request.html.as_bytes(),
+                &request.resources,
+                &request.base_url,
+                &request.csp,
+                &request.limits,
+            ) {
+                Ok(vm) => Some(vm),
+                Err(_) => {
+                    warnings.push(
+                        "JavaScript failed or reached resource limit; showing original HTML".into(),
+                    );
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        Ok(Self {
+            request,
+            vm,
+            warnings,
+            started: Instant::now(),
+            last_html: Vec::new(),
+        })
+    }
+    fn page(&mut self, width: usize, only_if_changed: bool) -> Result<Option<Page>> {
+        let snapshot = self.vm.as_ref().map(|vm| vm.snapshot());
+        let html = match snapshot {
+            Some(Ok(html)) => html,
+            Some(Err(_)) => {
+                self.vm = None;
+                self.warnings
+                    .push("JavaScript DOM exceeded limits; showing original HTML".into());
+                self.request.html.as_bytes().to_vec()
+            }
+            None => self.request.html.as_bytes().to_vec(),
+        };
+        if only_if_changed && html == self.last_html {
+            return Ok(None);
+        }
+        self.last_html = html.clone();
+        let mut page = engine::render_with_policy(
+            &html,
+            width,
+            &self.request.resources,
+            &self.request.base_url,
+            &self.request.csp,
+        )?;
+        page.warnings.extend(self.warnings.clone());
+        if let Some(vm) = &self.vm {
+            page.warnings.extend(vm.warnings.clone());
+            page.has_timers = vm.has_timers()?;
+        }
+        Ok(Some(page))
+    }
+}
+pub fn run(memory_mb: usize) -> Result<()> {
+    if !(64..=192).contains(&memory_mb) {
+        bail!("Invalid worker memory limit");
+    }
+    for (resource, limit) in [
+        (libc::RLIMIT_AS, memory_mb as u64 * 1024 * 1024),
+        (libc::RLIMIT_CPU, 60),
+    ] {
+        let bound = libc::rlimit {
+            rlim_cur: limit,
+            rlim_max: limit,
+        };
+        // SAFETY: resource constants and pointer to initialized rlimit are valid.
+        if unsafe { libc::setrlimit(resource, &bound) } != 0 {
+            return Err(io::Error::last_os_error().into());
+        }
+    }
+    crate::security::restrict_worker()?;
+    let mut input = BufReader::new(io::stdin().lock());
+    let mut output = io::stdout().lock();
+    let mut document: Option<Document> = None;
+    while let Some(frame) = protocol::frame(&mut input, protocol::MAX_REQUEST)? {
+        let envelope: Envelope = serde_json::from_slice(&frame)?;
+        let result = (|| -> Result<(Option<Page>, bool)> {
+            match envelope.payload {
+                Command::Render { request } => {
+                    let width = request.width;
+                    document = Some(Document::new(request)?);
+                    Ok((
+                        document
+                            .as_mut()
+                            .context("Missing document")?
+                            .page(width, false)?,
+                        false,
+                    ))
+                }
+                Command::Resize { width } => Ok((
+                    document
+                        .as_mut()
+                        .context("No active document")?
+                        .page(width, false)?,
+                    false,
+                )),
+                Command::Fields {
+                    fields,
+                    submit,
+                    width,
+                } => {
+                    if fields.len() > 256
+                        || fields
+                            .iter()
+                            .any(|f| f.target > engine::MAX_NODES || f.value.len() > 65_536)
+                        || fields.iter().map(|f| f.value.len()).sum::<usize>() > 65_536
+                        || submit.is_some_and(|id| id > engine::MAX_NODES)
+                    {
+                        bail!("Invalid form event batch");
+                    }
+                    let doc = document.as_mut().context("No active document")?;
+                    let mut prevented = false;
+                    if let Some(vm) = &mut doc.vm {
+                        for field in fields {
+                            if vm.set_field(&field)? {
+                                vm.event(field.target, "input", None)?;
+                                vm.event(field.target, "change", None)?;
+                            }
+                        }
+                        if let Some(target) = submit {
+                            prevented = vm.event(target, "submit", None)?;
+                        }
+                    }
+                    Ok((doc.page(width, false)?, prevented))
+                }
+                Command::Tick { width } => {
+                    let doc = document.as_mut().context("No active document")?;
+                    if let Some(vm) = &mut doc.vm {
+                        vm.tick(doc.started.elapsed().as_millis().min(u32::MAX as u128) as u32)?;
+                    }
+                    let mut page = doc.page(width, true)?;
+                    // A final unchanged timer tick must still tell the UI to stop polling.
+                    if page.is_none()
+                        && doc
+                            .vm
+                            .as_ref()
+                            .is_some_and(|vm| !vm.has_timers().unwrap_or(false))
+                    {
+                        page = doc.page(width, false)?;
+                    }
+                    Ok((page, false))
+                }
+                Command::Event {
+                    target,
+                    kind,
+                    value,
+                    width,
+                } => {
+                    if target > engine::MAX_NODES
+                        || !matches!(kind.as_str(), "click" | "input" | "change" | "submit")
+                        || value.as_ref().is_some_and(|v| v.len() > 65_536)
+                    {
+                        bail!("Invalid DOM event");
+                    }
+                    let doc = document.as_mut().context("No active document")?;
+                    let prevented = if let Some(vm) = &mut doc.vm {
+                        vm.event(target, &kind, value.as_deref())?
+                    } else {
+                        false
+                    };
+                    Ok((doc.page(width, false)?, prevented))
+                }
+            }
+        })();
+        let reply = match result {
+            Ok((page, prevented)) => Reply {
+                id: envelope.id,
+                page,
+                prevented,
+                error: None,
+            },
+            Err(_) => Reply {
+                id: envelope.id,
+                page: None,
+                prevented: true,
+                error: Some("Document operation failed or exceeded its limits".into()),
+            },
+        };
+        let mut encoded = serde_json::to_vec(&reply)?;
+        encoded.push(b'\n');
+        if encoded.len() > engine::MAX_OUTPUT {
+            bail!("Renderer output limit exceeded");
+        }
+        output.write_all(&encoded)?;
+        output.flush()?;
+    }
+    Ok(())
+}

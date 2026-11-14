@@ -1,0 +1,80 @@
+"""Security acceptance against a local origin, through the real sandbox/TUI."""
+import base64
+import hashlib
+import tempfile
+import threading
+from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
+from startup import Session
+
+SCRIPT=b"document.getElementById('result').textContent='Integrity script allowed';"
+HASH=base64.b64encode(hashlib.sha256(SCRIPT).digest()).decode()
+class Handler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        headers={};mime='text/html';body=b'<p>Security fixture</p>'
+        if self.path=='/plain':
+            mime='text/plain';body=b"<p>Plain-text sentinel</p><script>document.title='PLAINTEXTSCRIPTEXECUTED';</script>"
+        elif self.path=='/nonce':
+            headers['Content-Security-Policy']="script-src 'nonce-trusted'; style-src 'none'"
+            body=b"<p id='result'>initial</p><script>document.getElementById('result').textContent='Untrusted inline ran';</script><script nonce='trusted'>try { eval(\"document.title='unsafe'\"); }catch(e){document.getElementById('result').textContent='Nonce allowed eval blocked';}</script>"
+        elif self.path=='/integrity':
+            headers['Content-Security-Policy']=f"script-src 'sha256-{HASH}'"
+            body=f"<p id='result'>initial</p><script src='/trusted.js' integrity='sha256-{HASH}'></script>".encode()
+        elif self.path=='/bad-integrity':
+            body=b"<p id='result'>Integrity mismatch blocked</p><script src='/trusted.js' integrity='sha256-wrong'></script>"
+        elif self.path=='/trusted.js':
+            mime='application/javascript';body=SCRIPT
+        elif self.path=='/blocked-form':
+            headers['Content-Security-Policy']="form-action 'none'"
+            body=b"<p>Blocked form fixture</p><form action='/must-not-submit'><button>Submit</button></form>"
+        elif self.path=='/must-not-submit':
+            self.server.forbidden+=1
+        elif self.path=='/meta':
+            body=b"<meta http-equiv='Content-Security-Policy' content=\"script-src 'none'\"><p id='result'>Meta policy enforced</p><script>document.getElementById('result').textContent='Meta policy bypassed';</script>"
+        elif self.path=='/control':
+            body=b"<p id='result'>initial</p><script>document.getElementById('result').textContent='Escape-safe '+String.fromCharCode(27)+']52;c;secret'+String.fromCharCode(7);</script>"
+        elif self.path=='/large':
+            body=b'x'*2_000_001
+        elif self.path=='/deep':
+            body=b'<div>'*300+b'hostile depth'+b'</div>'*300
+        elif self.path=='/loop':
+            body=b'<p>Loop fallback survived</p><script>while(true){}</script>'
+        self.send_response(200)
+        self.send_header('Content-Type',mime)
+        for k,v in headers.items():self.send_header(k,v)
+        self.end_headers()
+        try:self.wfile.write(body)
+        except (BrokenPipeError,ConnectionResetError):pass
+    def log_message(self,*_):pass
+server=ThreadingHTTPServer(('127.0.0.1',0),Handler);server.forbidden=0
+threading.Thread(target=server.serve_forever,daemon=True).start()
+try:
+    with tempfile.TemporaryDirectory(prefix='metis-security-') as data:
+        session=Session(data)
+        try:
+            session.wait_for('Create profile');session.send(b'security\r');session.wait_for('Welcome to Metis')
+            def navigate(path,expected):
+                session.send(f'\x0chttp://127.0.0.1:{server.server_port}{path}\r'.encode());session.wait_for(expected)
+            navigate('/plain','Plain-text sentinel')
+            assert '<script>' in session.screen_text()
+            assert 'PLAINTEXTSCRIPTEXECUTED' not in session.screen_lines()[0]
+            navigate('/nonce','Nonce allowed eval blocked')
+            assert 'Untrusted inline ran' not in session.screen_text()
+            navigate('/integrity','Integrity script allowed')
+            navigate('/bad-integrity','Integrity mismatch blocked')
+            assert 'Integrity script allowed' not in session.screen_text()
+            navigate('/meta','Meta policy enforced')
+            navigate('/blocked-form','Blocked form fixture');session.send(b'\r');session.wait_for('Form 1/1')
+            session.send(b'\r');session.wait_for('blocked or uses an unsupported')
+            assert server.forbidden==0
+            session.send(b'\x1b')
+            navigate('/control','Escape-safe')
+            assert b'\x1b]52;' not in session.screen_bytes
+            navigate('/large','Unable to load page')
+            navigate('/deep','Unable to load page')
+            navigate('/loop','Loop fallback survived')
+            # A failed renderer must not prevent a subsequent safe navigation.
+            navigate('/plain','Plain-text sentinel')
+            session.send(b'q');assert session.process.wait(timeout=5)==0
+        finally:session.close()
+finally:server.shutdown();server.server_close()
+print('PASS: CSP nonce/hash/eval/meta/forms, SRI, plain MIME, terminal escape, limits and recovery')

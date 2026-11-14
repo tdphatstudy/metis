@@ -1,0 +1,71 @@
+# Metis
+
+Experimental Rust terminal browser for Linux without a desktop. The alpha implements a deliberately limited web platform; see the compatibility contract and acceptance evidence below.
+
+## Run
+
+The normal entry point is **`metis` with no arguments**:
+
+```text
+metis → choose or create a profile → browser TUI → enter a website address
+```
+
+The browser stays open while you follow links, switch tabs, and open other websites from its address bar.
+
+Install Rust stable and Bubblewrap using your distribution's package manager.
+
+```sh
+cargo build --locked
+cargo run -- doctor
+cargo run
+# Or, once installed:
+metis
+cargo run -- profile create work
+cargo run -- profile list
+```
+
+Launching `metis` opens the profile picker. Use Up/Down and Enter to select a profile, or `n` to create one. On first launch the create-profile form is open automatically. After selecting a profile, type a domain such as `github.com` directly in the address bar and press Enter; HTTPS is added automatically. No URL argument is required.
+
+`--profile NAME` is an optional shortcut to skip the picker. A URL argument remains optional.
+
+Keys: `Ctrl+L` or `o` enters an address/search query, Enter loads/follows a link, Tab selects links, `j/k` scrolls, Left/Right scrolls code horizontally, Alt+Left/Right goes back/forward, Ctrl+T opens a tab, Ctrl+W closes it, F6 switches tabs, `/` finds text and `n` finds the next match, `b` saves a bookmark, `h` opens history, `B` opens bookmarks, `s` opens settings, `f` opens forms, `q` quits. Ctrl-C exits. Profile data is in `$XDG_DATA_HOME/metis` or `~/.local/share/metis`. A profile can only be opened by one process.
+
+## Current implementation
+
+- Profile picker and creation form, followed by a browser home screen and address bar.
+- Terminal interface, HTTP/HTTPS with certificate verification and bounded responses.
+- Metis-owned terminal layout over an html5ever DOM, with Unicode wrapping, preserved code whitespace, table separators and numbered navigable links.
+- Bounded embedded CSS cascade for display/visibility, whitespace, colors and font weight; unsupported layout falls back to readable document flow.
+- Five tabs, background loading with stale-response isolation, back/forward, find, history/bookmark viewers.
+- Per-profile TOML settings and TUI editor for homepage, search, theme, ASCII borders and JavaScript. Config lives in `$XDG_CONFIG_HOME/metis/profiles/NAME/config.toml` (or `~/.config/metis/profiles/NAME/config.toml`).
+- Bubblewrap namespaces with no host home directory or network visible to the renderer. Rendering refuses to proceed if sandbox launch fails.
+- Profile-separated SQLite history/bookmarks/cookies and process locks. Persistent cookies survive restart; session cookies stay in memory. Cookie policy enforces public suffix rejection, Secure prefixes and schemeful SameSite context.
+- Same-origin URL-encoded GET/POST forms via a TUI editor: text/password inputs, hidden tokens, checkboxes/radio and single selects. Enter a form link or press `f`; fields marked `*` are required. Password values are masked.
+
+## Web platform and limits
+
+- QuickJS runs classic inline/same-origin scripts with a bounded DOM, live click/input/change/submit events, Promise jobs and monotonic timers. The active tab keeps its VM; suspended tabs retain source/UI state and recreate their VM on activation.
+- Basic CSS cascade, spacing/sizing, code and aligned tables are supported. Unsupported layouts fall back to readable document flow. Resize reflows the page.
+- Supported CSP directives, script/style nonces and hashes, eval restrictions, form-action/base-uri and SRI are enforced. Cross-origin subresources/forms, modules, fetch/XHR, uploads and full SPA support are outside v0.1.
+- Default limits: five tabs, 2 MB HTML, 32 resources / 2 MB total, 192 MiB worker address space, six-second IPC deadline, 24 MiB JS heap and 500 ms per JS operation. Advanced per-profile TOML settings configure validated resource budgets; JS heap accepts 4–32 MiB. JavaScript can be disabled in settings.
+- A single broker handles queued loads and keeps one active sandbox worker. Per-operation failures recover without terminating the browser. No telemetry or automatic updates.
+
+See [the compatibility contract](docs/COMPATIBILITY.md), [security model](SECURITY.md), [completion evidence](docs/IMPLEMENTATION.md) and [release instructions](docs/RELEASE.md). This alpha does not imply compatibility with every modern website.
+
+## Architecture and development
+
+See [the architecture guide](docs/ARCHITECTURE.md) for the browser flow and trust boundaries.
+
+The Cargo workspace contains the `metis` executable (TUI, profiles, storage, network broker and sandbox process control) and `crates/metis-engine` (HTML/CSS layout, form model, QuickJS/DOM, limits and framed protocol). Untrusted document processing stays in the sandboxed worker.
+
+```sh
+cargo build --locked
+cargo fmt --all --check
+cargo test --workspace --locked
+cargo clippy --workspace --locked --all-targets -- -D warnings
+python3 tests/startup.py
+python3 tests/browsing.py
+python3 tests/security_browser.py
+```
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for the remaining deterministic, online, distro and no-GUI acceptance checks.
