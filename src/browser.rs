@@ -32,6 +32,12 @@ struct Tab {
     reflow: Option<usize>,
     dirty_fields: std::collections::BTreeMap<usize, crate::protocol::FieldUpdate>,
     deferred: Option<After>,
+    before_navigation: Option<Navigation>,
+}
+struct Navigation {
+    url: String,
+    history: Vec<String>,
+    position: usize,
 }
 impl Tab {
     fn home(id: u64, profile: &str) -> Self {
@@ -42,6 +48,11 @@ impl Tab {
         }
     }
     fn navigate(&mut self, url: String, record: bool) {
+        self.before_navigation = Some(Navigation {
+            url: self.url.clone(),
+            history: self.history.clone(),
+            position: self.position,
+        });
         if record {
             if !self.history.is_empty() {
                 self.history.truncate(self.position + 1);
@@ -58,6 +69,7 @@ impl Tab {
             return false;
         }
         self.loading = false;
+        self.before_navigation = None;
         self.scroll = 0;
         self.horizontal = 0;
         self.link = 0;
@@ -90,6 +102,7 @@ enum Mode {
     Form,
     Hints,
     Diagnostics,
+    Downloads,
 }
 enum Task {
     Load,
@@ -99,6 +112,7 @@ enum Task {
 }
 enum After {
     Navigate(String, String),
+    Download(String, String, String),
     Submit(String, crate::network::Submission, Option<usize>),
 }
 struct Request {
@@ -128,6 +142,7 @@ impl Request {
     }
 }
 struct Response {
+    download: Option<i64>,
     id: u64,
     generation: u64,
     result: std::result::Result<crate::protocol::Reply, String>,
@@ -177,6 +192,10 @@ pub fn run<B: Backend<Error = std::io::Error>>(
     let mut setting_index = 0usize;
     let mut broker =
         crate::network::Broker::new(&crate::root()?.join(profile), settings.limits.clone())?;
+    let download_manager =
+        crate::downloads::Manager::new(&crate::root()?.join(profile), broker.cookies())?;
+    let downloads = download_manager.handle.clone();
+    let loader_downloads = downloads.clone();
     let (tx, rx) = mpsc::sync_channel::<Request>(8);
     let (results, responses) = mpsc::sync_channel::<Response>(8);
     std::thread::spawn(move || {
@@ -187,6 +206,7 @@ pub fn run<B: Backend<Error = std::io::Error>>(
                 Task::Worker(crate::protocol::Command::Fields { fields, .. }) => fields.clone(),
                 _ => Vec::new(),
             };
+            let mut download = None;
             let result = match r.task {
                 Task::Load => broker
                     .load(
@@ -196,11 +216,20 @@ pub fn run<B: Backend<Error = std::io::Error>>(
                         r.initiator.as_deref(),
                         r.submission,
                     )
-                    .map(|page| crate::protocol::Reply {
-                        id: 0,
-                        page: Some(page),
-                        prevented: false,
-                        error: None,
+                    .and_then(|outcome| {
+                        let page = match outcome {
+                            crate::network::Outcome::Page(page) => Some(page),
+                            crate::network::Outcome::Download(response) => {
+                                download = Some(loader_downloads.prepared(response)?);
+                                None
+                            }
+                        };
+                        Ok(crate::protocol::Reply {
+                            id: 0,
+                            page,
+                            prevented: false,
+                            error: None,
+                        })
                     }),
                 Task::Worker(command) => broker.command(command),
                 Task::Suspend => {
@@ -215,6 +244,7 @@ pub fn run<B: Backend<Error = std::io::Error>>(
             .map_err(|e| format!("{e:#}"));
             if results
                 .send(Response {
+                    download,
                     id: r.id,
                     generation: r.generation,
                     result,
@@ -243,6 +273,8 @@ pub fn run<B: Backend<Error = std::io::Error>>(
     let mut pending_initiator: Option<String> = None;
     let mut activation: Option<usize> = None;
     let mut last_tick = std::time::Instant::now();
+    let mut download_selected = 0usize;
+    let mut downloads_return = Mode::Browse;
     let mut diagnostic_scroll = 0u16;
     let mut suggestion_query = String::new();
     let mut suggestions = Vec::<(String, String)>::new();
@@ -259,6 +291,25 @@ pub fn run<B: Backend<Error = std::io::Error>>(
                 t.busy = t.outstanding > 0;
                 match r.result {
                     Ok(reply) => {
+                        if let Some(id) = r.download {
+                            t.loading = false;
+                            if let Some(previous) = t.before_navigation.take() {
+                                t.url = previous.url;
+                                t.history = previous.history;
+                                t.position = previous.position;
+                            }
+                            if t.id == active_id {
+                                status = format!("Download #{id} queued · F7 downloads");
+                                downloads_return = if t.url.is_empty() {
+                                    Mode::Address
+                                } else {
+                                    Mode::Browse
+                                };
+                                mode = Mode::Downloads;
+                                download_selected = 0;
+                            }
+                            continue;
+                        }
                         for field in r.acknowledged {
                             if t.dirty_fields.get(&field.target) == Some(&field) {
                                 t.dirty_fields.remove(&field.target);
@@ -359,8 +410,21 @@ pub fn run<B: Backend<Error = std::io::Error>>(
                     .map(|u| u.to_string())
                     .unwrap_or_else(|_| link.target.clone());
                     if let Some(node_id) = link.node_id {
-                        let after =
-                            (!link.click_only).then_some(After::Navigate(target, t.url.clone()));
+                        let same_origin = url::Url::parse(&target)
+                            .ok()
+                            .zip(url::Url::parse(&t.url).ok())
+                            .is_some_and(|(a, b)| a.origin() == b.origin());
+                        let after = if link.click_only {
+                            None
+                        } else if same_origin && link.download.is_some() {
+                            Some(After::Download(
+                                target,
+                                t.url.clone(),
+                                link.download.clone().unwrap_or_default(),
+                            ))
+                        } else {
+                            Some(After::Navigate(target, t.url.clone()))
+                        };
                         let width = terminal.size()?.width as usize;
                         if !send_command(
                             &tx,
@@ -375,6 +439,18 @@ pub fn run<B: Backend<Error = std::io::Error>>(
                         ) {
                             status = "Request queue full; try again".into();
                         }
+                    } else if !link.click_only
+                        && link.download.is_some()
+                        && url::Url::parse(&target)
+                            .ok()
+                            .zip(url::Url::parse(&t.url).ok())
+                            .is_some_and(|(a, b)| a.origin() == b.origin())
+                    {
+                        t.deferred = Some(After::Download(
+                            target,
+                            t.url.clone(),
+                            link.download.clone().unwrap_or_default(),
+                        ));
                     } else if !link.click_only {
                         pending_initiator = Some(t.url.clone());
                         pending = Some(target);
@@ -386,6 +462,22 @@ pub fn run<B: Backend<Error = std::io::Error>>(
         }
         if let Some(after) = tabs[active].deferred.take() {
             match after {
+                After::Download(url, source, hint) => {
+                    let page = &tabs[active].page;
+                    if !crate::csp::Policy::new(&tabs[active].url, &page.policies).download() {
+                        status = "Downloads blocked by page sandbox policy".into();
+                        continue;
+                    }
+                    match downloads.named(&url, Some(&source), Some(&hint)) {
+                        Ok(id) => {
+                            status = format!("Download #{id} queued");
+                            downloads_return = Mode::Browse;
+                            mode = Mode::Downloads;
+                            download_selected = 0;
+                        }
+                        Err(error) => status = format!("Cannot start download: {error:#}"),
+                    }
+                }
                 After::Navigate(url, source) => {
                     pending = Some(url);
                     pending_initiator = Some(source);
@@ -468,6 +560,8 @@ pub fn run<B: Backend<Error = std::io::Error>>(
             suggestions = address_suggestions(db, &input)?;
             suggestion_selected = None;
         }
+        let download_rows = downloads.snapshot();
+        download_selected = download_selected.min(download_rows.len().saturating_sub(1));
         let t = &tabs[active];
         terminal.draw(|f| {
             let base = match settings.theme {
@@ -610,6 +704,26 @@ pub fn run<B: Backend<Error = std::io::Error>>(
             if t.page.lines.iter().all(|line|line.trim().is_empty()) && !t.loading && mode==Mode::Browse && !t.url.is_empty() {
                 f.render_widget(Paragraph::new("No visible page content.\nThis page may require web APIs that Metis does not support yet.\nF8 shows page/script diagnostics · r reloads · Ctrl+L opens another address."),areas[2]);
             }
+            if mode == Mode::Downloads {
+                f.render_widget(Clear,areas[2]);
+                let mut lines=vec![Line::from("Downloads · F7/Esc close · Up/Down select · c cancels"),Line::from(format!("Saved in {}",downloads.directory().display())),Line::raw("")];
+                let visible=areas[2].height.saturating_sub(5)as usize/3;
+                let first=download_selected.saturating_sub(visible.saturating_sub(1));
+                for (index,job) in download_rows.iter().enumerate().skip(first).take(visible.max(1)) {
+                    let state_color=match job.state.as_str(){"Completed"=>Color::LightGreen,"Failed"=>Color::LightRed,"Cancelled"|"Interrupted"=>Color::Yellow,_=>Color::Cyan};
+                    let mut style=Style::default();
+                    if let Some(color)=page_depth.color(state_color){style=style.fg(color);}
+                    if index==download_selected{style=style.add_modifier(Modifier::REVERSED); }
+                    lines.push(Line::styled(format!("{} #{} {} · {}",if index==download_selected{">"}else{" "},job.id,clean(&job.name),job.state),style));
+                    let progress=if let Some(total)=job.total.filter(|n|*n>0){format!("{:.0}% · {} / {} KiB",job.received as f64/total as f64*100.0,job.received/1024,total/1024)}else{format!("{} KiB",job.received/1024)};
+                    let filled=job.total.filter(|n|*n>0).map_or(0,|total|(job.received.saturating_mul(12)/total).min(12)as usize);
+                    let (on,off)=if settings.ascii_borders||crate::chrome::ascii(){("#","-")}else{("━","─")};
+                    lines.push(Line::raw(format!("    [{}{}] {progress}  {}",on.repeat(filled),off.repeat(12-filled),if job.active(){spinner}else{""})));
+                    lines.push(Line::raw(format!("    {}",clean(if !job.error.is_empty(){&job.error}else if !job.path.is_empty(){&job.path}else{&job.url}))));
+                }
+                if download_rows.is_empty(){lines.push(Line::raw("No downloads yet. Press d on a page/link to save it."));}
+                f.render_widget(Paragraph::new(lines),areas[2]);
+            }
             if mode == Mode::Form {
                 editor.draw(f, areas[2], &t.page.forms);
             }
@@ -655,7 +769,7 @@ pub fn run<B: Backend<Error = std::io::Error>>(
                     format!("Find: {input}\nEnter searches | Esc cancels")
                 } else {
                     format!(
-                        "Tab links | F4 history | F2 settings | ? help | {link}\n{}",
+                        "Tab links | F4 history | F7 downloads | F2 settings | {link}\n{}",
                         if t.loading { &loading_status } else { &status }
                     )
                 }),
@@ -691,6 +805,16 @@ pub fn run<B: Backend<Error = std::io::Error>>(
         let alt = key.modifiers.contains(KeyModifiers::ALT);
         if ctrl && key.code == KeyCode::Char('c') {
             break;
+        }
+        if key.code == KeyCode::F(7) {
+            if mode == Mode::Downloads {
+                mode = downloads_return;
+            } else {
+                downloads_return = mode;
+                mode = Mode::Downloads;
+                download_selected = 0;
+            }
+            continue;
         }
         if key.code == KeyCode::F(8) {
             mode = if mode == Mode::Diagnostics {
@@ -773,6 +897,25 @@ pub fn run<B: Backend<Error = std::io::Error>>(
                 let _ = tx.try_send(Request::operation(&tabs[active], Task::Suspend, None));
             }
             mode = Mode::Browse;
+            continue;
+        }
+        if mode == Mode::Downloads {
+            match key.code {
+                KeyCode::Esc | KeyCode::Char('q') => mode = downloads_return,
+                KeyCode::Down | KeyCode::Char('j') => {
+                    download_selected =
+                        (download_selected + 1).min(download_rows.len().saturating_sub(1))
+                }
+                KeyCode::Up | KeyCode::Char('k') => {
+                    download_selected = download_selected.saturating_sub(1)
+                }
+                KeyCode::Char('c') => {
+                    if let Some(job) = download_rows.get(download_selected) {
+                        downloads.cancel(job.id);
+                    }
+                }
+                _ => {}
+            }
             continue;
         }
         if mode == Mode::Form {
@@ -954,6 +1097,36 @@ pub fn run<B: Backend<Error = std::io::Error>>(
         }
         let t = &mut tabs[active];
         match key.code {
+            KeyCode::Char('d') | KeyCode::Char('D') if !t.url.is_empty() => {
+                let target = if key.code == KeyCode::Char('d') {
+                    t.page
+                        .links
+                        .get(t.link)
+                        .filter(|link| link.form.is_none() && !link.click_only)
+                        .and_then(|link| {
+                            url::Url::parse(if t.page.base_url.is_empty() {
+                                &t.url
+                            } else {
+                                &t.page.base_url
+                            })
+                            .and_then(|u| u.join(&link.target))
+                            .ok()
+                        })
+                        .map(|u| u.to_string())
+                        .unwrap_or_else(|| t.url.clone())
+                } else {
+                    t.url.clone()
+                };
+                match downloads.start(&target, Some(&t.url)) {
+                    Ok(id) => {
+                        status = format!("Download #{id} queued");
+                        downloads_return = Mode::Browse;
+                        mode = Mode::Downloads;
+                        download_selected = 0;
+                    }
+                    Err(error) => status = format!("Cannot start download: {error:#}"),
+                }
+            }
             KeyCode::Char('f') if !t.page.forms.is_empty() => {
                 if t.page.csp {
                     status = "Form blocked by page security policy".into();
@@ -1081,6 +1254,7 @@ fn show_collection(tab: &mut Tab, db: &Connection, history: bool) -> Result<()> 
             form: None,
             node_id: None,
             click_only: false,
+            download: None,
             line: tab.page.lines.len(),
         });
         let index = tab.page.links.len();

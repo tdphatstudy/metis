@@ -4,7 +4,7 @@ use anyhow::{bail, Context, Result};
 use rusqlite::{Connection, OptionalExtension};
 use std::io::Read;
 use std::{path::Path, sync::Arc};
-fn http_url(url: &url::Url) -> Result<()> {
+pub(crate) fn http_url(url: &url::Url) -> Result<()> {
     if !matches!(url.scheme(), "http" | "https")
         || url.host_str().is_none()
         || !url.username().is_empty()
@@ -61,7 +61,14 @@ pub struct Broker {
     key: (u64, u64),
     limits: crate::limits::Limits,
 }
+pub enum Outcome {
+    Page(Page),
+    Download(reqwest::blocking::Response),
+}
 impl Broker {
+    pub fn cookies(&self) -> Arc<crate::cookies::Jar> {
+        self.cookies.clone()
+    }
     pub fn new(profile: &Path, limits: crate::limits::Limits) -> Result<Self> {
         let db = Connection::open(profile.join("browser.sqlite"))?;
         db.busy_timeout(std::time::Duration::from_secs(2))?;
@@ -138,13 +145,43 @@ impl Broker {
         javascript: bool,
         initiator: Option<&str>,
         submission: Option<Submission>,
-    ) -> Result<Page> {
+    ) -> Result<Outcome> {
         self.cookies.context(
             initiator,
             true,
             submission.as_ref().is_none_or(|s| s.method == "GET"),
         );
-        let result = self.load_page(address, width, javascript, submission);
+        let downloads_allowed = initiator.is_none()
+            || self
+                .cache
+                .iter()
+                .filter(|((id, _), _)| *id == self.key.0)
+                .all(|(_, cached)| {
+                    crate::csp::Policy::new(&cached.request.base_url, &cached.request.csp)
+                        .download()
+                });
+        let result = self
+            .load_page(address, width, javascript, submission)
+            .and_then(|outcome| {
+                if matches!(&outcome, Outcome::Download(_)) && !downloads_allowed {
+                    bail!("Downloads blocked by page sandbox policy");
+                }
+                Ok(outcome)
+            });
+        if matches!(&result, Ok(Outcome::Download(_))) {
+            // A download does not replace the current document or its VM.
+            let old_key = self.cache.keys().copied().find(|key| key.0 == self.key.0);
+            if let Some(old_key) = old_key {
+                if let Some(cached) = self.cache.remove(&old_key) {
+                    self.cache.insert(self.key, cached);
+                }
+                if let Some((key, _)) = &mut self.active {
+                    if *key == old_key {
+                        *key = self.key;
+                    }
+                }
+            }
+        }
         let store = self
             .cookies
             .store
@@ -165,8 +202,7 @@ impl Broker {
         width: usize,
         javascript: bool,
         submission: Option<Submission>,
-    ) -> Result<Page> {
-        self.active = None;
+    ) -> Result<Outcome> {
         let mut url = url::Url::parse(address)?;
         http_url(&url)?;
         let form_origin = if let Some(form) = &submission {
@@ -244,7 +280,7 @@ impl Broker {
             .and_then(|v| v.to_str().ok())
             .is_some_and(|v| v.to_ascii_lowercase().starts_with("attachment"))
         {
-            bail!("Downloads are not supported in this version");
+            return Ok(Outcome::Download(response.error_for_status()?));
         }
         let final_url = response.url().clone();
         http_url(&final_url)?;
@@ -267,7 +303,7 @@ impl Broker {
             && !content_type.starts_with("text/")
             && !content_type.starts_with("application/xhtml+xml")
         {
-            bail!("Unsupported document content type");
+            return Ok(Outcome::Download(response.error_for_status()?));
         }
         let mime = content_type.split(';').next().unwrap_or("").trim();
         let is_html = matches!(mime, "text/html" | "application/xhtml+xml");
@@ -292,6 +328,7 @@ impl Broker {
             base_url: final_url.to_string(),
             csp: headers.clone(),
         };
+        self.active = None;
         let mut page = crate::render_request(RenderRequest {
             version: 1,
             html: request.html.clone(),
@@ -424,6 +461,6 @@ impl Broker {
         page.warnings.extend(warnings);
         page.url = final_url.into();
         page.validate()?;
-        Ok(page)
+        Ok(Outcome::Page(page))
     }
 }

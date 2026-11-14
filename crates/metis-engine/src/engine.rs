@@ -43,6 +43,8 @@ pub struct Link {
     pub form: Option<usize>,
     pub node_id: Option<usize>,
     pub click_only: bool,
+    #[serde(default)]
+    pub download: Option<String>,
 }
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct TextStyle {
@@ -115,6 +117,9 @@ impl Page {
                     || l.line >= self.lines.len()
                     || l.target.len() > 8192
                     || unsafe_text(&l.target)
+                    || l.download
+                        .as_ref()
+                        .is_some_and(|name| name.len() > 1024 || unsafe_text(name))
             })
         {
             bail!("Unsafe renderer response");
@@ -804,6 +809,7 @@ impl Layout {
                         form: Some(index),
                         node_id: None,
                         click_only: false,
+                        download: None,
                     });
                     self.normal(&format!("[{}: open form]", self.page.links.len()))?;
                     self.boundary()?;
@@ -859,6 +865,7 @@ impl Layout {
                             form: None,
                             node_id: Some(id),
                             click_only: true,
+                            download: None,
                         });
                         self.normal(&format!("[{}]", self.page.links.len()))?;
                     }
@@ -871,6 +878,13 @@ impl Layout {
                             form: None,
                             node_id: el.attr("data-metis-node-id").and_then(|s| s.parse().ok()),
                             click_only: false,
+                            download: el.attr("download").map(|name| {
+                                safe_text(name)
+                                    .replace(['\n', '\t'], "")
+                                    .chars()
+                                    .take(160)
+                                    .collect()
+                            }),
                         });
                         self.normal(&format!("[{}]", self.page.links.len()))?;
                     }

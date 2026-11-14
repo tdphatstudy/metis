@@ -146,6 +146,11 @@ impl Policy {
                     .is_none_or(|sources| sources.iter().any(|source| self.source(source, target)))
         })
     }
+    pub fn download(&self) -> bool {
+        self.policies
+            .iter()
+            .all(|policy| Self::sandbox(policy, "allow-downloads"))
+    }
     pub fn base(&self, target: &Url) -> bool {
         self.policies.iter().all(|policy| {
             Self::list(policy, &["base-uri"])
@@ -342,6 +347,14 @@ mod tests {
     }
     #[test]
     fn forms_sandbox_hosts_and_paths() {
+        assert!(policy(&[]).download());
+        assert!(!policy(&["sandbox allow-same-origin"]).download());
+        assert!(policy(&["sandbox allow-same-origin allow-downloads"]).download());
+        assert!(!policy(&[
+            "sandbox allow-same-origin allow-downloads",
+            "sandbox allow-same-origin"
+        ])
+        .download());
         assert!(!policy(&["form-action 'self'"]).form(&Url::parse("https://other.test/").unwrap()));
         assert!(!policy(&["sandbox allow-scripts"]).eval());
         let p = policy(&["script-src https://*.example.net/assets/"]);

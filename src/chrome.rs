@@ -19,7 +19,7 @@ pub fn logo(compact: bool) -> &'static str {
     }
 }
 pub fn home(profile: &str) -> Page {
-    let text = format!("{}\n\nWelcome to Metis — {profile}\n\nBrowse the web from your terminal.\nType a website or search query above, then Enter.\n\nCtrl+L address / search    F4 history    F2 settings\nCtrl+T new tab            Ctrl+W close tab  F6 next tab\nTab select link          Enter follow      Alt+Left/Right back/forward\n/ find   B bookmarks   b save bookmark   ? help",logo(false));
+    let text = format!("{}\n\nWelcome to Metis — {profile}\n\nBrowse the web from your terminal.\nType a website or search query above, then Enter.\n\nCtrl+L address / search    F4 history    F2 settings\nCtrl+T new tab            Ctrl+W close tab  F6 next tab\nTab select link          Enter follow      Alt+Left/Right back/forward\nF7 downloads   d save link / D save page\n/ find   B bookmarks   b save bookmark   ? help",logo(false));
     let lines: Vec<String> = text.lines().map(str::to_owned).collect();
     let runs = lines
         .iter()

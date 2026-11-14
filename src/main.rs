@@ -3,6 +3,7 @@ mod browser;
 mod chrome;
 mod config;
 mod cookies;
+mod downloads;
 mod forms;
 mod network;
 mod profiles;
@@ -188,6 +189,8 @@ fn main() -> Result<()> {
     };
     let dir = base.join(&profile);
     let db = Connection::open(dir.join("browser.sqlite"))?;
+    db.busy_timeout(std::time::Duration::from_secs(2))?;
+    db.pragma_update(None, "journal_mode", "WAL")?;
     db.execute_batch("CREATE TABLE IF NOT EXISTS history(url TEXT NOT NULL, visited INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS bookmarks(url TEXT PRIMARY KEY);")?;
     browser::run(&mut terminal, &db, &profile, args.url)
 }
