@@ -20,6 +20,7 @@ pub struct Style {
     pub grid: bool,
     pub column_gap: usize,
     pub row_gap: usize,
+    pub variables: std::sync::Arc<std::collections::BTreeMap<String, Option<String>>>,
 }
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Track {
@@ -125,7 +126,7 @@ fn tracks(value: &str) -> Option<Vec<Track>> {
 struct Rule {
     selector: Selector,
     specificity: u32,
-    declarations: Vec<(String, String, bool)>,
+    declarations: Vec<(String, Value, bool)>,
 }
 #[derive(Clone)]
 pub struct Sheet {
@@ -137,49 +138,87 @@ impl Default for Sheet {
         Self::new(80)
     }
 }
-fn declarations(text: &str) -> Vec<(String, String, bool)> {
+#[derive(Clone)]
+enum Value {
+    Direct(String),
+    Side(String, usize),
+    Gap(String, usize),
+    Background(String),
+}
+impl Value {
+    fn raw(&self) -> &str {
+        match self {
+            Self::Direct(v) | Self::Side(v, _) | Self::Gap(v, _) | Self::Background(v) => v,
+        }
+    }
+    fn compute(&self, variables: &crate::css_variables::Computed) -> Option<String> {
+        let value = if self.raw().to_ascii_lowercase().contains("var(") {
+            let substituted = crate::css_variables::resolve(self.raw(), variables)?;
+            crate::css_rules::value(&substituted)?.to_ascii_lowercase()
+        } else {
+            self.raw().to_ascii_lowercase()
+        };
+        match self {
+            Self::Direct(_) => Some(value),
+            Self::Background(_) => {
+                if crate::colors::rgb(&value).is_some() {
+                    Some(value)
+                } else {
+                    value
+                        .split_whitespace()
+                        .find(|s| crate::colors::rgb(s).is_some())
+                        .map(str::to_owned)
+                }
+            }
+            Self::Side(_, side) => {
+                let words: Vec<_> = value.split_whitespace().collect();
+                let sides = match words.as_slice() {
+                    [a] => [*a, *a, *a, *a],
+                    [a, b] => [*a, *b, *a, *b],
+                    [a, b, c] => [*a, *b, *c, *b],
+                    [a, b, c, d] => [*a, *b, *c, *d],
+                    _ => return None,
+                };
+                Some(sides[*side].into())
+            }
+            Self::Gap(_, side) => {
+                let words: Vec<_> = value.split_whitespace().collect();
+                match words.as_slice() {
+                    [a] => Some((*a).into()),
+                    [a, b] => Some(if *side == 0 { *a } else { *b }.into()),
+                    _ => None,
+                }
+            }
+        }
+    }
+}
+fn declarations(text: &str) -> Vec<(String, Value, bool)> {
     let mut result = Vec::new();
     for (name, value, important) in crate::css_rules::declarations(text) {
-        let name = name.to_ascii_lowercase();
-        let value = value.to_ascii_lowercase();
-        if name == "background" {
-            let color = if crate::colors::rgb(&value).is_some() {
-                Some(value.as_str())
-            } else {
-                value
-                    .split_whitespace()
-                    .find(|s| crate::colors::rgb(s).is_some())
-            };
-            if let Some(color) = color {
-                result.push(("background-color".into(), color.into(), important));
-            }
+        if value.to_ascii_lowercase().contains("var(") && !crate::css_variables::valid(&value) {
             continue;
         }
-        if name == "gap" {
-            let values: Vec<_> = value.split_whitespace().collect();
-            if let Some(first) = values.first() {
-                result.push(("row-gap".into(), (*first).into(), important));
+        if name.starts_with("--") && name.len() > 2 {
+            result.push((name, Value::Direct(value), important));
+            continue;
+        }
+        let name = name.to_ascii_lowercase();
+        if name == "background" {
+            result.push((
+                "background-color".into(),
+                Value::Background(value),
+                important,
+            ));
+        } else if name == "gap" {
+            result.push(("row-gap".into(), Value::Gap(value.clone(), 0), important));
+            result.push(("column-gap".into(), Value::Gap(value, 1), important));
+        } else if matches!(name.as_str(), "margin" | "padding") {
+            for (index, side) in ["top", "right", "bottom", "left"].iter().enumerate() {
                 result.push((
-                    "column-gap".into(),
-                    (*values.get(1).unwrap_or(first)).into(),
+                    format!("{name}-{side}"),
+                    Value::Side(value.clone(), index),
                     important,
                 ));
-            }
-            continue;
-        }
-        if matches!(name.as_str(), "margin" | "padding") {
-            let values: Vec<_> = value.split_whitespace().collect();
-            let four = match values.as_slice() {
-                [a] => Some([*a, *a, *a, *a]),
-                [a, b] => Some([*a, *b, *a, *b]),
-                [a, b, c] => Some([*a, *b, *c, *b]),
-                [a, b, c, d] => Some([*a, *b, *c, *d]),
-                _ => None,
-            };
-            if let Some(values) = four {
-                for (side, value) in ["top", "right", "bottom", "left"].into_iter().zip(values) {
-                    result.push((format!("{name}-{side}"), value.into(), important));
-                }
             }
         } else if matches!(
             name.as_str(),
@@ -208,7 +247,7 @@ fn declarations(text: &str) -> Vec<(String, String, bool)> {
                 | "padding-bottom"
                 | "padding-left"
         ) {
-            result.push((name, value, important));
+            result.push((name, Value::Direct(value), important));
         }
     }
     result
@@ -290,16 +329,15 @@ impl Sheet {
             background: parent.background.clone(),
             ..Style::default()
         };
-        let mut values = HashMap::<String, ((bool, u32, usize), String)>::new();
-        let mut apply =
-            |declarations: &[(String, String, bool)], specificity: u32, order: usize| {
-                for (name, value, important) in declarations {
-                    let rank = (*important, specificity, order);
-                    if values.get(name).is_none_or(|(old, _)| rank >= *old) {
-                        values.insert(name.clone(), (rank, value.clone()));
-                    }
+        let mut values = HashMap::<String, ((bool, u32, usize, usize), Value)>::new();
+        let mut apply = |declarations: &[(String, Value, bool)], specificity: u32, order: usize| {
+            for (index, (name, value, important)) in declarations.iter().enumerate() {
+                let rank = (*important, specificity, order, index);
+                if values.get(name).is_none_or(|(old, _)| rank >= *old) {
+                    values.insert(name.clone(), (rank, value.clone()));
                 }
-            };
+            }
+        };
         for (order, rule) in self.rules.iter().enumerate() {
             if rule.selector.matches(&element) {
                 apply(&rule.declarations, rule.specificity, order);
@@ -308,10 +346,25 @@ impl Sheet {
         if let Some(inline) = element.value().attr("style").filter(|_| inline_allowed) {
             apply(&declarations(inline), 1 << 24, self.rules.len());
         }
+        let own = values
+            .iter()
+            .filter(|(name, _)| name.starts_with("--"))
+            .map(|(name, (_, value))| (name.clone(), value.raw().to_owned()))
+            .collect::<std::collections::BTreeMap<_, _>>();
+        style.variables = if own.is_empty() {
+            parent.variables.clone()
+        } else {
+            std::sync::Arc::new(crate::css_variables::compute(&parent.variables, &own))
+        };
+        let values = values
+            .into_iter()
+            .filter(|(name, _)| !name.starts_with("--"))
+            .filter_map(|(name, (_, value))| Some((name, value.compute(&style.variables)?)))
+            .collect::<HashMap<_, _>>();
         let column = values
             .get("flex-direction")
-            .is_some_and(|(_, v)| v.starts_with("column"));
-        for (name, (_, value)) in values {
+            .is_some_and(|v| v.starts_with("column"));
+        for (name, value) in values {
             match name.as_str() {
                 "display" => match value.as_str() {
                     "none" => style.hidden = true,
@@ -369,7 +422,7 @@ impl Sheet {
                         }
                     }
                 }
-                "color" => style.color = Some(value),
+                "color" if crate::colors::rgb(&value).is_some() => style.color = Some(value),
                 "background-color" if crate::colors::rgb(&value).is_some() => {
                     style.background = Some(value)
                 }
@@ -406,6 +459,55 @@ impl Sheet {
 mod tests {
     use super::*;
     use scraper::Html;
+    #[test]
+    fn custom_properties_inherit_computed_values_and_expand_shorthands_in_order() {
+        let html=Html::parse_document("<div id=parent><p id=child style='--Tone:blue; padding:var(--Spacing);padding-left:5ch; margin-left:7ch;margin:var(--missing);color:var(--Alias);width:var(--n)px'></p></div>");
+        let mut sheet = Sheet::default();
+        sheet.add("#parent{--Tone:RED;--Alias:var(--Tone);--Spacing:1ch 2ch;--n:20} #child{--Tone:green!important} ");
+        let parent = sheet.style(
+            html.select(&Selector::parse("#parent").unwrap())
+                .next()
+                .unwrap(),
+            &Style::default(),
+        );
+        let child = sheet.style(
+            html.select(&Selector::parse("#child").unwrap())
+                .next()
+                .unwrap(),
+            &parent,
+        );
+        assert_eq!(child.color.as_deref(), Some("red"));
+        assert_eq!(child.padding, [1, 2, 1, 5]);
+        assert_eq!(child.margin, [0; 4]);
+        assert_eq!(
+            child.width, None,
+            "variable tokens cannot join a following unit"
+        );
+        assert_eq!(
+            child.variables.get("--Tone").and_then(Option::as_deref),
+            Some("green")
+        );
+    }
+    #[test]
+    fn variables_fallback_cycles_case_and_inline_policy_do_not_corrupt_styles() {
+        let html=Html::parse_document("<p style='--Accent:blue;color:var(--accent,var(--Accent));background:var(--bad,var(--missing,rgb(1, 2, 3)));--bad:var(--bad);--kept:red;--kept:var(bad)'>Text</p>");
+        let element = html.select(&Selector::parse("p").unwrap()).next().unwrap();
+        let mut sheet = Sheet::default();
+        sheet.add("p{--Accent:rebeccapurple;color:var(--Accent)}");
+        let style = sheet.style(element, &Style::default());
+        assert_eq!(style.color.as_deref(), Some("blue"));
+        assert_eq!(
+            crate::colors::rgb(style.background.as_deref().unwrap()),
+            Some((1, 2, 3))
+        );
+        assert_eq!(
+            style.variables.get("--kept").and_then(Option::as_deref),
+            Some("red")
+        );
+        let blocked = sheet.style_allowed(element, &Style::default(), false);
+        assert_eq!(blocked.color.as_deref(), Some("rebeccapurple"));
+        assert!(blocked.background.is_none());
+    }
     #[test]
     fn cascade_specificity_inheritance_and_important() {
         let html = Html::parse_document(

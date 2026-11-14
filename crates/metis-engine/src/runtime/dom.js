@@ -81,8 +81,8 @@
     }
     get style() {
       const node=this;
-      return new Proxy({}, {get(_,key){if(key==='setProperty')return (key,value)=>{const style=node.style;style[key]=value;};const name=String(key).replace(/[A-Z]/g,c=>'-'+c.toLowerCase());return (node.getAttribute('style')||'').split(';').map(s=>s.split(':')).find(p=>p[0].trim()===name)?.[1]?.trim() || '';},
-        set(_,key,value){const name=String(key).replace(/[A-Z]/g,c=>'-'+c.toLowerCase());const declarations=(node.getAttribute('style')||'').split(';').filter(s=>s.split(':')[0].trim()!==name && s.trim());declarations.push(name+':'+String(value));node.setAttribute('style',declarations.join(';'));return true;}});
+      return new Proxy({}, {get(_,key){if(key==='setProperty')return (key,value)=>{const style=node.style;style[key]=value;};const name=(String(key).startsWith('--')?String(key):String(key).replace(/[A-Z]/g,c=>'-'+c.toLowerCase()));return (node.getAttribute('style')||'').split(';').map(s=>s.split(':')).find(p=>p[0].trim()===name)?.[1]?.trim() || '';},
+        set(_,key,value){const name=(String(key).startsWith('--')?String(key):String(key).replace(/[A-Z]/g,c=>'-'+c.toLowerCase()));const declarations=(node.getAttribute('style')||'').split(';').filter(s=>s.split(':')[0].trim()!==name && s.trim());declarations.push(name+':'+String(value));node.setAttribute('style',declarations.join(';'));return true;}});
     }
     get classList() {
       const node=this;return {add(...names){node.className=[...new Set([...node.className.split(/\s+/).filter(Boolean),...names])].join(' ');},remove(...names){node.className=node.className.split(/\s+/).filter(n=>!names.includes(n)).join(' ');},contains(name){return node.className.split(/\s+/).includes(name);},toggle(name){const exists=this.contains(name);if(exists)this.remove(name);else this.add(name);return !exists;}};

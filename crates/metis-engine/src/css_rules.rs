@@ -106,6 +106,11 @@ fn tokens(input: &mut Parser<'_>, depth: usize) -> Result<String, ParseError<()>
     }
     Ok(output)
 }
+pub fn value(text: &str) -> Option<String> {
+    tokens(&mut Parser::new(text), 0)
+        .ok()
+        .map(|value| value.trim().to_owned())
+}
 type Declaration = (String, String, bool);
 struct Declarations;
 impl<'i> DeclarationParser<'i> for Declarations {

@@ -6,11 +6,11 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path=='/slow':time.sleep(.6)
         if self.path=='/wide.css':
-            self.server.stylesheet_requests+=1;self.send_response(200);self.send_header('Content-Type','text/css');self.end_headers();self.wfile.write(b'.wide{color:blue}.always{font-weight:bold}');return
+            self.server.stylesheet_requests+=1;self.send_response(200);self.send_header('Content-Type','text/css');self.end_headers();self.wfile.write(b':root{--Tone:blue}.wide{color:var(--Tone,var(--missing,rebeccapurple))}.always{font-weight:bold}');return
         if self.path=='/latin':body='<title>Legacy café</title><h1>Café français</h1>'.encode('windows-1252');charset='windows-1252'
         elif self.path=='/japanese':body='<title>日本語</title><h1>日本語</h1>'.encode('shift_jis');charset='shift_jis'
         elif self.path=='/responsive':
-            body=b"<title>Responsive fixture</title><style>.wide{display:none}@media screen and (min-width:640px){.wide{display:block}.compact{display:none}}@media print{p{display:none}}@supports (unavailable:yes){p{display:none}}</style><link rel=stylesheet href='/wide.css' media='(min-width:640px)'><h1>Responsive fixture</h1><p class=wide>Wide layout</p><p class=compact>Compact layout</p><p class=always id=count>Counter 0</p><button id=increment>Increment</button><script>let n=0;document.getElementById('increment').addEventListener('click',()=>document.getElementById('count').textContent='Counter '+(++n))</script>";charset='utf-8'
+            body=b"<title>Responsive fixture</title><style>:root{--spacing:1ch 2ch}.wide{display:none;padding:var(--spacing)}@media screen and (min-width:640px){.wide{display:block}.compact{display:none}}@media print{p{display:none}}@supports (unavailable:yes){p{display:none}}</style><link rel=stylesheet href='/wide.css' media='(min-width:640px)'><h1>Responsive fixture</h1><p class=wide id=wide>Wide layout</p><p class=compact>Compact layout</p><p class=always id=count>Counter 0</p><button id=increment>Increment</button><script>let n=0;document.getElementById('increment').addEventListener('click',()=>document.getElementById('count').textContent='Counter '+(++n));document.getElementById('increment').addEventListener('click',()=>{if(n===2)document.getElementById('wide').style.setProperty('--Tone','lime')})</script>";charset='utf-8'
         else:
             body="""<title>Design fixture</title><style>body{background:#fff;color:rgb(32,33,36)}main{display:grid;grid-template-columns:24ch 1fr;gap:2ch}.sidebar{color:rebeccapurple}.card{color:hsl(210 100% 35%)}</style><main><aside class=sidebar><h2>Navigation</h2><a href='/latin'>Café français</a></aside><article class=card><h1>Tiếng Việt</h1><p id=dynamic>Before JS</p><script>document.getElementById('dynamic').textContent='Live JavaScript works';</script></article></main>""".encode();charset='utf-8'
         self.send_response(200);self.send_header('Content-Type','text/html; charset='+charset);self.end_headers();self.wfile.write(body)
@@ -41,7 +41,7 @@ try:
             session.send(f'\x0chttp://127.0.0.1:{server.server_port}/responsive\r'.encode());session.wait_for('Compact layout');assert 'Wide layout'not in session.screen_text()
             session.send(b'\r');session.wait_for('Counter 1');resize(110);session.wait_for('Wide layout');assert 'Compact layout'not in session.screen_text()
             assert b'38;2;0;0;255'in session.screen_bytes,'wide-only cached stylesheet was not applied'
-            session.send(b'\r');session.wait_for('Counter 2');resize(70);session.wait_for('Compact layout');resize(110);session.wait_for('Wide layout')
+            session.send(b'\r');session.wait_for('Counter 2');session.wait_until(lambda:b'38;2;0;255;0'in session.screen_bytes,label='JS custom property changes visible color');resize(70);session.wait_for('Compact layout');resize(110);session.wait_for('Wide layout')
             assert server.stylesheet_requests==1,'resize fetched stylesheet again'
             session.send(b'\x1b[14~');session.wait_for('History —');session.wait_for('Legacy café')
             session.send(b'q');assert session.process.wait(timeout=5)==0
