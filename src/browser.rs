@@ -307,6 +307,10 @@ pub fn run<B: Backend<Error = std::io::Error>>(
     let mut preview_frame = None::<metis_engine::media::Frame>;
     let mut preview_loading = false;
     let mut diagnostic_scroll = 0u16;
+    let remote_suggestions = crate::suggestions::Suggestions::new();
+    let mut remote_generation = 0;
+    let mut remote_due = None::<std::time::Instant>;
+    let mut remote_context = (String::new(), false, false);
     let mut suggestion_query = String::new();
     let mut suggestions = Vec::<(String, String)>::new();
     let mut suggestion_selected = None::<usize>;
@@ -628,10 +632,47 @@ pub fn run<B: Backend<Error = std::io::Error>>(
             );
             last_tick = std::time::Instant::now();
         }
-        if mode == Mode::Address && input != suggestion_query {
+        let context = (
+            settings.suggestion_url.clone(),
+            settings.search_suggestions,
+            mode == Mode::Address,
+        );
+        if input != suggestion_query || context != remote_context {
             suggestion_query = input.clone();
+            remote_context = context;
+            remote_generation = remote_suggestions.invalidate();
+            remote_due = (mode == Mode::Address
+                && settings.search_suggestions
+                && crate::suggestions::query(&input).is_some())
+            .then(|| std::time::Instant::now() + Duration::from_millis(250));
             suggestions = address_suggestions(db, &input)?;
             suggestion_selected = None;
+        }
+        if remote_due.is_some_and(|due| std::time::Instant::now() >= due) {
+            if let Some(query) = crate::suggestions::query(&input) {
+                if remote_suggestions.request(crate::suggestions::Job {
+                    generation: remote_generation,
+                    endpoint: settings.suggestion_url.clone(),
+                    query,
+                }) {
+                    remote_due = None;
+                }
+            }
+        }
+        while let Some(reply) = remote_suggestions.poll() {
+            if reply.generation == remote_generation
+                && mode == Mode::Address
+                && settings.search_suggestions
+            {
+                for phrase in &reply.phrases {
+                    if suggestions.len() >= 12 {
+                        break;
+                    }
+                    if !suggestions.iter().any(|(_, target)| target == phrase) {
+                        suggestions.push((format!("Search suggestion · {phrase}"), phrase.clone()));
+                    }
+                }
+            }
         }
         let download_rows = downloads.snapshot();
         download_selected = download_selected.min(download_rows.len().saturating_sub(1));
@@ -837,6 +878,8 @@ pub fn run<B: Backend<Error = std::io::Error>>(
                     format!("Theme: {:?}", settings.theme),
                     format!("ASCII borders: {}", settings.ascii_borders),
                     format!("JavaScript: {}", settings.javascript),
+                    format!("Online search suggestions: {} (sends typed searches to provider)", settings.search_suggestions),
+                    format!("Suggestion URL: {}", settings.suggestion_url),
                 ];
                 let text = if mode == Mode::SettingValue {
                     format!("Edit setting\n\n{input}\n\nEnter saves | Esc cancels")
@@ -1152,15 +1195,17 @@ pub fn run<B: Backend<Error = std::io::Error>>(
             match key.code {
                 KeyCode::Esc => mode = Mode::Browse,
                 KeyCode::Up | KeyCode::Char('k') => setting_index = setting_index.saturating_sub(1),
-                KeyCode::Down | KeyCode::Char('j') => setting_index = (setting_index + 1).min(4),
+                KeyCode::Down | KeyCode::Char('j') => setting_index = (setting_index + 1).min(6),
                 KeyCode::Enter => {
                     match setting_index {
-                        0 | 1 => {
+                        0 | 1 | 6 => {
                             mode = Mode::SettingValue;
                             input = if setting_index == 0 {
                                 settings.homepage.clone()
-                            } else {
+                            } else if setting_index == 1 {
                                 settings.search_url.clone()
+                            } else {
+                                settings.suggestion_url.clone()
                             };
                         }
                         2 => {
@@ -1172,7 +1217,8 @@ pub fn run<B: Backend<Error = std::io::Error>>(
                             };
                         }
                         3 => settings.ascii_borders = !settings.ascii_borders,
-                        _ => settings.javascript = !settings.javascript,
+                        4 => settings.javascript = !settings.javascript,
+                        _ => settings.search_suggestions = !settings.search_suggestions,
                     }
                     if mode == Mode::Settings {
                         status = match crate::config::save(&config_path, &settings) {
@@ -1226,8 +1272,10 @@ pub fn run<B: Backend<Error = std::io::Error>>(
                         let mut candidate = settings.clone();
                         if setting_index == 0 {
                             candidate.homepage = input.clone();
-                        } else {
+                        } else if setting_index == 1 {
                             candidate.search_url = input.clone();
+                        } else {
+                            candidate.suggestion_url = input.clone();
                         }
                         match crate::config::save(&config_path, &candidate) {
                             Ok(()) => {

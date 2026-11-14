@@ -9,6 +9,7 @@ mod media_view;
 mod network;
 mod profiles;
 mod security;
+mod suggestions;
 mod terminal;
 mod worker;
 use anyhow::{bail, Context, Result};

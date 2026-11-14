@@ -21,6 +21,8 @@ pub enum Theme {
 pub struct Settings {
     pub homepage: String,
     pub search_url: String,
+    pub search_suggestions: bool,
+    pub suggestion_url: String,
     pub theme: Theme,
     pub ascii_borders: bool,
     pub javascript: bool,
@@ -31,6 +33,8 @@ impl Default for Settings {
         Self {
             homepage: String::new(),
             search_url: "https://duckduckgo.com/html/?q={query}".into(),
+            search_suggestions: false,
+            suggestion_url: "https://duckduckgo.com/ac/?q={query}&type=list".into(),
             theme: Theme::Auto,
             ascii_borders: false,
             javascript: true,
@@ -41,6 +45,7 @@ impl Default for Settings {
 impl Settings {
     pub fn validate(&self) -> Result<()> {
         self.limits.validate()?;
+        crate::suggestions::endpoint(&self.suggestion_url)?;
         if !self.homepage.is_empty() {
             crate::normalize_address(&self.homepage).context("Invalid homepage")?;
         }
