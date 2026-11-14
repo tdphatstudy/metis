@@ -48,6 +48,9 @@ impl RenderRequest {
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "command", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Command {
+    Image {
+        request: crate::media::ImageRequest,
+    },
     Render {
         request: RenderRequest,
     },
@@ -86,6 +89,8 @@ pub struct Envelope {
 pub struct Reply {
     pub id: u64,
     pub page: Option<crate::engine::Page>,
+    #[serde(default)]
+    pub frame: Option<crate::media::Frame>,
     pub prevented: bool,
     pub error: Option<String>,
 }

@@ -11,6 +11,7 @@ python3 tests/startup.py
 python3 tests/browsing.py
 python3 tests/experience.py
 python3 tests/downloads.py
+python3 tests/images.py
 python3 tests/security_browser.py
 python3 tests/terminals.py
 python3 tests/limits.py

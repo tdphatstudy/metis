@@ -30,6 +30,7 @@ jobs:
           python3 tests/terminals.py
           python3 tests/experience.py
           python3 tests/downloads.py
+          python3 tests/images.py
           python3 tests/limits.py
           python3 tests/fuzz_worker.py
           python3 tests/memory.py

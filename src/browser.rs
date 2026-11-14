@@ -21,6 +21,7 @@ struct Tab {
     generation: u64,
     url: String,
     page: Page,
+    image: Option<metis_engine::media::Frame>,
     scroll: u16,
     horizontal: u16,
     link: usize,
@@ -70,6 +71,7 @@ impl Tab {
         }
         self.loading = false;
         self.before_navigation = None;
+        self.image = None;
         self.scroll = 0;
         self.horizontal = 0;
         self.link = 0;
@@ -103,9 +105,13 @@ enum Mode {
     Hints,
     Diagnostics,
     Downloads,
+    Images,
+    ImageView,
 }
 enum Task {
     Load,
+    PreviewImage { token: u64 },
+    ResizeImage { preview: Option<u64> },
     Worker(crate::protocol::Command),
     Suspend,
     Close,
@@ -122,6 +128,7 @@ struct Request {
     generation: u64,
     url: String,
     width: usize,
+    height: usize,
     javascript: bool,
     initiator: Option<String>,
     submission: Option<crate::network::Submission>,
@@ -133,6 +140,7 @@ impl Request {
             generation: tab.generation,
             url: String::new(),
             width: 0,
+            height: 0,
             javascript: false,
             initiator: None,
             submission: None,
@@ -143,6 +151,7 @@ impl Request {
 }
 struct Response {
     download: Option<i64>,
+    preview: Option<u64>,
     id: u64,
     generation: u64,
     result: std::result::Result<crate::protocol::Reply, String>,
@@ -206,19 +215,31 @@ pub fn run<B: Backend<Error = std::io::Error>>(
                 Task::Worker(crate::protocol::Command::Fields { fields, .. }) => fields.clone(),
                 _ => Vec::new(),
             };
+            let preview = match &r.task {
+                Task::PreviewImage { token } => Some(*token),
+                Task::ResizeImage { preview } => *preview,
+                _ => None,
+            };
             let mut download = None;
             let result = match r.task {
                 Task::Load => broker
                     .load(
                         &r.url,
                         r.width,
+                        r.height,
                         r.javascript,
                         r.initiator.as_deref(),
                         r.submission,
                     )
                     .and_then(|outcome| {
+                        let mut image = None;
                         let page = match outcome {
                             crate::network::Outcome::Page(page) => Some(page),
+                            crate::network::Outcome::Image { frame, url } => {
+                                let page = image_page(&frame, url);
+                                image = Some(frame);
+                                Some(page)
+                            }
                             crate::network::Outcome::Download(response) => {
                                 download = Some(loader_downloads.prepared(response)?);
                                 None
@@ -227,10 +248,15 @@ pub fn run<B: Backend<Error = std::io::Error>>(
                         Ok(crate::protocol::Reply {
                             id: 0,
                             page,
+                            frame: image,
                             prevented: false,
                             error: None,
                         })
                     }),
+                Task::PreviewImage { .. } => broker
+                    .preview_image(&r.url, r.width, r.height)
+                    .map(image_reply),
+                Task::ResizeImage { .. } => broker.resize_image(r.width, r.height).map(image_reply),
                 Task::Worker(command) => broker.command(command),
                 Task::Suspend => {
                     broker.suspend();
@@ -245,6 +271,7 @@ pub fn run<B: Backend<Error = std::io::Error>>(
             if results
                 .send(Response {
                     download,
+                    preview,
                     id: r.id,
                     generation: r.generation,
                     result,
@@ -275,12 +302,17 @@ pub fn run<B: Backend<Error = std::io::Error>>(
     let mut last_tick = std::time::Instant::now();
     let mut download_selected = 0usize;
     let mut downloads_return = Mode::Browse;
+    let mut image_selected = 0usize;
+    let mut preview_token = 0u64;
+    let mut preview_frame = None::<metis_engine::media::Frame>;
+    let mut preview_loading = false;
     let mut diagnostic_scroll = 0u16;
     let mut suggestion_query = String::new();
     let mut suggestions = Vec::<(String, String)>::new();
     let mut suggestion_selected = None::<usize>;
     let animation_clock = std::time::Instant::now();
     loop {
+        image_selected = image_selected.min(tabs[active].page.images.len().saturating_sub(1));
         let active_id = tabs[active].id;
         while let Ok(r) = responses.try_recv() {
             if let Some(t) = tabs
@@ -290,7 +322,23 @@ pub fn run<B: Backend<Error = std::io::Error>>(
                 t.outstanding = t.outstanding.saturating_sub(1);
                 t.busy = t.outstanding > 0;
                 match r.result {
-                    Ok(reply) => {
+                    Ok(mut reply) => {
+                        let returned_frame = reply.frame.take();
+                        if let Some(token) = r.preview {
+                            if token == preview_token && t.id == active_id {
+                                preview_loading = false;
+                                if let Some(frame) = returned_frame {
+                                    preview_frame = Some(frame);
+                                    mode = Mode::ImageView;
+                                    status = "Image ready · Esc returns".into();
+                                }
+                            }
+                            continue;
+                        }
+                        if !r.navigation && returned_frame.is_some() {
+                            t.image = returned_frame;
+                            continue;
+                        }
                         if let Some(id) = r.download {
                             t.loading = false;
                             if let Some(previous) = t.before_navigation.take() {
@@ -363,6 +411,7 @@ pub fn run<B: Backend<Error = std::io::Error>>(
                             if r.navigation {
                                 db.execute("INSERT INTO page_metadata VALUES(?1,?2) ON CONFLICT(url) DO UPDATE SET title=excluded.title", params![if page.url.is_empty(){&t.url}else{&page.url}, page.title])?;
                                 t.accept(r.generation, Ok(page));
+                                t.image = returned_frame;
                                 db.execute(
                                     "INSERT INTO history VALUES(?1,unixepoch())",
                                     params![t.url],
@@ -377,6 +426,15 @@ pub fn run<B: Backend<Error = std::io::Error>>(
                         }
                     }
                     Err(error) => {
+                        if let Some(token) = r.preview {
+                            if token == preview_token && t.id == active_id {
+                                preview_loading = false;
+                                preview_frame = None;
+                                status = format!("Image preview failed: {error}");
+                                mode = Mode::Images;
+                            }
+                            continue;
+                        }
                         t.page.has_timers = false;
                         t.dirty_fields.clear();
                         if r.navigation {
@@ -505,6 +563,7 @@ pub fn run<B: Backend<Error = std::io::Error>>(
                         generation: t.generation,
                         url: t.url.clone(),
                         width: terminal.size()?.width as usize,
+                        height: terminal.size()?.height.saturating_sub(7) as usize,
                         javascript: settings.javascript,
                         initiator,
                         submission: pending_submission.take(),
@@ -535,14 +594,28 @@ pub fn run<B: Backend<Error = std::io::Error>>(
                 None,
             );
         }
-        if !tabs[active].busy && !tabs[active].loading {
-            if let Some(width) = tabs[active].reflow.take() {
-                send_command(
-                    &tx,
-                    &mut tabs[active],
-                    crate::protocol::Command::Resize { width },
-                    None,
-                );
+        if let Some(width) = tabs[active].reflow {
+            if !tabs[active].busy && !tabs[active].loading {
+                tabs[active].reflow = None;
+                if tabs[active].image.is_some() || mode == Mode::ImageView {
+                    let token = (mode == Mode::ImageView).then_some(preview_token);
+                    let rows = terminal.size()?.height.saturating_sub(7) as usize;
+                    request_image(
+                        &tx,
+                        &mut tabs[active],
+                        Task::ResizeImage { preview: token },
+                        String::new(),
+                        width,
+                        rows,
+                    );
+                } else {
+                    send_command(
+                        &tx,
+                        &mut tabs[active],
+                        crate::protocol::Command::Resize { width },
+                        None,
+                    );
+                }
             }
         }
         if last_tick.elapsed() >= Duration::from_millis(100) && tabs[active].page.has_timers {
@@ -654,6 +727,13 @@ pub fn run<B: Backend<Error = std::io::Error>>(
                 .scroll((0, t.horizontal)),
                 areas[2],
             );
+            if let Some(frame)=&t.image {
+                let mut image_area=areas[2];
+                f.render_widget(Clear,image_area);
+                f.render_widget(Paragraph::new(format!("Image preview · {} × {} · D saves image",frame.original_width,frame.original_height)),rect_line(image_area));
+                image_area.y=image_area.y.saturating_add(1);image_area.height=image_area.height.saturating_sub(1);
+                f.render_widget(crate::media_view::Image{frame,depth:page_depth,ascii:settings.ascii_borders||crate::chrome::ascii()},image_area);
+            }
             if mode == Mode::Address && !suggestions.is_empty() {
                 let area = ratatui::layout::Rect::new(
                     areas[2].x,
@@ -701,8 +781,31 @@ pub fn run<B: Backend<Error = std::io::Error>>(
                 f.render_widget(Clear,areas[2]);
                 f.render_widget(Paragraph::new(lines.join("\n")).wrap(ratatui::widgets::Wrap{trim:false}).scroll((diagnostic_scroll,0)),areas[2]);
             }
-            if t.page.lines.iter().all(|line|line.trim().is_empty()) && !t.loading && mode==Mode::Browse && !t.url.is_empty() {
+            if t.image.is_none()&&t.page.lines.iter().all(|line|line.trim().is_empty()) && !t.loading && mode==Mode::Browse && !t.url.is_empty() {
                 f.render_widget(Paragraph::new("No visible page content.\nThis page may require web APIs that Metis does not support yet.\nF8 shows page/script diagnostics · r reloads · Ctrl+L opens another address."),areas[2]);
+            }
+            if mode==Mode::Images {
+                f.render_widget(Clear,areas[2]);
+                let mut lines=vec![Line::raw("Images in this page · Up/Down select · Enter preview · Esc back"),Line::raw("")];
+                let count=areas[2].height.saturating_sub(2)as usize/2;
+                let start=image_selected.saturating_sub(count.saturating_sub(1));
+                for (index,image)in t.page.images.iter().enumerate().skip(start).take(count.max(1)) {
+                    lines.push(Line::styled(format!("{} {}. {}",if index==image_selected{">"}else{" "},index+1,clean(&image.label)),if index==image_selected{Style::default().add_modifier(Modifier::REVERSED)}else{Style::default()}));
+                    lines.push(Line::raw(format!("    {}",if image.target.starts_with("data:"){"Inline image".into()}else{image.target.chars().take(180).collect::<String>()})));
+                }
+                if t.page.images.is_empty(){lines.push(Line::raw("No image references in the current document"));}
+                f.render_widget(Paragraph::new(lines),areas[2]);
+            }
+            if mode==Mode::ImageView {
+                f.render_widget(Clear,areas[2]);
+                if preview_loading {
+                    f.render_widget(Paragraph::new(format!("Loading image… {spinner}\nEsc returns")),areas[2]);
+                }else if let Some(frame)=&preview_frame {
+                    let mut area=areas[2];
+                    f.render_widget(Paragraph::new(format!("Image preview · {} × {} · Esc returns to images",frame.original_width,frame.original_height)),rect_line(area));
+                    area.y=area.y.saturating_add(1);area.height=area.height.saturating_sub(1);
+                    f.render_widget(crate::media_view::Image{frame,depth:page_depth,ascii:settings.ascii_borders||crate::chrome::ascii()},area);
+                }
             }
             if mode == Mode::Downloads {
                 f.render_widget(Clear,areas[2]);
@@ -769,7 +872,7 @@ pub fn run<B: Backend<Error = std::io::Error>>(
                     format!("Find: {input}\nEnter searches | Esc cancels")
                 } else {
                     format!(
-                        "Tab links | F4 history | F7 downloads | F2 settings | {link}\n{}",
+                        "Tab links | i images | F4 history | F7 downloads | {link}\n{}",
                         if t.loading { &loading_status } else { &status }
                     )
                 }),
@@ -897,6 +1000,63 @@ pub fn run<B: Backend<Error = std::io::Error>>(
                 let _ = tx.try_send(Request::operation(&tabs[active], Task::Suspend, None));
             }
             mode = Mode::Browse;
+            continue;
+        }
+        if mode == Mode::ImageView {
+            if matches!(key.code, KeyCode::Esc | KeyCode::Char('q')) {
+                preview_token = preview_token.wrapping_add(1);
+                preview_loading = false;
+                mode = Mode::Images;
+                if !tabs[active].page.url.is_empty() {
+                    tabs[active].reflow = Some(terminal.size()?.width as usize);
+                }
+            }
+            continue;
+        }
+        if mode == Mode::Images {
+            match key.code {
+                KeyCode::Esc | KeyCode::Char('q') => mode = Mode::Browse,
+                KeyCode::Up | KeyCode::Char('k') => {
+                    image_selected = image_selected.saturating_sub(1)
+                }
+                KeyCode::Down | KeyCode::Char('j') => {
+                    image_selected =
+                        (image_selected + 1).min(tabs[active].page.images.len().saturating_sub(1))
+                }
+                KeyCode::Enter => {
+                    let tab = &mut tabs[active];
+                    if let Some(image) = tab.page.images.get(image_selected) {
+                        let target = url::Url::parse(if tab.page.base_url.is_empty() {
+                            &tab.url
+                        } else {
+                            &tab.page.base_url
+                        })
+                        .and_then(|base| base.join(&image.target));
+                        match target {
+                            Ok(target) => {
+                                preview_token = preview_token.wrapping_add(1);
+                                let size = terminal.size()?;
+                                if request_image(
+                                    &tx,
+                                    tab,
+                                    Task::PreviewImage {
+                                        token: preview_token,
+                                    },
+                                    target.to_string(),
+                                    size.width as usize,
+                                    size.height.saturating_sub(7) as usize,
+                                ) {
+                                    preview_loading = true;
+                                    preview_frame = None;
+                                    mode = Mode::ImageView;
+                                }
+                            }
+                            Err(error) => status = format!("Invalid image URL: {error}"),
+                        }
+                    }
+                }
+                _ => {}
+            }
             continue;
         }
         if mode == Mode::Downloads {
@@ -1097,6 +1257,10 @@ pub fn run<B: Backend<Error = std::io::Error>>(
         }
         let t = &mut tabs[active];
         match key.code {
+            KeyCode::Char('i') => {
+                image_selected = 0;
+                mode = Mode::Images;
+            }
             KeyCode::Char('d') | KeyCode::Char('D') if !t.url.is_empty() => {
                 let target = if key.code == KeyCode::Char('d') {
                     t.page
@@ -1221,6 +1385,54 @@ pub fn run<B: Backend<Error = std::io::Error>>(
         }
     }
     Ok(())
+}
+fn rect_line(area: ratatui::layout::Rect) -> ratatui::layout::Rect {
+    ratatui::layout::Rect {
+        height: area.height.min(1),
+        ..area
+    }
+}
+fn image_page(frame: &metis_engine::media::Frame, url: String) -> Page {
+    Page {
+        version: 1,
+        title: format!(
+            "Image · {} × {}",
+            frame.original_width, frame.original_height
+        ),
+        lines: vec!["Image preview".into()],
+        base_url: url.clone(),
+        url,
+        ..Default::default()
+    }
+}
+fn image_reply(frame: metis_engine::media::Frame) -> crate::protocol::Reply {
+    crate::protocol::Reply {
+        id: 0,
+        page: None,
+        frame: Some(frame),
+        prevented: false,
+        error: None,
+    }
+}
+fn request_image(
+    tx: &mpsc::SyncSender<Request>,
+    tab: &mut Tab,
+    task: Task,
+    url: String,
+    width: usize,
+    height: usize,
+) -> bool {
+    let mut request = Request::operation(tab, task, None);
+    request.url = url;
+    request.width = width;
+    request.height = height;
+    if tx.try_send(request).is_ok() {
+        tab.outstanding += 1;
+        tab.busy = true;
+        true
+    } else {
+        false
+    }
 }
 fn show_collection(tab: &mut Tab, db: &Connection, history: bool) -> Result<()> {
     let sql = if history {

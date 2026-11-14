@@ -4,7 +4,7 @@ Experimental Rust terminal browser for Linux without a desktop. The alpha implem
 
 ## Development upgrade
 
-The current development branch improves rendering and TUI behavior. Google and YouTube compatibility, image/video previews and online suggestions are still being developed; the published alpha does not establish those capabilities. Downloads are available in the development TUI via F7 (`d` saves a link, `D` saves the page), with per-profile storage and progress/cancel. See [the active acceptance ledger](docs/EXPERIENCE_UPGRADE.md). Run the current source with `cargo run --locked`.
+The current development branch improves rendering and TUI behavior. Google and YouTube compatibility, video previews and online suggestions are still being developed; the published alpha does not establish those capabilities. Downloads are available in the development TUI via F7 (`d` saves a link, `D` saves the page), with per-profile storage and progress/cancel. Direct raster image URLs open a character preview; `i` lists images in an HTML page for preview. PNG/JPEG/GIF/WebP/BMP/ICO decode inside the sandbox, with ASCII fallback on monochrome terminals. See [the active acceptance ledger](docs/EXPERIENCE_UPGRADE.md). Run the current source with `cargo run --locked`.
 
 ## Run
 

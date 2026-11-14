@@ -18,6 +18,7 @@ pub struct Worker {
     replies: mpsc::Receiver<Result<Reply>>,
     sequence: u64,
     timeout: Duration,
+    healthy: bool,
 }
 impl Worker {
     pub fn spawn(limits: &crate::limits::Limits) -> Result<Self> {
@@ -60,9 +61,15 @@ impl Worker {
             replies,
             sequence: 0,
             timeout: Duration::from_millis(limits.worker_timeout_ms),
+            healthy: true,
         })
     }
+    pub fn healthy(&self) -> bool {
+        self.healthy
+    }
     pub fn request(&mut self, payload: Command) -> Result<Reply> {
+        let image_operation = matches!(&payload, Command::Image { .. });
+        let mut recoverable = false;
         self.sequence += 1;
         let mut encoded = serde_json::to_vec(&Envelope {
             id: self.sequence,
@@ -95,14 +102,24 @@ impl Worker {
                 bail!("Renderer reply sequence mismatch");
             }
             if let Some(error) = &reply.error {
+                // A bounded codec rejection leaves the document VM intact. Transport,
+                // framing and validation failures still terminate the worker.
+                recoverable = image_operation
+                    && reply.page.is_none()
+                    && reply.frame.is_none()
+                    && reply.prevented;
                 bail!("Renderer: {}", crate::clean(error));
             }
             if let Some(page) = &reply.page {
                 page.validate()?;
             }
+            if let Some(frame) = &reply.frame {
+                frame.validate()?;
+            }
             Ok(reply)
         })();
-        if result.is_err() {
+        if result.is_err() && !recoverable {
+            self.healthy = false;
             let _ = self.child.kill();
             let _ = self.child.wait();
         }
@@ -214,8 +231,13 @@ pub fn run(memory_mb: usize) -> Result<()> {
     let mut document: Option<Document> = None;
     while let Some(frame) = protocol::frame(&mut input, protocol::MAX_REQUEST)? {
         let envelope: Envelope = serde_json::from_slice(&frame)?;
+        let mut output_frame = None;
         let result = (|| -> Result<(Option<Page>, bool)> {
             match envelope.payload {
+                Command::Image { request } => {
+                    output_frame = Some(metis_engine::media::decode(request)?);
+                    Ok((None, false))
+                }
                 Command::Render { request } => {
                     let width = request.width;
                     document = Some(Document::new(request)?);
@@ -306,12 +328,14 @@ pub fn run(memory_mb: usize) -> Result<()> {
             Ok((page, prevented)) => Reply {
                 id: envelope.id,
                 page,
+                frame: output_frame,
                 prevented,
                 error: None,
             },
             Err(_) => Reply {
                 id: envelope.id,
                 page: None,
+                frame: None,
                 prevented: true,
                 error: Some("Document operation failed or exceeded its limits".into()),
             },

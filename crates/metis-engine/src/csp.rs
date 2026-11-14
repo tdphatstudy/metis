@@ -151,6 +151,12 @@ impl Policy {
             .iter()
             .all(|policy| Self::sandbox(policy, "allow-downloads"))
     }
+    pub fn image(&self, target: &Url) -> bool {
+        self.policies.iter().all(|policy| {
+            Self::list(policy, &["img-src", "default-src"])
+                .is_none_or(|sources| sources.iter().any(|source| self.source(source, target)))
+        })
+    }
     pub fn base(&self, target: &Url) -> bool {
         self.policies.iter().all(|policy| {
             Self::list(policy, &["base-uri"])
@@ -158,6 +164,9 @@ impl Policy {
         })
     }
     fn source(&self, source: &str, target: &Url) -> bool {
+        if target.scheme() == "data" {
+            return source == "data:";
+        }
         if !matches!(target.scheme(), "http" | "https") {
             return false;
         }
@@ -290,6 +299,19 @@ mod tests {
             "https://example.com/doc",
             &values.iter().map(|s| s.to_string()).collect::<Vec<_>>(),
         )
+    }
+    #[test]
+    fn image_policies_require_explicit_inline_permission_and_intersect() {
+        let local = Url::parse("https://example.com/picture.png").unwrap();
+        let remote = Url::parse("https://cdn.example.net/picture.png").unwrap();
+        let inline = Url::parse("data:image/png;base64,AAAA").unwrap();
+        assert!(policy(&[]).image(&remote));
+        assert!(policy(&["default-src 'self'"]).image(&local));
+        assert!(!policy(&["default-src 'self'"]).image(&remote));
+        assert!(!policy(&["img-src *"]).image(&inline));
+        assert!(policy(&["img-src data:"]).image(&inline));
+        assert!(!policy(&["img-src 'none'"]).image(&local));
+        assert!(!policy(&["img-src data:", "img-src 'self'"]).image(&inline));
     }
     #[test]
     fn conjunctive_sources_and_directive_fallbacks() {

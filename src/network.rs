@@ -41,6 +41,18 @@ fn read(response: reqwest::blocking::Response, limit: usize) -> Result<String> {
     let (decoded, _, _) = encoding.decode(&bytes);
     Ok(decoded.into_owned())
 }
+fn read_image(response: reqwest::blocking::Response) -> Result<Vec<u8>> {
+    let limit = metis_engine::media::MAX_ENCODED;
+    if response.content_length().is_some_and(|n| n > limit as u64) {
+        bail!("Image exceeds 4 MiB encoded limit");
+    }
+    let mut bytes = Vec::new();
+    response.take((limit + 1) as u64).read_to_end(&mut bytes)?;
+    if bytes.len() > limit {
+        bail!("Image exceeds 4 MiB encoded limit");
+    }
+    Ok(bytes)
+}
 #[derive(Clone)]
 pub struct Submission {
     pub source: String,
@@ -53,6 +65,7 @@ struct Cached {
     url: String,
     warnings: Vec<String>,
 }
+type CachedImage = (Arc<Vec<u8>>, String);
 pub struct Broker {
     cookies: Arc<crate::cookies::Jar>,
     db: Connection,
@@ -60,9 +73,14 @@ pub struct Broker {
     cache: std::collections::BTreeMap<(u64, u64), Cached>,
     key: (u64, u64),
     limits: crate::limits::Limits,
+    images: std::collections::BTreeMap<(u64, u64), CachedImage>,
 }
 pub enum Outcome {
     Page(Page),
+    Image {
+        frame: metis_engine::media::Frame,
+        url: String,
+    },
     Download(reqwest::blocking::Response),
 }
 impl Broker {
@@ -95,6 +113,7 @@ impl Broker {
             cache: Default::default(),
             key: (0, 0),
             limits,
+            images: Default::default(),
         })
     }
     pub fn select(&mut self, key: (u64, u64)) {
@@ -105,6 +124,7 @@ impl Broker {
     }
     pub fn close(&mut self, id: u64) {
         self.cache.retain(|(tab, _), _| *tab != id);
+        self.images.retain(|(tab, _), _| *tab != id);
         if self.active.as_ref().is_some_and(|(key, _)| key.0 == id) {
             self.active = None;
         }
@@ -127,7 +147,11 @@ impl Broker {
             .context("No active worker")?
             .1
             .request(command);
-        if result.is_err() {
+        if self
+            .active
+            .as_ref()
+            .is_some_and(|(_, worker)| !worker.healthy())
+        {
             self.active = None;
         }
         let mut reply = result?;
@@ -135,6 +159,16 @@ impl Broker {
             page.url = cached.url;
             page.warnings.extend(cached.warnings);
             page.validate()?;
+            if let Some(current) = self.cache.get_mut(&self.key) {
+                for policy in &page.policies {
+                    if !current.request.csp.contains(policy) {
+                        if current.request.csp.len() >= 32 {
+                            bail!("Too many document security policies");
+                        }
+                        current.request.csp.push(policy.clone());
+                    }
+                }
+            }
         }
         Ok(reply)
     }
@@ -142,6 +176,7 @@ impl Broker {
         &mut self,
         address: &str,
         width: usize,
+        height: usize,
         javascript: bool,
         initiator: Option<&str>,
         submission: Option<Submission>,
@@ -161,7 +196,7 @@ impl Broker {
                         .download()
                 });
         let result = self
-            .load_page(address, width, javascript, submission)
+            .load_page(address, width, height, javascript, submission)
             .and_then(|outcome| {
                 if matches!(&outcome, Outcome::Download(_)) && !downloads_allowed {
                     bail!("Downloads blocked by page sandbox policy");
@@ -170,6 +205,11 @@ impl Broker {
             });
         if matches!(&result, Ok(Outcome::Download(_))) {
             // A download does not replace the current document or its VM.
+            if let Some(old_key) = self.images.keys().copied().find(|key| key.0 == self.key.0) {
+                if let Some(image) = self.images.remove(&old_key) {
+                    self.images.insert(self.key, image);
+                }
+            }
             let old_key = self.cache.keys().copied().find(|key| key.0 == self.key.0);
             if let Some(old_key) = old_key {
                 if let Some(cached) = self.cache.remove(&old_key) {
@@ -182,6 +222,10 @@ impl Broker {
                 }
             }
         }
+        self.save_cookies()?;
+        result
+    }
+    fn save_cookies(&self) -> Result<()> {
         let store = self
             .cookies
             .store
@@ -194,12 +238,111 @@ impl Broker {
             bail!("Cookie storage quota exceeded");
         }
         self.db.execute("INSERT INTO cookie_store(id,data) VALUES(1,?1) ON CONFLICT(id) DO UPDATE SET data=excluded.data",rusqlite::params![data]).context("Cannot save profile cookies")?;
-        result
+        Ok(())
+    }
+    fn image_frame(
+        &mut self,
+        bytes: &[u8],
+        columns: usize,
+        rows: usize,
+    ) -> Result<metis_engine::media::Frame> {
+        let command = crate::protocol::Command::Image {
+            request: metis_engine::media::ImageRequest::new(
+                bytes,
+                columns.clamp(1, 240) as u32,
+                rows.clamp(1, 80) as u32,
+            )?,
+        };
+        let reply = if self.cache.contains_key(&self.key) {
+            self.command(command)?
+        } else {
+            self.active = None;
+            crate::worker::Worker::spawn(&self.limits)?.request(command)?
+        };
+        reply.frame.context("Image decoder returned no frame")
+    }
+    fn remember_image(
+        &mut self,
+        bytes: Vec<u8>,
+        url: String,
+        columns: usize,
+        rows: usize,
+    ) -> Result<metis_engine::media::Frame> {
+        let frame = self.image_frame(&bytes, columns, rows)?;
+        self.images.retain(|(id, _), _| *id != self.key.0);
+        self.images.insert(self.key, (Arc::new(bytes), url));
+        while self.images.len() > 5 {
+            self.images.pop_first();
+        }
+        Ok(frame)
+    }
+    pub fn resize_image(
+        &mut self,
+        columns: usize,
+        rows: usize,
+    ) -> Result<metis_engine::media::Frame> {
+        let (bytes, _) = self
+            .images
+            .get(&self.key)
+            .context("Image is no longer cached")?
+            .clone();
+        self.image_frame(&bytes, columns, rows)
+    }
+    pub fn preview_image(
+        &mut self,
+        address: &str,
+        columns: usize,
+        rows: usize,
+    ) -> Result<metis_engine::media::Frame> {
+        use base64::Engine;
+        let target = url::Url::parse(address)?;
+        let cached = self
+            .cache
+            .get(&self.key)
+            .context("No current document for image preview")?;
+        let policy = crate::csp::Policy::new(&cached.request.base_url, &cached.request.csp);
+        if !policy.image(&target) {
+            bail!("Image blocked by document policy");
+        }
+        let bytes = if target.scheme() == "data" {
+            if address.len() > 131072 {
+                bail!("Inline image exceeds byte limit");
+            }
+            let (header, data) = address.split_once(',').context("Invalid inline image")?;
+            if !header.starts_with("data:image/") || !header.ends_with(";base64") {
+                bail!("Unsupported inline image encoding");
+            }
+            base64::engine::general_purpose::STANDARD.decode(data)?
+        } else {
+            http_url(&target)?;
+            let jar = Arc::new(self.cookies.fork(Some(&cached.url), false));
+            let redirect_policy = policy.clone();
+            let client = reqwest::blocking::Client::builder()
+                .cookie_provider(jar)
+                .timeout(std::time::Duration::from_secs(10))
+                .user_agent(concat!("Metis/", env!("CARGO_PKG_VERSION")))
+                .redirect(reqwest::redirect::Policy::custom(move |attempt| {
+                    if attempt.previous().len() >= 5
+                        || http_url(attempt.url()).is_err()
+                        || !redirect_policy.image(attempt.url())
+                    {
+                        attempt.error("Image redirect blocked")
+                    } else {
+                        attempt.follow()
+                    }
+                }))
+                .build()?;
+            let result = client.get(target).send();
+            self.save_cookies()?;
+            read_image(result?.error_for_status()?)?
+        };
+        self.remember_image(bytes, address.into(), columns, rows)
     }
     fn load_page(
         &mut self,
         address: &str,
         width: usize,
+        height: usize,
         javascript: bool,
         submission: Option<Submission>,
     ) -> Result<Outcome> {
@@ -299,6 +442,16 @@ impl Broker {
             .and_then(|v| v.to_str().ok())
             .unwrap_or("")
             .to_ascii_lowercase();
+        if content_type.starts_with("image/") {
+            let bytes = read_image(response.error_for_status()?)?;
+            self.active = None;
+            let frame = self.remember_image(bytes, final_url.to_string(), width, height)?;
+            self.cache.retain(|(id, _), _| *id != self.key.0);
+            return Ok(Outcome::Image {
+                frame,
+                url: final_url.to_string(),
+            });
+        }
         if !content_type.is_empty()
             && !content_type.starts_with("text/")
             && !content_type.starts_with("application/xhtml+xml")
@@ -445,8 +598,18 @@ impl Broker {
         request.javascript = javascript && is_html;
         let mut worker = crate::worker::Worker::spawn(&request.limits)?;
         page = worker.render(request.clone())?;
+        // Meta policies inserted by initial scripts must also constrain broker fetches.
+        for policy in &page.policies {
+            if !request.csp.contains(policy) {
+                if request.csp.len() >= 32 {
+                    bail!("Too many document security policies");
+                }
+                request.csp.push(policy.clone());
+            }
+        }
         self.active = Some((self.key, worker));
         self.cache.retain(|(id, _), _| *id != self.key.0);
+        self.images.retain(|(id, _), _| *id != self.key.0);
         self.cache.insert(
             self.key,
             Cached {

@@ -5,6 +5,7 @@ mod config;
 mod cookies;
 mod downloads;
 mod forms;
+mod media_view;
 mod network;
 mod profiles;
 mod security;

@@ -27,6 +27,7 @@ toml = "0.8"
 cookie_store = "0.22"
 psl = "2"
 encoding_rs = "0.8"
+base64 = "0.22"
 
 [profile.release]
 lto = "thin"

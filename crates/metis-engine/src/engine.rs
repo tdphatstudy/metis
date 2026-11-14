@@ -28,6 +28,14 @@ pub struct Page {
     pub has_timers: bool,
     #[serde(default)]
     pub canvas: TextStyle,
+    #[serde(default)]
+    pub images: Vec<Image>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Image {
+    pub target: String,
+    pub label: String,
+    pub line: usize,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Resource {
@@ -65,6 +73,17 @@ impl Page {
     }
     /// A worker is untrusted even when its JSON is syntactically valid.
     pub fn validate(&self) -> Result<()> {
+        if self.images.len() > 128
+            || self.images.iter().any(|image| {
+                image.target.len() > 131072
+                    || unsafe_text(&image.target)
+                    || image.label.len() > 4096
+                    || unsafe_text(&image.label)
+                    || image.line >= self.lines.len()
+            })
+        {
+            bail!("Invalid image references");
+        }
         if [&self.canvas.color, &self.canvas.background]
             .into_iter()
             .flatten()
@@ -486,6 +505,7 @@ impl Layout {
             lines: Vec<String>,
             runs: Vec<TextRun>,
             links: Vec<(usize, usize)>,
+            images: Vec<(usize, usize)>,
             align: u8,
         }
         self.boundary()?;
@@ -498,6 +518,7 @@ impl Layout {
             for (column, cell) in row.into_iter().enumerate() {
                 let first_run = self.page.runs.len();
                 let first_link = self.page.links.len();
+                let first_image = self.page.images.len();
                 self.left = 0;
                 self.width = widths[column];
                 self.walk(*cell, depth, parent)?;
@@ -513,6 +534,9 @@ impl Layout {
                 let links = (first_link..self.page.links.len())
                     .map(|i| (i, self.page.links[i].line.saturating_sub(table_base)))
                     .collect();
+                let images = (first_image..self.page.images.len())
+                    .map(|i| (i, self.page.images[i].line.saturating_sub(table_base)))
+                    .collect();
                 for line in &lines {
                     widths[column] =
                         widths[column].max(unicode_width::UnicodeWidthStr::width(line.as_str()));
@@ -526,6 +550,7 @@ impl Layout {
                     lines,
                     runs,
                     links,
+                    images,
                     align,
                 });
             }
@@ -541,6 +566,9 @@ impl Layout {
             for cell in &row {
                 for &(index, relative) in &cell.links {
                     self.page.links[index].line = base + relative;
+                }
+                for &(index, relative) in &cell.images {
+                    self.page.images[index].line = base + relative;
                 }
             }
             if base > table_base {
@@ -824,6 +852,19 @@ impl Layout {
                     self.normal(" | ")?;
                 }
                 if tag == "img" {
+                    if self.page.images.len() < 128 {
+                        if let Some(source) = el.attr("src").filter(|s| s.len() <= 131072) {
+                            self.page.images.push(Image {
+                                target: safe_text(source).replace(['\n', '\t'], ""),
+                                label: safe_text(el.attr("alt").unwrap_or("Image"))
+                                    .replace(['\n', '\t'], " ")
+                                    .chars()
+                                    .take(512)
+                                    .collect(),
+                                line: self.page.lines.len(),
+                            });
+                        }
+                    }
                     self.normal(el.attr("alt").unwrap_or("[image]"))?;
                 }
                 if tag == "input" && el.attr("type") != Some("hidden") {
@@ -1066,6 +1107,11 @@ pub fn render_with_policy(
             .links
             .iter()
             .any(|l| l.line >= layout.page.lines.len())
+        || layout
+            .page
+            .images
+            .iter()
+            .any(|i| i.line >= layout.page.lines.len())
     {
         layout.flush()?;
     }
@@ -1075,6 +1121,23 @@ pub fn render_with_policy(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn images_remap_through_columns_and_trailing_images_remain_valid() {
+        let html = b"<div style='display:grid;grid-template-columns:1fr 1fr'><div><p>Above</p><img src='/left.png' alt='Left image'></div><table><tr><td><img src='/right.png' alt='Right image'></td></tr></table></div><img src='/hidden.png' hidden><img src='/trailing.png'>";
+        for width in [12, 60] {
+            let page = render(html, width).unwrap();
+            page.validate().unwrap();
+            assert_eq!(page.images.len(), 3);
+            for image in &page.images[..2] {
+                assert!(
+                    page.lines[image.line].contains(&image.label),
+                    "{}",
+                    page.text()
+                );
+            }
+            assert_eq!(page.images[2].target, "/trailing.png");
+        }
+    }
     #[test]
     fn responsive_columns_keep_unicode_links_and_canvas_colors() {
         let html = "<style>body{background:#fff;color:rgb(32,33,36)}.layout{display:grid;grid-template-columns:12ch 1fr;gap:1ch 2ch}</style><main class=layout><aside><h2>目录</h2><a href='/next'>日本語</a></aside><article style='color:rebeccapurple'>Tiếng Việt 😀</article><div>Row two</div><div>Second column</div></main>";
