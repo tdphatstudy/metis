@@ -30,6 +30,17 @@ pub struct Page {
     pub canvas: TextStyle,
     #[serde(default)]
     pub images: Vec<Image>,
+    #[serde(default)]
+    pub backgrounds: Vec<Background>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Background {
+    pub line: usize,
+    pub column: usize,
+    pub width: usize,
+    pub height: usize,
+    pub color: String,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Image {
@@ -73,6 +84,21 @@ impl Page {
     }
     /// A worker is untrusted even when its JSON is syntactically valid.
     pub fn validate(&self) -> Result<()> {
+        if self.backgrounds.len() > 10_000
+            || self.backgrounds.iter().any(|paint| {
+                paint.height == 0
+                    || paint.width == 0
+                    || paint.line >= self.lines.len()
+                    || paint.column >= MAX_OUTPUT
+                    || paint.width > MAX_OUTPUT - paint.column
+                    || paint.height > self.lines.len() - paint.line
+                    || paint.color.len() > 64
+                    || unsafe_text(&paint.color)
+                    || crate::colors::rgb(&paint.color).is_none()
+            })
+        {
+            bail!("Invalid background rectangle");
+        }
         if self.images.len() > 128
             || self.images.iter().any(|image| {
                 image.target.len() > 131072
@@ -506,6 +532,7 @@ impl Layout {
             runs: Vec<TextRun>,
             links: Vec<(usize, usize)>,
             images: Vec<(usize, usize)>,
+            backgrounds: Vec<Background>,
             align: u8,
         }
         self.boundary()?;
@@ -519,6 +546,7 @@ impl Layout {
                 let first_run = self.page.runs.len();
                 let first_link = self.page.links.len();
                 let first_image = self.page.images.len();
+                let first_background = self.page.backgrounds.len();
                 self.left = 0;
                 self.width = widths[column];
                 self.walk(*cell, depth, parent)?;
@@ -530,6 +558,10 @@ impl Layout {
                 let mut runs = self.page.runs.split_off(first_run);
                 for run in &mut runs {
                     run.line -= table_base;
+                }
+                let mut backgrounds = self.page.backgrounds.split_off(first_background);
+                for paint in &mut backgrounds {
+                    paint.line -= table_base;
                 }
                 let links = (first_link..self.page.links.len())
                     .map(|i| (i, self.page.links[i].line.saturating_sub(table_base)))
@@ -551,6 +583,7 @@ impl Layout {
                     runs,
                     links,
                     images,
+                    backgrounds,
                     align,
                 });
             }
@@ -577,6 +610,16 @@ impl Layout {
                 }
             }
             let base = self.page.lines.len();
+            let mut column = left;
+            for (index, cell) in row.iter().enumerate() {
+                for paint in &cell.backgrounds {
+                    let mut paint = paint.clone();
+                    paint.line += base;
+                    paint.column += column;
+                    self.page.backgrounds.push(paint);
+                }
+                column += widths[index] + UnicodeWidthStr::width(separator);
+            }
             for y in 0..height {
                 if self.page.lines.len() >= MAX_LINES {
                     bail!("Table line limit exceeded");
@@ -718,6 +761,7 @@ impl Layout {
         let old_left = self.left;
         let old_width = self.width;
         let mut content_start = 0;
+        let mut background = None;
         let mut style = inherited.clone();
         match node.value() {
             Node::Text(t) => {
@@ -813,6 +857,29 @@ impl Layout {
                         width = width.max(min.resolve(content));
                     }
                     self.width = self.left + width.clamp(1, content);
+                    if let Some((r, g, b)) =
+                        style.background.as_deref().and_then(crate::colors::rgb)
+                    {
+                        if self.page.backgrounds.len() >= 10_000 {
+                            bail!("Background complexity limit exceeded");
+                        }
+                        let column = self.left.saturating_sub(style.padding[3]);
+                        let right = self
+                            .width
+                            .saturating_add(style.padding[1])
+                            .min(old_width)
+                            .min(240);
+                        if right > column {
+                            background = Some(self.page.backgrounds.len());
+                            self.page.backgrounds.push(Background {
+                                line: self.page.lines.len(),
+                                column,
+                                width: right - column,
+                                height: 0,
+                                color: format!("#{r:02x}{g:02x}{b:02x}"),
+                            });
+                        }
+                    }
                     for _ in 0..style.padding[0] {
                         self.flush()?;
                     }
@@ -951,6 +1018,13 @@ impl Layout {
             }
             for _ in 0..style.padding[2] {
                 self.flush()?;
+            }
+            if let Some(index) = background {
+                let paint = &mut self.page.backgrounds[index];
+                paint.height = self.page.lines.len().saturating_sub(paint.line);
+                if paint.height == 0 {
+                    self.page.backgrounds.remove(index);
+                }
             }
             self.left = old_left;
             self.width = old_width;
@@ -1123,6 +1197,48 @@ pub fn render_with_policy(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn block_backgrounds_cover_padding_and_layer_children_inside_margins() {
+        let page=render("<div style='background:red;margin:1ch;padding:1ch 2ch;width:12ch'><div style='background:blue'>日本語</div></div>".as_bytes(),40).unwrap();
+        page.validate().unwrap();
+        assert_eq!(page.backgrounds.len(), 2);
+        let outer = &page.backgrounds[0];
+        let inner = &page.backgrounds[1];
+        assert_eq!(
+            (outer.line, outer.column, outer.width, outer.height),
+            (1, 1, 16, 3)
+        );
+        assert_eq!(
+            (inner.line, inner.column, inner.width, inner.height),
+            (2, 3, 12, 1)
+        );
+        assert_eq!(outer.color, "#ff0000");
+        assert_eq!(inner.color, "#0000ff");
+        assert!(
+            page.lines[outer.line].is_empty(),
+            "padding paints even without text"
+        );
+        assert!(page.lines[inner.line].contains("日本語"));
+    }
+    #[test]
+    fn column_backgrounds_remap_and_hostile_rectangles_fail_validation() {
+        let mut page=render(b"<main style='display:grid;grid-template-columns:10ch 1fr;gap:2ch;background:#fff'><div style='background:red'>Left</div><div style='background:blue'>Right</div></main>",40).unwrap();
+        page.validate().unwrap();
+        assert_eq!(page.backgrounds.len(), 3);
+        assert_eq!(page.backgrounds[2].column, 12);
+        assert_eq!(page.backgrounds[2].width, 28);
+        let valid = page.backgrounds[2].clone();
+        page.backgrounds[2].height = usize::MAX;
+        assert!(page.validate().is_err());
+        page.backgrounds[2] = valid.clone();
+        page.backgrounds[2].column = usize::MAX;
+        assert!(page.validate().is_err());
+        page.backgrounds[2] = valid.clone();
+        page.backgrounds[2].color = "red\x1b]52;c;unsafe".into();
+        assert!(page.validate().is_err());
+        page.backgrounds[2] = valid;
+        page.validate().unwrap();
+    }
     #[test]
     fn media_rules_and_link_media_reflow_at_viewport_width() {
         let html=b"<style>/* heading */ .wide{display:none} @supports (bad:value){p{display:none}} @media screen and (min-width:640px){@media (max-width:1200px){.wide{display:block;color:/*tone*/red}}} @media print{p{display:none}}</style><style media='print'>p{display:none}</style><link rel=stylesheet href='/wide.css' media='(min-width:640px)'><p class=wide>Wide only</p><p class=always>Always visible</p>";

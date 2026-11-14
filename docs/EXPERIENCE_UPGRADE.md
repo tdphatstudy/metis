@@ -8,7 +8,7 @@ The previous alpha's narrow acceptance tests did not establish the browsing expe
 |---|---|---|
 | Google opens and search is usable | Baseline reproduced malformed legacy-encoded text and narrow form columns; charset decoding and control widths improved | Live page, usable form/search, readable multilingual results |
 | YouTube opens with meaningful rendered content | Baseline reproduced blank body and failed classic scripts; F8 diagnostics now exposes actual errors | Implement the necessary general DOM/runtime/resource APIs and verify actual navigation; do not substitute a site API client |
-| HTML/CSS layout and available colors | Basic responsive grid/flex columns, width-based screen media queries, inherited custom properties/var(), gaps, page canvas, named/hex/RGB/HSL colors added | Broader real-site layouts and block styling; broader media features and visual inspection at multiple terminal sizes |
+| HTML/CSS layout and available colors | Basic responsive grid/flex columns, width-based screen media queries, inherited custom properties/var(), gaps, page canvas, named/hex/RGB/HSL colors added | Broader real-site layouts, borders/decoration and broader media features and visual inspection at multiple terminal sizes |
 | JavaScript works visibly | Existing DOM events/timers retained, error messages exposed | General browser APIs needed by the live target sites; no silent no-op shims that pretend compatibility |
 | Multilingual Unicode | UTF-8 layout, legacy HTTP charsets, grapheme backspace and bounded bracketed paste in address/form/profile editors; wide address edit tail | RTL/bidi/shaping and terminal/IME/font behavior still require broader implementation and evidence |
 | TUI identity and loading | Text/block logo in picker and home; animated spinner with ASCII fallback | Review contrast, small terminals and selected-link affordances on actual TUI |
@@ -79,3 +79,11 @@ Google's home page and its native search form render with decoded Vietnamese tex
 - Unit tests cover inherited aliases, case, `!important`, inline CSP, shorthand order, malformed var syntax, fallback cycles, token boundaries and expansion/count bounds. `tests/experience.py` now uses variables from a width-conditioned external stylesheet and changes `--Tone` with a live JavaScript click; the TUI visibly changes from blue to lime while preserving counters through resize. The JavaScript style bridge preserves custom-property casing.
 
 - At this checkpoint, 63 Rust unit tests, formatting/Clippy, startup/browser/security/experience and malformed-input tests passed. The five-tab process-tree RSS benchmark peaked at 43,408 KiB with one live worker. No upgraded release artifact has been certified.
+
+## Block background checkpoint
+
+- The worker emits background rectangles for the supported block boxes, including padding and explicit height, with margins excluded. Rectangles retain parent/child paint order and are remapped when cells compose into grid/flex/table columns. They paint blank space independently of text runs.
+- The broker validates rectangle counts (10,000), nonzero extents, document row bounds, bounded horizontal extents and safe color strings. The TUI clips rectangles to the current vertical/horizontal viewport and applies terminal color quantization; monochrome modes skip background color. Foreground text renders after the background layer.
+- Engine tests check nested padding/margins, column remapping and malformed/extreme IPC rectangles. Native buffer tests check clipping, layering, text preservation and monochrome behavior. The real PTY experience fixture renders two padded cards with distinct backgrounds side by side. Borders, outlines, full box-model sizing, backgrounds as images and alpha compositing remain outside this checkpoint.
+
+- At this checkpoint, 66 Rust unit tests, formatting/Clippy, startup/browser/security/terminal/image/input/experience and malformed-input checks passed. The five-tab debug process-tree RSS peak was 44,736 KiB with one live worker. This remains development evidence; real-site and release gates are open.

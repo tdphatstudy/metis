@@ -753,6 +753,9 @@ pub fn run<B: Backend<Error = std::io::Error>>(
             if let Some(c) = color(&t.page.canvas.background).and_then(|c| page_depth.color(c)) {
                 canvas = canvas.bg(c);
             }
+            f.render_widget(Block::default().style(canvas),areas[2]);
+            f.render_widget(crate::page_background::Backgrounds{paints:&t.page.backgrounds,scroll:t.scroll as usize,horizontal:t.horizontal as usize,depth:page_depth},areas[2]);
+            let mut foreground=canvas;foreground.bg=None;
             f.render_widget(
                 Paragraph::new(visible_lines(
                     &t.page,
@@ -764,7 +767,7 @@ pub fn run<B: Backend<Error = std::io::Error>>(
                         depth
                     },
                 ))
-                .style(canvas)
+                .style(foreground)
                 .scroll((0, t.horizontal)),
                 areas[2],
             );

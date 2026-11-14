@@ -8,6 +8,7 @@ mod forms;
 mod input;
 mod media_view;
 mod network;
+mod page_background;
 mod profiles;
 mod security;
 mod suggestions;
