@@ -4,6 +4,8 @@
   delete globalThis.__metisInput;
   const environment=JSON.parse(globalThis.__metisEnvironment);
   delete globalThis.__metisEnvironment;
+  const selectorFactory=globalThis.__metisSelectorFactory;
+  delete globalThis.__metisSelectorFactory;
   const languages=Object.freeze(environment.languages);
   const navigators=new WeakSet();
   function navigatorInfo(value){if(!navigators.has(value))throw new TypeError('Illegal Navigator invocation');return environment;}
@@ -47,6 +49,7 @@
     Object.defineProperty(DOMException.prototype,exceptionConstants[i],{value:i+1,enumerable:true});
   }
   Object.defineProperty(DOMException.prototype,Symbol.toStringTag,{value:'DOMException',configurable:true});
+  const selectors=selectorFactory(DOMException);
   const fail=name=>{throw new DOMException(name,name);};
   function validInsertion(parent,node,child,excluded=[]) {
     if(!(node instanceof Node))throw new TypeError('Expected Node');
@@ -74,6 +77,11 @@
     const fragment=new DocumentFragment();
     for(const node of converted)fragment.appendChild(node);
     return fragment;
+  }
+  function collectElements(root,match) {
+    const result=[];
+    const visit=node=>{for(const child of node.childNodes){if(child.nodeType===1 && match(child))result.push(child);visit(child);}};
+    visit(root);return result;
   }
   class Event {
     constructor(type, options = {}) { this.type=String(type); this.bubbles=!!options.bubbles; this.cancelable=!!options.cancelable; this.defaultPrevented=false; this.target=null; this.currentTarget=null; this.stopped=false; }
@@ -120,9 +128,9 @@
     set value(value) { value=String(value);if(this.tag==='textarea')this.textContent=value;else if(this.tag==='select'){for(const option of this.querySelectorAll('option')){if((option.getAttribute('value') ?? option.textContent)===value)option.setAttribute('selected','');else option.removeAttribute('selected');}}else this.setAttribute('value',value); }
     get checked() { return this.hasAttribute('checked'); }
     set checked(value) { if(value)this.setAttribute('checked','');else this.removeAttribute('checked'); }
-    getAttribute(name) { name=String(name).toLowerCase();return Object.hasOwn(this.attrs,name)?this.attrs[name]:null; }
-    setAttribute(name,value) { name=String(name).toLowerCase();this.attrs[name]=String(value);if(name==='id')idIndex=null; }
-    removeAttribute(name) { name=String(name).toLowerCase();delete this.attrs[name];if(name==='id')idIndex=null; }
+    getAttribute(name) { name=selectors.lower(domString(name));return Object.hasOwn(this.attrs,name)?this.attrs[name]:null; }
+    setAttribute(name,value) { name=selectors.lower(domString(name));this.attrs[name]=domString(value);if(name==='id')idIndex=null; }
+    removeAttribute(name) { name=selectors.lower(domString(name));delete this.attrs[name];if(name==='id')idIndex=null; }
     hasAttribute(name) { return this.getAttribute(name)!==null; }
     appendChild(node) { return this.insertBefore(node,null); }
     insertBefore(node,ref) {
@@ -159,20 +167,23 @@
     append(...values) { this.appendChild(convertNodes(values)); }
     prepend(...values) { this.insertBefore(convertNodes(values),this.firstChild); }
     matches(selector) {
-      selector=String(selector).trim();
-      const parts=selector.match(/^(\*|[a-zA-Z][\w-]*)?((?:[.#][\w-]+)*)$/);
-      if(!parts || !selector)throw new Error('Selector not supported');
-      if(this.nodeType!==1)return false;
-      if(parts[1] && parts[1]!=='*' && this.tag!==parts[1].toLowerCase())return false;
-      for(const part of parts[2].match(/[.#][\w-]+/g)||[]) {if(part[0]==='#' ? this.id!==part.slice(1) : !this.className.split(/\s+/).includes(part.slice(1)))return false;}
-      return true;
+      const match=selectors.compile(selector)(this);
+      return this.nodeType===1 && match(this);
     }
     querySelectorAll(selector) {
-      const result=[]; const parts=String(selector).trim().split(/\s+/);
-      const visit=node=>{for(const child of node.childNodes){if(child.nodeType===1 && child.matches(parts[parts.length-1])){let p=child.parentNode;let index=parts.length-2;while(p && index>=0){if(p.matches(parts[index]))index--;p=p.parentNode;}if(index<0)result.push(child);}visit(child);}};
-      visit(this);return result;
+      const match=selectors.compile(selector)(this.nodeType===9?this.documentElement:this);
+      return collectElements(this,match);
     }
-    querySelector(selector) { return this.querySelectorAll(selector)[0] || null; }
+    querySelector(selector) {
+      const match=selectors.compile(selector)(this.nodeType===9?this.documentElement:this);
+      const visit=node=>{for(const child of node.childNodes){if(child.nodeType===1 && match(child))return child;const found=visit(child);if(found)return found;}return null;};
+      return visit(this);
+    }
+    closest(selector) {
+      const match=selectors.compile(selector)(this);
+      for(let node=this;node;node=node.parentElement)if(node.nodeType===1 && match(node))return node;
+      return null;
+    }
     addEventListener(type,callback) { if(typeof callback==='function')(this.listeners[type] ||= []).push(callback); }
     removeEventListener(type,callback) { this.listeners[type]=(this.listeners[type]||[]).filter(f=>f!==callback); }
     dispatchEvent(event) {
@@ -186,11 +197,14 @@
         set(_,key,value){const name=(String(key).startsWith('--')?String(key):String(key).replace(/[A-Z]/g,c=>'-'+c.toLowerCase()));const declarations=(node.getAttribute('style')||'').split(';').filter(s=>s.split(':')[0].trim()!==name && s.trim());declarations.push(name+':'+String(value));node.setAttribute('style',declarations.join(';'));return true;}});
     }
     get classList() {
-      const node=this;return {add(...names){node.className=[...new Set([...node.className.split(/\s+/).filter(Boolean),...names])].join(' ');},remove(...names){node.className=node.className.split(/\s+/).filter(n=>!names.includes(n)).join(' ');},contains(name){return node.className.split(/\s+/).includes(name);},toggle(name){const exists=this.contains(name);if(exists)this.remove(name);else this.add(name);return !exists;}};
+      const node=this;return {add(...names){node.className=[...new Set([...selectors.words(node.className),...names])].join(' ');},remove(...names){node.className=selectors.words(node.className).filter(n=>!names.includes(n)).join(' ');},contains(name){return selectors.words(node.className).includes(name);},toggle(name){const exists=this.contains(name);if(exists)this.remove(name);else this.add(name);return !exists;}};
     }
     toJSON() { return {node_id:ids.get(this),tag:this.tag,text:this.text,attrs:this.attrs,children:this.childNodes}; }
   }
-  class Element extends Node {}
+  class Element extends Node {
+    getElementsByTagName(tag){tag=selectors.lower(domString(tag));return collectElements(this,node=>tag==='*' || node.tag===tag);}
+    getElementsByClassName(value){const names=selectors.words(domString(value));return names.length?collectElements(this,node=>{const classes=selectors.words(node.className);return names.every(name=>classes.includes(name));}):[];}
+  }
   function makeNode(data){return data.tag.startsWith('#')?new Node(data):new Element(data);}
   class DocumentFragment extends Node {
     constructor(){super({tag:'#document-fragment'});}
@@ -204,7 +218,7 @@
   Object.defineProperties(document,{
     documentElement:{get:()=>document.children.find(n=>n.tag==='html')||null},
     head:{get:()=>document.querySelector('head')},body:{get:()=>document.querySelector('body')},
-    title:{get:()=>document.querySelector('title')?.textContent || '',set:value=>{let title=document.querySelector('title');if(!title){title=new Node({tag:'title'});document.head?.appendChild(title);}if(title)title.textContent=value;}}
+    title:{get:()=>document.querySelector('title')?.textContent || '',set:value=>{let title=document.querySelector('title');if(!title){title=new Element({tag:'title'});document.head?.appendChild(title);}if(title)title.textContent=value;}}
   });
   document.getElementById=id=>{
     id=String(id);if(!id)return null;
@@ -213,9 +227,9 @@
     if(idIndex===null){idIndex=new Map();const visit=node=>{for(const child of node.childNodes){if(child.nodeType===1 && child.id && !idIndex.has(child.id))idIndex.set(child.id,child);visit(child);}};visit(document);}
     return idIndex.get(id)||null;
   };
-  document.getElementsByTagName=tag=>document.querySelectorAll(tag);
-  document.getElementsByClassName=name=>document.querySelectorAll('.'+name);
-  document.createElement=tag=>new Element({tag:String(tag).toLowerCase()});
+  document.getElementsByTagName=Element.prototype.getElementsByTagName;
+  document.getElementsByClassName=Element.prototype.getElementsByClassName;
+  document.createElement=tag=>new Element({tag:selectors.lower(domString(tag))});
   document.createTextNode=text=>new Node({tag:'#text',text:domString(text)});
   document.createComment=text=>new Node({tag:'#comment',text:domString(text)});
   document.createDocumentFragment=()=>new DocumentFragment();

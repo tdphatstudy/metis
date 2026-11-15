@@ -1,0 +1,185 @@
+use super::*;
+
+fn verify(fixture: &str, script: &str) {
+    let source = format!(
+        "<!doctype html>{fixture}<p id='selector-result'>pending</p><script>\
+         const check=(value,message)=>{{if(!value)throw new Error(message);}};\
+         const ids=nodes=>nodes.map(node=>node.id).join(',');\
+         {script}\
+         document.getElementById('selector-result').textContent='Selector behavior verified';\
+         </script>"
+    );
+    let (html, warnings) = execute(source.as_bytes()).unwrap();
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert!(crate::engine::render(&html, 100)
+        .unwrap()
+        .text()
+        .contains("Selector behavior verified"));
+}
+
+#[test]
+fn attributes_lists_combinators_and_scoped_queries_find_real_nodes() {
+    verify(
+        r#"<script nonce='test'></script><section id='root'>
+        <div id='a' class='card active' data-label='a,b] &gt; .x' data-words='one two' lang='en-US'><span id='inside'></span></div>
+        text<!--comment--><p id='gap'></p><div id='b' class='card' data-mode='UP'></div><div id='c' class='card'></div>
+        <input id='input' type='TEXT'><i id='accent' data-case='É'></i></section>"#,
+        r#"
+        const root=document.getElementById('root'),a=document.getElementById('a'),b=document.getElementById('b');
+        check(document.querySelector('script[nonce]').getAttribute('nonce')==='test','real site nonce query');
+        check(ids(root.querySelectorAll('div.card, #a, [data-mode]'))==='a,b,c','list ordering/deduplication');
+        check(root.querySelector('body section > div.active')===a,'ancestors outside query subtree');
+        check(ids(root.querySelectorAll('#a + p, #gap ~ div'))==='gap,b,c','sibling combinators skip text/comments');
+        check(a.matches('section > div.active') && a.closest('section')===root && a.closest(':scope')===a,'matches and closest');
+        check(root.querySelector(':scope')===null && ids(root.querySelectorAll(':scope > div'))==='a,b,c','element scope');
+        check(document.querySelector(':scope')===document.documentElement,'document scope');
+        check(root.querySelector('section')===null,'query excludes root');
+        check(root.querySelector('[data-label="a,b] > .x"]')===a,'quoted syntax punctuation');
+        check(root.querySelector('[data-words~=two]')===a && root.querySelector('[lang|=EN]')===a,'token/language matching');
+        check(root.querySelector('[DATA-MODE^=u i]')===b && root.querySelector('[data-mode$=P]')===b && root.querySelector('[data-mode*=UP]')===b,'attribute operators/flags');
+        check(root.querySelector('[data-mode="up" s]')===null && root.querySelector('[data-mode="up"]')===null,'sensitive values');
+        check(root.querySelector('[type=text]').id==='input' && root.querySelector('[type=text s]')===null,'HTML insensitive defaults/override');
+        check(root.querySelector('[data-case="é" i]')===null,'i flag folds ASCII only');
+        for(const operator of ['^=','$=','*=','~='])check(root.querySelector('[data-mode'+operator+'""]')===null,'empty operand '+operator);
+        check(root.querySelector('[data-words~="one two"]')===null && root.querySelector('[missing]')===null,'absent/multitoken attribute');
+        check(root.querySelector('div/**/.active')===a,'comment token boundary');
+        check(ids(root.getElementsByClassName('card active'))==='a' && document.getElementsByClassName('card active')[0]===a,'literal class intersection');
+        check(root.getElementsByTagName('DIV').length===3 && document.getElementsByTagName('div,span').length===0,'literal tag names');
+        "#,
+    );
+}
+
+#[test]
+fn structural_and_logical_selectors_use_element_positions() {
+    verify(
+        r#"<ul id='list'><li id='one' class='pick'></li>text<li id='two'></li><!--gap--><em id='gap'></em><li id='three' class='pick'></li><li id='four'></li></ul>
+        <div id='comment-only'><!--comment--></div><div id='space'> </div><div id='single'><b id='only'></b></div>"#,
+        r#"
+        const list=document.getElementById('list');
+        check(ids(list.querySelectorAll('li:nth-child(2n + 1)'))==='one,four','element child positions');
+        check(ids(list.querySelectorAll('li:nth-of-type(even)'))==='two,four','type positions');
+        check(list.querySelector('li:nth-last-of-type(2)').id==='three','reverse type position');
+        check(list.querySelector(':nth-child(2 of .pick)').id==='three','filtered positions');
+        check(list.querySelector(':nth-last-child(1 of li, em)').id==='four','filtered selector list');
+        check(ids(list.querySelectorAll('li:nth-child(-n + 2)'))==='one,two','negative coefficient');
+        check(list.querySelector(':nth-child(0n+3)').id==='gap','zero coefficient');
+        check(list.querySelector(':nth-child(999999999999999999n-999999999999999998)').id==='one','exact large integer arithmetic');
+        check(ids(list.querySelectorAll(':first-of-type, :last-of-type'))==='one,gap,four','first/last types');
+        check(list.querySelector(':only-of-type').id==='gap' && document.querySelector(':only-child#only')!==null,'only child/type');
+        check(list.querySelector(':not(li, .missing)').id==='gap','negation list');
+        check(ids(list.querySelectorAll(':is(.pick, :unknown-pseudo), :where(#two)'))==='one,two,three','forgiving logical lists');
+        check(list.querySelector(':is(:unknown-pseudo)')===null && list.querySelector(':is()')===null,'empty forgiving list');
+        check(document.querySelector(':root')===document.documentElement,'document root');
+        check(document.getElementById('comment-only').matches(':empty') && !document.getElementById('space').matches(':empty'),'interoperable empty semantics');
+        const detached=document.createElement('aside');
+        check(detached.matches(':first-child:last-child:nth-child(1)') && detached.closest('aside')===detached,'detached structural matching');
+        const fragment=document.createDocumentFragment();fragment.append(document.createElement('b'));
+        check(fragment.querySelector(':scope')===null && fragment.querySelector(':scope > b')===fragment.firstChild,'virtual fragment scope');
+        "#,
+    );
+}
+
+#[test]
+fn unicode_escapes_ascii_whitespace_and_mutations_do_not_reuse_stale_results() {
+    verify(
+        r#"<div id='日本語' class='Tiếng 123' data-Ü='Exact'></div><div id='a:b' class='a b'></div><div id='😀'></div>
+        <section id='left'><i id='first' class='hit'></i><i id='second'></i></section><section id='right'><i id='third' class='hit'></i></section>"#,
+        r##"
+        check(document.querySelector('#日本語').matches('.Tiếng.\\31 23'),'Unicode and digit escape');
+        check(document.querySelector('#a\\:b').id==='a:b' && document.querySelector('#\\1f600 ').id==='😀','escaped punctuation/codepoint');
+        check(!document.getElementById('a:b').matches('.a') && document.getElementById('a:b').matches('.a\\a0 b'),'NBSP is not class whitespace');
+        check(!document.getElementById('a:b').classList.contains('a') && document.getElementById('a:b').classList.contains('a b'),'DOM token whitespace agrees');
+        check(document.getElementsByClassName('123')[0].id==='日本語','literal digit-leading class name');
+        check(document.querySelector('[data-Ü=Exact]').id==='日本語' && document.querySelector('[data-ü=Exact]')===null,'attribute names fold ASCII only');
+        const left=document.getElementById('left'),right=document.getElementById('right'),first=document.getElementById('first'),second=document.getElementById('second');
+        check(left.querySelector(':scope > .hit')===first && right.querySelector(':scope > .hit').id==='third','cache does not bind a previous scope');
+        const snapshot=left.querySelectorAll('.hit');
+        first.className='';second.className='hit';
+        check(left.querySelector('.hit')===second && snapshot.length===1 && snapshot[0]===first,'fresh membership/static query result');
+        check(left.querySelector(':nth-child(1)')===first,'initial nth');
+        left.prepend(second);
+        check(left.querySelector(':nth-child(1)')===second && left.querySelector(':nth-last-child(1)')===first,'fresh nth after movement');
+        second.remove();check(left.querySelector('.hit')===null,'fresh query after removal');
+        "##,
+    );
+}
+
+#[test]
+fn invalid_unsupported_and_over_budget_selectors_fail_even_on_empty_trees() {
+    verify(
+        "<div id='host'></div>",
+        r#"
+        const root=document.getElementById('host'),fragment=document.createDocumentFragment();
+        function reject(selector,name){for(const action of [()=>fragment.querySelector(selector),()=>root.querySelectorAll(selector),()=>root.matches(selector),()=>root.closest(selector)]){
+          try{action();throw new Error('Accepted invalid selector');}catch(error){check(error.name===name,'Expected '+name+' for '+String(selector).slice(0,80)+' got '+error.name);}
+        }}
+        for(const value of ['', ' ', '#', '#123', '.', '[x=', '[x="unterminated]', '[x!=y]', '[x=y z]', 'div >', '> div', 'div,,a', 'div/**/span', ':not()', ':not(.x,:unknown)', ':nth-child(2 n)', ':nth-child(2 of )', ':unknown', ':unknown()'])reject(value,'SyntaxError');
+        for(const value of [':has(a)', ':hover', 'svg|a', '::before', ':is(.x,:has(a))'])reject(value,'NotSupportedError');
+        reject(Symbol('query'),'TypeError');reject('.x'.repeat(2049),'RangeError');reject('.x'.repeat(260),'RangeError');
+        reject(':not('.repeat(17)+'div'+')'.repeat(17),'RangeError');
+        check(typeof __metisSelectorFactory==='undefined','private factory leaked');
+        "#,
+    );
+}
+
+#[test]
+fn supported_queries_agree_with_the_layout_selector_library() {
+    let mut fixture = String::new();
+    for group in 0..3 {
+        fixture.push_str(&format!("<section id='group{group}'>"));
+        for index in 0..4 {
+            let class = if index % 2 == 0 { "a" } else { "b" };
+            fixture.push_str(&format!("<div id='node{group}{index}' class='card {class}' data-mode='Alpha' data-tokens='one two'><span id='leaf{group}{index}'></span></div>"));
+        }
+        fixture.push_str("</section>");
+    }
+    let parsed = Html::parse_document(&format!(
+        "<!doctype html>{fixture}<p id='selector-result'>pending</p>"
+    ));
+    let mut queries: Vec<String> = [
+        "*",
+        "section",
+        ".card.a",
+        "section > div",
+        "div:nth-child(odd)",
+        "div:nth-last-child(2)",
+        "div:nth-of-type(2n)",
+        "span:only-child",
+        "div:not(.a)",
+        ":is(div, span)",
+        "[data-mode=Alpha]",
+        "[data-mode=alpha i]",
+        "[data-tokens~=two]",
+        "[data-mode^=Al]",
+        "[data-mode$=pha]",
+        "[data-mode*=ph]",
+        "section, #node00, .card",
+        "section > .a + .b > span",
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .collect();
+    for left in ["section", ".a", "div"] {
+        for relation in [" ", " > ", " + ", " ~ "] {
+            for right in ["div", ".b", "span"] {
+                queries.push(format!("{left}{relation}{right}"));
+            }
+        }
+    }
+    let cases: Vec<_> = queries
+        .into_iter()
+        .map(|query| {
+            let selector = Selector::parse(&query).unwrap();
+            let ids: Vec<_> = parsed
+                .select(&selector)
+                .filter_map(|element| element.value().attr("id").map(str::to_owned))
+                .collect();
+            (query, ids.join(","))
+        })
+        .collect();
+    let script = format!(
+        "for(const [query,expected] of {}){{check(ids(document.querySelectorAll(query).filter(node=>node.id))===expected,'Layout/DOM disagreement: '+query);}}",
+        serde_json::to_string(&cases).unwrap()
+    );
+    verify(&fixture, &script);
+}

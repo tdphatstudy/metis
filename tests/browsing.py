@@ -39,17 +39,20 @@ class Handler(BaseHTTPRequestHandler):
             page='''<!doctype html><style>
                 #cards { display:grid;grid-template-columns:1fr 1fr;gap:2 }
                 article { padding:1;background:#123456;color:#f0f8ff }
-                </style><div id="cards"></div><p id="state">Fragment pending</p><script>
-                const cards=document.getElementById('cards'),state=document.getElementById('state');
+                </style><div id="cards"></div><p id="state">Fragment pending</p><script nonce="fragment-fixture">
+                const cards=document.querySelector('body > #cards'),state=document.getElementById('state');
                 const first=document.createElement('article'),second=document.createElement('article');
-                const action=document.createElement('a');action.setAttribute('href','/should-not-load');action.textContent='Move fragment cards';
+                first.setAttribute('data-kind','RESULT');second.setAttribute('data-kind','result');
+                const action=document.createElement('a');action.setAttribute('href','/should-not-load');action.setAttribute('data-action','swap');action.textContent='Move fragment cards';
                 first.append('Tiếng Việt 日本語 ',action);second.textContent='Second fragment card';
                 const fragment=new DocumentFragment();fragment.append(first,second);cards.replaceChildren(fragment);
                 if(fragment.hasChildNodes() || !action.isConnected || action.getRootNode()!==document)throw new Error('fragment transfer');
                 try{cards.replaceChildren(cards);throw new Error('cycle accepted');}catch(error){if(!(error instanceof DOMException) || error.name!=='HierarchyRequestError')throw error;}
                 if(cards.firstElementChild!==first)throw new Error('failed operation destroyed cards');
+                if(cards.querySelectorAll(':scope > article[data-kind="result" i]:not([hidden])').length!==2 || document.querySelector('script[nonce]').getAttribute('nonce')!=='fragment-fixture')throw new Error('compound selector');
+                try{cards.querySelector('article[');throw new Error('invalid selector accepted');}catch(error){if(!(error instanceof DOMException) || error.name!=='SyntaxError')throw error;}
                 state.textContent='Fragment ready';let clicks=0;
-                action.addEventListener('click',event=>{event.preventDefault();const moved=document.createDocumentFragment();moved.append(second,first);cards.replaceChildren(moved);if(first.previousElementSibling!==second || moved.firstChild!==null)throw new Error('move order');state.textContent='Fragment clicks '+(++clicks);});
+                cards.querySelector('article > a[data-action=swap]').addEventListener('click',event=>{event.preventDefault();if(event.target.closest('article')!==first)throw new Error('closest article');const moved=document.createDocumentFragment();moved.append(second,first);cards.replaceChildren(moved);if(first.previousElementSibling!==second || moved.firstChild!==null || cards.querySelector('article:nth-child(2) a[data-action=swap]')!==action)throw new Error('move order/fresh selector');state.textContent='Fragment clicks '+(++clicks);});
                 </script>'''.encode()
         elif self.path == '/csp':
             page=b"<p id='csp'>CSP intact</p><script>document.getElementById('csp').textContent='CSP broken'</script>"

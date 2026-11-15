@@ -257,6 +257,10 @@ impl Session {
         })));
         let context = rquickjs::Context::full(&runtime)?;
         let bridge = context.with(|ctx| -> Result<_> {
+            let selectors: rquickjs::Function = ctx
+                .eval(include_str!("selectors.js"))
+                .context("Selector bootstrap failed")?;
+            ctx.globals().set("__metisSelectorFactory", selectors)?;
             ctx.globals()
                 .set("__metisInput", serde_json::to_string(&dom)?)?;
             ctx.globals().set(
@@ -396,6 +400,9 @@ impl Session {
         })
     }
 }
+
+#[cfg(test)]
+mod selector_tests;
 
 #[cfg(test)]
 mod tests {

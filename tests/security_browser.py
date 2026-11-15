@@ -31,7 +31,7 @@ class Handler(BaseHTTPRequestHandler):
                     try{compile();throw new Error('CSP compilation bypass');}catch(error){if(error instanceof EvalError)blocked++;else throw error;}
                 }
                 if(blocked!==6 || window.metisSloppyUnderCsp!==7)throw new Error('CSP/sloppy behavior');
-                document.getElementById('result').textContent='Sloppy script preserved CSP';
+                document.querySelector('p[id=result]').textContent='Sloppy script preserved CSP';
                 </script>'''
         elif self.path=='/bad-integrity':
             body=b"<p id='result'>Integrity mismatch blocked</p><script src='/trusted.js' integrity='sha256-wrong'></script>"
@@ -46,6 +46,8 @@ class Handler(BaseHTTPRequestHandler):
             body=b"<meta http-equiv='Content-Security-Policy' content=\"script-src 'none'\"><p id='result'>Meta policy enforced</p><script>document.getElementById('result').textContent='Meta policy bypassed';</script>"
         elif self.path=='/control':
             body=b"<p id='result'>initial</p><script>document.getElementById('result').textContent='Escape-safe '+String.fromCharCode(27)+']52;c;secret'+String.fromCharCode(7);</script>"
+        elif self.path=='/selector-control':
+            body=b"<p>Selector failure remains readable</p><script>document.querySelector('[x'+String.fromCharCode(27)+']52;c;secret'+String.fromCharCode(7))</script>"
         elif self.path=='/large':
             body=b'x'*2_000_001
         elif self.path=='/deep':
@@ -84,6 +86,10 @@ try:
             session.send(b'\x1b')
             navigate('/control','Escape-safe')
             assert b'\x1b]52;' not in session.screen_bytes
+            navigate('/selector-control','Selector failure remains readable')
+            session.send(b'\x1b[19~');session.wait_for('Invalid selector:')
+            assert b'\x1b]52;' not in session.screen_bytes
+            session.send(b'\x1b');session.wait_for('Selector failure remains readable')
             navigate('/large','Unable to load page')
             navigate('/deep','Unable to load page')
             navigate('/loop','Loop fallback survived')

@@ -1,0 +1,295 @@
+(DOMException => {
+  'use strict';
+  const lower = text => text.replace(/[A-Z]/g, c => c.toLowerCase());
+  const space = c => c !== undefined && /[\t\n\f\r ]/.test(c);
+  const nameStart = c => c !== undefined && /[A-Za-z_\u0080-\uFFFF]/.test(c);
+  const nameChar = c => nameStart(c) || (c !== undefined && /[0-9-]/.test(c));
+  const words = text => text.split(/[\t\n\f\r ]+/).filter(Boolean);
+  const syntax = () => { throw new DOMException('Invalid selector', 'SyntaxError'); };
+  const unsupported = feature => { throw new DOMException('Selector feature unsupported: ' + feature, 'NotSupportedError'); };
+  const cache = new Map();
+  // HTML's value-matching list; explicit i/s flags override these defaults.
+  const insensitive = new Set(('accept accept-charset align alink axis bgcolor charset checked clear codetype color compact declare defer dir direction disabled enctype face frame hreflang http-equiv lang language link media method multiple nohref noresize noshade nowrap readonly rel rev rules scope scrolling selected shape target text type valign valuetype vlink').split(' '));
+
+  function preprocess(text) {
+    return Array.from(text, c => c === '\0' || (c.charCodeAt(0) >= 0xD800 && c.charCodeAt(0) <= 0xDFFF && c.length === 1) ? '\uFFFD' : c).join('').replace(/\r\n?|\f/g, '\n');
+  }
+  class Parser {
+    constructor(source, budget, depth = 0) {
+      if (depth > 16) throw new RangeError('Selector nesting limit');
+      this.source = source; this.i = 0; this.budget = budget; this.depth = depth;
+    }
+    charge() { if (++this.budget.tokens > 256) throw new RangeError('Selector complexity limit'); }
+    comments() {
+      while (this.source.slice(this.i, this.i + 2) === '/*') {
+        const end = this.source.indexOf('*/', this.i + 2);
+        this.i = end < 0 ? this.source.length : end + 2;
+      }
+    }
+    whitespace() {
+      let found = false;
+      for (;;) {
+        this.comments();
+        if (!space(this.source[this.i])) return found;
+        found = true; this.i++;
+      }
+    }
+    escape(string = false) {
+      this.i++;
+      if (this.i >= this.source.length) syntax();
+      const c = this.source[this.i];
+      if (c === '\n') { if (!string) syntax(); this.i++; return ''; }
+      if (/[0-9a-fA-F]/.test(c)) {
+        let digits = '';
+        while (digits.length < 6 && this.i < this.source.length && /[0-9a-fA-F]/.test(this.source[this.i])) digits += this.source[this.i++];
+        if (space(this.source[this.i])) this.i++;
+        const value = parseInt(digits, 16);
+        return value === 0 || value > 0x10FFFF || (value >= 0xD800 && value <= 0xDFFF) ? '\uFFFD' : String.fromCodePoint(value);
+      }
+      this.i++; return c;
+    }
+    startsName() {
+      const c = this.source[this.i], next = this.source[this.i + 1];
+      return nameStart(c) || c === '\\' || (c === '-' && (nameStart(next) || next === '-' || next === '\\'));
+    }
+    identifier() {
+      if (!this.startsName()) syntax();
+      let value = '';
+      while (this.i < this.source.length) {
+        const c = this.source[this.i];
+        if (c === '\\') value += this.escape();
+        else if (nameChar(c)) { value += c; this.i++; }
+        else break;
+      }
+      return value;
+    }
+    string() {
+      const quote = this.source[this.i++]; let value = '';
+      while (this.i < this.source.length) {
+        const c = this.source[this.i];
+        if (c === quote) { this.i++; return value; }
+        if (c === '\n') syntax();
+        if (c === '\\') value += this.escape(true);
+        else { value += c; this.i++; }
+      }
+      syntax();
+    }
+    attribute() {
+      this.i++; this.whitespace();
+      if (this.source[this.i] === '|' || this.source[this.i] === '*') unsupported('attribute namespaces');
+      const name = lower(this.identifier()); this.whitespace();
+      if (this.source[this.i] === ']') { this.i++; return {match: node => node.hasAttribute(name)}; }
+      let operator = this.source[this.i++];
+      if (operator !== '=') {
+        if (!['~','|','^','$','*'].includes(operator) || this.source[this.i++] !== '=') syntax();
+        operator += '=';
+      }
+      this.whitespace();
+      const c = this.source[this.i];
+      let value = c === '"' || c === "'" ? this.string() : this.identifier();
+      this.whitespace(); let flag = null;
+      if (this.source[this.i] !== ']') {
+        flag = lower(this.identifier());
+        if (flag !== 'i' && flag !== 's') syntax();
+        this.whitespace();
+      }
+      if (this.source[this.i++] !== ']') syntax();
+      const fold = flag === 'i' || (flag === null && insensitive.has(name));
+      if (fold) value = lower(value);
+      return {match: node => {
+        let actual = node.getAttribute(name);
+        if (actual === null) return false;
+        if (fold) actual = lower(actual);
+        switch (operator) {
+          case '=': return actual === value;
+          case '~=': return value !== '' && !/[\t\n\f\r ]/.test(value) && words(actual).includes(value);
+          case '|=': return actual === value || actual.startsWith(value + '-');
+          case '^=': return value !== '' && actual.startsWith(value);
+          case '$=': return value !== '' && actual.endsWith(value);
+          case '*=': return value !== '' && actual.includes(value);
+        }
+        return false;
+      }};
+    }
+    arguments() {
+      this.i++; const start = this.i; let level = 1, quote = null;
+      while (this.i < this.source.length) {
+        const c = this.source[this.i];
+        if (c === '\\') { this.escape(quote !== null); continue; }
+        if (quote) { if (c === quote) quote = null; else if (c === '\n') syntax(); this.i++; continue; }
+        if (c === '"' || c === "'") { quote = c; this.i++; continue; }
+        if (this.source.slice(this.i, this.i + 2) === '/*') { this.comments(); continue; }
+        if (c === '(' && ++level > 16) throw new RangeError('Selector nesting limit');
+        if (c === ')' && --level === 0) { const value = this.source.slice(start, this.i); this.i++; return value; }
+        this.i++;
+      }
+      syntax();
+    }
+    logical(source, forgiving) {
+      const parsed = []; const splitter = new Parser(source, this.budget, this.depth + 1);
+      let start = 0, level = 0, quote = null;
+      for (let i = 0; i <= source.length; i++) {
+        const c = source[i];
+        if (c === '\\') { splitter.i = i; splitter.escape(quote !== null); i = splitter.i - 1; continue; }
+        if (quote) { if (c === quote) quote = null; continue; }
+        if (c === '"' || c === "'") { quote = c; continue; }
+        if (source.slice(i, i + 2) === '/*') { splitter.i = i; splitter.comments(); i = splitter.i - 1; continue; }
+        if (c === '(' || c === '[') level++;
+        if (c === ')' || c === ']') level--;
+        if ((c === ',' && level === 0) || i === source.length) {
+          try { parsed.push(...new Parser(source.slice(start, i), this.budget, this.depth + 1).list()); }
+          catch (error) { if (!forgiving || !(error instanceof DOMException) || error.name !== 'SyntaxError') throw error; }
+          start = i + 1;
+        }
+      }
+      return parsed;
+    }
+    nth(name, source) {
+      let filter = null;
+      const of = /[\t\n\f\r ]+of[\t\n\f\r ]+/i.exec(source);
+      if (of) {
+        if (name.endsWith('of-type')) syntax();
+        filter = this.logical(source.slice(of.index + of[0].length), false);
+        source = source.slice(0, of.index);
+      }
+      source = lower(source.replace(/^[\t\n\f\r ]+|[\t\n\f\r ]+$/g, '')); let a = 0n, b = 0n;
+      if (source === 'odd') { a = 2n; b = 1n; }
+      else if (source === 'even') a = 2n;
+      else if (/^[+-]?\d+$/.test(source)) b = BigInt(source);
+      else {
+        const formula = /^([+-]?\d*)n(?:[\t\n\f\r ]*([+-])[\t\n\f\r ]*(\d+))?$/.exec(source);
+        if (!formula) syntax();
+        a = formula[1] === '' || formula[1] === '+' ? 1n : formula[1] === '-' ? -1n : BigInt(formula[1]);
+        if (formula[3]) b = BigInt(formula[2] + formula[3]);
+      }
+      const id = ++this.budget.positions, type = name.endsWith('of-type'), last = name.startsWith('nth-last');
+      return {match: (node, scope, state) => {
+        const parent = node.parentNode || node;
+        let positions = state.positions.get(parent);
+        if (!positions) { positions = new Map(); state.positions.set(parent, positions); }
+        const key = id + (type ? ':' + node.tag : '');
+        let group = positions.get(key);
+        if (!group) {
+          const siblings = node.parentNode ? node.parentNode.children : [node];
+          const selected = siblings.filter(sibling => (!type || sibling.tag === node.tag) && (!filter || matchList(sibling, filter, scope, state)));
+          group = {indices: new Map(selected.map((sibling, index) => [sibling, index + 1])), length: selected.length};
+          positions.set(key, group);
+        }
+        let index = group.indices.get(node);
+        if (index === undefined) return false;
+        if (last) index = group.length - index + 1;
+        const difference = BigInt(index) - b;
+        return a === 0n ? difference === 0n : difference % a === 0n && difference / a >= 0n;
+      }};
+    }
+    pseudo() {
+      this.i++;
+      if (this.source[this.i] === ':') unsupported('pseudo-elements');
+      const name = lower(this.identifier());
+      if (this.source[this.i] === '(') {
+        const source = this.arguments();
+        if (['not','is','where'].includes(name)) {
+          const list = this.logical(source, name !== 'not');
+          return {virtual: name !== 'not', match: (node, scope, state) => name === 'not' ? !matchList(node, list, scope, state) : matchList(node, list, scope, state)};
+        }
+        if (['nth-child','nth-last-child','nth-of-type','nth-last-of-type'].includes(name)) return this.nth(name, source);
+        if (['has','lang','dir','host','host-context','state','nth-col','nth-last-col'].includes(name)) unsupported(':' + name + '()');
+        syntax();
+      }
+      if (name === 'scope') return {virtual: true, match: (node, scope) => node === scope};
+      if (name === 'root') return {match: node => node.parentNode?.nodeType === 9};
+      // Keep interoperable :empty behavior: nonempty text, including whitespace,
+      // affects emptiness, while comments and processing instructions do not.
+      if (name === 'empty') return {match: node => !node.childNodes.some(child => child.nodeType === 1 || (child.nodeType === 3 && child.text.length > 0))};
+      if (['first-child','last-child','only-child','first-of-type','last-of-type','only-of-type'].includes(name)) {
+        const type = name.endsWith('of-type');
+        const first = this.nth(type ? 'nth-of-type' : 'nth-child', '1');
+        const last = this.nth(type ? 'nth-last-of-type' : 'nth-last-child', '1');
+        return {match: (node, scope, state) => (name.startsWith('first') || name.startsWith('only') ? first.match(node, scope, state) : true) && (name.startsWith('last') || name.startsWith('only') ? last.match(node, scope, state) : true)};
+      }
+      if (['has','lang','dir','enabled','disabled','checked','indeterminate','hover','focus','focus-within','focus-visible','active','visited','link','any-link','target','defined','host'].includes(name)) unsupported(':' + name);
+      syntax();
+    }
+    compound() {
+      const tests = []; this.comments();
+      if (this.source[this.i] === '*') { this.i++; tests.push({match: () => true}); }
+      else if (this.startsName()) { const tag = lower(this.identifier()); tests.push({match: node => node.tag === tag}); }
+      if (this.source[this.i] === '|') unsupported('type namespaces');
+      for (;;) {
+        this.comments(); const c = this.source[this.i];
+        if (c === '#' || c === '.') {
+          this.i++; const value = this.identifier();
+          tests.push({match: node => c === '#' ? node.id === value : words(node.className).includes(value)});
+        } else if (c === '[') tests.push(this.attribute());
+        else if (c === ':') tests.push(this.pseudo());
+        else break;
+        this.charge();
+      }
+      if (!tests.length) syntax();
+      this.charge(); return tests;
+    }
+    list() {
+      const list = []; this.whitespace();
+      for (;;) {
+        const parts = [{tests: this.compound(), relation: null}];
+        for (;;) {
+          const separated = this.whitespace(), c = this.source[this.i];
+          if (c === undefined || c === ',') break;
+          let relation = ' ';
+          if (c === '>' || c === '+' || c === '~') { relation = c; this.i++; this.whitespace(); }
+          else if (!separated) syntax();
+          parts.push({tests: this.compound(), relation});
+        }
+        list.push({id: ++this.budget.complexes, parts});
+        if (this.i === this.source.length) return list;
+        if (this.source[this.i++] !== ',') syntax();
+        this.whitespace();
+      }
+    }
+  }
+  function matchComplex(node, complex, index, scope, state) {
+    if (!node) return false;
+    const part = complex.parts[index];
+    if (node.nodeType !== 1 && !(node === scope && node.nodeType === 11 && part.tests.every(test => test.virtual))) return false;
+    let memo = state.memo.get(node);
+    const key = complex.id * 1024 + index;
+    if (memo?.has(key)) return memo.get(key);
+    let result = part.tests.every(test => test.match(node, scope, state));
+    if (result && index > 0) {
+      if (part.relation === '>') result = matchComplex(node.parentNode, complex, index - 1, scope, state);
+      else if (part.relation === '+') result = matchComplex(node.previousElementSibling, complex, index - 1, scope, state);
+      else {
+        let previous = part.relation === '~' ? node.previousElementSibling : node.parentNode;
+        result = false;
+        while (previous) {
+          if (matchComplex(previous, complex, index - 1, scope, state)) { result = true; break; }
+          previous = part.relation === '~' ? previous.previousElementSibling : previous.parentNode;
+        }
+      }
+    }
+    if (!memo) { memo = new Map(); state.memo.set(node, memo); }
+    memo.set(key, result); return result;
+  }
+  function matchList(node, list, scope, state) { return list.some(complex => matchComplex(node, complex, complex.parts.length - 1, scope, state)); }
+  function compile(text) {
+    if (typeof text === 'symbol') throw new TypeError('Cannot convert a Symbol to DOMString');
+    text = String(text);
+    if (text.length > 4096) throw new RangeError('Selector length limit');
+    const source = preprocess(text);
+    let list = cache.get(source);
+    if (!list) {
+      try { list = new Parser(source, {tokens: 0, positions: 0, complexes: 0}).list(); }
+      catch (error) {
+        if (error instanceof DOMException && error.name === 'SyntaxError') throw new DOMException('Invalid selector: ' + source.slice(0, 96), 'SyntaxError');
+        throw error;
+      }
+      if (cache.size >= 64) cache.delete(cache.keys().next().value);
+      cache.set(source, list);
+    }
+    return scope => {
+      const state = {memo: new WeakMap(), positions: new WeakMap()};
+      return node => matchList(node, list, scope, state);
+    };
+  }
+  return {compile, lower, words};
+})
