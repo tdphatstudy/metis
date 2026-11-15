@@ -19,13 +19,28 @@ fn blend(pixel: [u8; 4], x: u32, y: u32) -> [u8; 3] {
 impl Widget for Image<'_> {
     fn render(self, area: Rect, buffer: &mut Buffer) {
         const RAMP: [&str; 11] = [" ", ".", ":", "-", "=", "+", "*", "#", "%", "@", "█"];
+        if area.width == 0 || area.height == 0 {
+            return;
+        }
         let width = self.frame.width.min(u32::from(area.width));
-        let height = self.frame.height.div_ceil(2).min(u32::from(area.height));
+        let pixels = (self.frame.height * width / self.frame.width)
+            .max(1)
+            .min(u32::from(area.height) * 2);
+        let width = (self.frame.width * pixels / self.frame.height)
+            .max(1)
+            .min(u32::from(area.width));
+        let height = pixels.div_ceil(2);
+        let pixel = |x: u32, y: u32| {
+            self.frame.pixel(
+                x * self.frame.width / width,
+                y.min(pixels - 1) * self.frame.height / pixels,
+            )
+        };
         let left = (u32::from(area.width).saturating_sub(width) / 2) as u16;
         for y in 0..height {
             for x in 0..width {
-                let top = blend(self.frame.pixel(x, y * 2), x, y * 2);
-                let bottom = blend(self.frame.pixel(x, y * 2 + 1), x, y * 2 + 1);
+                let top = blend(pixel(x, y * 2), x, y * 2);
+                let bottom = blend(pixel(x, y * 2 + 1), x, y * 2 + 1);
                 let cell = &mut buffer[(area.x + left + x as u16, area.y + y as u16)];
                 if self.ascii || self.depth == Depth::Mono {
                     let average = |i| (u32::from(top[i]) + u32::from(bottom[i])) / 2;
@@ -57,6 +72,26 @@ impl Widget for Image<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn smaller_viewports_scale_the_whole_sample_instead_of_cropping() {
+        let frame = Frame {
+            original_width: 8,
+            original_height: 8,
+            width: 8,
+            height: 8,
+            rgba: vec![255; 8 * 8 * 4],
+        };
+        let area = Rect::new(0, 0, 2, 4);
+        let mut buffer = Buffer::empty(area);
+        Image {
+            frame: &frame,
+            depth: Depth::TrueColor,
+            ascii: false,
+        }
+        .render(area, &mut buffer);
+        assert_eq!(buffer[(0, 0)].symbol(), "▀");
+        assert_eq!(buffer[(0, 1)].symbol(), " ");
+    }
     #[test]
     fn colored_cells_and_ascii_use_the_same_pixels() {
         let frame = Frame {

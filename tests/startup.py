@@ -1,5 +1,6 @@
 """PTY smoke test. Run after cargo build: python3 tests/startup.py."""
 import errno
+import codecs
 import fcntl
 import os
 import pathlib
@@ -30,6 +31,8 @@ def terminal_clusters(text):
 def terminal_width(cluster):
     if any(0x1f1e6<=ord(c)<=0x1f1ff for c in cluster)or'\u200d'in cluster or'\ufe0f'in cluster:return 2
     return max((2 if unicodedata.east_asian_width(c)in('W','F')else 1 for c in cluster if not unicodedata.category(c).startswith('M')),default=0)
+
+CSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 
 class Session:
     def __init__(self, data, term="xterm-256color", no_color=False):
@@ -67,47 +70,70 @@ class Session:
         self.wait_until(lambda: address in self.screen_lines()[2] and "Ctrl+L address" in self.screen_lines()[1] and "Loading…" not in self.screen_lines()[29], timeout, "loaded " + address)
 
     def screen_lines(self):
-        rows = [[" "] * 110 for _ in range(30)]
-        y = x = 0
-        for token in re.split(r"(\x1b\[[0-?]*[ -/]*[@-~])", self.screen_bytes.decode(errors="replace")):
-            if token.startswith("\x1b["):
-                command = token[-1]
-                fields = token[2:-1]
-                if command=="h" and fields=="?1049":
-                    rows=[[" "]*110 for _ in range(30)];y=x=0
-                elif command in ("H", "f"):
-                    args = fields.split(";")
-                    y = max(0, min(29, int(args[0] or 1) - 1))
-                    x = max(0, min(109, int(args[1] or 1) - 1)) if len(args) > 1 else 0
-                elif command == "J" and fields in ("2", "3"):
-                    rows = [[" "] * 110 for _ in range(30)]
-                elif command == "K":
-                    mode=int(fields or 0)
-                    start=0 if mode in (1,2)else x
-                    end=110 if mode in (0,2)else x+1
-                    rows[y][start:end]=[" "]*(end-start)
-                elif command == "J" and fields in ("", "0"):
-                    rows[y][x:]=[" "]*(110-x)
-                    for following in range(y+1,30):rows[following]=[" "]*110
-                continue
-            for char in terminal_clusters(token):
-                if char == "\n": y = min(29, y + 1)
-                elif char == "\r": x = 0
-                elif char >= " " and x < 110:
-                    if terminal_width(char)==0:
-                        previous=max(0,x-1)
-                        if not rows[y][previous] and previous:previous-=1
-                        rows[y][previous]+=char
-                        continue
-                    # Overwriting either half of a wide cell clears its old partner.
-                    if rows[y][x]=='':
-                        if x:rows[y][x-1]=' '
-                    if x+1<110 and rows[y][x+1]=='':rows[y][x+1]=' '
-                    rows[y][x] = char
-                    width=terminal_width(char)
-                    if width==2 and x+1<110:rows[y][x+1]=''
-                    x += width
-        return ["".join(row) for row in rows]
+        # Replay only new bytes. Replaying the full RGB video transcript on every
+        # observation made the observer itself block the PTY writer and lose deadlines.
+        data=self.screen_bytes
+        st=getattr(self,'_screen_state',None)
+        if st is not None and data is st['bytes']:return [''.join(row)for row in st['rows']]
+        if st is None or not data.startswith(st['bytes']):
+            st={'bytes':b'','rows':[[' ']*110 for _ in range(30)],'x':0,'y':0,'escape':'','decoder':codecs.getincrementaldecoder('utf-8')('replace'),'last':None}
+            self._screen_state=st
+        if data is st['bytes']:return [''.join(row)for row in st['rows']]
+        text=st['escape']+st['decoder'].decode(data[len(st['bytes']):],final=False)
+        st['bytes']=data;st['escape']=''
+        rows=st['rows'];x=st['x'];y=st['y'];last=st['last']
+        def write(cluster):
+            nonlocal x,y,last
+            if cluster=='\r\n':y=min(29,y+1);x=0;last=None;return
+            if cluster=='\n':y=min(29,y+1);last=None;return
+            if cluster=='\r':x=0;last=None;return
+            if cluster<' ':return
+            previous=rows[last[0]][last[1]]if last else ''
+            flag=lambda c:len(c)==1 and 0x1f1e6<=ord(c)<=0x1f1ff
+            joins=previous and (previous.endswith('\u200d')or cluster.startswith('\u200d')or unicodedata.category(cluster[0]).startswith('M')or 0x1f3fb<=ord(cluster[0])<=0x1f3ff or flag(previous)and flag(cluster[0]))
+            if joins:
+                if flag(previous)and len(cluster)>1:
+                    write(cluster[0]);write(cluster[1:]);return
+                py,px=last;old=terminal_width(previous);combined=previous+cluster
+                rows[py][px]=combined;new=terminal_width(combined)
+                if new==2 and px+1<110:rows[py][px+1]=''
+                x+=new-old;return
+            if terminal_width(cluster)==0:
+                px=max(0,min(109,x-1))
+                if rows[y][px]=='':px=max(0,px-1)
+                rows[y][px]+=cluster;return
+            if x>=110:return
+            if rows[y][x]=='':
+                if x:rows[y][x-1]=' '
+            if x+1<110 and rows[y][x+1]=='':rows[y][x+1]=' '
+            rows[y][x]=cluster;width=terminal_width(cluster);last=(y,x)
+            if width==2 and x+1<110:rows[y][x+1]=''
+            x+=width
+        position=0
+        while position<len(text):
+            if text[position]!='\x1b':
+                end=text.find('\x1b',position)
+                if end<0:end=len(text)
+                for cluster in terminal_clusters(text[position:end]):write(cluster)
+                position=end;continue
+            if position+1==len(text):st['escape']=text[position:];break
+            if text[position+1]!='[':position+=1;continue
+            match=CSI.match(text,position)
+            if not match:st['escape']=text[position:];break
+            token=match[0];position+=len(token);command=token[-1];fields=token[2:-1]
+            if command=='h'and fields=='?1049':rows=[[' ']*110 for _ in range(30)];y=x=0;last=None
+            elif command in ('H','f'):
+                args=fields.split(';');y=max(0,min(29,int(args[0]or 1)-1));x=max(0,min(109,int(args[1]or 1)-1))if len(args)>1 else 0;last=None
+            elif command=='J'and fields in ('2','3'):rows=[[' ']*110 for _ in range(30)];last=None
+            elif command=='K':
+                mode=int(fields or 0);start=0 if mode in (1,2)else x;end=110 if mode in (0,2)else x+1
+                rows[y][start:end]=[' ']*(end-start);last=None
+            elif command=='J'and fields in ('','0'):
+                rows[y][x:]=[' ']*(110-x)
+                for following in range(y+1,30):rows[following]=[' ']*110
+                last=None
+        st.update(rows=rows,x=x,y=y,last=last)
+        return [''.join(row)for row in rows]
 
     def screen_text(self):
         return re.sub(r"\s+", " ", "\n".join(self.screen_lines()))

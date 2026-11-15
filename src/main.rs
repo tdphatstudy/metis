@@ -13,6 +13,7 @@ mod profiles;
 mod security;
 mod suggestions;
 mod terminal;
+mod video;
 mod worker;
 use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand};

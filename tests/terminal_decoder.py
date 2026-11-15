@@ -14,3 +14,15 @@ assert session.screen_lines()[5].startswith('👨‍👩‍👧‍👦🇻🇳�
 session.screen_bytes='\x1b[7;1H🇻🇳\x1b[7;1HA'.encode()
 assert session.screen_lines()[6][:3]=='A  '
 print('PASS: terminal erase semantics, wide CJK cells and combining marks')
+
+# Every byte boundary may split a UTF-8 glyph, joined emoji or an ANSI sequence.
+trace='\x1b[2;1H👨‍👩‍👧‍👦🇻🇳👍🏽e\u0301\x1b[38;2;1;2;3m日本語\x1b[K'.encode()
+reference=Session.__new__(Session);reference.screen_bytes=trace;expected=reference.screen_lines()
+for split in range(len(trace)+1):
+    streamed=Session.__new__(Session);streamed.screen_bytes=trace[:split];streamed.screen_lines()
+    streamed.screen_bytes+=trace[split:];assert streamed.screen_lines()==expected,split
+streamed=Session.__new__(Session);streamed.screen_bytes=b''
+for byte in trace:
+    streamed.screen_bytes+=bytes([byte]);streamed.screen_lines()
+assert streamed.screen_lines()==expected
+print('PASS: incremental UTF-8/CSI/emoji boundaries match complete transcript observations')

@@ -151,10 +151,18 @@ impl Policy {
             .iter()
             .all(|policy| Self::sandbox(policy, "allow-downloads"))
     }
+    pub fn media(&self, target: &Url) -> bool {
+        self.policies.iter().all(|policy| {
+            Self::sandbox(policy, "allow-same-origin")
+                && Self::list(policy, &["media-src", "default-src"])
+                    .is_none_or(|sources| sources.iter().any(|source| self.source(source, target)))
+        })
+    }
     pub fn image(&self, target: &Url) -> bool {
         self.policies.iter().all(|policy| {
-            Self::list(policy, &["img-src", "default-src"])
-                .is_none_or(|sources| sources.iter().any(|source| self.source(source, target)))
+            Self::sandbox(policy, "allow-same-origin")
+                && Self::list(policy, &["img-src", "default-src"])
+                    .is_none_or(|sources| sources.iter().any(|source| self.source(source, target)))
         })
     }
     pub fn base(&self, target: &Url) -> bool {
@@ -299,6 +307,18 @@ mod tests {
             "https://example.com/doc",
             &values.iter().map(|s| s.to_string()).collect::<Vec<_>>(),
         )
+    }
+    #[test]
+    fn media_directives_intersect_and_opaque_sandboxes_fail_closed() {
+        let local = Url::parse("https://example.com/clip.webm").unwrap();
+        let remote = Url::parse("https://cdn.example.net/clip.webm").unwrap();
+        assert!(policy(&[]).media(&remote));
+        assert!(policy(&["default-src 'self'"]).media(&local));
+        assert!(!policy(&["default-src 'self'"]).media(&remote));
+        assert!(!policy(&["media-src *", "media-src 'none'"]).media(&local));
+        assert!(!policy(&["sandbox allow-scripts;media-src *"]).media(&local));
+        assert!(!policy(&["sandbox allow-scripts;img-src *"]).image(&local));
+        assert!(policy(&["sandbox allow-same-origin;media-src 'self'"]).media(&local));
     }
     #[test]
     fn image_policies_require_explicit_inline_permission_and_intersect() {

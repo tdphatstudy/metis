@@ -7,3 +7,13 @@ cargo run --locked -p metis-engine --example media_fixtures -- tests/fixtures/me
 ```
 
 PNG, JPEG, GIF, lossless WebP, BMP and ICO each exercise the actual decoder in a sandboxed worker through `tests/images.py`. GIF previews show the first frame. The fixture generator only encodes trusted synthetic pixels.
+
+The two-second `fixture.webm` (VP8) and `fixture.mp4` (H.264) plus the 35-second `long.webm` are synthetic FFmpeg `testsrc2` patterns, generated without external footage:
+
+```sh
+ffmpeg -f lavfi -i testsrc2=size=96x48:rate=6 -t 2 -an -threads 1 -c:v libvpx fixture.webm
+ffmpeg -f lavfi -i testsrc2=size=96x48:rate=6 -t 2 -an -threads 1 -c:v libx264 -movflags +faststart -pix_fmt yuv420p fixture.mp4
+ffmpeg -f lavfi -i testsrc2=size=160x96:rate=6 -t 35 -an -threads 1 -c:v libvpx long.webm
+```
+
+The long clip verifies the real 30-second/180-frame truncation and maximum sample bounds. Codec acceptance uses the installed FFmpeg runtime inside the separate video sandbox; FFmpeg binaries are not bundled with the source or Metis release artifact.

@@ -40,7 +40,7 @@ try:
                     assert '▀'in session.screen_text();assert b'38;2;'in session.screen_bytes and b'48;2;'in session.screen_bytes
                 else:assert b'38;2;'not in session.screen_bytes
                 assert not list(pathlib.Path(data,'metis/images/downloads').iterdir()),'images were downloaded instead of previewed'
-                session.send(('\x0c'+base+'/\r').encode());session.wait_for('Image fixture');session.send(b'\r');session.wait_for('Count 1')
+                session.send(('\x0c'+base+'/\r').encode());session.wait_for('Count 0');session.send(b'\r');session.wait_for('Count 1')
                 session.send(b'i');session.wait_for('Images in this page')
                 kinds=FORMATS if term=='xterm-direct'and not no_color else ['png']
                 for index,kind in enumerate(kinds):
@@ -51,12 +51,12 @@ try:
                     session.send(b'\x1b[B\r');session.wait_for('Image preview · 16 × 8')
                     session.send(b'\x1b');session.wait_for('Images in this page')
                     session.send(b'\x1b[B\r');session.wait_for('Image preview failed: Renderer:')
-                session.send(b'\x1b');session.wait_for('Image fixture');session.send(b'\r');session.wait_for('Count 2')
+                session.send(b'\x1b');session.wait_for('Count 1');session.send(b'\r');session.wait_for('Count 2')
                 session.send(('\x0c'+base+'/blocked\r').encode());session.wait_loaded(base+'/blocked');session.wait_for('Image fixture')
                 before=len(server.requests);session.send(b'i');session.wait_for('Images in this page');session.send(b'\r')
                 session.wait_for('Image preview failed: Image blocked by document policy')
                 assert len(server.requests)==before
-                session.send(b'\x1b');session.wait_for('Image fixture')
+                session.send(b'\x1b');session.wait_for('Count 0')
                 if len(kinds)>1:
                     for path in ['/redirect-policy','/dynamic-policy']:
                         session.send(('\x0c'+base+path+'\r').encode());session.wait_loaded(base+path);session.wait_for('Image policy fixture')
@@ -72,6 +72,7 @@ try:
                 if term=='xterm-direct'and not no_color:
                     session.wait_until(lambda:max(line.count('▀')for line in session.screen_lines())==90,label='image resized to 90 columns')
                 else:session.wait_until(lambda:'Loading'not in session.screen_text(),label='resized image')
+                session.send(b'\x1b[14~');session.wait_for('History —');assert 'Image preview ·'not in session.screen_text()
                 session.send(b'q');assert session.process.wait(timeout=5)==0
             finally:session.close()
         print(f'PASS: {term} NO_COLOR={no_color}: sandbox image codecs, character raster, inline gallery, VM preservation, CSP, limits and recovery',flush=True)

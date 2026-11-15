@@ -32,6 +32,8 @@ pub struct Page {
     pub images: Vec<Image>,
     #[serde(default)]
     pub backgrounds: Vec<Background>,
+    #[serde(default)]
+    pub videos: Vec<Video>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -41,6 +43,12 @@ pub struct Background {
     pub width: usize,
     pub height: usize,
     pub color: String,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Video {
+    pub target: String,
+    pub label: String,
+    pub line: usize,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Image {
@@ -98,6 +106,17 @@ impl Page {
             })
         {
             bail!("Invalid background rectangle");
+        }
+        if self.videos.len() > 32
+            || self.videos.iter().any(|video| {
+                video.target.len() > 8192
+                    || unsafe_text(&video.target)
+                    || video.label.len() > 4096
+                    || unsafe_text(&video.label)
+                    || video.line >= self.lines.len()
+            })
+        {
+            bail!("Invalid video references");
         }
         if self.images.len() > 128
             || self.images.iter().any(|image| {
@@ -532,6 +551,7 @@ impl Layout {
             runs: Vec<TextRun>,
             links: Vec<(usize, usize)>,
             images: Vec<(usize, usize)>,
+            videos: Vec<(usize, usize)>,
             backgrounds: Vec<Background>,
             align: u8,
         }
@@ -546,6 +566,7 @@ impl Layout {
                 let first_run = self.page.runs.len();
                 let first_link = self.page.links.len();
                 let first_image = self.page.images.len();
+                let first_video = self.page.videos.len();
                 let first_background = self.page.backgrounds.len();
                 self.left = 0;
                 self.width = widths[column];
@@ -569,6 +590,9 @@ impl Layout {
                 let images = (first_image..self.page.images.len())
                     .map(|i| (i, self.page.images[i].line.saturating_sub(table_base)))
                     .collect();
+                let videos = (first_video..self.page.videos.len())
+                    .map(|i| (i, self.page.videos[i].line.saturating_sub(table_base)))
+                    .collect();
                 for line in &lines {
                     widths[column] =
                         widths[column].max(unicode_width::UnicodeWidthStr::width(line.as_str()));
@@ -583,6 +607,7 @@ impl Layout {
                     runs,
                     links,
                     images,
+                    videos,
                     backgrounds,
                     align,
                 });
@@ -599,6 +624,9 @@ impl Layout {
             for cell in &row {
                 for &(index, relative) in &cell.links {
                     self.page.links[index].line = base + relative;
+                }
+                for &(index, relative) in &cell.videos {
+                    self.page.videos[index].line = base + relative;
                 }
                 for &(index, relative) in &cell.images {
                     self.page.images[index].line = base + relative;
@@ -918,6 +946,45 @@ impl Layout {
                 if matches!(tag, "td" | "th") && !self.line.is_empty() {
                     self.normal(" | ")?;
                 }
+                if tag == "video" {
+                    let element = ElementRef::wrap(node).expect("video element");
+                    let sources = if let Some(source) = el.attr("src") {
+                        vec![source]
+                    } else {
+                        element
+                            .children()
+                            .filter_map(ElementRef::wrap)
+                            .filter(|child| child.value().name() == "source")
+                            .filter_map(|child| child.value().attr("src"))
+                            .take(4)
+                            .collect()
+                    };
+                    for source in sources {
+                        if self.page.videos.len() >= 32 {
+                            break;
+                        }
+                        if source.len() <= 8192 {
+                            self.page.videos.push(Video {
+                                target: safe_text(source).replace(['\n', '\t'], ""),
+                                label: safe_text(
+                                    el.attr("title")
+                                        .or_else(|| el.attr("aria-label"))
+                                        .unwrap_or("Video"),
+                                )
+                                .replace(['\n', '\t'], " ")
+                                .chars()
+                                .take(512)
+                                .collect(),
+                                line: self.page.lines.len(),
+                            });
+                        }
+                    }
+                    self.normal(
+                        el.attr("title")
+                            .filter(|text| !text.trim().is_empty())
+                            .unwrap_or("[video]"),
+                    )?;
+                }
                 if tag == "img" {
                     if self.page.images.len() < 128 {
                         if let Some(source) = el.attr("src").filter(|s| s.len() <= 131072) {
@@ -1197,6 +1264,26 @@ pub fn render_with_policy(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn video_sources_remap_through_columns_and_validate() {
+        let html=b"<main style='display:grid;grid-template-columns:1fr 1fr'><div><video src='/first.webm' title='WebM'><source src='/ignored.mp4'></video></div><table><tr><td><video title='MP4'><source src='/second.mp4'><source src='/third.webm'></video></td></tr></table></main><video src='/hidden.webm' hidden></video><video src='/trailing.mp4' title='   '></video>";
+        for width in [12, 80] {
+            let mut page = render(html, width).unwrap();
+            page.validate().unwrap();
+            assert_eq!(page.videos.len(), 4);
+            assert_eq!(page.videos[0].target, "/first.webm");
+            assert_eq!(page.videos[1].target, "/second.mp4");
+            for video in &page.videos[..3] {
+                assert!(
+                    page.lines[video.line].contains(&video.label),
+                    "{}",
+                    page.text()
+                );
+            }
+            page.videos[0].line = usize::MAX;
+            assert!(page.validate().is_err());
+        }
+    }
     #[test]
     fn block_backgrounds_cover_padding_and_layer_children_inside_margins() {
         let page=render("<div style='background:red;margin:1ch;padding:1ch 2ch;width:12ch'><div style='background:blue'>日本語</div></div>".as_bytes(),40).unwrap();

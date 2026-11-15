@@ -53,6 +53,22 @@ fn read_image(response: reqwest::blocking::Response) -> Result<Vec<u8>> {
     }
     Ok(bytes)
 }
+fn read_video(response: reqwest::blocking::Response) -> Result<Vec<u8>> {
+    if response
+        .content_length()
+        .is_some_and(|n| n > crate::video::MAX_ENCODED as u64)
+    {
+        bail!("Video exceeds 16 MiB preview limit");
+    }
+    let mut bytes = Vec::with_capacity(crate::video::MAX_ENCODED + 1);
+    response
+        .take((crate::video::MAX_ENCODED + 1) as u64)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() > crate::video::MAX_ENCODED {
+        bail!("Video exceeds 16 MiB preview limit");
+    }
+    Ok(bytes)
+}
 #[derive(Clone)]
 pub struct Submission {
     pub source: String,
@@ -79,6 +95,10 @@ pub enum Outcome {
     Page(Page),
     Image {
         frame: metis_engine::media::Frame,
+        url: String,
+    },
+    Video {
+        clip: Arc<crate::video::Clip>,
         url: String,
     },
     Download(reqwest::blocking::Response),
@@ -338,6 +358,58 @@ impl Broker {
         };
         self.remember_image(bytes, address.into(), columns, rows)
     }
+    pub fn preview_video(
+        &mut self,
+        address: &str,
+        columns: usize,
+        rows: usize,
+    ) -> Result<Arc<crate::video::Clip>> {
+        let target = url::Url::parse(address)?;
+        http_url(&target)?;
+        let cached = self
+            .cache
+            .get(&self.key)
+            .context("No current document for video preview")?;
+        let policy = crate::csp::Policy::new(&cached.request.base_url, &cached.request.csp);
+        if !policy.media(&target) {
+            bail!("Video blocked by document policy");
+        }
+        let redirects = policy.clone();
+        let jar = Arc::new(self.cookies.fork(Some(&cached.url), false));
+        let client = reqwest::blocking::Client::builder()
+            .cookie_provider(jar)
+            .timeout(std::time::Duration::from_secs(10))
+            .user_agent(concat!("Metis/", env!("CARGO_PKG_VERSION")))
+            .redirect(reqwest::redirect::Policy::custom(move |attempt| {
+                if attempt.previous().len() >= 5
+                    || http_url(attempt.url()).is_err()
+                    || !redirects.media(attempt.url())
+                {
+                    attempt.error("Video redirect blocked")
+                } else {
+                    attempt.follow()
+                }
+            }))
+            .build()?;
+        let result = client.get(target).send();
+        self.save_cookies()?;
+        let response = result?.error_for_status()?;
+        let mime = response
+            .headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .split(';')
+            .next()
+            .unwrap_or("");
+        if !mime.starts_with("video/")
+            && !matches!(mime, "application/octet-stream" | "application/ogg" | "")
+        {
+            bail!("Resource is not a video");
+        }
+        let bytes = read_video(response)?;
+        crate::video::decode(&bytes, columns, rows)
+    }
     fn load_page(
         &mut self,
         address: &str,
@@ -449,6 +521,19 @@ impl Broker {
             self.cache.retain(|(id, _), _| *id != self.key.0);
             return Ok(Outcome::Image {
                 frame,
+                url: final_url.to_string(),
+            });
+        }
+        if content_type.starts_with("video/")
+            || content_type.split(';').next() == Some("application/ogg")
+        {
+            let bytes = read_video(response.error_for_status()?)?;
+            self.active = None;
+            let clip = crate::video::decode(&bytes, width, height)?;
+            self.cache.retain(|(id, _), _| *id != self.key.0);
+            self.images.retain(|(id, _), _| *id != self.key.0);
+            return Ok(Outcome::Video {
+                clip,
                 url: final_url.to_string(),
             });
         }

@@ -11,7 +11,7 @@ jobs:
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
-      - run: sudo apt-get update && sudo apt-get install -y bubblewrap
+      - run: sudo apt-get update && sudo apt-get install -y bubblewrap ffmpeg
       - name: Allow user namespaces on the disposable runner
         run: |
           if test -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns; then
@@ -19,6 +19,7 @@ jobs:
           fi
       - run: cargo fmt --all --check
       - run: cargo test --workspace --locked
+      - run: cargo test --locked --bin metis video::tests::sandbox_decodes_actual_webm_and_mp4 -- --ignored
       - run: cargo clippy --workspace --locked --all-targets -- -D warnings
       - run: cargo build --locked
       - name: Deterministic PTY, security, limits and resource gates
@@ -31,6 +32,7 @@ jobs:
           python3 tests/experience.py
           python3 tests/downloads.py
           python3 tests/images.py
+          python3 tests/videos.py
           python3 tests/suggestions.py
           python3 tests/unicode_input.py
           python3 tests/limits.py
@@ -52,7 +54,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - run: sudo apt-get update && sudo apt-get install -y bubblewrap
+      - run: sudo apt-get update && sudo apt-get install -y bubblewrap ffmpeg
       - name: Allow user namespaces on the disposable runner
         run: |
           if test -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns; then
@@ -80,7 +82,7 @@ jobs:
           name: linux-baseline
           path: dist
       - run: chmod +x dist/metis
-      - run: sudo apt-get update && sudo apt-get install -y bubblewrap
+      - run: sudo apt-get update && sudo apt-get install -y bubblewrap ffmpeg
       - name: Allow user namespaces on the disposable runner
         run: |
           if test -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns; then

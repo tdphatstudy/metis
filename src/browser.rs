@@ -22,6 +22,7 @@ struct Tab {
     url: String,
     page: Page,
     image: Option<metis_engine::media::Frame>,
+    video: Option<crate::video::Playback>,
     scroll: u16,
     horizontal: u16,
     link: usize,
@@ -62,6 +63,9 @@ impl Tab {
             self.position = self.history.len() - 1;
         }
         self.url = url;
+        if let Some(video) = &mut self.video {
+            video.pause();
+        }
         self.generation += 1;
         self.loading = true;
     }
@@ -72,6 +76,7 @@ impl Tab {
         self.loading = false;
         self.before_navigation = None;
         self.image = None;
+        self.video = None;
         self.scroll = 0;
         self.horizontal = 0;
         self.link = 0;
@@ -107,10 +112,13 @@ enum Mode {
     Downloads,
     Images,
     ImageView,
+    Videos,
+    VideoView,
 }
 enum Task {
     Load,
     PreviewImage { token: u64 },
+    PreviewVideo { token: u64 },
     ResizeImage { preview: Option<u64> },
     Worker(crate::protocol::Command),
     Suspend,
@@ -150,6 +158,8 @@ impl Request {
     }
 }
 struct Response {
+    video_preview: bool,
+    video: Option<std::sync::Arc<crate::video::Clip>>,
     download: Option<i64>,
     preview: Option<u64>,
     id: u64,
@@ -215,12 +225,14 @@ pub fn run<B: Backend<Error = std::io::Error>>(
                 Task::Worker(crate::protocol::Command::Fields { fields, .. }) => fields.clone(),
                 _ => Vec::new(),
             };
+            let video_preview = matches!(&r.task, Task::PreviewVideo { .. });
             let preview = match &r.task {
-                Task::PreviewImage { token } => Some(*token),
+                Task::PreviewImage { token } | Task::PreviewVideo { token } => Some(*token),
                 Task::ResizeImage { preview } => *preview,
                 _ => None,
             };
             let mut download = None;
+            let mut video = None;
             let result = match r.task {
                 Task::Load => broker
                     .load(
@@ -240,6 +252,17 @@ pub fn run<B: Backend<Error = std::io::Error>>(
                                 image = Some(frame);
                                 Some(page)
                             }
+                            crate::network::Outcome::Video { clip, url } => {
+                                let page = Page {
+                                    version: 1,
+                                    title: "Video preview".into(),
+                                    url,
+                                    lines: vec!["Video preview".into()],
+                                    ..Page::default()
+                                };
+                                video = Some(clip);
+                                Some(page)
+                            }
                             crate::network::Outcome::Download(response) => {
                                 download = Some(loader_downloads.prepared(response)?);
                                 None
@@ -253,6 +276,12 @@ pub fn run<B: Backend<Error = std::io::Error>>(
                             error: None,
                         })
                     }),
+                Task::PreviewVideo { .. } => {
+                    broker.preview_video(&r.url, r.width, r.height).map(|clip| {
+                        video = Some(clip);
+                        image_reply_none()
+                    })
+                }
                 Task::PreviewImage { .. } => broker
                     .preview_image(&r.url, r.width, r.height)
                     .map(image_reply),
@@ -270,6 +299,8 @@ pub fn run<B: Backend<Error = std::io::Error>>(
             .map_err(|e| format!("{e:#}"));
             if results
                 .send(Response {
+                    video_preview,
+                    video,
                     download,
                     preview,
                     id: r.id,
@@ -303,6 +334,9 @@ pub fn run<B: Backend<Error = std::io::Error>>(
     let mut download_selected = 0usize;
     let mut downloads_return = Mode::Browse;
     let mut image_selected = 0usize;
+    let mut video_selected = 0usize;
+    let mut preview_video = None::<crate::video::Playback>;
+    let mut preview_video_url = String::new();
     let mut preview_token = 0u64;
     let mut preview_frame = None::<metis_engine::media::Frame>;
     let mut preview_loading = false;
@@ -316,22 +350,61 @@ pub fn run<B: Backend<Error = std::io::Error>>(
     let mut suggestion_selected = None::<usize>;
     let animation_clock = std::time::Instant::now();
     loop {
+        video_selected = video_selected.min(tabs[active].page.videos.len().saturating_sub(1));
+        if mode != Mode::VideoView {
+            preview_video = None;
+        }
+        if preview_loading && !matches!(mode, Mode::VideoView | Mode::ImageView) {
+            preview_token = preview_token.wrapping_add(1);
+            preview_loading = false;
+        }
         image_selected = image_selected.min(tabs[active].page.images.len().saturating_sub(1));
         let active_id = tabs[active].id;
+        for (index, tab) in tabs.iter_mut().enumerate() {
+            if index != active || mode != Mode::Browse {
+                if let Some(video) = &mut tab.video {
+                    video.pause();
+                }
+            }
+        }
         while let Ok(r) = responses.try_recv() {
+            if r.video.is_some()
+                && r.preview.is_none_or(|token| token == preview_token)
+                && tabs
+                    .iter()
+                    .any(|tab| tab.id == r.id && tab.generation == r.generation)
+            {
+                // At most one decoded clip is retained across tabs.
+                for tab in &mut tabs {
+                    if tab.id != r.id && tab.video.take().is_some() {
+                        tab.page.lines = vec![
+                            "Preview cache released to limit memory. Press r to reload this video."
+                                .into(),
+                        ];
+                    }
+                }
+            }
+            // Request accounting spans navigation generations. A stale reply must
+            // still release its slot, while its page/state remains ignored.
+            if let Some(tab) = tabs.iter_mut().find(|tab| tab.id == r.id) {
+                tab.outstanding = tab.outstanding.saturating_sub(1);
+                tab.busy = tab.outstanding > 0;
+            }
             if let Some(t) = tabs
                 .iter_mut()
                 .find(|t| t.id == r.id && t.generation == r.generation)
             {
-                t.outstanding = t.outstanding.saturating_sub(1);
-                t.busy = t.outstanding > 0;
                 match r.result {
                     Ok(mut reply) => {
                         let returned_frame = reply.frame.take();
                         if let Some(token) = r.preview {
                             if token == preview_token && t.id == active_id {
                                 preview_loading = false;
-                                if let Some(frame) = returned_frame {
+                                if let Some(clip) = r.video {
+                                    preview_video = Some(crate::video::Playback::new(clip));
+                                    mode = Mode::VideoView;
+                                    status = "Video ready · Esc returns".into();
+                                } else if let Some(frame) = returned_frame {
                                     preview_frame = Some(frame);
                                     mode = Mode::ImageView;
                                     status = "Image ready · Esc returns".into();
@@ -416,6 +489,7 @@ pub fn run<B: Backend<Error = std::io::Error>>(
                                 db.execute("INSERT INTO page_metadata VALUES(?1,?2) ON CONFLICT(url) DO UPDATE SET title=excluded.title", params![if page.url.is_empty(){&t.url}else{&page.url}, page.title])?;
                                 t.accept(r.generation, Ok(page));
                                 t.image = returned_frame;
+                                t.video = r.video.map(crate::video::Playback::new);
                                 db.execute(
                                     "INSERT INTO history VALUES(?1,unixepoch())",
                                     params![t.url],
@@ -434,8 +508,15 @@ pub fn run<B: Backend<Error = std::io::Error>>(
                             if token == preview_token && t.id == active_id {
                                 preview_loading = false;
                                 preview_frame = None;
-                                status = format!("Image preview failed: {error}");
-                                mode = Mode::Images;
+                                status = format!(
+                                    "{} preview failed: {error}",
+                                    if r.video_preview { "Video" } else { "Image" }
+                                );
+                                mode = if r.video_preview {
+                                    Mode::Videos
+                                } else {
+                                    Mode::Images
+                                };
                             }
                             continue;
                         }
@@ -601,10 +682,12 @@ pub fn run<B: Backend<Error = std::io::Error>>(
         if let Some(width) = tabs[active].reflow {
             if !tabs[active].busy && !tabs[active].loading {
                 tabs[active].reflow = None;
-                if tabs[active].image.is_some() || mode == Mode::ImageView {
+                if tabs[active].video.is_some() || mode == Mode::VideoView {
+                    // The native raster scales validated samples to the new viewport.
+                } else if tabs[active].image.is_some() || mode == Mode::ImageView {
                     let token = (mode == Mode::ImageView).then_some(preview_token);
                     let rows = terminal.size()?.height.saturating_sub(7) as usize;
-                    request_image(
+                    request_media(
                         &tx,
                         &mut tabs[active],
                         Task::ResizeImage { preview: token },
@@ -778,6 +861,12 @@ pub fn run<B: Backend<Error = std::io::Error>>(
                 image_area.y=image_area.y.saturating_add(1);image_area.height=image_area.height.saturating_sub(1);
                 f.render_widget(crate::media_view::Image{frame,depth:page_depth,ascii:settings.ascii_borders||crate::chrome::ascii()},image_area);
             }
+            if let Some(video)=&t.video {
+                let mut area=areas[2];f.render_widget(Clear,area);
+                f.render_widget(Paragraph::new(video.label()),ratatui::layout::Rect{height:area.height.min(2),..area});
+                area.y=area.y.saturating_add(2);area.height=area.height.saturating_sub(2);
+                f.render_widget(crate::media_view::Image{frame:video.frame().0,depth:page_depth,ascii:settings.ascii_borders||crate::chrome::ascii()},area);
+            }
             if mode == Mode::Address && !suggestions.is_empty() {
                 let area = ratatui::layout::Rect::new(
                     areas[2].x,
@@ -839,6 +928,27 @@ pub fn run<B: Backend<Error = std::io::Error>>(
                 }
                 if t.page.images.is_empty(){lines.push(Line::raw("No image references in the current document"));}
                 f.render_widget(Paragraph::new(lines),areas[2]);
+            }
+            if mode==Mode::Videos {
+                f.render_widget(Clear,areas[2]);
+                let mut lines=vec![Line::raw("Videos in this page · Up/Down select · Enter preview · Esc back"),Line::raw("")];
+                let count=areas[2].height.saturating_sub(2)as usize/2;
+                let start=video_selected.saturating_sub(count.saturating_sub(1));
+                for (index,image)in t.page.videos.iter().enumerate().skip(start).take(count.max(1)) {
+                    lines.push(Line::styled(format!("{} {}. {}",if index==video_selected{">"}else{" "},index+1,clean(&image.label)),if index==video_selected{Style::default().add_modifier(Modifier::REVERSED)}else{Style::default()}));
+                    lines.push(Line::raw(format!("    {}",if image.target.starts_with("data:"){"Unsupported inline video".into()}else{image.target.chars().take(180).collect::<String>()})));
+                }
+                if t.page.videos.is_empty(){lines.push(Line::raw("No video references in the current document"));}
+                f.render_widget(Paragraph::new(lines),areas[2]);
+            }
+            if mode==Mode::VideoView {
+                let mut area=areas[2];f.render_widget(Clear,area);
+                if preview_loading {f.render_widget(Paragraph::new(format!("Loading video… {spinner}\nEsc returns")),area);}
+                else if let Some(video)=&preview_video {
+                    f.render_widget(Paragraph::new(video.label()),ratatui::layout::Rect{height:area.height.min(2),..area});
+                    area.y=area.y.saturating_add(2);area.height=area.height.saturating_sub(2);
+                    f.render_widget(crate::media_view::Image{frame:video.frame().0,depth:page_depth,ascii:settings.ascii_borders||crate::chrome::ascii()},area);
+                }
             }
             if mode==Mode::ImageView {
                 f.render_widget(Clear,areas[2]);
@@ -918,7 +1028,7 @@ pub fn run<B: Backend<Error = std::io::Error>>(
                     format!("Find: {input}\nEnter searches | Esc cancels")
                 } else {
                     format!(
-                        "Tab links | i images | F4 history | F7 downloads | {link}\n{}",
+                        "Tab links | i images | v videos | F4 history | F7 downloads | {link}\n{}",
                         if t.loading { &loading_status } else { &status }
                     )
                 }),
@@ -1093,7 +1203,7 @@ pub fn run<B: Backend<Error = std::io::Error>>(
                             Ok(target) => {
                                 preview_token = preview_token.wrapping_add(1);
                                 let size = terminal.size()?;
-                                if request_image(
+                                if request_media(
                                     &tx,
                                     tab,
                                     Task::PreviewImage {
@@ -1110,6 +1220,97 @@ pub fn run<B: Backend<Error = std::io::Error>>(
                             }
                             Err(error) => status = format!("Invalid image URL: {error}"),
                         }
+                    }
+                }
+                _ => {}
+            }
+            continue;
+        }
+        if mode == Mode::Videos {
+            match key.code {
+                KeyCode::Esc | KeyCode::Char('q') => mode = Mode::Browse,
+                KeyCode::Up | KeyCode::Char('k') => {
+                    video_selected = video_selected.saturating_sub(1)
+                }
+                KeyCode::Down | KeyCode::Char('j') => {
+                    video_selected =
+                        (video_selected + 1).min(tabs[active].page.videos.len().saturating_sub(1))
+                }
+                KeyCode::Enter => {
+                    let tab = &mut tabs[active];
+                    if let Some(image) = tab.page.videos.get(video_selected) {
+                        let target = url::Url::parse(if tab.page.base_url.is_empty() {
+                            &tab.url
+                        } else {
+                            &tab.page.base_url
+                        })
+                        .and_then(|base| base.join(&image.target));
+                        match target {
+                            Ok(target) => {
+                                preview_token = preview_token.wrapping_add(1);
+                                let size = terminal.size()?;
+                                if request_media(
+                                    &tx,
+                                    tab,
+                                    Task::PreviewVideo {
+                                        token: preview_token,
+                                    },
+                                    target.to_string(),
+                                    size.width as usize,
+                                    size.height.saturating_sub(7) as usize,
+                                ) {
+                                    preview_loading = true;
+                                    preview_video = None;
+                                    preview_video_url = target.to_string();
+                                    mode = Mode::VideoView;
+                                }
+                            }
+                            Err(error) => status = format!("Invalid video URL: {error}"),
+                        }
+                    }
+                }
+                _ => {}
+            }
+            continue;
+        }
+        if mode == Mode::VideoView {
+            match key.code {
+                KeyCode::Esc | KeyCode::Char('q') => {
+                    preview_token = preview_token.wrapping_add(1);
+                    preview_loading = false;
+                    preview_video = None;
+                    mode = Mode::Videos;
+                    tabs[active].reflow = Some(terminal.size()?.width as usize);
+                }
+                KeyCode::Char(' ') => {
+                    if let Some(video) = &mut preview_video {
+                        video.toggle();
+                    }
+                }
+                KeyCode::Left => {
+                    if let Some(video) = &mut preview_video {
+                        video.seek(-5.);
+                    }
+                }
+                KeyCode::Right => {
+                    if let Some(video) = &mut preview_video {
+                        video.seek(5.);
+                    }
+                }
+                KeyCode::Home => {
+                    if let Some(video) = &mut preview_video {
+                        video.seek(-3600.);
+                    }
+                }
+                KeyCode::Char('D') if !preview_video_url.is_empty() => {
+                    match downloads.start(&preview_video_url, Some(&tabs[active].url)) {
+                        Ok(id) => {
+                            status = format!("Download #{id} queued");
+                            downloads_return = Mode::Videos;
+                            mode = Mode::Downloads;
+                            download_selected = 0;
+                        }
+                        Err(error) => status = format!("Cannot start download: {error:#}"),
                     }
                 }
                 _ => {}
@@ -1316,7 +1517,32 @@ pub fn run<B: Backend<Error = std::io::Error>>(
             continue;
         }
         let t = &mut tabs[active];
+        if let Some(video) = &mut t.video {
+            match key.code {
+                KeyCode::Char(' ') => {
+                    video.toggle();
+                    continue;
+                }
+                KeyCode::Left => {
+                    video.seek(-5.);
+                    continue;
+                }
+                KeyCode::Right => {
+                    video.seek(5.);
+                    continue;
+                }
+                KeyCode::Home => {
+                    video.seek(-3600.);
+                    continue;
+                }
+                _ => {}
+            }
+        }
         match key.code {
+            KeyCode::Char('v') => {
+                video_selected = 0;
+                mode = Mode::Videos;
+            }
             KeyCode::Char('i') => {
                 image_selected = 0;
                 mode = Mode::Images;
@@ -1435,6 +1661,8 @@ pub fn run<B: Backend<Error = std::io::Error>>(
                 show_collection(t, db, key.code == KeyCode::Char('h'))?;
             }
             KeyCode::Char('?') => {
+                t.image = None;
+                t.video = None;
                 t.generation += 1;
                 t.loading = false;
                 t.page = Tab::home(0, profile).page;
@@ -1465,6 +1693,15 @@ fn image_page(frame: &metis_engine::media::Frame, url: String) -> Page {
         ..Default::default()
     }
 }
+fn image_reply_none() -> crate::protocol::Reply {
+    crate::protocol::Reply {
+        id: 0,
+        page: None,
+        frame: None,
+        prevented: false,
+        error: None,
+    }
+}
 fn image_reply(frame: metis_engine::media::Frame) -> crate::protocol::Reply {
     crate::protocol::Reply {
         id: 0,
@@ -1474,7 +1711,7 @@ fn image_reply(frame: metis_engine::media::Frame) -> crate::protocol::Reply {
         error: None,
     }
 }
-fn request_image(
+fn request_media(
     tx: &mpsc::SyncSender<Request>,
     tab: &mut Tab,
     task: Task,
@@ -1513,6 +1750,8 @@ fn show_collection(tab: &mut Tab, db: &Connection, history: bool) -> Result<()> 
         .collect::<std::result::Result<Vec<_>, _>>()?;
     tab.generation += 1;
     tab.loading = false;
+    tab.image = None;
+    tab.video = None;
     tab.scroll = 0;
     tab.link = 0;
     tab.page = message(&format!(
