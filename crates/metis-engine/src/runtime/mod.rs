@@ -38,7 +38,23 @@ fn from_node(node: NodeRef<'_, Node>, depth: usize, count: &mut usize) -> Result
                 .map(|(k, v)| (k.into(), v.into()))
                 .collect();
         }
-        _ => result.tag = "#document".into(),
+        Node::Document => result.tag = "#document".into(),
+        Node::Fragment => result.tag = "#document-fragment".into(),
+        Node::Comment(comment) => {
+            result.tag = "#comment".into();
+            result.text = comment.to_string();
+        }
+        Node::Doctype(doctype) => {
+            result.tag = "#doctype".into();
+            result.text = doctype.name.to_string();
+        }
+        Node::ProcessingInstruction(instruction) => {
+            result.tag = "#processing-instruction".into();
+            result.text = instruction.data.to_string();
+            result
+                .attrs
+                .insert("target".into(), instruction.target.to_string());
+        }
     }
     for child in node.children() {
         result.children.push(from_node(child, depth + 1, count)?);
@@ -373,6 +389,124 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn fragments_transfer_real_nodes_and_keep_tree_relationships() {
+        let (html, warnings) = execute(
+            r#"<!doctype html><!--initial comment--><p id='result'>before</p><div id='host'><b id='tail'>tail</b></div><script>
+            const check=(value,message)=>{if(!value)throw new Error(message);};
+            const host=document.getElementById('host'),tail=document.getElementById('tail');
+            const fragment=document.createDocumentFragment();
+            check(fragment instanceof DocumentFragment && fragment.nodeType===11,'fragment type');
+            check(fragment instanceof Node && !(fragment instanceof Element) && !(document instanceof Element),'node inheritance');
+            check(Node.DOCUMENT_FRAGMENT_NODE===fragment.DOCUMENT_FRAGMENT_NODE && fragment.nodeType===Node.DOCUMENT_FRAGMENT_NODE,'node constants');
+            check(fragment.nodeName==='#document-fragment' && fragment.ownerDocument===document,'fragment identity');
+            check(fragment.getRootNode()===fragment && !fragment.isConnected,'detached root');
+            check(document.ownerDocument===null && document.textContent===null,'document data');
+            check(document.firstChild.nodeType===10 && document.firstChild.nodeName==='html','doctype');
+            check(document.firstChild.nextSibling.nodeType===8,'comment node');
+            const span=document.createElement('span');span.id='moved';span.textContent='Tiếng Việt 日本語';
+            check(span instanceof Element && span instanceof HTMLElement && host instanceof Element,'element inheritance');
+            const comment=document.createComment('hidden comment');
+            fragment.append('prefix ',span,comment);
+            check(fragment.textContent==='prefix Tiếng Việt 日本語','comments excluded from text');
+            check(fragment.getElementById('moved')===span && document.getElementById('moved')===null,'fragment lookup');
+            check(host.insertBefore(fragment,tail)===fragment,'insertion result');
+            check(!fragment.hasChildNodes() && fragment.childElementCount===0,'fragment emptied');
+            check(host.firstChild.nodeType===3 && host.firstElementChild===span && host.lastElementChild===tail,'child traversal');
+            check(span.previousSibling===host.firstChild && span.nextSibling===comment && span.nextElementSibling===tail,'siblings');
+            check(tail.previousElementSibling===span && tail.nextSibling===null,'element siblings');
+            check(span.parentElement===host && span.ownerDocument===document && span.isConnected,'connection');
+            check(host.contains(span) && span.contains(span) && !span.contains(host) && !host.contains(null),'contains');
+            check(span.getRootNode()===document && document.getElementById('moved')===span,'document lookup');
+            let clicks=0;span.addEventListener('click',()=>clicks++);
+            fragment.appendChild(span);check(!span.isConnected && span.getRootNode()===fragment,'detach');
+            check(document.getElementById('moved')===null,'removed ID');
+            host.prepend(fragment);span.dispatchEvent(new Event('click'));
+            check(clicks===1 && host.firstChild===span && fragment.firstChild===null,'move retains listeners');
+            document.getElementById('result').textContent='Fragment tree verified';
+            </script>"#.as_bytes(),
+        ).unwrap();
+        assert!(warnings.is_empty(), "{warnings:?}");
+        let text = crate::engine::render(&html, 80).unwrap().text();
+        assert!(text.contains("Fragment tree verified"));
+        assert!(text.contains("Tiếng Việt 日本語"));
+        assert!(!text.contains("hidden comment"));
+    }
+    #[test]
+    fn replacement_and_variadic_operations_preserve_order_and_references() {
+        let (html, warnings) = execute(br#"<div id='host'><i id='a'>a</i><i id='b'>b</i><i id='c'>c</i></div><p id='result'>before</p><script>
+            const check=(value,message)=>{if(!value)throw new Error(message);};
+            const host=document.getElementById('host'),a=document.getElementById('a'),b=document.getElementById('b'),c=document.getElementById('c');
+            const replacement=document.createDocumentFragment();replacement.append('x','y');
+            check(host.replaceChild(replacement,b)===b && b.parentNode===null,'replace result');
+            check(host.textContent==='axyc' && !replacement.hasChildNodes(),'fragment replacement order');
+            check(host.replaceChild(c,a)===a && host.textContent==='cxy','existing sibling replacement');
+            const text=host.lastChild;check(host.replaceChild(text,text)===text && host.textContent==='cxy','self replacement');
+            host.replaceChildren(c,' ',c,7,null);
+            check(host.textContent===' c7null' && c===host.children[0],'variadic conversion and repeated node');
+            const old=host.firstChild;host.textContent='';
+            check(!host.hasChildNodes() && old.parentNode===null && c.parentNode===null,'empty text clears');
+            host.append('a',undefined);host.prepend('p',false);
+            check(host.textContent==='pfalseaundefined','DOMString conversion');
+            host.replaceChildren();check(host.firstChild===null,'empty replacement');
+            document.getElementById('result').textContent='Replacement order verified';
+            </script>"#).unwrap();
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert!(crate::engine::render(&html, 80)
+            .unwrap()
+            .text()
+            .contains("Replacement order verified"));
+    }
+    #[test]
+    fn invalid_tree_operations_throw_without_destroying_single_node_inputs() {
+        let (html, warnings) = execute(br#"<!doctype html><div id='host'><b id='child'>retained child</b></div><p id='result'>before</p><script>
+            const host=document.getElementById('host'),child=document.getElementById('child');
+            const syntax=new DOMException('bad selector','SyntaxError');
+            if(!(syntax instanceof Error) || syntax.code!==DOMException.SYNTAX_ERR || syntax.name!=='SyntaxError' || syntax.message!=='bad selector' || new DOMException('','constructor').code!==0 || Object.prototype.toString.call(syntax)!=='[object DOMException]')throw new Error('DOMException metadata');
+            const reject=(action,name)=>{try{action();}catch(e){if(e.name===name && (name==='TypeError' || e instanceof DOMException))return;throw e;}throw new Error('missing '+name);};
+            reject(()=>child.appendChild(host),'HierarchyRequestError');
+            reject(()=>host.replaceChildren(host),'HierarchyRequestError');
+            reject(()=>host.insertBefore(document.createElement('i'),document.createElement('u')),'NotFoundError');
+            reject(()=>host.replaceChild(document.createElement('i'),document.createElement('u')),'NotFoundError');
+            reject(()=>child.firstChild.appendChild(document.createElement('i')),'HierarchyRequestError');
+            reject(()=>host.appendChild(document),'HierarchyRequestError');
+            reject(()=>host.appendChild(document.firstChild),'HierarchyRequestError');
+            reject(()=>document.appendChild(document.createTextNode('forbidden')),'HierarchyRequestError');
+            reject(()=>document.appendChild(document.createElement('extra')),'HierarchyRequestError');
+            reject(()=>host.removeChild({}),'TypeError');
+            reject(()=>host.contains({}),'TypeError');
+            reject(()=>host.append(Symbol('unsupported text')),'TypeError');
+            reject(()=>host.insertBefore(child),'TypeError');
+            reject(()=>host.replaceChild(child,null),'TypeError');
+            const fragment=new DocumentFragment();fragment.append(document.createElement('a'),document.createElement('b'));
+            reject(()=>document.replaceChildren(fragment),'HierarchyRequestError');
+            if(fragment.childElementCount!==2 || host.firstChild!==child || !child.isConnected || document.firstChild.nodeType!==10)throw new Error('failed insertion mutated input');
+            document.getElementById('result').textContent='Invalid tree operations rejected';
+            </script>"#).unwrap();
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert!(crate::engine::render(&html, 80)
+            .unwrap()
+            .text()
+            .contains("Invalid tree operations rejected"));
+    }
+    #[test]
+    fn fragment_batches_keep_collection_identity_and_comments_cannot_inject_markup() {
+        let (html, warnings) = execute(br#"<div id='host'><b id='tail'>tail</b></div><p id='result'>Readable result</p><script>
+            const host=document.getElementById('host'),tail=document.getElementById('tail');
+            const fragment=new DocumentFragment(),children=fragment.childNodes,hostChildren=host.childNodes;
+            for(let i=0;i<2000;i++){const node=document.createElement('span');node.textContent='x';fragment.appendChild(node);}
+            host.insertBefore(fragment,tail);
+            if(children!==fragment.childNodes || children.length!==0 || host.childNodes!==hostChildren || host.childElementCount!==2001 || host.lastChild!==tail)throw new Error('batch identity/order');
+            host.replaceChildren(tail);
+            if(host.childNodes!==hostChildren || host.firstChild!==tail || host.childElementCount!==1)throw new Error('replacement collection');
+            host.appendChild(document.createComment('--><meta http-equiv="Content-Security-Policy" content="script-src none"><style>p{display:none}</style><!--'));
+            document.getElementById('result').textContent='Batch and comment boundary verified';
+            </script>"#).unwrap();
+        assert!(warnings.is_empty(), "{warnings:?}");
+        let page = crate::engine::render(&html, 80).unwrap();
+        assert!(page.text().contains("Batch and comment boundary verified"));
+        assert!(page.policies.is_empty());
+    }
     #[test]
     fn literal_ids_follow_current_tree_order_after_mutations() {
         let (html, warnings) = execute(

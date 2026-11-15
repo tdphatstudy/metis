@@ -5,7 +5,52 @@
   const stringify = JSON.stringify;
   let count = 0;
   const nodes=new Map();const ids=new WeakMap();
+  const nodeTypes=Object.assign(Object.create(null),{'#text':3,'#processing-instruction':7,'#comment':8,'#document':9,'#doctype':10,'#document-fragment':11});
   let idIndex=null;
+  const domString=value=>{if(typeof value==='symbol')throw new TypeError('Cannot convert a Symbol to DOMString');return String(value);};
+  const exceptions=new WeakMap();
+  const exceptionNames=[null,'IndexSizeError',null,'HierarchyRequestError','WrongDocumentError','InvalidCharacterError',null,'NoModificationAllowedError','NotFoundError','NotSupportedError','InUseAttributeError','InvalidStateError','SyntaxError','InvalidModificationError','NamespaceError','InvalidAccessError',null,'TypeMismatchError','SecurityError','NetworkError','AbortError','URLMismatchError','QuotaExceededError','TimeoutError','InvalidNodeTypeError','DataCloneError'];
+  function exceptionData(value){const data=exceptions.get(value);if(!data)throw new TypeError('Illegal DOMException invocation');return data;}
+  class DOMException extends Error {
+    constructor(message='',name='Error'){super();exceptions.set(this,{message:domString(message),name:domString(name)});}
+    get name(){return exceptionData(this).name;}
+    get message(){return exceptionData(this).message;}
+    get code(){const code=exceptionNames.indexOf(exceptionData(this).name);return code<0?0:code;}
+  }
+  const exceptionConstants='INDEX_SIZE_ERR DOMSTRING_SIZE_ERR HIERARCHY_REQUEST_ERR WRONG_DOCUMENT_ERR INVALID_CHARACTER_ERR NO_DATA_ALLOWED_ERR NO_MODIFICATION_ALLOWED_ERR NOT_FOUND_ERR NOT_SUPPORTED_ERR INUSE_ATTRIBUTE_ERR INVALID_STATE_ERR SYNTAX_ERR INVALID_MODIFICATION_ERR NAMESPACE_ERR INVALID_ACCESS_ERR VALIDATION_ERR TYPE_MISMATCH_ERR SECURITY_ERR NETWORK_ERR ABORT_ERR URL_MISMATCH_ERR QUOTA_EXCEEDED_ERR TIMEOUT_ERR INVALID_NODE_TYPE_ERR DATA_CLONE_ERR'.split(' ');
+  for(let i=0;i<exceptionConstants.length;i++){
+    Object.defineProperty(DOMException,exceptionConstants[i],{value:i+1,enumerable:true});
+    Object.defineProperty(DOMException.prototype,exceptionConstants[i],{value:i+1,enumerable:true});
+  }
+  Object.defineProperty(DOMException.prototype,Symbol.toStringTag,{value:'DOMException',configurable:true});
+  const fail=name=>{throw new DOMException(name,name);};
+  function validInsertion(parent,node,child,excluded=[]) {
+    if(!(node instanceof Node))throw new TypeError('Expected Node');
+    if(child!==null && !(child instanceof Node))throw new TypeError('Expected reference Node');
+    if(![1,9,11].includes(parent.nodeType))fail('HierarchyRequestError');
+    for(let p=parent;p;p=p.parentNode)if(p===node)fail('HierarchyRequestError');
+    if(child!==null && child.parentNode!==parent)fail('NotFoundError');
+    if(![1,3,7,8,10,11].includes(node.nodeType))fail('HierarchyRequestError');
+    if(parent.nodeType!==9){if(node.nodeType===10)fail('HierarchyRequestError');return;}
+    if(node.nodeType===3)fail('HierarchyRequestError');
+    if(node.nodeType===7 || node.nodeType===8)return;
+    if(node.nodeType===11){
+      if(node.children.length>1 || node.childNodes.some(n=>n.nodeType===3))fail('HierarchyRequestError');
+      if(!node.children.length)return;
+    }
+    const kept=parent.childNodes.filter(n=>!excluded.includes(n));
+    const index=child===null?parent.childNodes.length:parent.childNodes.indexOf(child);
+    if(node.nodeType===1 || node.nodeType===11){
+      if(kept.some(n=>n.nodeType===1) || parent.childNodes.slice(index+1).some(n=>n.nodeType===10) || (child?.nodeType===10 && !excluded.includes(child)))fail('HierarchyRequestError');
+    }else if(kept.some(n=>n.nodeType===10) || parent.childNodes.slice(0,index).some(n=>n.nodeType===1 && (child!==null || !excluded.includes(n))))fail('HierarchyRequestError');
+  }
+  function convertNodes(values) {
+    const converted=values.map(value=>value instanceof Node?value:new Node({tag:'#text',text:domString(value)}));
+    if(converted.length===1)return converted[0];
+    const fragment=new DocumentFragment();
+    for(const node of converted)fragment.appendChild(node);
+    return fragment;
+  }
   class Event {
     constructor(type, options = {}) { this.type=String(type); this.bubbles=!!options.bubbles; this.cancelable=!!options.cancelable; this.defaultPrevented=false; this.target=null; this.currentTarget=null; this.stopped=false; }
     preventDefault() { if(this.cancelable) this.defaultPrevented=true; }
@@ -17,18 +62,30 @@
       nodes.set(count,this);ids.set(this,count);
       this.tag=data.tag; this.text=data.text || ''; this.attrs=Object.assign(Object.create(null),data.attrs);
       this.childNodes=[]; this.parentNode=null; this.listeners=Object.create(null);
-      for(const child of data.children || []) this.appendChild(new Node(child));
+      for(const child of data.children || []) this.appendChild(makeNode(child));
       for(const [name,source] of Object.entries(this.attrs)){if(/^on[a-z]+$/.test(name))this[name]=new Function('event',source);}
     }
-    get nodeType() { return this.tag==='#text'?3:this.tag==='#document'?9:1; }
-    get tagName() { return this.tag.toUpperCase(); }
-    get nodeName() { return this.tagName; }
+    get nodeType() { return nodeTypes[this.tag] ?? (this.tag.startsWith('#')?0:1); }
+    get tagName() { return this.nodeType===1?this.tag.toUpperCase():undefined; }
+    get nodeName() { return this.nodeType===1?this.tagName:this.nodeType===10?this.text:this.nodeType===7?this.attrs.target:this.tag; }
     get children() { return this.childNodes.filter(n=>n.nodeType===1); }
+    get childElementCount() { return this.children.length; }
     get firstChild() { return this.childNodes[0] || null; }
     get lastChild() { return this.childNodes[this.childNodes.length-1] || null; }
+    get firstElementChild() { return this.children[0] || null; }
+    get lastElementChild() { const children=this.children;return children[children.length-1] || null; }
+    get previousSibling() { const siblings=this.parentNode?.childNodes;return siblings?.[siblings.indexOf(this)-1] || null; }
+    get nextSibling() { const siblings=this.parentNode?.childNodes;return siblings?.[siblings.indexOf(this)+1] || null; }
+    get previousElementSibling() { let n=this.previousSibling;while(n && n.nodeType!==1)n=n.previousSibling;return n; }
+    get nextElementSibling() { let n=this.nextSibling;while(n && n.nodeType!==1)n=n.nextSibling;return n; }
     get parentElement() { return this.parentNode?.nodeType===1?this.parentNode:null; }
-    get textContent() { return this.nodeType===3?this.text:this.childNodes.map(n=>n.textContent).join(''); }
-    set textContent(value) { if(this.nodeType===3) this.text=String(value); else this.replaceChildren(new Node({tag:'#text',text:String(value)})); }
+    get ownerDocument() { return this.nodeType===9?null:document; }
+    get isConnected() { return this.getRootNode()===document; }
+    getRootNode() { let node=this;while(node.parentNode)node=node.parentNode;return node; }
+    hasChildNodes() { return this.childNodes.length>0; }
+    contains(other) { if(other==null)return false;if(!(other instanceof Node))throw new TypeError('Expected Node');for(let p=other;p;p=p.parentNode)if(p===this)return true;return false; }
+    get textContent() { return [3,7,8].includes(this.nodeType)?this.text:[9,10].includes(this.nodeType)?null:this.childNodes.filter(n=>n.nodeType===1 || n.nodeType===3).map(n=>n.textContent).join(''); }
+    set textContent(value) { value=value==null?'':domString(value);if([3,7,8].includes(this.nodeType))this.text=value;else if([1,11].includes(this.nodeType)){if(value)this.replaceChildren(new Node({tag:'#text',text:value}));else this.replaceChildren();} }
     get innerText() { return this.textContent; }
     set innerText(value) { this.textContent=value; }
     get id() { return this.getAttribute('id') || ''; }
@@ -45,18 +102,38 @@
     hasAttribute(name) { return this.getAttribute(name)!==null; }
     appendChild(node) { return this.insertBefore(node,null); }
     insertBefore(node,ref) {
-      if(!(node instanceof Node)) throw new TypeError('Expected Node');
-      for(let p=this;p;p=p.parentNode) if(p===node) throw new Error('HierarchyRequestError');
-      if(ref!==null && !this.childNodes.includes(ref)) throw new Error('NotFoundError');
+      if(arguments.length<2)throw new TypeError('insertBefore requires two arguments');
+      if(ref===undefined)ref=null;
+      validInsertion(this,node,ref);
       if(node===ref)return node;
+      if(node.nodeType===11){
+        // Move a batch once. Repeatedly removing its first child would shift
+        // the fragment's array for every node and make large batches quadratic.
+        const moved=node.childNodes.splice(0);
+        const index=ref===null?this.childNodes.length:this.childNodes.indexOf(ref);
+        const length=this.childNodes.length;
+        this.childNodes.length+=moved.length;
+        for(let i=length-1;i>=index;i--)this.childNodes[i+moved.length]=this.childNodes[i];
+        for(let i=0;i<moved.length;i++){this.childNodes[index+i]=moved[i];moved[i].parentNode=this;}
+        if(moved.some(child=>child.nodeType!==3))idIndex=null;
+        return node;
+      }
       if(node.parentNode)node.parentNode.removeChild(node);
       const i=ref===null?this.childNodes.length:this.childNodes.indexOf(ref);
       this.childNodes.splice(i,0,node);node.parentNode=this;if(node.nodeType!==3)idIndex=null;return node;
     }
-    removeChild(node) {const i=this.childNodes.indexOf(node);if(i<0)throw new Error('NotFoundError');this.childNodes.splice(i,1);node.parentNode=null;if(node.nodeType!==3)idIndex=null;return node;}
+    removeChild(node) {if(!(node instanceof Node))throw new TypeError('Expected Node');const i=this.childNodes.indexOf(node);if(i<0)fail('NotFoundError');this.childNodes.splice(i,1);node.parentNode=null;if(node.nodeType!==3)idIndex=null;return node;}
+    replaceChild(node,old) {if(!(old instanceof Node))throw new TypeError('Expected child Node');validInsertion(this,node,old,[old]);if(node===old)return old;let ref=old.nextSibling;if(ref===node)ref=node.nextSibling;this.removeChild(old);this.insertBefore(node,ref);return old;}
     remove() { if(this.parentNode)this.parentNode.removeChild(this); }
-    replaceChildren(...nodes) {for(const n of this.childNodes){n.parentNode=null;if(n.nodeType!==3)idIndex=null;}this.childNodes=[];for(const n of nodes)this.appendChild(typeof n==='string'?new Node({tag:'#text',text:n}):n);}
-    append(...nodes) { for(const n of nodes)this.appendChild(typeof n==='string'?new Node({tag:'#text',text:n}):n); }
+    replaceChildren(...values) {
+      const node=convertNodes(values);
+      validInsertion(this,node,null,this.childNodes);
+      for(const child of this.childNodes)child.parentNode=null;
+      this.childNodes.length=0;idIndex=null;
+      this.appendChild(node);
+    }
+    append(...values) { this.appendChild(convertNodes(values)); }
+    prepend(...values) { this.insertBefore(convertNodes(values),this.firstChild); }
     matches(selector) {
       selector=String(selector).trim();
       const parts=selector.match(/^(\*|[a-zA-Z][\w-]*)?((?:[.#][\w-]+)*)$/);
@@ -89,6 +166,16 @@
     }
     toJSON() { return {node_id:ids.get(this),tag:this.tag,text:this.text,attrs:this.attrs,children:this.childNodes}; }
   }
+  class Element extends Node {}
+  function makeNode(data){return data.tag.startsWith('#')?new Node(data):new Element(data);}
+  class DocumentFragment extends Node {
+    constructor(){super({tag:'#document-fragment'});}
+    getElementById(id){id=String(id);if(!id)return null;const visit=node=>{for(const child of node.childNodes){if(child.nodeType===1 && child.id===id)return child;const found=visit(child);if(found)return found;}return null;};return visit(this);}
+  }
+  for(const [name,value] of Object.entries({ELEMENT_NODE:1,ATTRIBUTE_NODE:2,TEXT_NODE:3,CDATA_SECTION_NODE:4,ENTITY_REFERENCE_NODE:5,ENTITY_NODE:6,PROCESSING_INSTRUCTION_NODE:7,COMMENT_NODE:8,DOCUMENT_NODE:9,DOCUMENT_TYPE_NODE:10,DOCUMENT_FRAGMENT_NODE:11,NOTATION_NODE:12})){
+    Object.defineProperty(Node,name,{value,enumerable:true});
+    Object.defineProperty(Node.prototype,name,{value,enumerable:true});
+  }
   const document = new Node(initial);
   Object.defineProperties(document,{
     documentElement:{get:()=>document.children.find(n=>n.tag==='html')||null},
@@ -104,12 +191,15 @@
   };
   document.getElementsByTagName=tag=>document.querySelectorAll(tag);
   document.getElementsByClassName=name=>document.querySelectorAll('.'+name);
-  document.createElement=tag=>new Node({tag:String(tag).toLowerCase()});
-  document.createTextNode=text=>new Node({tag:'#text',text:String(text)});
+  document.createElement=tag=>new Element({tag:String(tag).toLowerCase()});
+  document.createTextNode=text=>new Node({tag:'#text',text:domString(text)});
+  document.createComment=text=>new Node({tag:'#comment',text:domString(text)});
+  document.createDocumentFragment=()=>new DocumentFragment();
   document.readyState='loading';
   const windowEvents=new Node({tag:'#window'});
   globalThis.document=document;globalThis.window=globalThis;globalThis.self=globalThis;
-  globalThis.Node=Node;globalThis.Element=Node;globalThis.HTMLElement=Node;globalThis.Event=Event;
+  globalThis.Node=Node;globalThis.Element=Element;globalThis.HTMLElement=Element;globalThis.Event=Event;
+  globalThis.DocumentFragment=DocumentFragment;globalThis.DOMException=DOMException;
   globalThis.addEventListener=windowEvents.addEventListener.bind(windowEvents);
   globalThis.removeEventListener=windowEvents.removeEventListener.bind(windowEvents);
   globalThis.dispatchEvent=windowEvents.dispatchEvent.bind(windowEvents);

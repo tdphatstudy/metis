@@ -22,6 +22,23 @@ class Handler(BaseHTTPRequestHandler):
             mime='text/css';page=b'.hidden { display: none; }'
         elif self.path == '/script.js':
             mime='application/javascript';page=b"document.getElementById('external').textContent='External script executed';"
+        elif self.path == '/fragments':
+            self.server.fragment_requests += 1
+            page='''<!doctype html><style>
+                #cards { display:grid;grid-template-columns:1fr 1fr;gap:2 }
+                article { padding:1;background:#123456;color:#f0f8ff }
+                </style><div id="cards"></div><p id="state">Fragment pending</p><script>
+                const cards=document.getElementById('cards'),state=document.getElementById('state');
+                const first=document.createElement('article'),second=document.createElement('article');
+                const action=document.createElement('a');action.setAttribute('href','/should-not-load');action.textContent='Move fragment cards';
+                first.append('Tiếng Việt 日本語 ',action);second.textContent='Second fragment card';
+                const fragment=new DocumentFragment();fragment.append(first,second);cards.replaceChildren(fragment);
+                if(fragment.hasChildNodes() || !action.isConnected || action.getRootNode()!==document)throw new Error('fragment transfer');
+                try{cards.replaceChildren(cards);throw new Error('cycle accepted');}catch(error){if(!(error instanceof DOMException) || error.name!=='HierarchyRequestError')throw error;}
+                if(cards.firstElementChild!==first)throw new Error('failed operation destroyed cards');
+                state.textContent='Fragment ready';let clicks=0;
+                action.addEventListener('click',event=>{event.preventDefault();const moved=document.createDocumentFragment();moved.append(second,first);cards.replaceChildren(moved);if(first.previousElementSibling!==second || moved.firstChild!==null)throw new Error('move order');state.textContent='Fragment clicks '+(++clicks);});
+                </script>'''.encode()
         elif self.path == '/csp':
             page=b"<p id='csp'>CSP intact</p><script>document.getElementById('csp').textContent='CSP broken'</script>"
         elif self.path == '/redirect':
@@ -83,6 +100,7 @@ class Handler(BaseHTTPRequestHandler):
 
 server = ThreadingHTTPServer(('127.0.0.1',0),Handler)
 server.interactive_requests=0
+server.fragment_requests=0
 server.prevented_requests=0
 threading.Thread(target=server.serve_forever,daemon=True).start()
 try:
@@ -125,6 +143,13 @@ try:
             session.send(f'\x0chttp://127.0.0.1:{server.server_port}/external\r'.encode())
             session.wait_for('External script executed')
             assert 'Hidden fixture secret' not in session.screen_text()
+            session.send(f'\x0chttp://127.0.0.1:{server.server_port}/fragments\r'.encode())
+            session.wait_for('Fragment ready')
+            session.wait_for('Tiếng Việt 日本語')
+            session.wait_for('Second fragment card')
+            session.send(b'\r');session.wait_for('Fragment clicks 1')
+            session.send(b'\r');session.wait_for('Fragment clicks 2')
+            assert server.fragment_requests==1 and server.prevented_requests==0
             session.send(f'\x0chttp://127.0.0.1:{server.server_port}/csp\r'.encode())
             session.wait_for('CSP intact')
             assert 'CSP broken' not in session.screen_text()
@@ -217,4 +242,4 @@ try:
 finally:
     server.shutdown()
     server.server_close()
-print('PASS: domain navigation, link, code, back/forward, bookmarks, tabs, settings, sandboxed JavaScript, hostile script fallback, external resources, CSP, redirects, cookie persistence/isolation, POST form, live click/input/submit/preventDefault/timers/resize, close')
+print('PASS: domain navigation, link, code, back/forward, bookmarks, tabs, settings, sandboxed JavaScript, hostile script fallback, external resources, fragment-built multilingual cards/moves/listeners/invalid cycles, CSP, redirects, cookie persistence/isolation, POST form, live click/input/submit/preventDefault/timers/resize, close')
