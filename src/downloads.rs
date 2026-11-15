@@ -1,6 +1,6 @@
 //! Bounded background downloads. Bytes are saved as data, never executed.
 use anyhow::{bail, Context, Result};
-use reqwest::blocking::{Client, Response};
+use reqwest::blocking::Response;
 use rusqlite::{params, Connection};
 use std::{
     fs,
@@ -328,10 +328,9 @@ fn transfer(
             hint,
         } => {
             let jar = Arc::new(cookies.fork(initiator.as_deref(), true));
-            let response = Client::builder()
+            let response = crate::network::http_client()
                 .cookie_provider(jar)
                 .timeout(Duration::from_secs(5))
-                .user_agent(concat!("Metis/", env!("CARGO_PKG_VERSION")))
                 .redirect(reqwest::redirect::Policy::custom(|attempt| {
                     if attempt.previous().len() >= 5
                         || crate::network::http_url(attempt.url()).is_err()

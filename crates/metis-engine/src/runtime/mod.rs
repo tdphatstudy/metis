@@ -259,6 +259,10 @@ impl Session {
         let bridge = context.with(|ctx| -> Result<_> {
             ctx.globals()
                 .set("__metisInput", serde_json::to_string(&dom)?)?;
+            ctx.globals().set(
+                "__metisEnvironment",
+                serde_json::to_string(&crate::environment::navigator())?,
+            )?;
             let bridge: rquickjs::Object = ctx
                 .eval(include_str!("dom.js"))
                 .context("DOM bootstrap failed")?;
@@ -266,7 +270,14 @@ impl Session {
                 ctx.eval::<(), _>(include_str!("lockdown.js"))?;
             }
             for (index, script) in scripts.iter().take(100).enumerate() {
-                if ctx.eval::<(), _>(script.as_bytes()).is_err() {
+                // QuickJS's Rust wrapper defaults to strict mode. HTML classic
+                // scripts instead opt in through their own "use strict" directive.
+                let mut options = rquickjs::context::EvalOptions::default();
+                options.strict = false;
+                if ctx
+                    .eval_with_options::<(), _>(script.as_bytes(), options)
+                    .is_err()
+                {
                     let error = ctx.catch();
                     let detail = error
                         .as_exception()
@@ -389,6 +400,49 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn classic_scripts_opt_into_strict_mode_instead_of_forcing_it_on_pages() {
+        let (html, warnings) = execute(br#"<p id='result'>before</p><script>
+            metisSloppyGlobal=7;
+            if(window.metisSloppyGlobal!==7 || (function(){return this;})()!==window)throw new Error('sloppy classic script');
+            navigator.userAgent='ignored';
+            </script><script>'use strict';
+            let rejected=0;
+            try{metisStrictGlobal=9;}catch(error){if(error instanceof ReferenceError)rejected++;}
+            try{navigator.userAgent='forbidden';}catch(error){if(error instanceof TypeError)rejected++;}
+            if(rejected!==2 || (function(){return this;})()!==undefined || typeof metisStrictGlobal!=='undefined' || !navigator.userAgent.startsWith('Metis/'))throw new Error('strict directive');
+            document.getElementById('result').textContent='Classic strictness verified';
+            </script>"#).unwrap();
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert!(crate::engine::render(&html, 80)
+            .unwrap()
+            .text()
+            .contains("Classic strictness verified"));
+    }
+    #[test]
+    fn navigator_exposes_real_bounded_identity_without_native_capabilities() {
+        let (html, warnings) = execute(br#"<p id='result'>before</p><script>
+            const check=(value,message)=>{if(!value)throw new Error(message);};
+            check(window.navigator===navigator && clientInformation===navigator && navigator instanceof Navigator,'navigator identity');
+            check(navigator.userAgent.startsWith('Metis/') && navigator.platform.startsWith('Linux '),'Metis identity');
+            check(navigator.appVersion==='' && navigator.appName==='Netscape' && navigator.product==='Gecko','legacy metadata');
+            check(navigator.language==='en-US' && navigator.languages[0]===navigator.language && navigator.languages===navigator.languages,'stable preferences');
+            check(Object.isFrozen(navigator.languages) && Object.prototype.toString.call(navigator)==='[object Navigator]','navigator shape');
+            let rejected=0;try{new Navigator();}catch(e){if(e instanceof TypeError)rejected++;}
+            try{Object.getOwnPropertyDescriptor(Navigator.prototype,'userAgent').get.call({});}catch(e){if(e instanceof TypeError)rejected++;}
+            try{navigator.languages.push('unexpected');}catch(e){if(e instanceof TypeError)rejected++;}
+            check(rejected===3,'construct/brand/frozen guards');
+            navigator.userAgent='pretend browser';check(navigator.userAgent.startsWith('Metis/'),'read-only identity');
+            check(typeof __metisEnvironment==='undefined' && typeof navigator.sendBeacon==='undefined' && typeof navigator.clipboard==='undefined','no leaked state or fake capabilities');
+            document.getElementById('result').textContent='Navigator metadata verified '+navigator.userAgent;
+            </script>"#).unwrap();
+        assert!(warnings.is_empty(), "{warnings:?}");
+        let text = crate::engine::render(&html, 80).unwrap().text();
+        assert!(text.contains(&format!(
+            "Navigator metadata verified {}",
+            crate::environment::USER_AGENT
+        )));
+    }
     #[test]
     fn fragments_transfer_real_nodes_and_keep_tree_relationships() {
         let (html, warnings) = execute(

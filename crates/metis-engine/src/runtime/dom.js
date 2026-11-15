@@ -2,6 +2,30 @@
   'use strict';
   const initial = JSON.parse(globalThis.__metisInput);
   delete globalThis.__metisInput;
+  const environment=JSON.parse(globalThis.__metisEnvironment);
+  delete globalThis.__metisEnvironment;
+  const languages=Object.freeze(environment.languages);
+  const navigators=new WeakSet();
+  function navigatorInfo(value){if(!navigators.has(value))throw new TypeError('Illegal Navigator invocation');return environment;}
+  class Navigator {
+    constructor(){throw new TypeError('Illegal constructor');}
+    get userAgent(){return navigatorInfo(this).user_agent;}
+    // HTML's appVersion algorithm returns empty for non-Mozilla/5.0 UAs.
+    get appVersion(){navigatorInfo(this);return '';}
+    get platform(){return navigatorInfo(this).platform;}
+    get appCodeName(){navigatorInfo(this);return 'Mozilla';}
+    get appName(){navigatorInfo(this);return 'Netscape';}
+    get product(){navigatorInfo(this);return 'Gecko';}
+    get productSub(){navigatorInfo(this);return '20100101';}
+    get vendor(){navigatorInfo(this);return '';}
+    get vendorSub(){navigatorInfo(this);return '';}
+    get language(){navigatorInfo(this);return languages[0];}
+    get languages(){navigatorInfo(this);return languages;}
+  }
+  Object.defineProperty(Navigator.prototype,Symbol.toStringTag,{value:'Navigator',configurable:true});
+  const navigator=Object.create(Navigator.prototype);navigators.add(navigator);
+  globalThis.Navigator=Navigator;
+  for(const name of ['navigator','clientInformation'])Object.defineProperty(globalThis,name,{get:()=>navigator,enumerable:true,configurable:true});
   const stringify = JSON.stringify;
   let count = 0;
   const nodes=new Map();const ids=new WeakMap();

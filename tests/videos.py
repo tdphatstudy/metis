@@ -7,6 +7,7 @@ ROOT=pathlib.Path(__file__).resolve().parent/'fixtures/media'
 WEBM=(ROOT/'fixture.webm').read_bytes();MP4=(ROOT/'fixture.mp4').read_bytes()
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
+        assert self.headers.get('User-Agent','').startswith('Metis/') and self.headers.get('Accept-Language')=='en-US',dict(self.headers)
         self.server.requests.append((self.path,self.headers.get('Cookie','')))
         if self.path=='/forbidden':self.server.forbidden+=1
         if self.path=='/redirect-video':

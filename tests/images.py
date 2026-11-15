@@ -7,6 +7,7 @@ FORMATS=['png','jpg','gif','webp','bmp','ico']
 PNG=(ROOT/'fixture.png').read_bytes()
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
+        assert self.headers.get('User-Agent','').startswith('Metis/') and self.headers.get('Accept-Language')=='en-US',dict(self.headers)
         self.server.requests.append(self.path)
         if self.path.startswith('/fixture.'):
             extension=self.path.rsplit('.',1)[1];body=(ROOT/('fixture.'+extension)).read_bytes()

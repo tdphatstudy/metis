@@ -2,12 +2,14 @@
 from urllib.parse import parse_qs
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import pathlib
+import json
 import tempfile
 import threading
 from startup import Session
 
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
+        self.server.identities.append((self.path,self.headers.get('User-Agent'),self.headers.get('Accept-Language')))
         page = (b'<title>First fixture</title><h1>Repository fixture</h1><a href="/next">Open file</a>'
                 if self.path != '/next' else
                 b'<title>Second fixture</title><pre>fn fixture() {\n    code_sample();\n}</pre>')
@@ -22,6 +24,16 @@ class Handler(BaseHTTPRequestHandler):
             mime='text/css';page=b'.hidden { display: none; }'
         elif self.path == '/script.js':
             mime='application/javascript';page=b"document.getElementById('external').textContent='External script executed';"
+        elif self.path == '/navigator':
+            page=('''<p id="identity">Navigator pending</p><script>
+                if(window.navigator!==navigator || clientInformation!==navigator || !(navigator instanceof Navigator))throw new Error('navigator object');
+                if(navigator.userAgent!=='''+json.dumps(self.headers.get('User-Agent'))+''' || navigator.language!=='''+json.dumps(self.headers.get('Accept-Language'))+''')throw new Error('HTTP/JS identity mismatch');
+                navigatorIdentitySeen=navigator.userAgent;
+                </script><script src="/navigator.js"></script>''').encode()
+        elif self.path == '/navigator.js':
+            mime='application/javascript'
+            page=('''if(navigatorIdentitySeen!=='''+json.dumps(self.headers.get('User-Agent'))+''' || navigator.languages.join(',')!=='''+json.dumps(self.headers.get('Accept-Language'))+''')throw new Error('subresource identity mismatch');
+                document.getElementById('identity').textContent='Navigator HTTP identity verified '+navigator.userAgent+' '+navigator.language;''').encode()
         elif self.path == '/fragments':
             self.server.fragment_requests += 1
             page='''<!doctype html><style>
@@ -101,6 +113,7 @@ class Handler(BaseHTTPRequestHandler):
 server = ThreadingHTTPServer(('127.0.0.1',0),Handler)
 server.interactive_requests=0
 server.fragment_requests=0
+server.identities=[]
 server.prevented_requests=0
 threading.Thread(target=server.serve_forever,daemon=True).start()
 try:
@@ -143,6 +156,9 @@ try:
             session.send(f'\x0chttp://127.0.0.1:{server.server_port}/external\r'.encode())
             session.wait_for('External script executed')
             assert 'Hidden fixture secret' not in session.screen_text()
+            session.send(f'\x0chttp://127.0.0.1:{server.server_port}/navigator\r'.encode())
+            session.wait_for('Navigator HTTP identity verified Metis/')
+            assert 'en-US' in session.screen_text()
             session.send(f'\x0chttp://127.0.0.1:{server.server_port}/fragments\r'.encode())
             session.wait_for('Fragment ready')
             session.wait_for('Tiếng Việt 日本語')
@@ -224,6 +240,8 @@ try:
             session.send(b'q')
             assert session.process.wait(timeout=5)==0
             assert pathlib.Path(data,'metis/test/browser.sqlite').exists()
+            identities={(ua,language)for _,ua,language in server.identities}
+            assert len(identities)==1 and next(iter(identities))[0].startswith('Metis/') and next(iter(identities))[1]=='en-US',identities
             reopened=Session(data)
             try:
                 reopened.wait_for('Profiles')
@@ -242,4 +260,4 @@ try:
 finally:
     server.shutdown()
     server.server_close()
-print('PASS: domain navigation, link, code, back/forward, bookmarks, tabs, settings, sandboxed JavaScript, hostile script fallback, external resources, fragment-built multilingual cards/moves/listeners/invalid cycles, CSP, redirects, cookie persistence/isolation, POST form, live click/input/submit/preventDefault/timers/resize, close')
+print('PASS: domain navigation, link, code, back/forward, bookmarks, tabs, settings, sandboxed JavaScript, hostile script fallback, external resources, HTTP/Navigator identity, fragment-built multilingual cards/moves/listeners/invalid cycles, CSP, redirects, cookie persistence/isolation, POST form, live click/input/submit/preventDefault/timers/resize, close')

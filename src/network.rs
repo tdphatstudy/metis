@@ -4,6 +4,16 @@ use anyhow::{bail, Context, Result};
 use rusqlite::{Connection, OptionalExtension};
 use std::io::Read;
 use std::{path::Path, sync::Arc};
+pub(crate) fn http_client() -> reqwest::blocking::ClientBuilder {
+    let mut headers = reqwest::header::HeaderMap::new();
+    headers.insert(
+        reqwest::header::ACCEPT_LANGUAGE,
+        reqwest::header::HeaderValue::from_static(metis_engine::environment::ACCEPT_LANGUAGE),
+    );
+    reqwest::blocking::Client::builder()
+        .user_agent(metis_engine::environment::USER_AGENT)
+        .default_headers(headers)
+}
 pub(crate) fn http_url(url: &url::Url) -> Result<()> {
     if !matches!(url.scheme(), "http" | "https")
         || url.host_str().is_none()
@@ -353,10 +363,9 @@ impl Broker {
             http_url(&target)?;
             let jar = Arc::new(self.cookies.fork(Some(&cached.url), false));
             let redirect_policy = policy.clone();
-            let client = reqwest::blocking::Client::builder()
+            let client = http_client()
                 .cookie_provider(jar)
                 .timeout(std::time::Duration::from_secs(10))
-                .user_agent(concat!("Metis/", env!("CARGO_PKG_VERSION")))
                 .redirect(reqwest::redirect::Policy::custom(move |attempt| {
                     if attempt.previous().len() >= 5
                         || http_url(attempt.url()).is_err()
@@ -392,10 +401,9 @@ impl Broker {
         }
         let redirects = policy.clone();
         let jar = Arc::new(self.cookies.fork(Some(&cached.url), false));
-        let client = reqwest::blocking::Client::builder()
+        let client = http_client()
             .cookie_provider(jar)
             .timeout(std::time::Duration::from_secs(10))
-            .user_agent(concat!("Metis/", env!("CARGO_PKG_VERSION")))
             .redirect(reqwest::redirect::Policy::custom(move |attempt| {
                 if attempt.previous().len() >= 5
                     || http_url(attempt.url()).is_err()
@@ -466,10 +474,9 @@ impl Broker {
         } else {
             None
         };
-        let client = reqwest::blocking::Client::builder()
+        let client = http_client()
             .cookie_provider(self.cookies.clone())
             .timeout(std::time::Duration::from_secs(15))
-            .user_agent(concat!("Metis/", env!("CARGO_PKG_VERSION")))
             .redirect(reqwest::redirect::Policy::custom(move |attempt| {
                 if attempt.previous().len() >= 5 {
                     attempt.error("Redirect limit exceeded")
@@ -598,7 +605,7 @@ impl Broker {
         let resource_base = url::Url::parse(&page.base_url)?;
         self.cookies.context(Some(final_url.as_str()), false, true);
         let allowed_origin = final_url.origin();
-        let resource_client = reqwest::blocking::Client::builder()
+        let resource_client = http_client()
             .cookie_provider(self.cookies.clone())
             .timeout(std::time::Duration::from_secs(10))
             .redirect(reqwest::redirect::Policy::custom(move |attempt| {

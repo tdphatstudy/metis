@@ -19,6 +19,20 @@ class Handler(BaseHTTPRequestHandler):
         elif self.path=='/integrity':
             headers['Content-Security-Policy']=f"script-src 'sha256-{HASH}'"
             body=f"<p id='result'>initial</p><script src='/trusted.js' integrity='sha256-{HASH}'></script>".encode()
+        elif self.path=='/sloppy-csp':
+            headers['Content-Security-Policy']="script-src 'nonce-trusted'"
+            body=b'''<p id="result">CSP check pending</p><script nonce="trusted">
+                metisSloppyUnderCsp=7;let blocked=0;
+                function legacyConstructor(){return arguments.callee.constructor('return 1');}
+                for(const compile of [()=>eval('1'),()=>Function('return 1'),legacyConstructor,
+                    ()=>Object.getPrototypeOf(async function(){}).constructor('return 1'),
+                    ()=>Object.getPrototypeOf(function*(){}).constructor('return 1'),
+                    ()=>Object.getPrototypeOf(async function*(){}).constructor('return 1')]){
+                    try{compile();throw new Error('CSP compilation bypass');}catch(error){if(error instanceof EvalError)blocked++;else throw error;}
+                }
+                if(blocked!==6 || window.metisSloppyUnderCsp!==7)throw new Error('CSP/sloppy behavior');
+                document.getElementById('result').textContent='Sloppy script preserved CSP';
+                </script>'''
         elif self.path=='/bad-integrity':
             body=b"<p id='result'>Integrity mismatch blocked</p><script src='/trusted.js' integrity='sha256-wrong'></script>"
         elif self.path=='/trusted.js':
@@ -59,6 +73,7 @@ try:
             assert 'PLAINTEXTSCRIPTEXECUTED' not in session.screen_lines()[0]
             navigate('/nonce','Nonce allowed eval blocked')
             assert 'Untrusted inline ran' not in session.screen_text()
+            navigate('/sloppy-csp','Sloppy script preserved CSP')
             navigate('/integrity','Integrity script allowed')
             navigate('/bad-integrity','Integrity mismatch blocked')
             assert 'Integrity script allowed' not in session.screen_text()

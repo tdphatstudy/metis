@@ -5,7 +5,7 @@ from startup import Session
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         query=urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query).get('q',[''])[0]
-        self.server.requests.append((self.path,query,dict(self.headers)))
+        self.server.requests.append((self.path,query,{name.lower():value for name,value in self.headers.items()}))
         if self.path.startswith('/must-not-request'):
             self.server.forbidden+=1;self.send_response(500);self.end_headers();return
         if self.path.startswith('/search'):
@@ -37,7 +37,7 @@ try:
             s.send(b'\x1b');s.wait_until(lambda:'Suggestions'not in s.screen_text(),label='address closed');s.send(b's');s.wait_for('Settings');s.send(b'\x1b[B'*5+b'\r');s.wait_for('Online search suggestions: true');s.send(b'\x1b\x0c')
             s.send(b'r');time.sleep(.08);s.send(b'u');time.sleep(.08);s.send(b'st');s.wait_for('Search suggestion · rust guide')
             assert [q for _,q,_ in server.requests]==['rust'],server.requests
-            assert all('Cookie'not in headers for _,_,headers in server.requests),'profile cookies sent to provider'
+            assert all('cookie'not in headers for _,_,headers in server.requests),'profile cookies sent to provider'
             assert 'unsafe'not in s.screen_text()
             # The first row is local open/search; choose the next remote phrase.
             s.send(b'\x1b[B\x1b[B\t');s.wait_for('rust guide');s.send(b'\r');s.wait_for('Search received: rust guide')
@@ -50,7 +50,8 @@ try:
                 s.send(b'\x0crecovery');s.wait_for('Search suggestion · recovery guide',timeout=6)
                 assert query+' guide'not in s.screen_text()
             assert not server.forbidden
-            assert all('Cookie'not in headers for path,_,headers in server.requests if path.startswith('/ac'))
+            assert all('cookie'not in headers for path,_,headers in server.requests if path.startswith('/ac'))
+            assert all(headers.get('user-agent','').startswith('Metis/') and headers.get('accept-language')=='en-US' for _,_,headers in server.requests)
             # Disable via the TUI, persist that choice and stop all future requests.
             s.send(b'\x1b');s.wait_until(lambda:'Suggestions'not in s.screen_text(),label='address closed');s.send(b's');s.wait_for('Settings');s.send(b'\x1b[B'*5+b'\r');s.wait_for('Online search suggestions: false');s.send(b'\x1b\x0cdisabled')
             s.wait_for('Open / search · disabled');before=len(server.requests);time.sleep(.6);assert len(server.requests)==before

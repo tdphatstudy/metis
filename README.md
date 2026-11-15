@@ -49,6 +49,7 @@ Keys: `Ctrl+L` or `o` enters an address/search query, Enter loads/follows a link
 ## Web platform and limits
 
 - QuickJS runs classic inline/same-origin scripts with a bounded DOM, live click/input/change/submit events, Promise jobs and monotonic timers. The active tab keeps its VM; suspended tabs retain source/UI state and recreate their VM on activation.
+- The development runtime exposes Metis's HTTP identity and Linux platform through `navigator`. HTTP and `navigator.languages` share an `en-US` default; configurable language preferences remain future work. Classic scripts opt into strict mode with their own `"use strict"` directive.
 - Basic CSS cascade, spacing/sizing, code and aligned tables are supported. Unsupported layouts fall back to readable document flow. Resize reflows the page.
 - Supported CSP directives, script/style nonces and hashes, eval restrictions, form-action/base-uri and SRI are enforced. Cross-origin subresources/forms, modules, fetch/XHR, uploads and full SPA support are outside v0.1.
 - Default limits: five tabs, 2 MB HTML, 32 resources / 2 MB total, 192 MiB worker address space, six-second IPC deadline, 24 MiB JS heap and 500 ms per JS operation. Advanced per-profile TOML settings configure validated resource budgets; JS heap accepts 4–32 MiB. JavaScript can be disabled in settings.

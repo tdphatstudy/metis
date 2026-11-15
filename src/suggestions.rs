@@ -100,9 +100,8 @@ fn fetch(template: &str, query: &str) -> Result<Vec<String>> {
     let origin = endpoint(template)?.origin();
     let encoded: String = url::form_urlencoded::byte_serialize(query.as_bytes()).collect();
     let url = url::Url::parse(&template.replace("{query}", &encoded))?;
-    let client = reqwest::blocking::Client::builder()
+    let client = crate::network::http_client()
         .timeout(Duration::from_millis(1500))
-        .user_agent(concat!("Metis/", env!("CARGO_PKG_VERSION")))
         .redirect(reqwest::redirect::Policy::custom(move |attempt| {
             if attempt.previous().len() >= 3
                 || crate::network::http_url(attempt.url()).is_err()
