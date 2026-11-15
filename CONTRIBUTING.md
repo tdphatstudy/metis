@@ -9,7 +9,9 @@ cargo clippy --workspace --locked --all-targets -- -D warnings
 cargo build --locked
 python3 tests/startup.py
 python3 tests/browsing.py
+python3 tests/borders.py
 python3 tests/experience.py
+python3 tests/history.py
 python3 tests/downloads.py
 python3 tests/images.py
 python3 tests/videos.py

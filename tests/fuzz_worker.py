@@ -36,6 +36,7 @@ def send(process,index,html,javascript=False):
 
 randomizer=random.Random(20261114)
 tokens=['text ','世界','e\u0301','👨‍👩‍👧‍👦','&amp;','&#27;','<!--','-->','<p>','</p>','<b>','</b>','<div>','</div>','<pre>','</pre>','\n\t','<table>','</table>','<tr>','</tr>','<td>','</td>',"<a href='/next'>",'</a>',"<span style='color:red; padding:1ch; width:10ch'>",'</span>',"<form action='/submit'>",'</form>',"<input name='test' value='x'>",'<style>p {color: #12ab34;}</style>','<br>']
+tokens += ["<div style='border:1ch solid red;padding:1ch'>", "<span style='display:block;border:double blue'>", "<div style='border-width:120ch 0 2px;border-style:dotted dashed solid hidden;border-color:transparent red currentColor'>"]
 process=spawn()
 try:
     for index in range(1,301):

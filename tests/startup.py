@@ -142,6 +142,23 @@ class Session:
         self.output = b""
         os.write(self.master, keys)
 
+    def wait_exit(self, timeout=5):
+        """Drain the PTY while awaiting exit, including a final large raster frame."""
+        end = time.monotonic() + timeout
+        while self.process.poll() is None:
+            if time.monotonic() >= end:
+                raise AssertionError('Process did not exit: ' + self.screen_text())
+            if select.select([self.master], [], [], .05)[0]:
+                try:
+                    chunk = os.read(self.master, 65536)
+                except OSError as error:
+                    if error.errno != errno.EIO:
+                        raise
+                    return self.process.wait(timeout=max(.01, end-time.monotonic()))
+                self.output += chunk
+                self.screen_bytes += chunk
+        return self.process.returncode
+
     def close(self):
         if self.process.poll() is None:
             self.process.terminate()
@@ -181,3 +198,84 @@ if __name__ == "__main__":
             if second:
                 second.close()
     print("PASS: first launch, creation, reopen, profile lock, second profile, clean exit")
+
+    # Keep the shared observer unchanged; every narrow-screen assertion uses only
+    # the real visible viewport, never stale cells outside a resized PTY.
+    import signal
+    def visible(session, width, height):
+        return '\n'.join(line[:width] for line in session.screen_lines()[:height])
+    def resize(session, width, height):
+        fcntl.ioctl(session.master, termios.TIOCSWINSZ, struct.pack('HHHH', height, width, 0, 0))
+        session.process.send_signal(signal.SIGWINCH)
+    def wait_visible(session, width, height, text):
+        session.wait_until(lambda:text in visible(session,width,height), label=f'{width}x{height} visible {text}')
+
+    previews=pathlib.Path(__file__).resolve().parents[1]/'.validation-cache/tui-previews'
+    previews.mkdir(parents=True,exist_ok=True)
+    for terminal,no_color in [('xterm-direct',False),('vt100',False),('xterm-direct',True),('linux',False)]:
+        with tempfile.TemporaryDirectory(prefix='metis-startup-small-')as data:
+            session=Session(data,term=terminal,no_color=no_color)
+            try:
+                session.wait_for('Create profile')
+                legacy=terminal in ('vt100','linux')
+                if legacy:assert '██'.encode()not in session.screen_bytes
+                resize(session,38,12)
+                compact='M E T I S' if legacy else '◆ M E T I S'
+                session.wait_until(lambda:session.screen_lines()[0][:38].strip()==compact,label='compact picker frame')
+                wait_visible(session,38,12,'Profiles')
+                wait_visible(session,38,12,'Create profile')
+                long_name='start-'+('a'*45)+'-tail'
+                session.send(long_name.encode())
+                wait_visible(session,38,12,'-tail')
+                assert 'start-'not in visible(session,38,12),'input tail did not follow cursor'
+                (previews/f'picker-{terminal}-{no_color}-38x12.txt').write_text(visible(session,38,12))
+                resize(session,24,8)
+                session.wait_until(lambda:session.screen_lines()[0][:24].startswith('METIS / Create profile'),label='minimal picker frame')
+                wait_visible(session,24,8,'Name:')
+                wait_visible(session,24,8,'-tail')
+                assert 'start-'not in visible(session,24,8)
+                session.send(b'/\r')
+                wait_visible(session,24,8,'Use 1')
+                assert not pathlib.Path(data,'metis',long_name).exists()
+                session.send(b'\x7f\r')
+                wait_visible(session,24,8,'Welcome to Metis')
+                wait_visible(session,24,8,'URL / search, then Enter')
+                assert pathlib.Path(data,'metis',long_name,'browser.sqlite').exists()
+                (previews/f'home-{terminal}-{no_color}-24x8.txt').write_text(visible(session,24,8))
+                resize(session,110,30)
+                wait_visible(session,110,30,'Type a website or search query,')
+                resize(session,24,8)
+                wait_visible(session,24,8,'Welcome to Metis')
+                wait_visible(session,24,8,'URL / search, then Enter')
+                session.send(b'\x03')
+                assert session.process.wait(timeout=5)==0
+                attrs=termios.tcgetattr(session.master)
+                assert attrs[3]&termios.ECHO and attrs[3]&termios.ICANON,'terminal mode was not restored'
+                if no_color or terminal=='vt100':
+                    color_codes=set(range(30,38))|set(range(40,48))|set(range(90,98))|set(range(100,108))|{38,48}
+                    for fields in re.findall(rb'\x1b\[([0-9;]*)m',session.screen_bytes):
+                        assert not color_codes.intersection(int(part or 0)for part in fields.split(b';')),('monochrome emitted color',fields)
+            finally:session.close()
+
+    with tempfile.TemporaryDirectory(prefix='metis-startup-list-')as data:
+        for index in range(30):pathlib.Path(data,'metis',f'p{index:02}').mkdir(parents=True)
+        session=Session(data)
+        try:
+            session.wait_for('Profiles')
+            resize(session,38,12)
+            session.wait_until(lambda:session.screen_lines()[0][:38].strip()=='◆ M E T I S',label='compact profile list')
+            wait_visible(session,38,12,'> p00')
+            capacity=len(re.findall(r'[> ] (p\d\d)',visible(session,38,12)))
+            assert capacity>=1
+            session.send(b'\x1b[6~')
+            wait_visible(session,38,12,f'> p{capacity:02}')
+            session.send(b'\x1b[F')
+            wait_visible(session,38,12,'> + Create profile')
+            session.send(b'\x1b[H')
+            wait_visible(session,38,12,'> p00')
+            session.send(b'\r')
+            wait_visible(session,38,12,'Welcome to Metis')
+            assert pathlib.Path(data,'metis/p00/browser.sqlite').exists()
+            session.send(b'\x03');assert session.process.wait(timeout=5)==0
+        finally:session.close()
+    print('PASS: responsive 38x12/24x8 picker/create/home, long-name tail, invalid-name recovery, profile-list paging, ASCII/NO_COLOR and restored terminal mode')

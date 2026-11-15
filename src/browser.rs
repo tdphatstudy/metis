@@ -109,6 +109,7 @@ enum Mode {
     Form,
     Hints,
     Diagnostics,
+    History,
     Downloads,
     Images,
     ImageView,
@@ -246,7 +247,7 @@ pub fn run<B: Backend<Error = std::io::Error>>(
                     .and_then(|outcome| {
                         let mut image = None;
                         let page = match outcome {
-                            crate::network::Outcome::Page(page) => Some(page),
+                            crate::network::Outcome::Page(page) => Some(*page),
                             crate::network::Outcome::Image { frame, url } => {
                                 let page = image_page(&frame, url);
                                 image = Some(frame);
@@ -341,6 +342,8 @@ pub fn run<B: Backend<Error = std::io::Error>>(
     let mut preview_frame = None::<metis_engine::media::Frame>;
     let mut preview_loading = false;
     let mut diagnostic_scroll = 0u16;
+    let mut history = HistoryView::default();
+    let mut history_return = Mode::Browse;
     let remote_suggestions = crate::suggestions::Suggestions::new();
     let mut remote_generation = 0;
     let mut remote_due = None::<std::time::Instant>;
@@ -854,6 +857,7 @@ pub fn run<B: Backend<Error = std::io::Error>>(
                 .scroll((0, t.horizontal)),
                 areas[2],
             );
+            f.render_widget(crate::page_background::Borders{paints:&t.page.borders,scroll:t.scroll as usize,horizontal:t.horizontal as usize,depth:page_depth,ascii:settings.ascii_borders||crate::chrome::ascii()},areas[2]);
             if let Some(frame)=&t.image {
                 let mut image_area=areas[2];
                 f.render_widget(Clear,image_area);
@@ -981,6 +985,10 @@ pub fn run<B: Backend<Error = std::io::Error>>(
                 if download_rows.is_empty(){lines.push(Line::raw("No downloads yet. Press d on a page/link to save it."));}
                 f.render_widget(Paragraph::new(lines),areas[2]);
             }
+            if mode == Mode::History {
+                f.render_widget(Clear, areas[2]);
+                f.render_widget(Paragraph::new(history.lines(areas[2].height as usize, areas[2].width as usize)), areas[2]);
+            }
             if mode == Mode::Form {
                 editor.draw(f, areas[2], &t.page.forms);
             }
@@ -1026,6 +1034,8 @@ pub fn run<B: Backend<Error = std::io::Error>>(
                     format!("Open link number: {input}\nEnter opens | Esc cancels")
                 } else if mode == Mode::Find {
                     format!("Find: {input}\nEnter searches | Esc cancels")
+                } else if mode == Mode::History {
+                    format!("Type to filter · Up/Down select · Enter opens · Delete removes URL visits\n{}",history.notice)
                 } else {
                     format!(
                         "Tab links | i images | v videos | F4 history | F7 downloads | {link}\n{}",
@@ -1042,6 +1052,9 @@ pub fn run<B: Backend<Error = std::io::Error>>(
                             .min(areas[1].width - 3),
                     areas[1].y + 1,
                 ));
+            } else if mode == Mode::History && areas[2].width > 9 && areas[2].height > 1 {
+                let tail = crate::input::tail(&history.filter, areas[2].width.saturating_sub(9) as usize);
+                f.set_cursor_position((areas[2].x + 8 + unicode_width::UnicodeWidthStr::width(tail) as u16, areas[2].y + 1));
             }
         })?;
         if !event::poll(Duration::from_millis(50))? {
@@ -1051,6 +1064,10 @@ pub fn run<B: Backend<Error = std::io::Error>>(
         if let Event::Resize(width, _) = event {
             if !tabs[active].page.url.is_empty() {
                 tabs[active].reflow = Some(width as usize);
+            } else if tabs[active].url.is_empty() && tabs[active].page.title == "Metis home" {
+                tabs[active].page = crate::chrome::home(profile);
+                tabs[active].scroll = 0;
+                tabs[active].horizontal = 0;
             }
             continue;
         }
@@ -1062,6 +1079,9 @@ pub fn run<B: Backend<Error = std::io::Error>>(
                 crate::input::append(&mut input, text, 8192);
             } else if mode == Mode::Form {
                 editor.paste(text);
+            } else if mode == Mode::History {
+                crate::input::append(&mut history.filter, text, 512);
+                history.refilter(db)?;
             }
             continue;
         }
@@ -1109,8 +1129,25 @@ pub fn run<B: Backend<Error = std::io::Error>>(
             continue;
         }
         if key.code == KeyCode::F(4) || ctrl && key.code == KeyCode::Char('h') {
-            show_collection(&mut tabs[active], db, true)?;
-            mode = Mode::Browse;
+            if mode == Mode::History {
+                mode = history_return;
+            } else {
+                history_return = if matches!(
+                    mode,
+                    Mode::Downloads
+                        | Mode::Images
+                        | Mode::ImageView
+                        | Mode::Videos
+                        | Mode::VideoView
+                ) {
+                    Mode::Browse
+                } else {
+                    mode
+                };
+                history = HistoryView::default();
+                history.refresh(db)?;
+                mode = Mode::History;
+            }
             continue;
         }
         if key.code == KeyCode::F(2) {
@@ -1331,6 +1368,65 @@ pub fn run<B: Backend<Error = std::io::Error>>(
                     if let Some(job) = download_rows.get(download_selected) {
                         downloads.cancel(job.id);
                     }
+                }
+                _ => {}
+            }
+            continue;
+        }
+        if mode == Mode::History {
+            match key.code {
+                KeyCode::Esc => {
+                    if history.filter.is_empty() {
+                        mode = history_return;
+                    } else {
+                        history.filter.clear();
+                        history.refilter(db)?;
+                        history.notice = "Filter cleared · Esc closes history".into();
+                    }
+                }
+                KeyCode::Char('u') if ctrl => {
+                    history.filter.clear();
+                    history.refilter(db)?;
+                }
+                KeyCode::Backspace => {
+                    crate::input::backspace(&mut history.filter);
+                    history.refilter(db)?;
+                }
+                KeyCode::Up | KeyCode::BackTab => {
+                    history.selected = history.selected.saturating_sub(1)
+                }
+                KeyCode::Down | KeyCode::Tab => {
+                    history.selected =
+                        (history.selected + 1).min(history.rows.len().saturating_sub(1))
+                }
+                KeyCode::Home => history.selected = 0,
+                KeyCode::End => history.selected = history.rows.len().saturating_sub(1),
+                KeyCode::PageUp => {
+                    history.selected = history.selected.saturating_sub(
+                        history.visible_rows(terminal.size()?.height.saturating_sub(6) as usize),
+                    )
+                }
+                KeyCode::PageDown => {
+                    history.selected = (history.selected
+                        + history.visible_rows(terminal.size()?.height.saturating_sub(6) as usize))
+                    .min(history.rows.len().saturating_sub(1))
+                }
+                KeyCode::Delete
+                    if !ctrl && !alt && !key.modifiers.contains(KeyModifiers::SHIFT) =>
+                {
+                    history.delete_selected(db)?
+                }
+                KeyCode::F(5) => history.refresh(db)?,
+                KeyCode::Enter => {
+                    if let Some(row) = history.rows.get(history.selected) {
+                        pending = Some(row.url.clone());
+                        pending_initiator = None;
+                        mode = Mode::Browse;
+                    }
+                }
+                KeyCode::Char(c) if !ctrl && !alt => {
+                    crate::input::append(&mut history.filter, &c.to_string(), 512);
+                    history.refilter(db)?;
                 }
                 _ => {}
             }
@@ -1658,7 +1754,14 @@ pub fn run<B: Backend<Error = std::io::Error>>(
                 status = "Bookmark saved.".into();
             }
             KeyCode::Char('h') | KeyCode::Char('B') => {
-                show_collection(t, db, key.code == KeyCode::Char('h'))?;
+                if key.code == KeyCode::Char('h') {
+                    history_return = Mode::Browse;
+                    history = HistoryView::default();
+                    history.refresh(db)?;
+                    mode = Mode::History;
+                } else {
+                    show_bookmarks(t, db)?;
+                }
             }
             KeyCode::Char('?') => {
                 t.image = None;
@@ -1731,22 +1834,10 @@ fn request_media(
         false
     }
 }
-fn show_collection(tab: &mut Tab, db: &Connection, history: bool) -> Result<()> {
-    let sql = if history {
-        "SELECT h.url,COALESCE(m.title,''),datetime(MAX(h.visited),'unixepoch'),COUNT(*) FROM history h LEFT JOIN page_metadata m ON m.url=h.url GROUP BY h.url ORDER BY MAX(h.visited) DESC LIMIT 200"
-    } else {
-        "SELECT b.url,COALESCE(m.title,''),'',0 FROM bookmarks b LEFT JOIN page_metadata m ON m.url=b.url ORDER BY b.url LIMIT 200"
-    };
-    let mut statement = db.prepare(sql)?;
+fn show_bookmarks(tab: &mut Tab, db: &Connection) -> Result<()> {
+    let mut statement = db.prepare("SELECT b.url,COALESCE(m.title,'') FROM bookmarks b LEFT JOIN page_metadata m ON m.url=b.url ORDER BY b.url LIMIT 200")?;
     let rows = statement
-        .query_map([], |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, String>(2)?,
-                r.get::<_, i64>(3)?,
-            ))
-        })?
+        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
         .collect::<std::result::Result<Vec<_>, _>>()?;
     tab.generation += 1;
     tab.loading = false;
@@ -1755,11 +1846,10 @@ fn show_collection(tab: &mut Tab, db: &Connection, history: bool) -> Result<()> 
     tab.scroll = 0;
     tab.link = 0;
     tab.page = message(&format!(
-        "{} — {} sites\nTab selects · Enter opens · / finds · Ctrl+L returns to address bar\n",
-        if history { "History" } else { "Bookmarks" },
+        "Bookmarks — {} sites\nTab selects · Enter opens · / finds · Ctrl+L returns to address bar\n",
         rows.len()
     ));
-    for (url, title, date, count) in rows {
+    for (url, title) in rows {
         tab.page.links.push(Link {
             target: url.clone(),
             form: None,
@@ -1774,14 +1864,135 @@ fn show_collection(tab: &mut Tab, db: &Connection, history: bool) -> Result<()> 
             clean(if title.is_empty() { &url } else { &title })
         ));
         tab.page.lines.push(format!("    {}", clean(&url)));
-        if history {
-            tab.page
-                .lines
-                .push(format!("    {date} UTC · {count} visits"));
-        }
         tab.page.lines.push(String::new());
     }
     Ok(())
+}
+
+struct HistoryEntry {
+    url: String,
+    title: String,
+    date: String,
+    visits: i64,
+}
+
+#[derive(Default)]
+struct HistoryView {
+    filter: String,
+    rows: Vec<HistoryEntry>,
+    selected: usize,
+    notice: String,
+}
+impl HistoryView {
+    fn refresh(&mut self, db: &Connection) -> Result<()> {
+        let query = self.filter.to_lowercase();
+        let mut statement = db.prepare(
+            "SELECT h.url,COALESCE(m.title,''),datetime(MAX(h.visited),'unixepoch'),COUNT(*) \
+             FROM history h LEFT JOIN page_metadata m ON m.url=h.url \
+             GROUP BY h.url ORDER BY MAX(h.visited) DESC,MAX(h.rowid) DESC,h.url",
+        )?;
+        let entries = statement.query_map([], |row| {
+            Ok(HistoryEntry {
+                url: row.get(0)?,
+                title: row.get(1)?,
+                date: row.get(2)?,
+                visits: row.get(3)?,
+            })
+        })?;
+        // Filter before applying the visible result cap, so an older matching
+        // site remains searchable without collecting the whole history in RAM.
+        self.rows.clear();
+        for entry in entries {
+            let entry = entry?;
+            if query.is_empty()
+                || entry.title.to_lowercase().contains(&query)
+                || entry.url.to_lowercase().contains(&query)
+            {
+                self.rows.push(entry);
+                if self.rows.len() == 200 {
+                    break;
+                }
+            }
+        }
+        self.selected = self.selected.min(self.rows.len().saturating_sub(1));
+        self.notice =
+            "Ctrl+U clears filter · Esc clears then closes · F4 closes · F5 refreshes".into();
+        Ok(())
+    }
+    fn refilter(&mut self, db: &Connection) -> Result<()> {
+        self.selected = 0;
+        self.refresh(db)
+    }
+    fn delete_selected(&mut self, db: &Connection) -> Result<()> {
+        let Some(entry) = self.rows.get(self.selected) else {
+            return Ok(());
+        };
+        let url = entry.url.clone();
+        let transaction = db.unchecked_transaction()?;
+        let removed = transaction.execute("DELETE FROM history WHERE url=?1", params![url])?;
+        transaction.execute(
+            "DELETE FROM page_metadata WHERE url=?1 AND NOT EXISTS(SELECT 1 FROM bookmarks WHERE bookmarks.url=page_metadata.url)",
+            params![url],
+        )?;
+        transaction.commit()?;
+        self.refresh(db)?;
+        self.notice = format!(
+            "Removed {removed} history visits for {} · Bookmarks are kept",
+            clean(&url)
+        );
+        Ok(())
+    }
+    fn visible_rows(&self, height: usize) -> usize {
+        (height.saturating_sub(4) / 3).max(1)
+    }
+    fn lines(&self, height: usize, width: usize) -> Vec<Line<'static>> {
+        let mut lines = vec![
+            Line::from(format!("History — {} sites", self.rows.len())),
+            Line::from(format!(
+                "Filter: {}",
+                crate::input::tail(&self.filter, width.saturating_sub(9))
+            )),
+            Line::from(
+                "Titles and URLs · Latest 200 matching sites · Delete removes all URL visits",
+            ),
+            Line::raw(""),
+        ];
+        let visible = self.visible_rows(height);
+        let first = self.selected.saturating_sub(visible.saturating_sub(1));
+        for (index, entry) in self.rows.iter().enumerate().skip(first).take(visible) {
+            let style = if index == self.selected {
+                Style::default().add_modifier(Modifier::REVERSED)
+            } else {
+                Style::default()
+            };
+            lines.push(Line::styled(
+                format!(
+                    "{} [{}] {}",
+                    if index == self.selected { ">" } else { " " },
+                    index + 1,
+                    clean(if entry.title.is_empty() {
+                        &entry.url
+                    } else {
+                        &entry.title
+                    })
+                ),
+                style,
+            ));
+            lines.push(Line::raw(format!("    {}", clean(&entry.url))));
+            lines.push(Line::raw(format!(
+                "    {} UTC · {} visits",
+                entry.date, entry.visits
+            )));
+        }
+        if self.rows.is_empty() {
+            lines.push(Line::raw(if self.filter.is_empty() {
+                "No history yet. Browse a page to add a visit."
+            } else {
+                "No history matches this filter."
+            }));
+        }
+        lines
+    }
 }
 fn address_suggestions(db: &Connection, input: &str) -> Result<Vec<(String, String)>> {
     if input.trim().is_empty() {

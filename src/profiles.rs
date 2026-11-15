@@ -3,15 +3,18 @@ use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
 use fs2::FileExt;
 use ratatui::{
     backend::Backend,
-    layout::{Constraint, Layout},
-    widgets::{Block, Borders, Paragraph},
-    Terminal,
+    layout::{Constraint, Layout, Rect},
+    style::{Color, Modifier, Style},
+    text::{Line, Span},
+    widgets::{Block, BorderType, Borders, Paragraph, Wrap},
+    Frame, Terminal,
 };
 use std::{
     fs::{self, File, OpenOptions},
     os::unix::fs::PermissionsExt,
     path::Path,
 };
+use unicode_width::UnicodeWidthStr;
 
 pub fn valid_name(s: &str) -> bool {
     !s.is_empty()
@@ -78,6 +81,191 @@ pub fn open(base: &Path, name: &str) -> Result<ProfileLock> {
     Ok(ProfileLock(lock))
 }
 
+fn panel(title: &str, focused: bool) -> Block<'_> {
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .title(Span::styled(
+            title,
+            Style::default().add_modifier(Modifier::BOLD),
+        ))
+        .border_style(if focused {
+            crate::chrome::accent(Color::Cyan)
+        } else {
+            Style::default()
+        });
+    if crate::chrome::ascii() {
+        block.border_set(crate::config::border(true))
+    } else {
+        block.border_type(BorderType::Rounded)
+    }
+}
+
+fn render_picker(
+    frame: &mut Frame<'_>,
+    names: &[String],
+    selected: usize,
+    creating: bool,
+    name: &str,
+    message: &str,
+) -> usize {
+    let screen = frame.area();
+    if screen.height < 10 || screen.width < 24 {
+        let rows = Layout::vertical([
+            Constraint::Length(1),
+            Constraint::Length(1),
+            Constraint::Length(1),
+            Constraint::Min(0),
+        ])
+        .split(screen);
+        let title = if creating {
+            "Create profile"
+        } else {
+            "Profiles"
+        };
+        let title = if screen.width >= 24 {
+            format!("METIS / {title}")
+        } else {
+            title.into()
+        };
+        frame.render_widget(
+            Paragraph::new(title).style(Style::default().add_modifier(Modifier::BOLD)),
+            rows[0],
+        );
+        if creating {
+            let tail = crate::input::tail(name, screen.width.saturating_sub(7) as usize);
+            frame.render_widget(Paragraph::new(format!("Name: {tail}")), rows[1]);
+            if rows[1].height > 0 && screen.width > 6 {
+                frame.set_cursor_position((
+                    (rows[1].x + 6 + tail.width() as u16).min(screen.right().saturating_sub(1)),
+                    rows[1].y,
+                ));
+            }
+            frame.render_widget(Paragraph::new("Enter:create Esc:back"), rows[2]);
+        } else {
+            let selected = names
+                .get(selected)
+                .map_or("+ Create profile", String::as_str);
+            frame.render_widget(Paragraph::new(format!("> {selected}")), rows[1]);
+            frame.render_widget(Paragraph::new("Enter:open n:new q:quit"), rows[2]);
+        }
+        frame.render_widget(Paragraph::new(message).wrap(Wrap { trim: false }), rows[3]);
+        return 1;
+    }
+
+    let width = screen.width.min(76);
+    let margin = u16::from(screen.height >= 24);
+    let area = Rect {
+        x: screen.x + (screen.width - width) / 2,
+        y: screen.y + margin,
+        width,
+        height: screen.height.saturating_sub(margin * 2),
+    };
+    let brand_height = if area.width >= 54 && area.height >= 24 {
+        8
+    } else if area.height >= 16 {
+        3
+    } else {
+        1
+    };
+    let action_height = if creating || area.width < 60 { 4 } else { 3 };
+    let rows = Layout::vertical([
+        Constraint::Length(brand_height),
+        Constraint::Min(3),
+        Constraint::Length(action_height),
+        Constraint::Length(if message.is_empty() { 1 } else { 2 }),
+    ])
+    .split(area);
+    if brand_height == 1 {
+        frame.render_widget(
+            Paragraph::new(crate::chrome::logo(true))
+                .centered()
+                .style(Style::default().add_modifier(Modifier::BOLD)),
+            rows[0],
+        );
+    } else {
+        frame.render_widget(
+            Paragraph::new(crate::chrome::brand(brand_height < 8)).centered(),
+            rows[0],
+        );
+    }
+
+    let height = rows[1].height.saturating_sub(2) as usize;
+    let active = if creating { names.len() } else { selected };
+    let offset = active.saturating_sub(height.saturating_sub(1));
+    let available = rows[1].width.saturating_sub(5) as usize;
+    let lines: Vec<_> = names
+        .iter()
+        .map(String::as_str)
+        .chain(std::iter::once("+ Create profile"))
+        .enumerate()
+        .skip(offset)
+        .take(height)
+        .map(|(index, value)| {
+            let clipped = if value.len() > available {
+                format!("{}~", &value[..available.saturating_sub(1)])
+            } else {
+                value.to_owned()
+            };
+            Line::styled(
+                format!("{} {clipped}", if index == active { ">" } else { " " }),
+                if index == active {
+                    Style::default().add_modifier(Modifier::BOLD | Modifier::REVERSED)
+                } else {
+                    Style::default()
+                },
+            )
+        })
+        .collect();
+    frame.render_widget(
+        Paragraph::new(lines).block(panel(
+            &format!("Profiles | {} saved", names.len()),
+            !creating,
+        )),
+        rows[1],
+    );
+
+    let inner = rows[2].inner(ratatui::layout::Margin::new(1, 1));
+    let tail = crate::input::tail(name, inner.width.saturating_sub(7) as usize);
+    let text = if creating {
+        format!(
+            "Name: {tail}\n{}",
+            if inner.width >= 48 {
+                "Enter creates and opens | Esc cancels"
+            } else {
+                "Enter creates | Esc cancels"
+            }
+        )
+    } else if inner.width >= 58 {
+        "Up/Down or j/k select | Enter opens | n creates | q quits".into()
+    } else {
+        "Up/Down select | Enter opens\nn creates | q quits".into()
+    };
+    frame.render_widget(
+        Paragraph::new(text).block(panel(
+            if creating {
+                "Create profile"
+            } else {
+                "Actions"
+            },
+            creating,
+        )),
+        rows[2],
+    );
+    if creating && inner.height > 0 && inner.width > 6 {
+        frame.set_cursor_position((
+            (inner.x + 6 + tail.width() as u16).min(inner.right().saturating_sub(1)),
+            inner.y,
+        ));
+    }
+    frame.render_widget(
+        Paragraph::new(message)
+            .style(crate::chrome::accent(Color::Red))
+            .wrap(Wrap { trim: false }),
+        rows[3],
+    );
+    height.max(1)
+}
+
 pub fn choose<B: Backend<Error = std::io::Error>>(
     terminal: &mut Terminal<B>,
     base: &Path,
@@ -87,63 +275,13 @@ pub fn choose<B: Backend<Error = std::io::Error>>(
     let mut creating = names.is_empty();
     let mut name = String::new();
     let mut message = String::new();
+    // Install the input/SIGWINCH reader before publishing the first frame.
+    // A resize immediately after that frame must not precede its registration.
+    let _ = event::poll(std::time::Duration::ZERO)?;
     loop {
+        let mut visible_rows = 1;
         terminal.draw(|f| {
-            let rows = Layout::vertical([
-                Constraint::Length(9),
-                Constraint::Min(1),
-                Constraint::Length(4),
-                Constraint::Length(2),
-            ])
-            .split(f.area());
-            f.render_widget(
-                Paragraph::new(format!(
-                    "{}\nChoose a profile to start browsing. Each profile keeps its own data.",
-                    crate::chrome::logo(f.area().width < 55)
-                )),
-                rows[0],
-            );
-            let height = rows[1].height.saturating_sub(2) as usize;
-            let offset = selected.saturating_sub(height.saturating_sub(1));
-            let items = names
-                .iter()
-                .map(|s| s.as_str())
-                .chain(std::iter::once("+ Create profile"));
-            let text = items
-                .enumerate()
-                .skip(offset)
-                .take(height)
-                .map(|(i, s)| format!("{} {}", if i == selected { ">" } else { " " }, s))
-                .collect::<Vec<_>>()
-                .join("\n");
-            f.render_widget(
-                Paragraph::new(text).block(
-                    Block::default()
-                        .border_set(crate::config::border(false))
-                        .borders(Borders::ALL)
-                        .title("Profiles"),
-                ),
-                rows[1],
-            );
-            f.render_widget(
-                Paragraph::new(if creating {
-                    format!("Name: {name}\nEnter creates and opens | Esc cancels")
-                } else {
-                    "Up/Down or j/k select | Enter opens | n creates | q quits".into()
-                })
-                .block(
-                    Block::default()
-                        .border_set(crate::config::border(false))
-                        .borders(Borders::ALL)
-                        .title(if creating {
-                            "Create profile"
-                        } else {
-                            "Actions"
-                        }),
-                ),
-                rows[2],
-            );
-            f.render_widget(Paragraph::new(message.as_str()), rows[3]);
+            visible_rows = render_picker(f, &names, selected, creating, &name, &message);
         })?;
         let event = event::read()?;
         if let Event::Paste(text) = &event {
@@ -187,6 +325,10 @@ pub fn choose<B: Backend<Error = std::io::Error>>(
                     KeyCode::Down | KeyCode::Char('j') => {
                         selected = (selected + 1).min(names.len())
                     }
+                    KeyCode::Home => selected = 0,
+                    KeyCode::End => selected = names.len(),
+                    KeyCode::PageUp => selected = selected.saturating_sub(visible_rows),
+                    KeyCode::PageDown => selected = (selected + visible_rows).min(names.len()),
                     KeyCode::Char('n') => {
                         creating = true;
                         name.clear();

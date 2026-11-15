@@ -1,5 +1,6 @@
 //! Deliberately bounded CSS subset; unsupported rules retain readable flow layout.
 use scraper::{ElementRef, Selector};
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Style {
@@ -11,6 +12,7 @@ pub struct Style {
     pub bold: bool,
     pub margin: [usize; 4],
     pub padding: [usize; 4],
+    pub borders: [BorderSide; 4],
     pub width: Option<Length>,
     pub min_width: Option<Length>,
     pub max_width: Option<Length>,
@@ -21,6 +23,121 @@ pub struct Style {
     pub column_gap: usize,
     pub row_gap: usize,
     pub variables: std::sync::Arc<std::collections::BTreeMap<String, Option<String>>>,
+}
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum BorderStyle {
+    #[default]
+    None,
+    Hidden,
+    Solid,
+    Dashed,
+    Dotted,
+    Double,
+}
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BorderSide {
+    pub width: usize,
+    pub style: BorderStyle,
+    pub color: Option<String>,
+}
+impl Default for BorderSide {
+    fn default() -> Self {
+        Self {
+            width: 1,
+            style: BorderStyle::None,
+            color: None,
+        }
+    }
+}
+impl BorderSide {
+    pub fn cells(&self) -> usize {
+        if matches!(self.style, BorderStyle::None | BorderStyle::Hidden) {
+            0
+        } else {
+            self.width
+        }
+    }
+}
+fn border_style(value: &str) -> Option<BorderStyle> {
+    Some(match value {
+        "none" => BorderStyle::None,
+        "hidden" => BorderStyle::Hidden,
+        "solid" => BorderStyle::Solid,
+        "dashed" => BorderStyle::Dashed,
+        "dotted" => BorderStyle::Dotted,
+        "double" => BorderStyle::Double,
+        _ => return None,
+    })
+}
+fn border_width(value: &str, vertical: bool) -> Option<usize> {
+    match value {
+        "thin" | "medium" | "thick" => Some(1),
+        _ => match length(value, vertical)? {
+            Length::Cells(n) => Some(n.min(3)),
+            _ => None,
+        },
+    }
+}
+fn border_color(value: &str) -> bool {
+    matches!(value, "currentcolor" | "transparent") || crate::colors::rgb(value).is_some()
+}
+fn border_component(component: &str, value: &str) -> bool {
+    match component {
+        "width" => border_width(value, false).is_some(),
+        "style" => border_style(value).is_some(),
+        "color" => border_color(value),
+        _ => false,
+    }
+}
+fn border_words(value: &str) -> Vec<&str> {
+    let mut depth = 0usize;
+    let mut start = 0;
+    let mut parts = Vec::new();
+    for (index, ch) in value.char_indices() {
+        match ch {
+            '(' => depth += 1,
+            ')' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+        if ch.is_ascii_whitespace() && depth == 0 {
+            if start < index {
+                parts.push(&value[start..index]);
+            }
+            start = index + ch.len_utf8();
+        }
+    }
+    if start < value.len() {
+        parts.push(&value[start..]);
+    }
+    parts
+}
+fn border_shorthand(value: &str) -> Option<[String; 3]> {
+    let mut components: [Option<String>; 3] = Default::default();
+    for part in border_words(value) {
+        let component = if border_width(part, false).is_some() {
+            0
+        } else if border_style(part).is_some() {
+            1
+        } else if border_color(part) {
+            2
+        } else {
+            return None;
+        };
+        if components[component].replace(part.into()).is_some() {
+            return None;
+        }
+    }
+    if components.iter().all(Option::is_none) {
+        return None;
+    }
+    let defaults = ["medium", "none", "currentcolor"];
+    Some(std::array::from_fn(|index| {
+        components[index]
+            .clone()
+            .unwrap_or_else(|| defaults[index].into())
+    }))
 }
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Track {
@@ -144,11 +261,18 @@ enum Value {
     Side(String, usize),
     Gap(String, usize),
     Background(String),
+    Border(String, usize),
+    BorderSides(String, usize, &'static str),
 }
 impl Value {
     fn raw(&self) -> &str {
         match self {
-            Self::Direct(v) | Self::Side(v, _) | Self::Gap(v, _) | Self::Background(v) => v,
+            Self::Direct(v)
+            | Self::Side(v, _)
+            | Self::Gap(v, _)
+            | Self::Background(v)
+            | Self::Border(v, _)
+            | Self::BorderSides(v, _, _) => v,
         }
     }
     fn compute(&self, variables: &crate::css_variables::Computed) -> Option<String> {
@@ -160,6 +284,21 @@ impl Value {
         };
         match self {
             Self::Direct(_) => Some(value),
+            Self::Border(_, component) => Some(border_shorthand(&value)?[*component].clone()),
+            Self::BorderSides(_, side, component) => {
+                let words = border_words(&value);
+                if !words.iter().all(|word| border_component(component, word)) {
+                    return None;
+                }
+                let sides = match words.as_slice() {
+                    [a] => [*a, *a, *a, *a],
+                    [a, b] => [*a, *b, *a, *b],
+                    [a, b, c] => [*a, *b, *c, *b],
+                    [a, b, c, d] => [*a, *b, *c, *d],
+                    _ => return None,
+                };
+                Some(sides[*side].into())
+            }
             Self::Background(_) => {
                 if crate::colors::rgb(&value).is_some() {
                     Some(value)
@@ -203,6 +342,79 @@ fn declarations(text: &str) -> Vec<(String, Value, bool)> {
             continue;
         }
         let name = name.to_ascii_lowercase();
+        if name == "border"
+            || ["top", "right", "bottom", "left"]
+                .iter()
+                .any(|side| name == format!("border-{side}"))
+        {
+            if !value.to_ascii_lowercase().contains("var(")
+                && border_shorthand(&value.to_ascii_lowercase()).is_none()
+            {
+                continue;
+            }
+            for side in ["top", "right", "bottom", "left"] {
+                if name != "border" && name != format!("border-{side}") {
+                    continue;
+                }
+                for (index, component) in ["width", "style", "color"].iter().enumerate() {
+                    result.push((
+                        format!("border-{side}-{component}"),
+                        Value::Border(value.clone(), index),
+                        important,
+                    ));
+                }
+            }
+            continue;
+        }
+        if let Some(component) = name
+            .strip_prefix("border-")
+            .filter(|part| matches!(*part, "width" | "style" | "color"))
+        {
+            let component = match component {
+                "width" => "width",
+                "style" => "style",
+                _ => "color",
+            };
+            if !value.to_ascii_lowercase().contains("var(") {
+                let lower = value.to_ascii_lowercase();
+                let parts = border_words(&lower);
+                if parts.is_empty()
+                    || parts.len() > 4
+                    || !parts.iter().all(|word| border_component(component, word))
+                {
+                    continue;
+                }
+            }
+            for (side, name) in ["top", "right", "bottom", "left"].iter().enumerate() {
+                result.push((
+                    format!("border-{name}-{component}"),
+                    Value::BorderSides(value.clone(), side, component),
+                    important,
+                ));
+            }
+            continue;
+        }
+        if name.starts_with("border-")
+            && ["width", "style", "color"]
+                .iter()
+                .any(|component| name.ends_with(&format!("-{component}")))
+        {
+            if ["top", "right", "bottom", "left"]
+                .iter()
+                .any(|side| name.starts_with(&format!("border-{side}-")))
+            {
+                if !value.to_ascii_lowercase().contains("var(")
+                    && !border_component(
+                        name.rsplit('-').next().unwrap_or(""),
+                        &value.to_ascii_lowercase(),
+                    )
+                {
+                    continue;
+                }
+                result.push((name, Value::Direct(value), important));
+            }
+            continue;
+        }
         if name == "background" {
             result.push((
                 "background-color".into(),
@@ -407,6 +619,28 @@ impl Sheet {
                 }
                 "column-gap" => style.column_gap = spacing(&value, false).unwrap_or(0),
                 "row-gap" => style.row_gap = spacing(&value, true).unwrap_or(0),
+                name if name.starts_with("border-") => {
+                    let side = if name.starts_with("border-top-") {
+                        0
+                    } else if name.starts_with("border-right-") {
+                        1
+                    } else if name.starts_with("border-bottom-") {
+                        2
+                    } else {
+                        3
+                    };
+                    if name.ends_with("-width") {
+                        if let Some(width) = border_width(&value, side % 2 == 0) {
+                            style.borders[side].width = width;
+                        }
+                    } else if name.ends_with("-style") {
+                        if let Some(pattern) = border_style(&value) {
+                            style.borders[side].style = pattern;
+                        }
+                    } else if border_color(&value) {
+                        style.borders[side].color = (value != "currentcolor").then_some(value);
+                    }
+                }
                 name if name.starts_with("margin-") || name.starts_with("padding-") => {
                     let side = match name.rsplit('-').next() {
                         Some("top") => 0,
@@ -458,6 +692,64 @@ impl Sheet {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn borders_expand_cascade_reset_and_keep_variable_components_pending() {
+        let html = scraper::Html::parse_document("<div id='parent' style='border:3ch dotted red;color:blue'><p id='child' style='--frame:2px solid rgb(10, 20, 30);border:var(--frame);border-left-width:12ch;border-top:none;border-bottom-color:transparent'></p></div><p id='invalid' style='border:solid red;border-style:nonsense;border-left-width:-1px'></p>");
+        let mut sheet = Sheet::default();
+        sheet.add("#child { border-right-color:lime !important; }");
+        let parent = sheet.style(
+            html.select(&Selector::parse("#parent").unwrap())
+                .next()
+                .unwrap(),
+            &Style::default(),
+        );
+        let child = sheet.style(
+            html.select(&Selector::parse("#child").unwrap())
+                .next()
+                .unwrap(),
+            &parent,
+        );
+        assert_eq!(child.borders[0].cells(), 0);
+        assert_eq!(child.borders[1].style, BorderStyle::Solid);
+        assert_eq!(child.borders[1].color.as_deref(), Some("lime"));
+        assert_eq!(child.borders[2].color.as_deref(), Some("transparent"));
+        assert_eq!(child.borders[3].cells(), 3);
+        assert_eq!(
+            crate::colors::rgb(child.borders[3].color.as_deref().unwrap()),
+            Some((10, 20, 30))
+        );
+        let invalid = sheet.style(
+            html.select(&Selector::parse("#invalid").unwrap())
+                .next()
+                .unwrap(),
+            &parent,
+        );
+        assert!(invalid
+            .borders
+            .iter()
+            .all(|side| side.style == BorderStyle::Solid && side.cells() == 1));
+        let child_html = scraper::Html::parse_document(
+            "<div style='border:solid blue;border:var(--missing)'></div>",
+        );
+        let style = sheet.style(
+            child_html
+                .select(&Selector::parse("div").unwrap())
+                .next()
+                .unwrap(),
+            &parent,
+        );
+        assert!(
+            style.borders.iter().all(|side| side.cells() == 0),
+            "invalid computed shorthand cannot reveal older declarations"
+        );
+        let no_border = sheet.style(
+            html.select(&Selector::parse("#invalid").unwrap())
+                .next()
+                .unwrap(),
+            &Style::default(),
+        );
+        assert_eq!(no_border.borders[0].color.as_deref(), Some("red"));
+    }
     use scraper::Html;
     #[test]
     fn custom_properties_inherit_computed_values_and_expand_shorthands_in_order() {

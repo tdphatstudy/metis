@@ -34,6 +34,26 @@ pub struct Page {
     pub backgrounds: Vec<Background>,
     #[serde(default)]
     pub videos: Vec<Video>,
+    #[serde(default)]
+    pub borders: Vec<Border>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Border {
+    pub line: usize,
+    pub column: usize,
+    pub width: usize,
+    pub height: usize,
+    pub sides: [crate::css::BorderSide; 4],
+}
+impl Border {
+    fn paint_cells(&self) -> Option<usize> {
+        let rows = self.sides[0].cells().checked_add(self.sides[2].cells())?;
+        let columns = self.sides[1].cells().checked_add(self.sides[3].cells())?;
+        self.width
+            .checked_mul(rows)?
+            .checked_add(self.height.checked_sub(rows)?.checked_mul(columns)?)
+    }
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -92,6 +112,40 @@ impl Page {
     }
     /// A worker is untrusted even when its JSON is syntactically valid.
     pub fn validate(&self) -> Result<()> {
+        if self.borders.len() > 10_000
+            || self.borders.iter().any(|border| {
+                border.height == 0
+                    || border.width == 0
+                    || border.line >= self.lines.len()
+                    || border.height > self.lines.len() - border.line
+                    || border.column >= MAX_OUTPUT
+                    || border.width > MAX_OUTPUT - border.column
+                    || border.sides.iter().any(|side| {
+                        side.width > 3
+                            || side.color.as_ref().is_some_and(|color| {
+                                color.len() > 64
+                                    || unsafe_text(color)
+                                    || (color != "transparent"
+                                        && crate::colors::rgb(color).is_none())
+                            })
+                    })
+                    || border.sides[1].cells() + border.sides[3].cells() >= border.width
+                    || border.sides[0].cells() + border.sides[2].cells() > border.height
+                    || border.sides.iter().all(|side| side.cells() == 0)
+            })
+        {
+            bail!("Invalid border rectangle");
+        }
+        if self
+            .borders
+            .iter()
+            .try_fold(0usize, |total, border| {
+                total.checked_add(border.paint_cells()?)
+            })
+            .is_none_or(|cells| cells > MAX_OUTPUT)
+        {
+            bail!("Border paint complexity limit exceeded");
+        }
         if self.backgrounds.len() > 10_000
             || self.backgrounds.iter().any(|paint| {
                 paint.height == 0
@@ -553,6 +607,7 @@ impl Layout {
             images: Vec<(usize, usize)>,
             videos: Vec<(usize, usize)>,
             backgrounds: Vec<Background>,
+            borders: Vec<Border>,
             align: u8,
         }
         self.boundary()?;
@@ -568,6 +623,7 @@ impl Layout {
                 let first_image = self.page.images.len();
                 let first_video = self.page.videos.len();
                 let first_background = self.page.backgrounds.len();
+                let first_border = self.page.borders.len();
                 self.left = 0;
                 self.width = widths[column];
                 self.walk(*cell, depth, parent)?;
@@ -583,6 +639,10 @@ impl Layout {
                 let mut backgrounds = self.page.backgrounds.split_off(first_background);
                 for paint in &mut backgrounds {
                     paint.line -= table_base;
+                }
+                let mut borders = self.page.borders.split_off(first_border);
+                for border in &mut borders {
+                    border.line -= table_base;
                 }
                 let links = (first_link..self.page.links.len())
                     .map(|i| (i, self.page.links[i].line.saturating_sub(table_base)))
@@ -609,6 +669,7 @@ impl Layout {
                     images,
                     videos,
                     backgrounds,
+                    borders,
                     align,
                 });
             }
@@ -646,6 +707,12 @@ impl Layout {
                     paint.column += column;
                     self.page.backgrounds.push(paint);
                 }
+                for border in &cell.borders {
+                    let mut border = border.clone();
+                    border.line += base;
+                    border.column += column;
+                    self.page.borders.push(border);
+                }
                 column += widths[index] + UnicodeWidthStr::width(separator);
             }
             for y in 0..height {
@@ -659,9 +726,16 @@ impl Layout {
                     }
                     let text = cell.lines.get(y).map(String::as_str).unwrap_or("");
                     let width = UnicodeWidthStr::width(text);
+                    let alignment_width = cell
+                        .borders
+                        .iter()
+                        .map(|border| border.column + border.width)
+                        .max()
+                        .unwrap_or(widths[col])
+                        .min(widths[col]);
                     let leading = match cell.align {
-                        1 => widths[col].saturating_sub(width) / 2,
-                        2 => widths[col].saturating_sub(width),
+                        1 => alignment_width.saturating_sub(width) / 2,
+                        2 => alignment_width.saturating_sub(width),
                         _ => 0,
                     };
                     line.extend(std::iter::repeat_n(' ', leading));
@@ -790,6 +864,9 @@ impl Layout {
         let old_width = self.width;
         let mut content_start = 0;
         let mut background = None;
+        let mut border = None;
+        let mut padding = [0usize; 4];
+        let mut border_cells = [0usize; 4];
         let mut style = inherited.clone();
         match node.value() {
             Node::Text(t) => {
@@ -866,17 +943,28 @@ impl Layout {
                         | "tr"
                         | "ul"
                 );
+                block |=
+                    matches!(tag, "td" | "th") && style.borders.iter().any(|side| side.cells() > 0);
                 block = style.block.unwrap_or(block);
                 if block {
                     self.boundary()?;
                     self.blank(style.margin[0])?;
                     let available = old_width.saturating_sub(old_left).max(1);
-                    let inset =
-                        (style.margin[3] + style.padding[3]).min(available.saturating_sub(1));
-                    self.left = old_left + inset;
-                    let content = available
-                        .saturating_sub(inset + style.margin[1] + style.padding[1])
-                        .max(1);
+                    border_cells = std::array::from_fn(|side| style.borders[side].cells());
+                    border_cells[3] = border_cells[3].min(available.saturating_sub(1));
+                    border_cells[1] =
+                        border_cells[1].min(available.saturating_sub(border_cells[3] + 1));
+                    let mut remaining = available - border_cells[3] - border_cells[1];
+                    let margin_left = style.margin[3].min(remaining.saturating_sub(1));
+                    remaining -= margin_left;
+                    padding = style.padding;
+                    padding[3] = padding[3].min(remaining.saturating_sub(1));
+                    remaining -= padding[3];
+                    let margin_right = style.margin[1].min(remaining.saturating_sub(1));
+                    remaining -= margin_right;
+                    padding[1] = padding[1].min(remaining.saturating_sub(1));
+                    let content = remaining - padding[1];
+                    self.left = old_left + margin_left + border_cells[3] + padding[3];
                     let mut width = style.width.map(|w| w.resolve(content)).unwrap_or(content);
                     if let Some(max) = style.max_width {
                         width = width.min(max.resolve(content));
@@ -885,18 +973,36 @@ impl Layout {
                         width = width.max(min.resolve(content));
                     }
                     self.width = self.left + width.clamp(1, content);
+                    let box_column = self.left - padding[3] - border_cells[3];
+                    let box_right = self.width + padding[1] + border_cells[1];
+                    if border_cells.iter().any(|width| *width > 0) {
+                        if self.page.borders.len() >= 10_000 {
+                            bail!("Border complexity limit exceeded");
+                        }
+                        let mut sides = style.borders.clone();
+                        for (index, side) in sides.iter_mut().enumerate() {
+                            side.width = border_cells[index];
+                            if side.color.is_none() {
+                                side.color = style.color.clone();
+                            }
+                        }
+                        border = Some(self.page.borders.len());
+                        self.page.borders.push(Border {
+                            line: self.page.lines.len(),
+                            column: box_column,
+                            width: box_right - box_column,
+                            height: 0,
+                            sides,
+                        });
+                    }
                     if let Some((r, g, b)) =
                         style.background.as_deref().and_then(crate::colors::rgb)
                     {
                         if self.page.backgrounds.len() >= 10_000 {
                             bail!("Background complexity limit exceeded");
                         }
-                        let column = self.left.saturating_sub(style.padding[3]);
-                        let right = self
-                            .width
-                            .saturating_add(style.padding[1])
-                            .min(old_width)
-                            .min(240);
+                        let column = box_column;
+                        let right = box_right;
                         if right > column {
                             background = Some(self.page.backgrounds.len());
                             self.page.backgrounds.push(Background {
@@ -908,7 +1014,7 @@ impl Layout {
                             });
                         }
                     }
-                    for _ in 0..style.padding[0] {
+                    for _ in 0..border_cells[0] + padding[0] {
                         self.flush()?;
                     }
                     content_start = self.page.lines.len();
@@ -1083,8 +1189,15 @@ impl Layout {
                     self.flush()?;
                 }
             }
-            for _ in 0..style.padding[2] {
+            for _ in 0..padding[2] + border_cells[2] {
                 self.flush()?;
+            }
+            if let Some(index) = border {
+                let paint = &mut self.page.borders[index];
+                paint.height = self.page.lines.len().saturating_sub(paint.line);
+                if paint.height == 0 {
+                    self.page.borders.remove(index);
+                }
             }
             if let Some(index) = background {
                 let paint = &mut self.page.backgrounds[index];
@@ -1264,6 +1377,101 @@ pub fn render_with_policy(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn border_boxes_reserve_cells_outside_padding_and_exclude_margins() {
+        let page=render("<div style='border:1ch solid currentColor;color:lime;background:red;margin:1ch;padding:1ch;width:12ch'><div style='background:blue'>日本語</div></div>".as_bytes(),40).unwrap();
+        assert_eq!(page.borders.len(), 1, "borders are not inherited");
+        let border = &page.borders[0];
+        assert_eq!(
+            (border.line, border.column, border.width, border.height),
+            (1, 1, 16, 5)
+        );
+        assert!(border
+            .sides
+            .iter()
+            .all(|side| side.cells() == 1 && side.color.as_deref() == Some("lime")));
+        assert_eq!(page.lines[3], "   日本語");
+        assert_eq!(
+            (
+                page.backgrounds[0].line,
+                page.backgrounds[0].column,
+                page.backgrounds[0].width,
+                page.backgrounds[0].height
+            ),
+            (1, 1, 16, 5)
+        );
+        let clipped = render(
+            b"<div style='margin:120ch;padding:120ch;border:120ch double red'>x</div>",
+            10,
+        )
+        .unwrap();
+        // Borders and at least one content cell take priority; the remaining
+        // three cells accommodate the clamped left margin inside this viewport.
+        assert_eq!(
+            (clipped.borders[0].column, clipped.borders[0].width),
+            (3, 7)
+        );
+        assert_eq!(clipped.borders[0].column + clipped.borders[0].width, 10);
+        assert!(clipped.lines.iter().any(|line| line.contains('x')));
+        assert!(clipped.borders[0]
+            .sides
+            .iter()
+            .all(|side| side.cells() <= 3));
+    }
+    #[test]
+    fn border_boxes_remap_through_columns_and_untrusted_paints_are_bounded() {
+        let mut page=render(b"<main style='display:grid;grid-template-columns:1fr 1fr;gap:2ch'><div style='border:solid red'>left</div><div style='border:double blue'>right</div></main>",42).unwrap();
+        assert_eq!(page.borders.len(), 2);
+        assert_eq!(
+            (
+                page.borders[0].line,
+                page.borders[0].column,
+                page.borders[0].width
+            ),
+            (0, 0, 20)
+        );
+        assert_eq!(
+            (
+                page.borders[1].line,
+                page.borders[1].column,
+                page.borders[1].width
+            ),
+            (0, 22, 20)
+        );
+        let valid = page.borders[1].clone();
+        page.borders[1].sides[0].width = usize::MAX;
+        assert!(page.validate().is_err());
+        page.borders[1] = valid.clone();
+        page.borders[1].column = usize::MAX;
+        assert!(page.validate().is_err());
+        page.borders[1] = valid.clone();
+        page.borders[1].height = usize::MAX;
+        assert!(page.validate().is_err());
+        page.borders[1] = valid.clone();
+        page.borders[1].sides[0].color = Some("red\x1b]52;unsafe".into());
+        assert!(page.validate().is_err());
+        page.borders[1] = valid.clone();
+        page.borders[1].width = MAX_OUTPUT;
+        assert!(
+            page.validate().is_err(),
+            "paint work must be bounded, not only coordinates"
+        );
+        page.borders[1] = valid;
+        page.validate().unwrap();
+        let table=render(b"<table><tr><td style='border:solid red'>a</td><td style='border:solid blue'>b</td></tr></table>",40).unwrap();
+        assert_eq!(table.borders.len(), 2);
+        assert!(table.borders[1].column > table.borders[0].column + table.borders[0].width);
+        assert_eq!(table.borders[0].line, table.borders[1].line);
+        let denied = render_with_policy(
+            b"<div style='border:solid red'>visible</div>",
+            40,
+            &Default::default(),
+            "https://fixture.invalid/",
+            &["style-src 'none'".into()],
+        )
+        .unwrap();
+        assert!(denied.borders.is_empty());
+    }
     #[test]
     fn video_sources_remap_through_columns_and_validate() {
         let html=b"<main style='display:grid;grid-template-columns:1fr 1fr'><div><video src='/first.webm' title='WebM'><source src='/ignored.mp4'></video></div><table><tr><td><video title='MP4'><source src='/second.mp4'><source src='/third.webm'></video></td></tr></table></main><video src='/hidden.webm' hidden></video><video src='/trailing.mp4' title='   '></video>";

@@ -49,6 +49,7 @@ try:
             assert b'48;2;32;48;64'in session.screen_bytes and b'48;2;220;230;240'in session.screen_bytes,'card background colors missing'
             assert any('Dark card'in line and 'Light card'in line for line in session.screen_lines())
             session.send(b'\x1b[14~');session.wait_for('History —');session.wait_for('Legacy café')
+            session.send(b'\x1b');session.wait_for('Dark card');session.wait_for('Light card')
             session.send(b'q');assert session.process.wait(timeout=5)==0
         finally:session.close()
 finally:server.shutdown();server.server_close()

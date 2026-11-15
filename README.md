@@ -41,6 +41,7 @@ Keys: `Ctrl+L` or `o` enters an address/search query, Enter loads/follows a link
 - Metis-owned terminal layout over an html5ever DOM, with Unicode wrapping, preserved code whitespace, table separators and numbered navigable links.
 - Bounded embedded CSS cascade for display/visibility, whitespace, colors and font weight; unsupported layout falls back to readable document flow.
 - Five tabs, background loading with stale-response isolation, back/forward, find, history/bookmark viewers.
+- Development history: F4 opens a filterable title/URL overlay; Enter opens a result, Delete removes its recorded visits, and Esc clears the filter then closes. Bookmarks and the current page's JavaScript state are preserved.
 - Per-profile TOML settings and TUI editor for homepage, search, theme, ASCII borders and JavaScript. Config lives in `$XDG_CONFIG_HOME/metis/profiles/NAME/config.toml` (or `~/.config/metis/profiles/NAME/config.toml`).
 - Bubblewrap namespaces with no host home directory or network visible to the renderer. Rendering refuses to proceed if sandbox launch fails.
 - Profile-separated SQLite history/bookmarks/cookies and process locks. Persistent cookies survive restart; session cookies stay in memory. Cookie policy enforces public suffix rejection, Secure prefixes and schemeful SameSite context.
@@ -51,6 +52,7 @@ Keys: `Ctrl+L` or `o` enters an address/search query, Enter loads/follows a link
 - QuickJS runs classic inline/same-origin scripts with a bounded DOM, live click/input/change/submit events, Promise jobs and monotonic timers. The active tab keeps its VM; suspended tabs retain source/UI state and recreate their VM on activation.
 - The development runtime exposes Metis's HTTP identity and Linux platform through `navigator`. HTTP and `navigator.languages` share an `en-US` default; configurable language preferences remain future work. Classic scripts opt into strict mode with their own `"use strict"` directive.
 - Basic CSS cascade, spacing/sizing, code and aligned tables are supported. Unsupported layouts fall back to readable document flow. Resize reflows the page.
+- Development block borders support solid/dashed/dotted/double lines, per-side colors/widths and live CSS variables, with terminal-cell limits and ASCII fallback. Inline borders and full CSS box sizing remain incomplete.
 - Supported CSP directives, script/style nonces and hashes, eval restrictions, form-action/base-uri and SRI are enforced. Cross-origin subresources/forms, modules, fetch/XHR, uploads and full SPA support are outside v0.1.
 - Default limits: five tabs, 2 MB HTML, 32 resources / 2 MB total, 192 MiB worker address space, six-second IPC deadline, 24 MiB JS heap and 500 ms per JS operation. Advanced per-profile TOML settings configure validated resource budgets; JS heap accepts 4–32 MiB. JavaScript can be disabled in settings.
 - A single broker handles queued loads and keeps one active sandbox worker. Per-operation failures recover without terminating the browser. No telemetry or automatic updates.

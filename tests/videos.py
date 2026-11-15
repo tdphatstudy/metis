@@ -99,7 +99,8 @@ try:
                     enter(s,base,'/slow.webm');s.wait_for('Loading…');enter(s,base,'/');s.wait_for('Count 0');s.send(b'\r');s.wait_for('Count 1')
                     enter(s,base,'/fixture.webm');s.wait_for('Video preview · Playing',timeout=20);s.send(b'D');s.wait_for('Downloads');s.wait_for('Completed');assert pathlib.Path(data,'metis/video/downloads/fixture.webm').read_bytes()==WEBM
                 assert peak[0]<250*1024,peak[0]
-                s.send(b'\x1b');drain(s,.1);s.send(b'\x1b[14~');s.wait_for('History —');assert 'Video preview ·'not in s.screen_text();s.send(b'q');assert s.process.wait(timeout=5)==0
+                s.send(b'\x1b');drain(s,.1);s.send(b'\x1b[14~');s.wait_for('History —');assert 'Video preview ·'not in s.screen_text()
+                s.send(b'\x1b[14~');s.wait_until(lambda:'History —'not in s.screen_text(),label='history overlay closed');s.send(b'q');assert s.wait_exit()==0
             finally:stop.set();monitor.join(timeout=1);s.close()
             print(f'PASS: {term} NO_COLOR={no_color}: moving video raster, pause/seek/restart, resize, embedded codecs/VM, failure recovery; peak RSS {peak[0]} KiB',flush=True)
     # Optional dependency and sandbox startup failures must never execute unsandboxed.

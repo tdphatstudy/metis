@@ -74,7 +74,8 @@ try:
                     session.wait_until(lambda:max(line.count('▀')for line in session.screen_lines())==90,label='image resized to 90 columns')
                 else:session.wait_until(lambda:'Loading'not in session.screen_text(),label='resized image')
                 session.send(b'\x1b[14~');session.wait_for('History —');assert 'Image preview ·'not in session.screen_text()
-                session.send(b'q');assert session.process.wait(timeout=5)==0
+                session.send(b'\x1b[14~');session.wait_until(lambda:'History —'not in session.screen_text(),label='history overlay closed')
+                session.send(b'q');assert session.wait_exit()==0
             finally:session.close()
         print(f'PASS: {term} NO_COLOR={no_color}: sandbox image codecs, character raster, inline gallery, VM preservation, CSP, limits and recovery',flush=True)
 finally:server.shutdown();server.server_close()

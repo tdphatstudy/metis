@@ -118,7 +118,7 @@ pub struct Broker {
     images: std::collections::BTreeMap<(u64, u64), CachedImage>,
 }
 pub enum Outcome {
-    Page(Page),
+    Page(Box<Page>),
     Image {
         frame: metis_engine::media::Frame,
         url: String,
@@ -770,6 +770,6 @@ impl Broker {
         page.warnings.extend(warnings);
         page.url = final_url.into();
         page.validate()?;
-        Ok(Outcome::Page(page))
+        Ok(Outcome::Page(Box::new(page)))
     }
 }
