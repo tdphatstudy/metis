@@ -15,6 +15,14 @@ pub(crate) fn http_url(url: &url::Url) -> Result<()> {
     Ok(())
 }
 fn read(response: reqwest::blocking::Response, limit: usize) -> Result<String> {
+    let mut consumed = 0;
+    read_counted(response, limit, &mut consumed)
+}
+fn read_counted(
+    response: reqwest::blocking::Response,
+    limit: usize,
+    consumed: &mut usize,
+) -> Result<String> {
     let content_type = response
         .headers()
         .get("content-type")
@@ -34,11 +42,19 @@ fn read(response: reqwest::blocking::Response, limit: usize) -> Result<String> {
         })
         .unwrap_or(encoding_rs::UTF_8);
     let mut bytes = Vec::new();
-    response.take((limit + 1) as u64).read_to_end(&mut bytes)?;
+    let result = response.take((limit + 1) as u64).read_to_end(&mut bytes);
+    // Failed/truncated reads still spend the document's budget. Charge both
+    // received bytes and UTF-8 expansion, capped at the remaining allowance.
+    *consumed = bytes.len().min(limit);
+    result?;
     if bytes.len() > limit {
         bail!("Resource exceeds byte limit");
     }
     let (decoded, _, _) = encoding.decode(&bytes);
+    *consumed = (*consumed).max(decoded.len().min(limit));
+    if decoded.len() > limit {
+        bail!("Decoded resource exceeds byte limit");
+    }
     Ok(decoded.into_owned())
 }
 fn read_image(response: reqwest::blocking::Response) -> Result<Vec<u8>> {
@@ -602,7 +618,18 @@ impl Broker {
         if status.is_client_error() || status.is_server_error() {
             warnings.push(format!("HTTP {}", status.as_u16()));
         }
-        for resource in page.resources.iter().take(self.limits.resource_count) {
+        let mut resources: Vec<_> = page
+            .resources
+            .iter()
+            .take(self.limits.resource_count)
+            .collect();
+        if javascript {
+            // Under the shared byte ceiling, a large stylesheet must not starve
+            // all classic scripts. This changes fetch priority only: the worker
+            // still executes scripts and cascades styles in document order.
+            resources.sort_by_key(|resource| !resource.script);
+        }
+        for resource in resources {
             if resource.script && !javascript {
                 continue;
             }
@@ -634,6 +661,7 @@ impl Broker {
             if request.resources.contains_key(&resource.target) {
                 continue;
             }
+            let mut consumed = 0;
             let result = (|| -> Result<String> {
                 let response = resource_client.get(target).send()?.error_for_status()?;
                 if response.url().origin() != final_url.origin() {
@@ -662,7 +690,8 @@ impl Broker {
                 if !resource.script && mime != "text/css" {
                     bail!("Stylesheet MIME type blocked");
                 }
-                let body = read(response, 1_000_000.min(self.limits.resource_bytes - total))?;
+                let body =
+                    read_counted(response, self.limits.resource_bytes - total, &mut consumed)?;
                 if resource
                     .integrity
                     .as_ref()
@@ -672,12 +701,37 @@ impl Broker {
                 }
                 Ok(body)
             })();
+            total += consumed;
             match result {
                 Ok(body) => {
-                    total += body.len();
                     request.resources.insert(resource.target.clone(), body);
                 }
-                Err(_) => warnings.push("Subresource unavailable".into()),
+                Err(error) => {
+                    // reqwest errors may contain full URLs (including credentials
+                    // or query tokens). Keep transport diagnostics independent of URLs.
+                    let detail = if let Some(error) = error.downcast_ref::<reqwest::Error>() {
+                        if let Some(status) = error.status() {
+                            format!("HTTP {}", status.as_u16())
+                        } else if error.is_timeout() {
+                            "Request timed out".into()
+                        } else {
+                            "Request failed".into()
+                        }
+                    } else {
+                        error
+                            .to_string()
+                            .chars()
+                            .filter(|c| !c.is_control())
+                            .take(180)
+                            .collect()
+                    };
+                    let kind = if resource.script {
+                        "script"
+                    } else {
+                        "stylesheet"
+                    };
+                    warnings.push(format!("Subresource unavailable ({kind}): {detail}"));
+                }
             }
         }
         request.javascript = javascript && is_html;

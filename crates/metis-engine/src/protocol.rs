@@ -31,13 +31,13 @@ impl RenderRequest {
             anyhow::bail!("Invalid renderer document policy");
         }
         if self.version != 1
-            || self.html.len() > crate::engine::MAX_INPUT
-            || self.resources.len() > 32
+            || self.html.len() > self.limits.page_bytes
+            || self.resources.len() > self.limits.resource_count
             || self
                 .resources
                 .iter()
-                .any(|(key, value)| key.len() > 8192 || value.len() > 1_000_000)
-            || self.resources.values().map(String::len).sum::<usize>() > 2_000_000
+                .any(|(key, value)| key.len() > 8192 || value.len() > self.limits.resource_bytes)
+            || self.resources.values().map(String::len).sum::<usize>() > self.limits.resource_bytes
         {
             anyhow::bail!("Renderer request exceeds protocol limits");
         }
@@ -115,6 +115,35 @@ pub fn frame(reader: &mut impl std::io::BufRead, max: usize) -> anyhow::Result<O
 mod tests {
     use super::*;
     #[test]
+    fn a_large_script_fits_the_total_budget_and_tightened_limits_are_enforced() {
+        let mut request = RenderRequest {
+            version: 1,
+            html: "<p>page</p>".into(),
+            width: 80,
+            javascript: true,
+            resources: BTreeMap::from([("/large.js".into(), "x".repeat(1_210_000))]),
+            base_url: "https://example.com/".into(),
+            csp: vec![],
+            limits: Default::default(),
+        };
+        request.validate().unwrap();
+        request
+            .resources
+            .insert("/second.js".into(), "x".repeat(800_000));
+        assert!(request.validate().is_err());
+        request.resources.remove("/second.js");
+        request.limits.resource_bytes = 1_000_000;
+        assert!(request.validate().is_err());
+        request.resources.clear();
+        request.limits.resource_count = 0;
+        request.resources.insert("/tiny.js".into(), "x".into());
+        assert!(request.validate().is_err());
+        request.resources.clear();
+        request.limits.page_bytes = 16_384;
+        request.html = "x".repeat(16_385);
+        assert!(request.validate().is_err());
+    }
+    #[test]
     fn rejects_wrong_version_and_oversized_resources() {
         let mut request = RenderRequest {
             version: 2,
@@ -138,7 +167,7 @@ mod tests {
         }
         request.base_url = "https://metis.invalid/".into();
         assert!(request.validate().is_ok());
-        request.resources.insert("/a".into(), "x".repeat(1_000_001));
+        request.resources.insert("/a".into(), "x".repeat(2_000_001));
         assert!(request.validate().is_err());
     }
 }
