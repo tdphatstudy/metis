@@ -1029,8 +1029,22 @@ impl Broker {
                 if !resource.script && mime != "text/css" {
                     bail!("Stylesheet MIME type blocked");
                 }
-                let body =
-                    read_counted(response, self.limits.resource_bytes - total, &mut consumed)?;
+                let available = self.limits.resource_bytes - total;
+                let body = read_counted(response, available, &mut consumed).map_err(|error| {
+                    let detail = error.to_string();
+                    if matches!(
+                        detail.as_str(),
+                        "Resource exceeds byte limit" | "Decoded resource exceeds byte limit"
+                    ) {
+                        anyhow::anyhow!(
+                            "{detail} (remaining: {available} bytes; shared limit: {} bytes; mode: {})",
+                            self.limits.resource_bytes,
+                            self.limits.mode
+                        )
+                    } else {
+                        error
+                    }
+                })?;
                 if resource
                     .integrity
                     .as_ref()

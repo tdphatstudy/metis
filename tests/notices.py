@@ -7,11 +7,17 @@ from startup import Session
 
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
-        body = b'''<!doctype html><title>Blank color fixture</title>
-        <style>body{color:white;background:white}div{background:#808080;height:12ch}</style>
-        <div></div><script>MissingBrowserFeature()</script>'''
+        if self.path == '/large.js':
+            body = b'/*' + b'x' * 2_000_000 + b'*/document.body.appendChild(document.createTextNode("Large resource rendered"));'
+        elif self.path == '/large':
+            body = b'<!doctype html><title>Capacity notice</title><body><script src="/large.js"></script>'
+        else:
+            body = b'''<!doctype html><title>Blank color fixture</title>
+            <style>body{color:white;background:white}div{background:#808080;height:12ch}</style>
+            <div></div><script>MissingBrowserFeature()</script>'''
         self.send_response(200)
-        self.send_header('Content-Type', 'text/html; charset=utf-8')
+        self.send_header('Content-Type', 'text/javascript' if self.path == '/large.js' else 'text/html; charset=utf-8')
+        self.send_header('Content-Length', str(len(body)))
         self.end_headers()
         self.wfile.write(body)
 
@@ -41,6 +47,23 @@ try:
                 session.send(b'q'); assert session.wait_exit() == 0
             finally:
                 session.close()
-    print('PASS: native blank-page/error notices and F8 keep terminal colors, cover page rectangles and expose failures in truecolor/VT100/NO_COLOR')
+    for mode in ['standard', 'expanded']:
+        with tempfile.TemporaryDirectory(prefix='metis-capacity-notice-') as data:
+            session = Session(data, extra_args=['--resource-mode', mode])
+            try:
+                session.wait_for('Create profile'); session.send(b'capacity\r'); session.wait_for('Welcome to Metis')
+                session.send(f'\x0chttp://127.0.0.1:{server.server_port}/large\r'.encode())
+                if mode == 'standard':
+                    session.wait_for('No visible page content.')
+                    session.wait_for('remaining: 2000000 bytes; shared limit: 2000000 bytes; mode: standard')
+                    session.wait_for('metis --resource-mode expanded')
+                    assert 'Large resource rendered' not in session.screen_text()
+                else:
+                    session.wait_for('Large resource rendered')
+                    assert 'No visible page content.' not in session.screen_text()
+                session.send(b'q'); assert session.wait_exit() == 0
+            finally:
+                session.close()
+    print('PASS: readable native notices, resource budget diagnostics, standard rejection with restart guidance and expanded script execution')
 finally:
     server.shutdown(); server.server_close()

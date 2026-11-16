@@ -1,5 +1,7 @@
 # v0.1 completion ledger
 
+Development note: resource byte-limit failures now report the remaining shared script/CSS budget, configured total and active mode. Empty standard-mode pages show the explicit expanded-mode restart command. This improves failure recovery guidance; live YouTube rendering and Google Search compatibility remain unaccepted (see [experience upgrade evidence](EXPERIENCE_UPGRADE.md)).
+
 This ledger describes the published alpha snapshot, not completion of the user’s expanded browsing requirements. The active upgrade and its open Google/YouTube, rendering, download/media and suggestion gates are tracked in [EXPERIENCE_UPGRADE.md](EXPERIENCE_UPGRADE.md). Its event/style/navigation/animation checkpoints have bounded behavior evidence; general modern-site usability, the remaining Location/DOM APIs and renewed release certification remain open. The follow-up YouTube screenshot remains an unmet acceptance case. Expanded resource loading and optimized development JavaScript are now tested, but readable notices and larger capacity do not close the missing Web/DOM API or real-site gates.
 
 The approved scope is the release contract. `metis` opens the profile picker/create form, then the browser TUI; URL/profile arguments are optional. The compatibility contract defines the supported terminal web platform. Gmail, Calendar, video, extensions and full SPA support remain future work.

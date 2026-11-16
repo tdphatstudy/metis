@@ -40,7 +40,7 @@ fn empty_page_notice(page: &Page) -> String {
         .warnings
         .iter()
         .find(|warning| {
-            warning.contains("Resource exceeds byte limit")
+            warning.contains("exceeds byte limit")
                 || warning.contains("Resource budget")
                 || warning.contains("deadline")
                 || warning.contains("JavaScript failed")
@@ -49,7 +49,14 @@ fn empty_page_notice(page: &Page) -> String {
     let reason = cause
         .map(|warning| format!("\n{warning}"))
         .unwrap_or_default();
-    format!("No visible page content.{reason}\nThis page may require web APIs that Metis does not support yet.\nF8 shows page/script diagnostics · r reloads · Ctrl+L opens another address.")
+    let capacity_hint = if cause.is_some_and(|warning| {
+        warning.contains("exceeds byte limit") && warning.contains("mode: standard")
+    }) {
+        "\nFor a larger resource budget, restart with: metis --resource-mode expanded"
+    } else {
+        ""
+    };
+    format!("No visible page content.{reason}{capacity_hint}\nThis page may require web APIs that Metis does not support yet.\nF8 shows page/script diagnostics · r reloads · Ctrl+L opens another address.")
 }
 
 #[derive(Default)]
@@ -2272,6 +2279,23 @@ mod tests {
         ];
         let text = empty_page_notice(&page);
         assert!(text.contains("Resource exceeds byte limit") && text.contains("F8"));
+    }
+    #[test]
+    fn empty_notice_recommends_expanded_only_for_standard_byte_failures() {
+        for (failure, mode, hint) in [
+            ("Resource exceeds byte limit", "standard", true),
+            ("Decoded resource exceeds byte limit", "standard", true),
+            ("Resource exceeds byte limit", "expanded", false),
+            ("Request timed out", "standard", false),
+        ] {
+            let mut page = message("");
+            page.warnings = vec![format!(
+                "Subresource unavailable (script): {failure} (mode: {mode})"
+            )];
+            let text = empty_page_notice(&page);
+            assert_eq!(text.contains("metis --resource-mode expanded"), hint);
+            assert!(text.contains("may require web APIs"));
+        }
     }
     #[test]
     fn stale_response_cannot_replace_new_navigation() {
