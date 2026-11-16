@@ -5,6 +5,7 @@ use std::collections::HashMap;
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Style {
     pub hidden: bool,
+    pub invisible: bool,
     pub block: Option<bool>,
     pub preserve: bool,
     pub color: Option<String>,
@@ -432,6 +433,14 @@ fn declarations(text: &str) -> Vec<(String, Value, bool)> {
                     important,
                 ));
             }
+        } else if name == "visibility"
+            && !value.to_ascii_lowercase().contains("var(")
+            && !matches!(
+                value.to_ascii_lowercase().as_str(),
+                "visible" | "hidden" | "collapse" | "inherit" | "initial" | "unset"
+            )
+        {
+            continue;
         } else if matches!(
             name.as_str(),
             "display"
@@ -532,6 +541,7 @@ impl Sheet {
     ) -> Style {
         let mut style = Style {
             color: parent.color.clone(),
+            invisible: parent.invisible,
             bold: parent.bold
                 || matches!(
                     element.value().name(),
@@ -593,7 +603,12 @@ impl Sheet {
                     }
                     _ => {}
                 },
-                "visibility" if value == "hidden" => style.hidden = true,
+                "visibility" => match value.as_str() {
+                    "hidden" | "collapse" => style.invisible = true,
+                    "visible" | "initial" => style.invisible = false,
+                    "inherit" | "unset" => style.invisible = parent.invisible,
+                    _ => {}
+                },
                 "white-space" => {
                     style.preserve = matches!(value.as_str(), "pre" | "pre-wrap" | "break-spaces")
                 }

@@ -178,3 +178,28 @@ fn style_mutations_work_under_csp_without_string_compilation() {
         .iter()
         .any(|run| run.style.color.as_deref() == Some("lime")));
 }
+
+#[test]
+fn stylesheet_raw_text_survives_dom_roundtrip_without_markup_breakout() {
+    let (html, warnings)=execute(br#"<style>#host > [title="a&b"]{color:lime} #host > [title="a&gt;b"]{color:red}</style><div id="host"><p title="a&amp;b">Raw stylesheet selector</p><p title="a&amp;gt;b">Literal entity selector</p></div><style id="dynamic"></style><script>
+    const style=document.getElementById('dynamic');
+    style.appendChild(document.createTextNode('/* </sty'));
+    style.appendChild(document.createTextNode('LE><a href="/injected">injected</a> */ #host > p {background:navy}'));
+    </script>"#).unwrap();
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let source = std::str::from_utf8(&html).unwrap();
+    assert!(source.contains("#host > [title=\"a&b\"]"));
+    assert!(!source.contains("</styLE><a"));
+    let page = crate::engine::render(&html, 80).unwrap();
+    assert!(page.links.is_empty());
+    assert!(page.text().contains("Raw stylesheet selector"));
+    assert!(page
+        .runs
+        .iter()
+        .any(|r| r.style.color.as_deref() == Some("lime")
+            && r.style.background.as_deref() == Some("navy")));
+    assert!(page
+        .runs
+        .iter()
+        .any(|r| r.style.color.as_deref() == Some("red")));
+}

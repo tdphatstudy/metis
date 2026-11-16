@@ -110,6 +110,12 @@ impl Worker {
                     && reply.prevented;
                 bail!("Renderer: {}", crate::clean(error));
             }
+            if !reply.commits.is_empty() {
+                bail!("Renderer forged broker navigation commits");
+            }
+            if let Some(navigation) = &reply.navigation {
+                navigation.validate()?;
+            }
             if let Some(page) = &reply.page {
                 page.validate()?;
             }
@@ -160,10 +166,13 @@ impl Document {
                 &request.limits,
             ) {
                 Ok(vm) => Some(vm),
-                Err(_) => {
-                    warnings.push(
-                        "JavaScript failed or reached resource limit; showing original HTML".into(),
-                    );
+                Err(error) => {
+                    let detail: String = engine::safe_text(&format!("{error:#}"))
+                        .replace(['\n', '\t'], " ")
+                        .chars()
+                        .take(180)
+                        .collect();
+                    warnings.push(format!("JavaScript failed or reached resource limit; showing original HTML ({detail})"));
                     None
                 }
             }
@@ -240,6 +249,22 @@ pub fn run(memory_mb: usize) -> Result<()> {
         let mut output_frame = None;
         let result = (|| -> Result<(Option<Page>, bool)> {
             match envelope.payload {
+                Command::CommitLocation { parts, width } => {
+                    let doc = document.as_mut().context("No active document")?;
+                    parts.validate()?;
+                    let mut old = url::Url::parse(&doc.request.base_url)?;
+                    let mut next = url::Url::parse(&parts.href)?;
+                    old.set_fragment(None);
+                    next.set_fragment(None);
+                    if old != next {
+                        bail!("Location commit changes the document");
+                    }
+                    if let Some(vm) = &mut doc.vm {
+                        vm.commit_location(&parts)?;
+                    }
+                    doc.request.base_url = parts.href;
+                    Ok((doc.page(width, false)?, false))
+                }
                 Command::Image { request } => {
                     output_frame = Some(metis_engine::media::decode(request)?);
                     Ok((None, false))
@@ -330,9 +355,21 @@ pub fn run(memory_mb: usize) -> Result<()> {
                 }
             }
         })();
+        let navigation = if result.is_ok() {
+            document
+                .as_ref()
+                .and_then(|doc| doc.vm.as_ref())
+                .map(|vm| vm.take_navigation())
+                .transpose()?
+                .flatten()
+        } else {
+            None
+        };
         let reply = match result {
             Ok((page, prevented)) => Reply {
                 id: envelope.id,
+                navigation,
+                commits: Vec::new(),
                 page,
                 frame: output_frame,
                 prevented,
@@ -340,6 +377,8 @@ pub fn run(memory_mb: usize) -> Result<()> {
             },
             Err(_) => Reply {
                 id: envelope.id,
+                navigation: None,
+                commits: Vec::new(),
                 page: None,
                 frame: None,
                 prevented: true,
@@ -355,4 +394,43 @@ pub fn run(memory_mb: usize) -> Result<()> {
         output.flush()?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn failed_script_initialization_reports_bounded_cause_and_keeps_original_html() {
+        let request = RenderRequest {
+            version: 1,
+            html: "<p>Original readable page</p><script>while(true){}</script>".into(),
+            width: 80,
+            javascript: true,
+            resources: Default::default(),
+            base_url: "https://fixture.invalid/".into(),
+            csp: vec![],
+            limits: crate::limits::Limits {
+                javascript_timeout_ms: 10,
+                ..Default::default()
+            },
+        };
+        let mut document = Document::new(request).unwrap();
+        assert!(document.vm.is_none());
+        let page = document.page(80, false).unwrap().unwrap();
+        assert!(page.text().contains("Original readable page"));
+        let warning = page
+            .warnings
+            .iter()
+            .find(|warning| {
+                warning.starts_with(
+                    "JavaScript failed or reached resource limit; showing original HTML",
+                )
+            })
+            .unwrap();
+        assert!(
+            warning.contains("JavaScript execution deadline exceeded"),
+            "{warning}"
+        );
+        assert!(warning.len() < 300 && !warning.contains(['\n', '\t', '\x1b']));
+    }
 }

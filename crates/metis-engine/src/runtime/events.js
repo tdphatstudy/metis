@@ -123,6 +123,24 @@
       apply(initializeEvent, this, [nextType, bubbles, cancelable]); weakSet(details, this, detail);
     }
   }
+  function createEvent(eventInterface) {
+    if (arguments.length < 1) throw new TypeError('createEvent requires an interface');
+    const source = domString(eventInterface);
+    // Legacy aliases use ASCII case matching, not Unicode case folding. Bound
+    // the scan to the longest interface supported by this runtime subset.
+    let name = '';
+    if (source.length <= 11) for (let index = 0; index < source.length; index++) {
+      const code = apply(codePointAt, source, [index]);
+      name += fromCodePoint(code >= 65 && code <= 90 ? code + 32 : code);
+    }
+    let event;
+    const defaults = {bubbles: false, cancelable: false, composed: false, detail: null};
+    if (name === 'event' || name === 'events' || name === 'htmlevents' || name === 'svgevents') event = new Event('', defaults);
+    else if (name === 'customevent') event = new CustomEvent('', defaults);
+    else throw new DOMException('Unsupported legacy event interface', 'NotSupportedError');
+    eventData(event).initialized = false;
+    return event;
+  }
   for (const [name, value] of Object.entries({NONE: 0, CAPTURING_PHASE: 1, AT_TARGET: 2, BUBBLING_PHASE: 3})) {
     Object.defineProperty(Event, name, {value, enumerable: true});
     Object.defineProperty(Event.prototype, name, {value, enumerable: true});
@@ -207,7 +225,7 @@
   function dispatch(target, event, trusted = false) {
     targetData(target);
     const data = eventData(event);
-    if (data.dispatching || !data.initialized) throw new DOMException('Event is already being dispatched', 'InvalidStateError');
+    if (data.dispatching || !data.initialized) throw new DOMException('Event is uninitialized or already being dispatched', 'InvalidStateError');
     data.dispatching = true; data.target = target; data.trusted = !!trusted;
     try {
       const path = [target], seen = new Set(path);
@@ -272,5 +290,5 @@
     return result;
   }
   const dispatchTrusted = (target, event) => dispatch(target, event, true);
-  return {Event, CustomEvent, EventTarget, bind, dispatch, dispatchTrusted, defineHandlers, takeErrors, reportError: report};
+  return {Event, CustomEvent, EventTarget, createEvent, bind, dispatch, dispatchTrusted, defineHandlers, takeErrors, reportError: report};
 })

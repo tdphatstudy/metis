@@ -1,5 +1,9 @@
 (() => {
   'use strict';
+  const schedulingFactory=globalThis.__metisSchedulingFactory;delete globalThis.__metisSchedulingFactory;
+  const timeOrigin=Date.now();
+  const locationFactory=globalThis.__metisLocationFactory;delete globalThis.__metisLocationFactory;
+  const locationParts=JSON.parse(globalThis.__metisLocationParts);delete globalThis.__metisLocationParts;
   const initial = JSON.parse(globalThis.__metisInput);
   delete globalThis.__metisInput;
   const environment=JSON.parse(globalThis.__metisEnvironment);
@@ -230,11 +234,16 @@
   document.getElementsByTagName=Element.prototype.getElementsByTagName;
   document.getElementsByClassName=Element.prototype.getElementsByClassName;
   document.createElement=tag=>new Element({tag:selectors.lower(domString(tag))});
+  document.createEvent=events.createEvent;
   document.createTextNode=text=>new Node({tag:'#text',text:domString(text)});
   document.createComment=text=>new Node({tag:'#comment',text:domString(text)});
   document.createDocumentFragment=()=>new DocumentFragment();
   document.readyState='loading';
 
+  const locations=locationFactory(DOMException,Event,locationParts,()=>document.querySelector('base[href]')?.getAttribute('href') ?? null);
+  globalThis.Location=locations.Location;globalThis.HashChangeEvent=locations.HashChangeEvent;
+  for(const object of [globalThis,document])Object.defineProperty(object,'location',{get:()=>locations.location,set:value=>{locations.location.href=value;},enumerable:true,configurable:false});
+  for(const key of ['URL','documentURI'])Object.defineProperty(document,key,{get:()=>locations.location.href,enumerable:true});
   globalThis.document=document;globalThis.window=globalThis;globalThis.self=globalThis;
   globalThis.Node=Node;globalThis.Element=Element;globalThis.HTMLElement=Element;globalThis.Event=Event;
   globalThis.DocumentFragment=DocumentFragment;globalThis.DOMException=DOMException;
@@ -248,14 +257,19 @@
   globalThis.clearTimeout=token=>timers.delete(token);
   globalThis.setInterval=(callback,delay=0,...args)=>{const token=setTimeout(callback,delay,...args);timers.get(token).interval=Math.max(1,Number(delay)||0);return token;};
   globalThis.clearInterval=globalThis.clearTimeout;
-  globalThis.performance=Object.freeze({now:()=>now});
+  const scheduling=schedulingFactory({now:()=>now,window:globalThis,reportError:events.reportError,timeOrigin});
+  globalThis.performance=scheduling.performance;
+  globalThis.requestAnimationFrame=scheduling.requestAnimationFrame;
+  globalThis.cancelAnimationFrame=scheduling.cancelAnimationFrame;
   return {
+    takeNavigation(){return stringify(locations.takeNavigation());},
+    commitLocation(encoded){const event=locations.commit(JSON.parse(encoded));if(event)events.dispatchTrusted(globalThis,event);},
     setField(id,value,checked){const node=nodes.get(id);if(!node)throw new Error('Unknown field');const changed=node.value!==value || (checked!==null && checked!==undefined && node.checked!==checked);node.value=value;if(checked!==null && checked!==undefined)node.checked=checked;return changed;},
     event(id,type,value){const node=nodes.get(id);if(!node)throw new Error('Unknown event target');if(value!==null && value!==undefined)node.value=value;const event=new Event(type,{bubbles:true,cancelable:['click','submit'].includes(type)});return !events.dispatchTrusted(node,event);},
     ready(){document.readyState='interactive';events.dispatchTrusted(document,new Event('DOMContentLoaded',{bubbles:true}));document.readyState='complete';events.dispatchTrusted(globalThis,new Event('load'));},
-    tick(time){now=time;let count=0;for(const [token,timer] of timers){if(timer.due<=now){timers.delete(token);if(timer.interval)timers.set(token,{...timer,due:now+timer.interval});try{Reflect.apply(timer.callback,globalThis,timer.args);}catch(error){events.reportError(error,'Timer callback');}if(++count>=100)break;}}return timers.size;},
+    tick(time){now=time;let count=0;for(const [token,timer] of timers){if(timer.due<=now){timers.delete(token);if(timer.interval)timers.set(token,{...timer,due:now+timer.interval});try{Reflect.apply(timer.callback,globalThis,timer.args);}catch(error){events.reportError(error,'Timer callback');}if(++count>=100)break;}}scheduling.tick();return timers.size;},
     takeErrors(){return stringify(events.takeErrors());},
-    pending(){return timers.size>0;},
+    pending(){return timers.size>0 || locations.pending() || scheduling.pending();},
     serialize(){return stringify(document);}
   };
 })()

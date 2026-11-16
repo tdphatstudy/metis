@@ -67,6 +67,25 @@ fn escape(text: &str) -> String {
         .replace('>', "&gt;")
         .replace('"', "&quot;")
 }
+// Style text is an HTML RAWTEXT context: entity escaping would change CSS.
+// Collect text before escaping closing delimiters, including split text nodes.
+fn style_text(node: &DomNode, out: &mut String, depth: usize, count: &mut usize) -> Result<()> {
+    *count += 1;
+    if depth > 256 || *count > crate::engine::MAX_NODES {
+        bail!("Mutated style exceeds limits");
+    }
+    if node.tag == "#text" {
+        if out.len().saturating_add(node.text.len()) > crate::engine::MAX_INPUT {
+            bail!("Mutated style exceeds limits");
+        }
+        out.push_str(&node.text);
+    } else if node.tag != "#comment" {
+        for child in &node.children {
+            style_text(child, out, depth + 1, count)?;
+        }
+    }
+    Ok(())
+}
 fn to_html(node: &DomNode, out: &mut String, depth: usize, count: &mut usize) -> Result<()> {
     *count += 1;
     if depth > 256 || *count > crate::engine::MAX_NODES || out.len() > crate::engine::MAX_INPUT {
@@ -113,8 +132,31 @@ fn to_html(node: &DomNode, out: &mut String, depth: usize, count: &mut usize) ->
         }
         out.push('>');
     }
-    for child in &node.children {
-        to_html(child, out, depth + 1, count)?;
+    if node.tag == "style" {
+        let mut text = String::new();
+        for child in &node.children {
+            style_text(child, &mut text, depth + 1, count)?;
+        }
+        for (index, ch) in text.char_indices() {
+            if ch == '<'
+                && text
+                    .get(index..index + 7)
+                    .is_some_and(|s| s.eq_ignore_ascii_case("</style"))
+            {
+                // A CSS escape preserves a literal '<' inside valid CSS tokens
+                // while preventing a page-created text node from ending STYLE.
+                out.push_str("\\3c ");
+            } else {
+                out.push(ch);
+            }
+            if out.len() > crate::engine::MAX_INPUT {
+                bail!("Mutated style exceeds limits");
+            }
+        }
+    } else {
+        for child in &node.children {
+            to_html(child, out, depth + 1, count)?;
+        }
     }
     if is_element
         && !matches!(
@@ -185,22 +227,28 @@ impl Session {
         let document = Html::parse_document(&String::from_utf8_lossy(html));
         let values = crate::csp::combined(&document, headers)?;
         let policy = crate::csp::Policy::new(base, &values);
+        let document_url = url::Url::parse(base)?;
+        let resource_base = document
+            .select(&Selector::parse("base[href]").expect("static selector"))
+            .next()
+            .and_then(|node| node.value().attr("href"))
+            .and_then(|href| document_url.join(href).ok())
+            .filter(|url| policy.base(url))
+            .unwrap_or(document_url);
         let mut scripts = Vec::new();
         let mut warnings = Vec::new();
         for script in document.select(&Selector::parse("script").expect("static selector")) {
             let kind = script.value().attr("type").unwrap_or("");
             if matches!(kind, "" | "text/javascript" | "application/javascript") {
                 if let Some(src) = script.value().attr("src") {
-                    let allowed = url::Url::parse(base)
-                        .and_then(|u| u.join(src))
-                        .is_ok_and(|u| {
-                            policy.resource_integrity(
-                                &u,
-                                true,
-                                script.value().attr("nonce"),
-                                script.value().attr("integrity"),
-                            )
-                        });
+                    let allowed = resource_base.join(src).is_ok_and(|u| {
+                        policy.resource_integrity(
+                            &u,
+                            true,
+                            script.value().attr("nonce"),
+                            script.value().attr("integrity"),
+                        )
+                    });
                     if let Some(source) = resources.get(src).filter(|body| {
                         allowed
                             && script
@@ -224,7 +272,7 @@ impl Session {
                 warnings.push("JavaScript modules are unsupported".into());
             }
         }
-        Self::build(document, scripts, warnings, policy, limits)
+        Self::build(document, scripts, warnings, policy, limits, base)
     }
 
     fn build(
@@ -233,8 +281,10 @@ impl Session {
         mut warnings: Vec<String>,
         policy: crate::csp::Policy,
         limits: &crate::limits::Limits,
+        document_url: &str,
     ) -> Result<Self> {
-        let mut dom = from_node(document.tree.root(), 0, &mut 0)?;
+        let mut dom =
+            from_node(document.tree.root(), 0, &mut 0).context("DOM input construction failed")?;
         fn strip_handlers(node: &mut DomNode, policy: &crate::csp::Policy) {
             node.attrs.retain(|key, value| {
                 !key.starts_with("on") || policy.inline(value, true, true, None)
@@ -244,7 +294,7 @@ impl Session {
             }
         }
         strip_handlers(&mut dom, &policy);
-        let runtime = rquickjs::Runtime::new()?;
+        let runtime = rquickjs::Runtime::new().context("JavaScript runtime allocation failed")?;
         runtime.set_memory_limit(limits.javascript_memory_mb * 1024 * 1024);
         runtime.set_max_stack_size(256 * 1024);
         let deadline = std::sync::Arc::new(std::sync::Mutex::new(Instant::now()));
@@ -256,8 +306,17 @@ impl Session {
                 .map(|start| start.elapsed() > budget)
                 .unwrap_or(true)
         })));
-        let context = rquickjs::Context::full(&runtime)?;
+        let context =
+            rquickjs::Context::full(&runtime).context("JavaScript context allocation failed")?;
         let bridge = context.with(|ctx| -> Result<_> {
+            let scheduling: rquickjs::Function = ctx.eval(include_str!("scheduling.js"))?;
+            ctx.globals().set("__metisSchedulingFactory", scheduling)?;
+            let locations: rquickjs::Function = ctx.eval(include_str!("location.js"))?;
+            ctx.globals().set("__metisLocationFactory", locations)?;
+            ctx.globals().set(
+                "__metisLocationParts",
+                serde_json::to_string(&crate::protocol::LocationParts::new(document_url)?)?,
+            )?;
             let selectors: rquickjs::Function = ctx
                 .eval(include_str!("selectors.js"))
                 .context("Selector bootstrap failed")?;
@@ -276,7 +335,8 @@ impl Session {
                 .eval(include_str!("dom.js"))
                 .context("DOM bootstrap failed")?;
             if !policy.eval() {
-                ctx.eval::<(), _>(include_str!("lockdown.js"))?;
+                ctx.eval::<(), _>(include_str!("lockdown.js"))
+                    .context("CSP lockdown failed")?;
             }
             for (index, script) in scripts.iter().take(100).enumerate() {
                 // QuickJS's Rust wrapper defaults to strict mode. HTML classic
@@ -308,7 +368,9 @@ impl Session {
                     bail!("JavaScript execution deadline exceeded");
                 }
             }
-            let ready: rquickjs::Function = bridge.get("ready")?;
+            let ready: rquickjs::Function = bridge
+                .get("ready")
+                .context("Initialization bridge unavailable")?;
             if ready.call::<_, ()>(()).is_err() {
                 ctx.catch();
                 warnings.push("Page initialization event failed".into());
@@ -324,7 +386,8 @@ impl Session {
                 warnings.push("Timer callback failed".into());
             }
             Self::ensure_budget(&deadline, budget)?;
-            Self::drain_errors(&bridge, &mut warnings)?;
+            Self::drain_errors(&bridge, &mut warnings)
+                .context("Initial event diagnostic drain failed")?;
             warnings.truncate(100);
             Ok(rquickjs::Persistent::save(&ctx, bridge))
         })?;
@@ -384,6 +447,36 @@ impl Session {
         }
         Ok(output.into_bytes())
     }
+    pub fn take_navigation(&self) -> Result<Option<crate::protocol::NavigationRequest>> {
+        self.reset_deadline()?;
+        self.context.with(|ctx| -> Result<_> {
+            let bridge = self.bridge.clone().restore(&ctx)?;
+            let take: rquickjs::Function = bridge.get("takeNavigation")?;
+            let encoded: String = take.call(())?;
+            let request: Option<crate::protocol::NavigationRequest> =
+                serde_json::from_str(&encoded)?;
+            if let Some(request) = &request {
+                request.validate()?;
+            }
+            Ok(request)
+        })
+    }
+    pub fn commit_location(&mut self, parts: &crate::protocol::LocationParts) -> Result<()> {
+        parts.validate()?;
+        self.reset_deadline()?;
+        self.context.with(|ctx| -> Result<_> {
+            let bridge = self.bridge.clone().restore(&ctx)?;
+            let commit: rquickjs::Function = bridge.get("commitLocation")?;
+            commit.call::<_, ()>((serde_json::to_string(parts)?,))?;
+            for _ in 0..100 {
+                if !ctx.execute_pending_job() {
+                    break;
+                }
+            }
+            Self::ensure_budget(&self.deadline, self.budget)?;
+            Self::drain_errors(&bridge, &mut self.warnings)
+        })
+    }
     pub fn set_field(&mut self, field: &crate::protocol::FieldUpdate) -> Result<bool> {
         self.reset_deadline()?;
         self.context.with(|ctx| -> Result<_> {
@@ -437,6 +530,10 @@ impl Session {
 
 #[cfg(test)]
 mod event_tests;
+#[cfg(test)]
+mod location_tests;
+#[cfg(test)]
+mod scheduling_tests;
 #[cfg(test)]
 mod selector_tests;
 #[cfg(test)]

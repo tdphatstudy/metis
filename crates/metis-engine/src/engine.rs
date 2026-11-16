@@ -330,6 +330,7 @@ struct Layout {
     left: usize,
     space: bool,
     visited: usize,
+    painting: bool,
     sheet: std::rc::Rc<crate::css::Sheet>,
     style: TextStyle,
     policy: crate::csp::Policy,
@@ -361,6 +362,32 @@ impl Layout {
             }
         }
         Ok(())
+    }
+    fn paint_grapheme(&mut self, grapheme: &str) -> Result<()> {
+        if self.painting {
+            for c in grapheme.chars() {
+                self.push(c)?;
+            }
+        } else {
+            // Reserve the grapheme's terminal cells without exposing its text.
+            // Replacing words before wrapping would collapse hidden whitespace.
+            for _ in 0..UnicodeWidthStr::width(grapheme) {
+                self.push(' ')?;
+            }
+        }
+        Ok(())
+    }
+    fn set_paint(&mut self, style: &crate::css::Style) {
+        self.painting = !style.invisible;
+        self.style = if self.painting {
+            TextStyle {
+                color: style.color.clone(),
+                background: style.background.clone(),
+                bold: style.bold,
+            }
+        } else {
+            TextStyle::default()
+        };
     }
     fn indent(&mut self) -> Result<()> {
         if self.line.is_empty() {
@@ -437,9 +464,7 @@ impl Layout {
                 self.flush()?;
                 self.indent()?;
             }
-            for c in grapheme.chars() {
-                self.push(c)?;
-            }
+            self.paint_grapheme(grapheme)?;
             self.cells += cw;
         }
         self.space = false;
@@ -459,9 +484,7 @@ impl Layout {
                 }
                 g if !g.chars().any(char::is_control) => {
                     self.indent()?;
-                    for c in g.chars() {
-                        self.push(c)?;
-                    }
+                    self.paint_grapheme(g)?;
                     self.cells += UnicodeWidthStr::width(g);
                 }
                 _ => {}
@@ -870,11 +893,7 @@ impl Layout {
         let mut style = inherited.clone();
         match node.value() {
             Node::Text(t) => {
-                self.style = TextStyle {
-                    color: inherited.color.clone(),
-                    background: inherited.background.clone(),
-                    bold: inherited.bold,
-                };
+                self.set_paint(inherited);
                 if inherited.preserve {
                     self.pre(t)?;
                 } else {
@@ -897,11 +916,7 @@ impl Layout {
                     self.policy
                         .inline(el.attr("style").unwrap_or(""), false, true, None),
                 );
-                self.style = TextStyle {
-                    color: style.color.clone(),
-                    background: style.background.clone(),
-                    bold: style.bold,
-                };
+                self.set_paint(&style);
                 if matches!(tag, "html" | "body") {
                     self.page.canvas = self.style.clone();
                 }
@@ -975,7 +990,7 @@ impl Layout {
                     self.width = self.left + width.clamp(1, content);
                     let box_column = self.left - padding[3] - border_cells[3];
                     let box_right = self.width + padding[1] + border_cells[1];
-                    if border_cells.iter().any(|width| *width > 0) {
+                    if !style.invisible && border_cells.iter().any(|width| *width > 0) {
                         if self.page.borders.len() >= 10_000 {
                             bail!("Border complexity limit exceeded");
                         }
@@ -995,8 +1010,11 @@ impl Layout {
                             sides,
                         });
                     }
-                    if let Some((r, g, b)) =
-                        style.background.as_deref().and_then(crate::colors::rgb)
+                    if let Some((r, g, b)) = style
+                        .background
+                        .as_deref()
+                        .filter(|_| !style.invisible)
+                        .and_then(crate::colors::rgb)
                     {
                         if self.page.backgrounds.len() >= 10_000 {
                             bail!("Background complexity limit exceeded");
@@ -1020,7 +1038,7 @@ impl Layout {
                     content_start = self.page.lines.len();
                 }
 
-                if tag == "form" && self.page.forms.len() < 64 {
+                if tag == "form" && !style.invisible && self.page.forms.len() < 64 {
                     let mut form = crate::forms::parse(ElementRef::wrap(node).expect("element"));
                     let base = if form.action.is_empty() {
                         self.page.url.as_str()
@@ -1066,7 +1084,7 @@ impl Layout {
                             .collect()
                     };
                     for source in sources {
-                        if self.page.videos.len() >= 32 {
+                        if style.invisible || self.page.videos.len() >= 32 {
                             break;
                         }
                         if source.len() <= 8192 {
@@ -1092,7 +1110,7 @@ impl Layout {
                     )?;
                 }
                 if tag == "img" {
-                    if self.page.images.len() < 128 {
+                    if !style.invisible && self.page.images.len() < 128 {
                         if let Some(source) = el.attr("src").filter(|s| s.len() <= 131072) {
                             self.page.images.push(Image {
                                 target: safe_text(source).replace(['\n', '\t'], ""),
@@ -1138,7 +1156,7 @@ impl Layout {
                     };
                     self.normal(&format!("[{display}]"))?;
                 }
-                if tag == "button" && el.attr("disabled").is_none() {
+                if tag == "button" && !style.invisible && el.attr("disabled").is_none() {
                     if let Some(id) = el.attr("data-metis-node-id").and_then(|s| s.parse().ok()) {
                         self.page.links.push(Link {
                             target: "Button".into(),
@@ -1151,7 +1169,7 @@ impl Layout {
                         self.normal(&format!("[{}]", self.page.links.len()))?;
                     }
                 }
-                if tag == "a" {
+                if tag == "a" && !style.invisible {
                     if let Some(target) = el.attr("href").filter(|s| s.len() <= 8192) {
                         self.page.links.push(Link {
                             target: safe_text(target).replace(['\n', '\t'], ""),
@@ -1350,6 +1368,7 @@ pub fn render_with_policy(
         left: 0,
         space: false,
         visited: 0,
+        painting: true,
         sheet: std::rc::Rc::new(sheet),
         style: TextStyle::default(),
         policy,
@@ -1377,6 +1396,44 @@ pub fn render_with_policy(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn visibility_preserves_cells_and_allows_visible_descendants() {
+        let page=render("<div>A<span style='visibility:hidden'>界é👨‍👩‍👧‍👦<b>secret</b><em style='visibility:visible'>shown</em></span>Z</div>".as_bytes(),80).unwrap();
+        assert_eq!(page.lines, vec![format!("A{}shownZ", " ".repeat(11))]);
+        assert!(!page.text().contains("secret"));
+        let hidden=render(b"<div style='visibility:hidden;display:none'><b style='visibility:visible'>no escape</b></div><p>after</p>",80).unwrap();
+        assert_eq!(hidden.text(), "after");
+        let hidden_pre = render(
+            "<pre style='visibility:hidden'>界\té\n🦀</pre><p>after</p>".as_bytes(),
+            80,
+        )
+        .unwrap();
+        assert_eq!(hidden_pre.lines, vec!["     ", "  ", "after"]);
+    }
+    #[test]
+    fn invisible_boxes_keep_geometry_without_links_media_or_paint() {
+        let page=render(b"<div style='visibility:hidden;border:solid red;background:blue;padding:1ch'><a href='/secret'>secret</a><img src='/secret.png' alt='hidden'><video src='/secret.webm'>hidden</video><button data-metis-node-id='1'>hidden</button><div style='visibility:visible;color:lime;border:solid green'>visible</div></div><a href='/public'>public</a>",80).unwrap();
+        assert_eq!(page.links.len(), 1);
+        assert_eq!(page.links[0].target, "/public");
+        assert!(page.images.is_empty() && page.videos.is_empty());
+        assert_eq!(page.borders.len(), 1);
+        assert!(
+            page.text().contains("visible")
+                && !page.text().contains("secret")
+                && !page.text().contains("hidden")
+        );
+        assert!(page
+            .runs
+            .iter()
+            .all(|run| run.style.color.as_deref() != Some("red")));
+        page.validate().unwrap();
+    }
+    #[test]
+    fn visibility_cascade_invalid_values_inheritance_and_variables() {
+        let page=render(b"<style>.hidden {visibility:hidden} .child{visibility:visible} .hidden{visibility:invalid}</style><div class='hidden' style='--mode:visible'>secret<span class='child'>shown</span><i style='visibility:initial'>initial</i><b style='visibility:unset'>secret</b><em style='visibility:var(--mode)'>variable</em></div>",80).unwrap();
+        assert!(page.text().contains("showninitial") && page.text().contains("variable"));
+        assert!(!page.text().contains("secret"));
+    }
     #[test]
     fn border_boxes_reserve_cells_outside_padding_and_exclude_margins() {
         let page=render("<div style='border:1ch solid currentColor;color:lime;background:red;margin:1ch;padding:1ch;width:12ch'><div style='background:blue'>日本語</div></div>".as_bytes(),40).unwrap();

@@ -44,8 +44,20 @@ class Handler(BaseHTTPRequestHandler):
             self.server.forbidden+=1
         elif self.path=='/meta':
             body=b"<meta http-equiv='Content-Security-Policy' content=\"script-src 'none'\"><p id='result'>Meta policy enforced</p><script>document.getElementById('result').textContent='Meta policy bypassed';</script>"
+        elif self.path=='/style-breakout':
+            body=b'''<style id="dynamic"></style><p>Stylesheet raw text guarded</p><a href="/plain">Safe navigation</a><script>
+                const style=document.getElementById('dynamic');
+                style.appendChild(document.createTextNode('/* </sty'));
+                style.appendChild(document.createTextNode('LE><a href="/must-not-submit">Injected link</a> */ p > [title="a&b"]{color:lime}'));
+                </script>'''
         elif self.path=='/control':
             body=b"<p id='result'>initial</p><script>document.getElementById('result').textContent='Escape-safe '+String.fromCharCode(27)+']52;c;secret'+String.fromCharCode(7);</script>"
+        elif self.path=='/style-roundtrip':
+            body=b'''<style>#host > [title="a&b"]{color:lime}</style><div id="host"><p title="a&amp;b">Raw style remains readable</p></div><style id="dynamic"></style><script>
+                const style=document.getElementById('dynamic');
+                style.appendChild(document.createTextNode('/* </sty'));
+                style.appendChild(document.createTextNode('LE><a href="/injected">Injected stylesheet markup</a> */ #host > p{background:navy}'));
+                </script>'''
         elif self.path=='/selector-control':
             body=b"<p>Selector failure remains readable</p><script>document.querySelector('[x'+String.fromCharCode(27)+']52;c;secret'+String.fromCharCode(7))</script>"
         elif self.path=='/large':
@@ -88,8 +100,16 @@ try:
             session.send(b'\r');session.wait_for('blocked or uses an unsupported')
             assert server.forbidden==0
             session.send(b'\x1b')
+            navigate('/style-breakout','Stylesheet raw text guarded')
+            assert 'Injected link' not in session.screen_text()
+            session.send(b'\r');session.wait_for('Plain-text sentinel')
+            assert server.forbidden==0
             navigate('/control','Escape-safe')
             assert b'\x1b]52;' not in session.screen_bytes
+            navigate('/style-roundtrip','Raw style remains readable')
+            assert 'Injected stylesheet markup' not in session.screen_text()
+            session.send(b'\x1b[19~');session.wait_for('0 links')
+            session.send(b'\x1b');session.wait_for('Raw style remains readable')
             navigate('/selector-control','Selector failure remains readable')
             session.send(b'\x1b[19~');session.wait_for('Invalid selector:')
             assert b'\x1b]52;' not in session.screen_bytes

@@ -1,0 +1,190 @@
+"""Location navigation through the real sandbox, broker, history and cookie policy.
+
+--module-only checks the new pure-JS bridge in the existing sandbox before its
+global/protocol integration. The default mode requires actual end-to-end support.
+"""
+import argparse
+import json
+import pathlib
+import re
+import sqlite3
+import tempfile
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import urlsplit
+from startup import Session
+
+
+MODULE = (pathlib.Path(__file__).resolve().parents[1] / 'crates/metis-engine/src/runtime/location.js').read_text()
+DATA = b'Location download data\n' * 1024
+
+
+class Handler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        path = urlsplit(self.path).path
+        self.server.requests.append((path, self.headers.get('Cookie', '')))
+        origin = f'http://127.0.0.1:{self.server.server_port}'
+        headers = {}
+        title = path
+        body = '<h1>Navigation landing</h1>'
+        if path == '/module-only':
+            initial = {'href': origin + '/module-only#start', 'origin': origin, 'protocol': 'http:',
+                       'host': f'127.0.0.1:{self.server.server_port}', 'hostname': '127.0.0.1',
+                       'port': str(self.server.server_port), 'pathname': '/module-only', 'search': '', 'hash': '#start'}
+            headers['Content-Security-Policy'] = "script-src 'nonce-trusted'"
+            body = '''<p id="result">Module pending</p><script nonce="trusted">
+                let base='/captured/';const api=(''' + MODULE + ''')(DOMException,Event,''' + json.dumps(initial) + ''',()=>base);
+                const check=(value,message)=>{if(!value)throw new Error(message);};
+                check(api.location.href===''' + json.dumps(initial['href']) + ''','committed metadata');
+                api.location.assign('next');base='/changed/';let request=api.takeNavigation();
+                check(request.kind==='assign' && request.target==='next' && request.base==='/captured/' && !api.pending(),'request snapshot');
+                api.location.replace('/final');check(api.takeNavigation().kind==='replace','replace kind');
+                api.location.reload();request=api.takeNavigation();check(request.kind==='reload' && request.target==='' && request.base===null,'reload');
+                const event=api.commit({...''' + json.dumps(initial) + ''',href:''' + json.dumps(origin + '/module-only#done') + ''',hash:'#done'});
+                check(event instanceof Event && event instanceof api.HashChangeEvent && event.oldURL.endsWith('#start') && event.newURL.endsWith('#done') && api.location.hash==='#done','hash commit');
+                let rejected=0;try{api.location.hash='#unsupported';}catch(error){if(error.name==='NotSupportedError')rejected++;}
+                try{api.location.assign('é'.repeat(4097));}catch(error){if(error.name==='QuotaExceededError')rejected++;}
+                check(rejected===2 && !api.pending(),'explicit unsupported/quota');
+                document.getElementById('result').textContent='Location module verified under CSP';</script>'''
+        elif path == '/http-redirect':
+            self.send_response(302); self.send_header('Location', '/metadata?value=1#start'); self.end_headers(); return
+        elif path == '/timer-auto':
+            body = '<h1>Timer source</h1><script>setTimeout(()=>{window.location="/landing";},100)</script>'
+        elif path == '/initial-assign':
+            body = '<h1>Initial assign source</h1><script>location.href="/landing"</script>'
+        elif path == '/event-default':
+            body = '<h1>Event default source</h1><a id="go" href="/forbidden">Script supersedes default</a><script>document.getElementById("go").onclick=()=>{location.href="/landing";};</script>'
+        elif path == '/start':
+            body = '<h1>Navigation start</h1>'
+        elif path == '/metadata':
+            body = '''<base href="/other-base/"><p id="result">Metadata pending</p><script>
+                if(window.location!==document.location || !(location instanceof Location) || document.URL!==location.href || document.documentURI!==location.href || location.pathname!=='/metadata' || location.search!=='?value=1' || location.hash!=='#start')throw new Error('Location metadata');
+                document.getElementById('result').textContent='Final document URL metadata verified';</script>'''
+        elif path in ('/assign', '/replace'):
+            method = path[1:]
+            body = f'''<h1>{method.title()} source</h1><a id="go" href="/forbidden">Go by script</a><script>
+                document.getElementById('go').addEventListener('click',event=>{{event.preventDefault();location.{method}('/landing');}});</script>'''
+        elif path == '/auto':
+            body = '<h1>Automatic source</h1><script>location.replace("/landing")</script>'
+        elif path == '/reload':
+            count = sum(route == '/reload' for route, _ in self.server.requests)
+            body = f'''<base href="/wrong/"><h1>Reload response {count}</h1><a id="reload" href="/forbidden">Reload by script</a><script>
+                document.getElementById('reload').addEventListener('click',event=>{{event.preventDefault();location.reload();}});</script>'''
+        elif path == '/base-snapshot':
+            body = '''<base id="base" href="/first/"><h1>Base snapshot source</h1><a id="go" href="/forbidden">Navigate with base</a><script>
+                document.getElementById('go').addEventListener('click',event=>{event.preventDefault();location.assign('landing');document.getElementById('base').setAttribute('href','/later/');});</script>'''
+        elif path == '/first/landing':
+            body = '<h1>Request-time base verified</h1>'
+        elif path == '/base-blocked':
+            headers['Content-Security-Policy'] = "base-uri 'none'"
+            body = '''<base href="/forbidden/"><h1>Blocked base source</h1><a id="go" href="/forbidden">Navigate fallback</a><script>
+                document.getElementById('go').addEventListener('click',event=>{event.preventDefault();location.assign('landing');});</script>'''
+        elif path == '/hash':
+            body = '''<p id="state">Hash pending</p><a id="go" href="/forbidden">Change fragment</a><p id="count">Hash count 0</p><script>
+                let count=0,events=0;document.getElementById('state').textContent='Hash initial '+location.hash;
+                addEventListener('hashchange',event=>{if(!(event instanceof HashChangeEvent) || event.target!==window)throw new Error('hash event identity');document.getElementById('state').textContent='Hash event '+(++events)+' '+location.hash;});
+                document.getElementById('go').addEventListener('click',event=>{event.preventDefault();document.getElementById('count').textContent='Hash count '+(++count);location.assign('#done');});</script>'''
+        elif path.startswith('/blocked/'):
+            kind = path.rsplit('/', 1)[1]
+            target = {'file': 'file:///etc/passwd', 'javascript': 'javascript:document.title="executed"',
+                      'data': 'data:text/html,forbidden', 'credentials': origin.replace('://', '://user:password@') + '/forbidden'}[kind]
+            body = '''<h1>Blocked navigation keeps document</h1><a id="probe" href="/forbidden">Blocked probe 0</a><script>
+                let count=0;document.getElementById('probe').addEventListener('click',event=>{event.preventDefault();document.getElementById('probe').textContent='Blocked probe '+(++count);});
+                location.assign(''' + json.dumps(target) + ''');</script>'''
+        elif path == '/set-strict':
+            headers['Set-Cookie'] = 'nav_strict=private; SameSite=Strict; Path=/'
+            body = '<h1>Navigation cookie set</h1>'
+        elif path == '/cross-source':
+            body = f'''<base href="{origin}/"><h1>Cross-site script source</h1><a id="go" href="/forbidden">Cross-site navigate</a><script>
+                document.getElementById('go').addEventListener('click',event=>{{event.preventDefault();location.assign('/cross-landing');}});</script>'''
+        elif path == '/cross-landing':
+            body = '<h1>Cross-site cookie policy preserved</h1>' if 'nav_strict=' not in self.headers.get('Cookie', '') else '<h1>Strict cookie leaked</h1>'
+        elif path in ('/automatic-a', '/automatic-b'):
+            target = '/automatic-b' if path.endswith('a') else '/automatic-a'
+            body = f'<h1>Automatic document</h1><script>location.replace({json.dumps(target)})</script>'
+        elif path == '/attachment-source':
+            body = '''<h1>Attachment source</h1><a id="go" href="/forbidden">Attachment count 0</a><script>
+                let count=0;document.getElementById('go').addEventListener('click',event=>{event.preventDefault();document.getElementById('go').textContent='Attachment count '+(++count);location.assign('/file');});</script>'''
+        elif path == '/file':
+            self.send_response(200); self.send_header('Content-Type', 'application/octet-stream')
+            self.send_header('Content-Disposition', 'attachment; filename=navigation.bin'); self.send_header('Content-Length', str(len(DATA)))
+            self.end_headers(); self.wfile.write(DATA); return
+        self.send_response(200); self.send_header('Content-Type', 'text/html; charset=utf-8')
+        for name, value in headers.items():
+            self.send_header(name, value)
+        self.end_headers(); self.wfile.write(('<!doctype html><title>' + title + '</title>' + body).encode())
+
+    def log_message(self, *_):
+        pass
+
+
+parser = argparse.ArgumentParser()
+parser.add_argument('--module-only', action='store_true')
+args = parser.parse_args()
+server = ThreadingHTTPServer(('127.0.0.1', 0), Handler); server.requests = []
+threading.Thread(target=server.serve_forever, daemon=True).start()
+base = f'http://127.0.0.1:{server.server_port}'
+try:
+    with tempfile.TemporaryDirectory(prefix='metis-navigation-') as data:
+        session = Session(data)
+        def visit(path, expected):
+            session.send(('\x0c' + base + path + '\r').encode()); session.wait_loaded(base + path); session.wait_for(expected)
+        try:
+            session.wait_for('Create profile'); session.send(b'nav\r'); session.wait_for('Welcome to Metis')
+            if args.module_only:
+                visit('/module-only', 'Location module verified under CSP')
+            else:
+                visit('/metadata?value=1#start', 'Final document URL metadata verified')
+                session.send(('\x0c' + base + '/http-redirect\r').encode()); session.wait_loaded(base + '/metadata?value=1#start'); session.wait_for('Final document URL metadata verified')
+                session.send(('\x0c' + base + '/timer-auto\r').encode()); session.wait_loaded(base + '/landing'); session.wait_for('Navigation landing')
+                visit('/event-default', 'Event default source'); session.send(b'\r'); session.wait_loaded(base + '/landing'); session.wait_for('Navigation landing')
+                visit('/start', 'Navigation start'); visit('/assign', 'Assign source')
+                session.send(b'\r'); session.wait_loaded(base + '/landing'); session.wait_for('Navigation landing')
+                session.send(b'\x1b[1;3D'); session.wait_loaded(base + '/assign'); session.wait_for('Assign source')
+                visit('/start', 'Navigation start'); visit('/replace', 'Replace source')
+                session.send(b'\r'); session.wait_loaded(base + '/landing'); session.wait_for('Navigation landing')
+                session.send(b'\x1b[1;3D'); session.wait_loaded(base + '/start'); session.wait_for('Navigation start')
+                session.send(('\x0c' + base + '/auto\r').encode()); session.wait_loaded(base + '/landing'); session.wait_for('Navigation landing')
+                visit('/start', 'Navigation start'); visit('/reload', 'Reload response 1')
+                session.send(b'\r'); session.wait_for('Reload response 2')
+                session.send(b'\x1b[1;3D'); session.wait_loaded(base + '/start'); session.wait_for('Navigation start')
+                visit('/base-snapshot', 'Base snapshot source')
+                session.send(b'\r'); session.wait_loaded(base + '/first/landing'); session.wait_for('Request-time base verified')
+                visit('/base-blocked', 'Blocked base source')
+                session.send(b'\r'); session.wait_loaded(base + '/landing'); session.wait_for('Navigation landing')
+                before = sum(path == '/hash' for path, _ in server.requests)
+                visit('/hash#start', 'Hash initial #start')
+                session.send(b'\r'); session.wait_for('Hash event 1 #done'); session.wait_for('Hash count 1')
+                session.send(b'\r'); session.wait_for('Hash count 2')
+                assert sum(path == '/hash' for path, _ in server.requests) == before + 1
+                session.send(b'\x1b[1;3D'); session.wait_loaded(base + '/hash#start'); session.wait_for('Hash event 2 #start'); session.wait_for('Hash count 2')
+                assert sum(path == '/hash' for path, _ in server.requests) == before + 1
+                for kind in ['file', 'javascript', 'data', 'credentials']:
+                    visit('/blocked/' + kind, 'Blocked navigation keeps document')
+                    session.wait_until(lambda: bool(re.search(r'[1-9]\d* warnings', session.screen_lines()[29])) or any(word in session.screen_lines()[29].lower() for word in ['blocked', 'unsupported', 'rejected', 'http(s)']), label='script navigation rejection')
+                    session.send(b'\r'); session.wait_for('Blocked probe 1')
+                visit('/set-strict', 'Navigation cookie set')
+                cross = f'http://localhost:{server.server_port}/cross-source'
+                session.send(('\x0c' + cross + '\r').encode()); session.wait_loaded(cross); session.wait_for('Cross-site script source')
+                session.send(b'\r'); session.wait_loaded(base + '/cross-landing'); session.wait_for('Cross-site cookie policy preserved')
+                before = len(server.requests)
+                session.send(('\x0c' + base + '/automatic-a\r').encode())
+                session.wait_until(lambda: any(word in session.screen_lines()[29].lower() for word in ['limit', 'cycle', 'loop']) or 'Unable to load page' in session.screen_text(), timeout=30, label='automatic navigation bounded')
+                assert len(server.requests) - before <= 10, server.requests[before:]
+                visit('/start', 'Navigation start')
+                visit('/attachment-source', 'Attachment source')
+                session.send(b'\r'); session.wait_for('Downloads ·'); session.wait_for('Completed')
+                database = pathlib.Path(data, 'metis/nav/browser.sqlite')
+                with sqlite3.connect(database) as connection:
+                    saved = connection.execute('SELECT path FROM downloads ORDER BY id DESC LIMIT 1').fetchone()[0]
+                assert pathlib.Path(saved).read_bytes() == DATA
+                session.send(b'\x1b'); session.wait_for('Attachment count 1')
+                session.send(b'\r'); session.wait_for('Downloads ·'); session.wait_for('Completed')
+                session.send(b'\x1b'); session.wait_for('Attachment count 2')
+                assert not any(path.startswith('/forbidden') or path.startswith('/later/') or path.startswith('/wrong/') for path, _ in server.requests)
+            session.send(b'q'); assert session.process.wait(timeout=5) == 0
+        finally:
+            session.close()
+    print('PASS: Location module under nonce CSP' if args.module_only else 'PASS: Location metadata, assign/replace/reload/automatic navigation, request-time base/CSP, fragments/events/VM/back stack, scheme/credential rejection, cookies, loops, attachments and recovery')
+finally:
+    server.shutdown(); server.server_close()

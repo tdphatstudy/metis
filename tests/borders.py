@@ -13,9 +13,10 @@ PAGE = '''<!doctype html><title>Border fixture</title><style>
     :root { --edge:red }
     #cards { display:grid;grid-template-columns:1fr 1fr;gap:2ch }
     article { display:block;padding:1ch;border:1ch solid var(--edge);background:#112233;color:white }
-    #second { border-style:double;border-color:blue }
+    #second { border-style:double }
+    #cards > article[data-card="a&b"] { border-color:blue }
     @media (max-width:80ch) { #cards { grid-template-columns:1fr } }
-    </style><div id="cards"><article><a id="change" href="/forbidden">Paint frame</a><br>Tiếng Việt 日本語</article><article id="second">Second card</article></div>
+    </style><div id="cards"><article><a id="change" href="/forbidden">Paint frame</a><br>Tiếng Việt 日本語</article><article id="second" data-card="a&amp;b">Second card</article></div>
     <p id="count">Frame clicks 0</p><script>
     let count=0;document.getElementById('change').addEventListener('click',event=>{
         event.preventDefault();
@@ -40,6 +41,8 @@ class Handler(BaseHTTPRequestHandler):
             body = b'<div style="border:1ch solid transparent;background:#123456;padding:1ch">Transparent frame content</div>'
         elif self.path == '/overflow':
             body = '<pre style="width:14ch;border:solid red">code_0123_世界_0123456789_tail</pre>'.encode()
+        elif self.path == '/visibility':
+            body = b'''<div style="visibility:hidden;border:solid red;background:blue;padding:1ch">Hidden parent text<a href="/forbidden">Hidden link</a><div style="visibility:visible;border:solid green">Visible child</div></div><a href="/public">Public link</a>'''
         elif self.path == '/too-many':
             body = b'<div style="border:solid"></div>' * 10_001
         self.send_response(200)
@@ -99,6 +102,10 @@ try:
                     session.wait_loaded(base + path); session.wait_for(expected)
                     if path != '/overflow':
                         session.wait_until(lambda:not any(char in '\n'.join(body(session)) for char in '┌┐└┘╔╗╚╝═║+|'),label='no stale or denied border glyphs')
+                session.send(('\x0c' + base + '/visibility\r').encode())
+                session.wait_loaded(base + '/visibility'); session.wait_for('Visible child')
+                assert 'Hidden parent text' not in session.screen_text() and 'Hidden link' not in session.screen_text()
+                assert '[1]Public link' in session.screen_text() or '[1] Public link' in session.screen_text()
                 session.send(('\x0c' + base + '/too-many\r').encode()); session.wait_for('Unable to load page', timeout=30)
                 session.send(('\x0c' + base + '/\r').encode()); session.wait_loaded(base + '/'); session.wait_for('Frame clicks 0')
                 if no_color or terminal == 'vt100':

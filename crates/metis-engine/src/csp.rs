@@ -146,6 +146,20 @@ impl Policy {
                     .is_none_or(|sources| sources.iter().any(|source| self.source(source, target)))
         })
     }
+    /// Whether this document can originate a script navigation at all. Individual
+    /// script execution still requires its nonce/hash/source policy checks.
+    pub fn script_navigation(&self) -> bool {
+        self.policies.iter().all(|policy| {
+            Self::sandbox(policy, "allow-scripts")
+                && !["script-src-elem", "script-src-attr"]
+                    .iter()
+                    .all(|directive| {
+                        Self::list(policy, &[*directive, "script-src", "default-src"]).is_some_and(
+                            |sources| sources.is_empty() || sources.iter().all(|s| s == "'none'"),
+                        )
+                    })
+        })
+    }
     pub fn download(&self) -> bool {
         self.policies
             .iter()

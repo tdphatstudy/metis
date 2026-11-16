@@ -47,6 +47,17 @@ class Handler(BaseHTTPRequestHandler):
                 setTimeout(()=>{throw new Error('timer boom recovered');},0);
                 setTimeout(function(){if(this!==window)throw new Error('wrong timer receiver');document.getElementById('status').textContent='Other timer continued';},0);
                 </script>'''
+        elif self.path == '/animation':
+            body = b'''<p id="status">Animation pending</p><script>
+                requestAnimationFrame(function(first){
+                    if(this!==window || performance.now()<first || performance.timeOrigin<=0)throw new Error('animation timing/receiver');
+                    requestAnimationFrame(second=>{
+                        if(second<=first)throw new Error('nested frame not deferred');
+                        document.getElementById('status').textContent='Animation frame 2';
+                    });
+                });
+                requestAnimationFrame(()=>{throw new Error('animation boom recovered');});
+                </script>'''
         elif self.path == '/warning-only':
             body = b'''<p>Warning-only fixture</p><script>
                 setInterval(()=>{throw new Error('warning only callback');},200);
@@ -93,6 +104,9 @@ try:
             visit('/timer', 'Other timer continued')
             session.send(b'\x1b[19~'); session.wait_for('Timer callback: timer boom recovered')
             session.send(b'\x1b'); session.wait_for('Other timer continued')
+            visit('/animation', 'Animation frame 2')
+            session.send(b'\x1b[19~'); session.wait_for('Timer callback: animation boom recovered')
+            session.send(b'\x1b'); session.wait_for('Animation frame 2')
             visit('/warning-only', 'Warning-only fixture')
             session.send(b'\x1b[19~'); session.wait_for('Timer callback: warning only callback')
             session.send(b'\x1b'); session.wait_for('Warning-only fixture')

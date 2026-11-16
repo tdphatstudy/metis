@@ -15,7 +15,8 @@ pub(crate) fn http_client() -> reqwest::blocking::ClientBuilder {
         .default_headers(headers)
 }
 pub(crate) fn http_url(url: &url::Url) -> Result<()> {
-    if !matches!(url.scheme(), "http" | "https")
+    if url.as_str().len() > 8192
+        || !matches!(url.scheme(), "http" | "https")
         || url.host_str().is_none()
         || !url.username().is_empty()
         || url.password().is_some()
@@ -107,6 +108,22 @@ struct Cached {
     url: String,
     warnings: Vec<String>,
 }
+// HTTP response policies belong to the broker. Worker metadata may add
+// restrictions, but may never remove policies the broker already received.
+fn append_document_policies(known: &mut Vec<String>, additional: &[String]) -> Result<()> {
+    for policy in additional {
+        if policy.len() > 8192 || policy.chars().any(char::is_control) {
+            bail!("Invalid document security policy");
+        }
+        if !known.contains(policy) {
+            if known.len() >= 32 {
+                bail!("Too many document security policies");
+            }
+            known.push(policy.clone());
+        }
+    }
+    Ok(())
+}
 type CachedImage = (Arc<Vec<u8>>, String);
 pub struct Broker {
     cookies: Arc<crate::cookies::Jar>,
@@ -116,6 +133,10 @@ pub struct Broker {
     key: (u64, u64),
     limits: crate::limits::Limits,
     images: std::collections::BTreeMap<(u64, u64), CachedImage>,
+    navigation: Option<crate::protocol::NavigationRequest>,
+    commits: Vec<crate::protocol::NavigationCommit>,
+    download: Option<reqwest::blocking::Response>,
+    chains: std::collections::BTreeMap<u64, (usize, std::time::Instant)>,
 }
 pub enum Outcome {
     Page(Box<Page>),
@@ -160,6 +181,10 @@ impl Broker {
             key: (0, 0),
             limits,
             images: Default::default(),
+            navigation: None,
+            commits: Vec::new(),
+            download: None,
+            chains: Default::default(),
         })
     }
     pub fn select(&mut self, key: (u64, u64)) {
@@ -169,13 +194,39 @@ impl Broker {
         self.active = None;
     }
     pub fn close(&mut self, id: u64) {
+        self.chains.remove(&id);
         self.cache.retain(|(tab, _), _| *tab != id);
         self.images.retain(|(tab, _), _| *tab != id);
         if self.active.as_ref().is_some_and(|(key, _)| key.0 == id) {
             self.active = None;
         }
     }
+    pub fn take_commits(&mut self) -> Vec<crate::protocol::NavigationCommit> {
+        std::mem::take(&mut self.commits)
+    }
+    pub fn take_download(&mut self) -> Option<reqwest::blocking::Response> {
+        self.download.take()
+    }
     pub fn command(&mut self, command: crate::protocol::Command) -> Result<crate::protocol::Reply> {
+        let (width, user) = match &command {
+            crate::protocol::Command::Event { width, .. }
+            | crate::protocol::Command::Fields { width, .. } => (*width, true),
+            crate::protocol::Command::Tick { width }
+            | crate::protocol::Command::Resize { width }
+            | crate::protocol::Command::CommitLocation { width, .. } => (*width, false),
+            _ => (80, false),
+        };
+        if user {
+            self.chains
+                .insert(self.key.0, (0, std::time::Instant::now()));
+        }
+        let reply = self.worker_command(command)?;
+        self.follow_navigation(reply, width, 24)
+    }
+    fn worker_command(
+        &mut self,
+        command: crate::protocol::Command,
+    ) -> Result<crate::protocol::Reply> {
         let cached = self
             .cache
             .get(&self.key)
@@ -202,7 +253,7 @@ impl Broker {
         }
         let mut reply = result?;
         if let Some(page) = &mut reply.page {
-            page.url = cached.url;
+            page.url = cached.url.clone();
             page.warnings.extend(cached.warnings);
             page.validate()?;
             if let Some(current) = self.cache.get_mut(&self.key) {
@@ -218,6 +269,152 @@ impl Broker {
         }
         Ok(reply)
     }
+    fn navigation_target(
+        cached: &Cached,
+        request: &crate::protocol::NavigationRequest,
+    ) -> Result<url::Url> {
+        request.validate()?;
+        let policy = crate::csp::Policy::new(&cached.url, &cached.request.csp);
+        if !cached.request.javascript || !policy.script_navigation() {
+            bail!("Script navigation blocked by document policy");
+        }
+        let document = url::Url::parse(&cached.url)?;
+        let base = request
+            .base
+            .as_ref()
+            .and_then(|value| document.join(value).ok())
+            .filter(|url| http_url(url).is_ok() && policy.base(url))
+            .unwrap_or_else(|| document.clone());
+        let target = if request.kind == crate::protocol::NavigationKind::Reload {
+            document
+        } else {
+            base.join(&request.target)?
+        };
+        http_url(&target)?;
+        crate::protocol::LocationParts::new(target.as_str())?;
+        Ok(target)
+    }
+    fn same_document(a: &str, b: &str) -> bool {
+        let (Ok(mut a), Ok(mut b)) = (url::Url::parse(a), url::Url::parse(b)) else {
+            return false;
+        };
+        a.set_fragment(None);
+        b.set_fragment(None);
+        a == b
+    }
+    fn follow_navigation(
+        &mut self,
+        mut reply: crate::protocol::Reply,
+        width: usize,
+        height: usize,
+    ) -> Result<crate::protocol::Reply> {
+        while let Some(navigation) = reply.navigation.take() {
+            // Script requests suppress a link's default action even if admission fails.
+            reply.prevented = true;
+            let result = (|| -> Result<()> {
+                let cached = self
+                    .cache
+                    .get(&self.key)
+                    .context("Missing navigation document")?
+                    .clone();
+                let target = Self::navigation_target(&cached, &navigation)?;
+                let chain = self
+                    .chains
+                    .entry(self.key.0)
+                    .or_insert((0, std::time::Instant::now()));
+                if chain.0 >= 9 || chain.1.elapsed() > std::time::Duration::from_secs(20) {
+                    bail!("Automatic navigation limit exceeded");
+                }
+                chain.0 += 1;
+                let same_document = navigation.kind != crate::protocol::NavigationKind::Reload
+                    && Self::same_document(&cached.url, target.as_str());
+                let next = if same_document {
+                    let mut next =
+                        self.worker_command(crate::protocol::Command::CommitLocation {
+                            parts: Box::new(crate::protocol::LocationParts::new(target.as_str())?),
+                            width,
+                        })?;
+                    let current = self
+                        .cache
+                        .get_mut(&self.key)
+                        .context("Missing navigation document")?;
+                    current.url = target.to_string();
+                    current.request.base_url = target.to_string();
+                    if let Some(page) = &mut next.page {
+                        page.url = target.to_string();
+                    }
+                    next
+                } else {
+                    self.cookies.context(Some(&cached.url), true, true);
+                    let outcome = self.load_page(
+                        target.as_str(),
+                        width,
+                        height,
+                        cached.request.javascript,
+                        None,
+                        true,
+                    )?;
+                    match outcome {
+                        Outcome::Page(page) => crate::protocol::Reply {
+                            id: 0,
+                            page: Some(*page),
+                            frame: None,
+                            prevented: true,
+                            error: None,
+                            navigation: self.navigation.take(),
+                            commits: Vec::new(),
+                        },
+                        Outcome::Download(response) => {
+                            if !crate::csp::Policy::new(&cached.url, &cached.request.csp).download()
+                            {
+                                bail!("Download blocked by sandbox policy");
+                            }
+                            self.download = Some(response);
+                            return Ok(());
+                        }
+                        _ => bail!("Script navigation to media preview unsupported"),
+                    }
+                };
+                self.commits.push(crate::protocol::NavigationCommit {
+                    kind: navigation.kind,
+                    url: next
+                        .page
+                        .as_ref()
+                        .map(|page| page.url.clone())
+                        .unwrap_or_else(|| target.to_string()),
+                    same_document,
+                });
+                reply = next;
+                Ok(())
+            })();
+            if let Err(error) = result {
+                let warning = format!(
+                    "Navigation blocked: {}",
+                    if error.downcast_ref::<reqwest::Error>().is_some() {
+                        "Request failed".into()
+                    } else {
+                        crate::clean(&error.to_string())
+                    }
+                );
+                if let Some(cached) = self.cache.get_mut(&self.key) {
+                    if !cached.warnings.contains(&warning) && cached.warnings.len() < 100 {
+                        cached.warnings.push(warning.clone());
+                    }
+                }
+                if let Some(page) = &mut reply.page {
+                    page.warnings.push(warning);
+                }
+                break;
+            }
+            if self.download.is_some() {
+                break;
+            }
+        }
+        reply.prevented |= !self.commits.is_empty();
+        reply.commits = self.take_commits();
+        self.save_cookies()?;
+        Ok(reply)
+    }
     pub fn load(
         &mut self,
         address: &str,
@@ -227,6 +424,48 @@ impl Broker {
         initiator: Option<&str>,
         submission: Option<Submission>,
     ) -> Result<Outcome> {
+        self.chains
+            .insert(self.key.0, (0, std::time::Instant::now()));
+        self.commits.clear();
+        self.download = None;
+        if submission.is_none() {
+            if let Some(old_key) = self
+                .cache
+                .iter()
+                .find(|((id, _), cached)| {
+                    *id == self.key.0
+                        && Self::same_document(&cached.url, address)
+                        && cached.url != address
+                })
+                .map(|(k, _)| *k)
+            {
+                let parts = crate::protocol::LocationParts::new(address)?;
+                if let Some(cached) = self.cache.remove(&old_key) {
+                    self.cache.insert(self.key, cached);
+                }
+                if let Some((key, _)) = &mut self.active {
+                    if *key == old_key {
+                        *key = self.key;
+                    }
+                }
+                let mut reply = self.worker_command(crate::protocol::Command::CommitLocation {
+                    parts: Box::new(parts),
+                    width,
+                })?;
+                if let Some(current) = self.cache.get_mut(&self.key) {
+                    current.url = address.into();
+                    current.request.base_url = address.into();
+                }
+                if let Some(page) = &mut reply.page {
+                    page.url = address.into();
+                }
+                let reply = self.follow_navigation(reply, width, height)?;
+                self.commits = reply.commits;
+                return Ok(Outcome::Page(Box::new(
+                    reply.page.context("Missing fragment page")?,
+                )));
+            }
+        }
         self.cookies.context(
             initiator,
             true,
@@ -242,7 +481,7 @@ impl Broker {
                         .download()
                 });
         let result = self
-            .load_page(address, width, height, javascript, submission)
+            .load_page(address, width, height, javascript, submission, false)
             .and_then(|outcome| {
                 if matches!(&outcome, Outcome::Download(_)) && !downloads_allowed {
                     bail!("Downloads blocked by page sandbox policy");
@@ -268,6 +507,25 @@ impl Broker {
                 }
             }
         }
+        let result = match result {
+            Ok(Outcome::Page(page)) => {
+                let reply = crate::protocol::Reply {
+                    id: 0,
+                    page: Some(*page),
+                    frame: None,
+                    prevented: false,
+                    error: None,
+                    navigation: self.navigation.take(),
+                    commits: Vec::new(),
+                };
+                let reply = self.follow_navigation(reply, width, height)?;
+                self.commits = reply.commits;
+                Ok(Outcome::Page(Box::new(
+                    reply.page.context("Missing navigation page")?,
+                )))
+            }
+            other => other,
+        };
         self.save_cookies()?;
         result
     }
@@ -441,6 +699,7 @@ impl Broker {
         height: usize,
         javascript: bool,
         submission: Option<Submission>,
+        script_navigation: bool,
     ) -> Result<Outcome> {
         let mut url = url::Url::parse(address)?;
         http_url(&url)?;
@@ -474,10 +733,28 @@ impl Broker {
         } else {
             None
         };
+        // HTTP requests omit fragments, but the committed document URL retains
+        // the initiating fragment (or an explicit redirect fragment).
+        let fragment = Arc::new(std::sync::Mutex::new(url.fragment().map(str::to_owned)));
+        let redirects_fragment = fragment.clone();
+        let timeout = self
+            .chains
+            .get(&self.key.0)
+            .map(|(_, start)| std::time::Duration::from_secs(20).saturating_sub(start.elapsed()))
+            .unwrap_or(std::time::Duration::from_secs(15))
+            .min(std::time::Duration::from_secs(15));
+        if timeout.is_zero() {
+            bail!("Automatic navigation deadline exceeded");
+        }
         let client = http_client()
             .cookie_provider(self.cookies.clone())
-            .timeout(std::time::Duration::from_secs(15))
+            .timeout(timeout)
             .redirect(reqwest::redirect::Policy::custom(move |attempt| {
+                if let Some(value) = attempt.url().fragment() {
+                    if let Ok(mut fragment) = redirects_fragment.lock() {
+                        *fragment = Some(value.to_owned());
+                    }
+                }
                 if attempt.previous().len() >= 5 {
                     attempt.error("Redirect limit exceeded")
                 } else if http_url(attempt.url()).is_err()
@@ -520,7 +797,10 @@ impl Broker {
         {
             return Ok(Outcome::Download(response.error_for_status()?));
         }
-        let final_url = response.url().clone();
+        let mut final_url = response.url().clone();
+        if let Ok(fragment) = fragment.lock() {
+            final_url.set_fragment(fragment.as_deref());
+        }
         http_url(&final_url)?;
         let headers: Vec<String> = response
             .headers()
@@ -537,6 +817,13 @@ impl Broker {
             .and_then(|v| v.to_str().ok())
             .unwrap_or("")
             .to_ascii_lowercase();
+        if script_navigation
+            && (content_type.starts_with("image/")
+                || content_type.starts_with("video/")
+                || content_type.split(';').next() == Some("application/ogg"))
+        {
+            bail!("Script navigation to media preview unsupported");
+        }
         if content_type.starts_with("image/") {
             let bytes = read_image(response.error_for_status()?)?;
             self.active = None;
@@ -589,6 +876,10 @@ impl Broker {
             base_url: final_url.to_string(),
             csp: headers.clone(),
         };
+        // MIME admission and the bounded document read above preserve the old
+        // realm for rejected targets, attachments and failed network reads.
+        // Once a replacement document is admitted, reap its worker before the
+        // discovery pass so the broker never owns two live renderer processes.
         self.active = None;
         let mut page = crate::render_request(RenderRequest {
             version: 1,
@@ -600,9 +891,14 @@ impl Broker {
             base_url: final_url.to_string(),
             csp: headers.clone(),
         })?;
-        request.csp = page.policies.clone();
+        append_document_policies(&mut request.csp, &page.policies)?;
         let policy = crate::csp::Policy::new(final_url.as_str(), &request.csp);
         let resource_base = url::Url::parse(&page.base_url)?;
+        let resource_base = if policy.base(&resource_base) {
+            resource_base
+        } else {
+            final_url.clone()
+        };
         self.cookies.context(Some(final_url.as_str()), false, true);
         let allowed_origin = final_url.origin();
         let resource_client = http_client()
@@ -670,7 +966,22 @@ impl Broker {
             }
             let mut consumed = 0;
             let result = (|| -> Result<String> {
-                let response = resource_client.get(target).send()?.error_for_status()?;
+                let remaining = self
+                    .chains
+                    .get(&self.key.0)
+                    .map(|(_, start)| {
+                        std::time::Duration::from_secs(20).saturating_sub(start.elapsed())
+                    })
+                    .unwrap_or(std::time::Duration::from_secs(10))
+                    .min(std::time::Duration::from_secs(10));
+                if remaining.is_zero() {
+                    bail!("Document resource deadline exceeded");
+                }
+                let response = resource_client
+                    .get(target)
+                    .timeout(remaining)
+                    .send()?
+                    .error_for_status()?;
                 if response.url().origin() != final_url.origin() {
                     bail!("Cross-origin resource redirect blocked");
                 }
@@ -743,7 +1054,11 @@ impl Broker {
         }
         request.javascript = javascript && is_html;
         let mut worker = crate::worker::Worker::spawn(&request.limits)?;
-        page = worker.render(request.clone())?;
+        let mut reply = worker.request(crate::protocol::Command::Render {
+            request: request.clone(),
+        })?;
+        self.navigation = reply.navigation.take();
+        page = reply.page.context("Missing rendered page")?;
         // Meta policies inserted by initial scripts must also constrain broker fetches.
         for policy in &page.policies {
             if !request.csp.contains(policy) {
@@ -771,5 +1086,135 @@ impl Broker {
         page.url = final_url.into();
         page.validate()?;
         Ok(Outcome::Page(Box::new(page)))
+    }
+}
+
+#[cfg(test)]
+mod navigation_tests {
+    use super::*;
+    use crate::protocol::{NavigationKind, NavigationRequest};
+    fn cached() -> Cached {
+        Cached {
+            request: RenderRequest {
+                version: 1,
+                html: String::new(),
+                width: 80,
+                javascript: true,
+                resources: Default::default(),
+                base_url: "https://document.invalid/dir/page?old=1#start".into(),
+                csp: vec![],
+                limits: Default::default(),
+            },
+            url: "https://document.invalid/dir/page?old=1#start".into(),
+            warnings: vec![],
+        }
+    }
+    fn request(target: &str, base: Option<&str>) -> NavigationRequest {
+        NavigationRequest {
+            kind: NavigationKind::Assign,
+            target: target.into(),
+            base: base.map(str::to_owned),
+        }
+    }
+    #[test]
+    fn navigation_resolves_request_time_base_but_reload_uses_document_url() {
+        let mut page = cached();
+        assert_eq!(
+            Broker::navigation_target(&page, &request("next", Some("/captured/")))
+                .unwrap()
+                .as_str(),
+            "https://document.invalid/captured/next"
+        );
+        page.request.csp = vec!["base-uri 'none'".into()];
+        assert_eq!(
+            Broker::navigation_target(&page, &request("next", Some("https://other.invalid/")))
+                .unwrap()
+                .as_str(),
+            "https://document.invalid/dir/next"
+        );
+        assert_eq!(
+            Broker::navigation_target(
+                &page,
+                &NavigationRequest {
+                    kind: NavigationKind::Reload,
+                    target: String::new(),
+                    base: None
+                }
+            )
+            .unwrap()
+            .as_str(),
+            page.url
+        );
+        assert!(Broker::same_document(
+            &page.url,
+            "https://document.invalid/dir/page?old=1#other"
+        ));
+        assert!(!Broker::same_document(
+            &page.url,
+            "https://document.invalid/dir/page?old=2#start"
+        ));
+    }
+    #[test]
+    fn discovery_metadata_cannot_remove_http_policies_or_exceed_policy_bounds() {
+        let mut page = cached();
+        page.request.csp = vec!["script-src 'none'; base-uri 'none'".into()];
+        // A compromised discovery worker can return no policy, or a permissive
+        // policy. Neither may discard the broker's actual HTTP response header.
+        append_document_policies(&mut page.request.csp, &[]).unwrap();
+        append_document_policies(&mut page.request.csp, &["script-src *; base-uri *".into()])
+            .unwrap();
+        assert!(Broker::navigation_target(&page, &request("/next", None)).is_err());
+        let policy = crate::csp::Policy::new(&page.url, &page.request.csp);
+        assert!(!policy.base(&url::Url::parse("https://document.invalid/forged/").unwrap()));
+        assert!(!policy.resource(
+            &url::Url::parse("https://document.invalid/forged.js").unwrap(),
+            true,
+            None
+        ));
+        let count = page.request.csp.len();
+        append_document_policies(&mut page.request.csp, &["script-src *; base-uri *".into()])
+            .unwrap();
+        assert_eq!(page.request.csp.len(), count);
+        assert!(append_document_policies(&mut page.request.csp, &["bad\npolicy".into()]).is_err());
+        let mut full = (0..32)
+            .map(|i| format!("script-src https://host{i}.invalid"))
+            .collect();
+        assert!(append_document_policies(&mut full, &["script-src *".into()]).is_err());
+        assert_eq!(full.len(), 32);
+    }
+    #[test]
+    fn forged_navigation_cannot_bypass_disabled_scripts_csp_or_url_limits() {
+        let mut page = cached();
+        for target in [
+            "file:///etc/passwd",
+            "javascript:alert(1)",
+            "data:text/html,bad",
+            "https://user:secret@example.com/",
+            "/bad\npath",
+        ] {
+            assert!(
+                Broker::navigation_target(&page, &request(target, None)).is_err(),
+                "{target}"
+            );
+        }
+        assert!(Broker::navigation_target(&page, &request(&"é".repeat(4097), None)).is_err());
+        page.request.javascript = false;
+        assert!(Broker::navigation_target(&page, &request("/next", None)).is_err());
+        page.request.javascript = true;
+        for policy in [
+            "script-src 'none'",
+            "default-src 'none'",
+            "sandbox",
+            "sandbox allow-same-origin",
+            "sandbox allow-scripts",
+        ] {
+            page.request.csp = vec![policy.into()];
+            assert!(
+                Broker::navigation_target(&page, &request("/next", None)).is_err(),
+                "{policy}"
+            );
+        }
+        page.request.csp = vec!["sandbox allow-scripts allow-same-origin".into()];
+        assert!(Broker::navigation_target(&page, &request("/next", None)).is_ok());
     }
 }

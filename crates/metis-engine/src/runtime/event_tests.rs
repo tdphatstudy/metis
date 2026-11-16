@@ -196,6 +196,62 @@ fn failed_timer_callbacks_do_not_prevent_other_callbacks_or_later_interval_ticks
 }
 
 #[test]
+fn legacy_event_factory_requires_initialization_and_preserves_alias_behavior() {
+    verify(
+        "<div id='parent'><button id='child'>child</button></div>",
+        r#"
+        const target=document.getElementById('child'),parent=document.getElementById('parent');
+        const reject=(callback,name)=>{let rejected=false;try{callback();}catch(error){rejected=error.name===name;}check(rejected,'Expected '+name);};
+        let calls=0,bubbled=0;
+        target.addEventListener('legacy',event=>{check(event.isTrusted===false && event.target===target,'legacy target/trust');calls++;event.preventDefault();});
+        parent.addEventListener('legacy',()=>bubbled++);
+        for(const name of ['Event','Events','HTMLEvents','SVGEvents','eVeNt','hTmLeVeNtS']){
+          const event=document.createEvent(name);
+          check(event instanceof Event && !(event instanceof CustomEvent),'legacy Event prototype');
+          check(event.type==='' && !event.bubbles && !event.cancelable && !event.composed && !event.isTrusted && event.target===null && event.eventPhase===0,'legacy defaults');
+          check(event.timeStamp===performance.now(),'legacy timestamp');
+          reject(()=>target.dispatchEvent(event),'InvalidStateError');
+          // Empty event names are initialized by initEvent and remain dispatchable.
+          event.initEvent('');check(target.dispatchEvent(event),'initialized empty type');
+          event.initEvent('legacy',true,true);
+          check(!target.dispatchEvent(event) && event.defaultPrevented,'legacy initEvent cancellation');
+          event.initEvent('reset');check(!event.defaultPrevented && !event.bubbles && !event.cancelable && event.target===null && !event.isTrusted,'legacy reinitialization');
+        }
+        check(calls===6 && bubbled===6,'legacy bubbling');
+        reject(()=>document.createEvent(),'TypeError');reject(()=>document.createEvent(Symbol('Event')),'TypeError');
+        for(const name of ['',' Event','Event ','CustomEvents','MouseEvent','MouseEvents','UIEvent','UIEvents','MutationEvents','KeyboardEvent','event\0','E'.repeat(10000)])reject(()=>document.createEvent(name),'NotSupportedError');
+        const converted=document.createEvent({toString(){return 'Events';}});converted.initEvent('converted');check(target.dispatchEvent(converted),'DOMString interface conversion');
+        document.getElementById('event-result').textContent='Event behavior verified';
+        "#,
+    );
+}
+
+#[test]
+fn legacy_custom_events_initialize_detail_and_ignore_init_during_dispatch() {
+    verify(
+        "",
+        r#"
+        const target=new EventTarget(),detail={value:42};
+        const event=document.createEvent('cUsToMeVeNt');let seen=0;
+        check(event instanceof CustomEvent && event instanceof Event && event.detail===null && event.type==='','legacy CustomEvent defaults');
+        let rejected=false;try{target.dispatchEvent(event);}catch(error){rejected=error.name==='InvalidStateError';}check(rejected,'legacy custom event uninitialized');
+        event.initCustomEvent('custom',true,true,detail);
+        target.addEventListener('custom',function(actual){
+          seen++;check(actual===event && this===target && actual.detail===detail && !actual.isTrusted,'legacy custom detail identity');
+          actual.initCustomEvent('ignored',false,false,'ignored');
+          check(actual.type==='custom' && actual.detail===detail && actual.bubbles && actual.cancelable,'custom init ignored during dispatch');
+          actual.preventDefault();
+        });
+        check(!target.dispatchEvent(event) && seen===1,'legacy custom cancellation');
+        event.initCustomEvent('reset');check(event.type==='reset' && event.detail===null && !event.defaultPrevented && !event.isTrusted,'custom init defaults/reset');
+        check(target.dispatchEvent(event),'legacy custom redispatch');
+        const inherited=document.createEvent('CustomEvent');inherited.initEvent('base-init');check(inherited.detail===null && target.dispatchEvent(inherited),'CustomEvent inherited initEvent');
+        document.getElementById('event-result').textContent='Event behavior verified';
+        "#,
+    );
+}
+
+#[test]
 fn bridge_events_are_trusted_but_public_dispatch_cannot_create_trust() {
     let mut session = Session::new(
         br#"<a id='native-click' href='/next'>native click</a><p id='event-result'>pending</p><script>

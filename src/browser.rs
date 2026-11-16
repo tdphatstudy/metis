@@ -271,6 +271,8 @@ pub fn run<B: Backend<Error = std::io::Error>>(
                         };
                         Ok(crate::protocol::Reply {
                             id: 0,
+                            navigation: None,
+                            commits: broker.take_commits(),
                             page,
                             frame: image,
                             prevented: false,
@@ -298,6 +300,9 @@ pub fn run<B: Backend<Error = std::io::Error>>(
                 }
             }
             .map_err(|e| format!("{e:#}"));
+            if let Some(response) = broker.take_download() {
+                download = loader_downloads.prepared(response).ok();
+            }
             if results
                 .send(Response {
                     video_preview,
@@ -399,6 +404,28 @@ pub fn run<B: Backend<Error = std::io::Error>>(
             {
                 match r.result {
                     Ok(mut reply) => {
+                        {
+                            for commit in &reply.commits {
+                                if commit.kind == crate::protocol::NavigationKind::Assign
+                                    && commit.url != t.url
+                                {
+                                    if !t.history.is_empty() {
+                                        t.history.truncate(t.position + 1);
+                                    }
+                                    t.history.push(commit.url.clone());
+                                    t.position = t.history.len() - 1;
+                                } else if let Some(entry) = t.history.get_mut(t.position) {
+                                    *entry = commit.url.clone();
+                                }
+                                t.url = commit.url.clone();
+                                if !commit.same_document {
+                                    t.scroll = 0;
+                                    t.horizontal = 0;
+                                    t.link = 0;
+                                    t.dirty_fields.clear();
+                                }
+                            }
+                        }
                         let returned_frame = reply.frame.take();
                         if let Some(token) = r.preview {
                             if token == preview_token && t.id == active_id {
@@ -420,6 +447,13 @@ pub fn run<B: Backend<Error = std::io::Error>>(
                             continue;
                         }
                         if let Some(id) = r.download {
+                            if let Some(page) = reply.page.take() {
+                                if r.navigation {
+                                    t.accept(r.generation, Ok(page));
+                                } else {
+                                    t.page = page;
+                                }
+                            }
                             t.loading = false;
                             if let Some(previous) = t.before_navigation.take() {
                                 t.url = previous.url;
@@ -479,7 +513,14 @@ pub fn run<B: Backend<Error = std::io::Error>>(
                             }
 
                             if t.id == active_id {
-                                status = if page.warnings.is_empty() {
+                                status = if let Some(warning) = page
+                                    .warnings
+                                    .iter()
+                                    .rev()
+                                    .find(|warning| warning.starts_with("Navigation blocked:"))
+                                {
+                                    warning.clone()
+                                } else if page.warnings.is_empty() {
                                     "Loaded".into()
                                 } else {
                                     format!(
@@ -498,6 +539,13 @@ pub fn run<B: Backend<Error = std::io::Error>>(
                                     params![t.url],
                                 )?;
                             } else {
+                                if !reply.commits.is_empty() {
+                                    db.execute("INSERT INTO page_metadata VALUES(?1,?2) ON CONFLICT(url) DO UPDATE SET title=excluded.title",params![t.url,page.title])?;
+                                    db.execute(
+                                        "INSERT INTO history VALUES(?1,unixepoch())",
+                                        params![t.url],
+                                    )?;
+                                }
                                 t.page = page;
                                 t.link = t.link.min(t.page.links.len().saturating_sub(1));
                             }
@@ -1799,6 +1847,8 @@ fn image_page(frame: &metis_engine::media::Frame, url: String) -> Page {
 fn image_reply_none() -> crate::protocol::Reply {
     crate::protocol::Reply {
         id: 0,
+        navigation: None,
+        commits: Vec::new(),
         page: None,
         frame: None,
         prevented: false,
@@ -1808,6 +1858,8 @@ fn image_reply_none() -> crate::protocol::Reply {
 fn image_reply(frame: metis_engine::media::Frame) -> crate::protocol::Reply {
     crate::protocol::Reply {
         id: 0,
+        navigation: None,
+        commits: Vec::new(),
         page: None,
         frame: Some(frame),
         prevented: false,
