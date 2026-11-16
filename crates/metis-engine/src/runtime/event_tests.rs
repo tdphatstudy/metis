@@ -1,0 +1,270 @@
+use super::*;
+
+fn execute_case(fixture: &str, script: &str) -> (Vec<u8>, Vec<String>) {
+    execute(format!("<!doctype html>{fixture}<p id='event-result'>pending</p><script>const check=(value,message)=>{{if(!value)throw new Error(message);}};{script}</script>").as_bytes()).unwrap()
+}
+
+fn verify(fixture: &str, script: &str) {
+    let (html, warnings) = execute_case(fixture, script);
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert!(crate::engine::render(&html, 100)
+        .unwrap()
+        .text()
+        .contains("Event behavior verified"));
+}
+
+#[test]
+fn capture_target_bubble_path_remains_stable_while_dom_moves() {
+    verify(
+        "<section id='parent'><a id='child'>child</a></section>",
+        r#"
+        const parent=document.getElementById('parent'),child=document.getElementById('child'),trace=[];
+        const record=(label,target,phase)=>function(event){check(this===target && event.currentTarget===target && event.target===child && event.eventPhase===phase,label+' identity/phase');trace.push(label);};
+        window.addEventListener('probe',record('window capture',window,1),true);
+        document.addEventListener('probe',record('document capture',document,1),true);
+        parent.addEventListener('probe',record('parent capture',parent,1),true);
+        child.addEventListener('probe',function(event){
+          check(event.eventPhase===2 && this===child,'target capture');trace.push('target capture');
+          const path=event.composedPath();check(path[0]===child && path[1]===parent && path[path.length-1]===window,'composed path');
+          path.length=0;check(event.composedPath().length>=6,'path copy');parent.remove();
+        },true);
+        child.addEventListener('probe',record('target bubble',child,2));
+        parent.addEventListener('probe',record('parent bubble',parent,3));
+        document.addEventListener('probe',record('document bubble',document,3));
+        window.addEventListener('probe',record('window bubble',window,3));
+        const event=new Event('probe',{bubbles:true,composed:true});
+        check(child.dispatchEvent(event),'uncanceled dispatch');
+        check(trace.join('|')==='window capture|document capture|parent capture|target capture|target bubble|parent bubble|document bubble|window bubble','frozen path order');
+        check(event.target===child && event.srcElement===child && event.currentTarget===null && event.eventPhase===Event.NONE && event.composedPath().length===0,'post dispatch state');
+        check(event.isTrusted===false && Object.getOwnPropertyDescriptor(event,'isTrusted').configurable===false,'unforgeable trusted flag');
+        check(child instanceof EventTarget && document instanceof EventTarget,'target inheritance');
+        window.addEventListener('load',function(event){check(this===window && event.target===window && event.currentTarget===window,'real window load');document.getElementById('event-result').textContent='Event behavior verified';});
+        "#,
+    );
+}
+
+#[test]
+fn listener_mutation_duplicates_objects_and_once_are_observable() {
+    verify(
+        "",
+        r#"
+        const target=new EventTarget(),trace=[];
+        const second=()=>trace.push('second'),third=()=>trace.push('third');
+        function first(){trace.push('first');target.removeEventListener('change',second);target.addEventListener('change',third);}
+        target.addEventListener('change',first);target.addEventListener('change',second);
+        target.dispatchEvent(new Event('change'));target.dispatchEvent(new Event('change'));
+        check(trace.join(',')==='first,first,third','snapshot addition/removal');
+        let duplicates=0;const callback=()=>duplicates++;
+        target.addEventListener('duplicate',callback);target.addEventListener('duplicate',callback,{once:true});target.addEventListener('duplicate',callback,true);
+        target.dispatchEvent(new Event('duplicate'));target.dispatchEvent(new Event('duplicate'));
+        check(duplicates===4,'dedup uses callback/capture, not once');
+        target.removeEventListener('duplicate',callback);target.dispatchEvent(new Event('duplicate'));check(duplicates===5,'capture removal');
+        let once=0;target.addEventListener('once',()=>{once++;target.dispatchEvent(new Event('once'));},{once:true});
+        target.dispatchEvent(new Event('once'));target.dispatchEvent(new Event('once'));check(once===1,'once removed before recursive dispatch');
+        const object={calls:0,handleEvent(event){check(this===object && event.currentTarget===target,'listener object receiver');this.calls++;}};
+        target.addEventListener('object',object);target.dispatchEvent(new Event('object'));object.handleEvent=function(){this.calls+=2;};target.dispatchEvent(new Event('object'));check(object.calls===3,'live handleEvent lookup');
+        target.onunregistered=()=>{throw new Error('standalone on property must not run');};target.dispatchEvent(new Event('unregistered'));
+        const unknownParent=new EventTarget();target.parentNode=unknownParent;unknownParent.addEventListener('standalone',()=>{throw new Error('standalone target has no DOM parent');});target.dispatchEvent(new Event('standalone',{bubbles:true}));
+        document.getElementById('event-result').textContent='Event behavior verified';
+        "#,
+    );
+}
+
+#[test]
+fn cancellation_stop_flags_custom_data_and_reinitialization_work() {
+    verify(
+        "<div id='parent'><button id='child'>child</button></div>",
+        r#"
+        const parent=document.getElementById('parent'),child=document.getElementById('child'),trace=[];
+        const event=new CustomEvent('cancel',{bubbles:true,cancelable:true,detail:{value:7}});
+        child.addEventListener('cancel',event=>{event.preventDefault();check(!event.defaultPrevented,'passive cancellation');},{passive:true});
+        child.addEventListener('cancel',event=>{event.returnValue=false;});
+        check(!child.dispatchEvent(event) && event.defaultPrevented && !event.returnValue && event.detail.value===7,'real cancellation and detail');
+        check(!new EventTarget().dispatchEvent(event),'canceled state persists on reuse');
+        event.initCustomEvent('reset',false,false,'changed');check(event.detail==='changed' && !event.defaultPrevented && event.target===null,'initCustomEvent resets');
+        child.addEventListener('reset',event=>{event.preventDefault();event.initEvent('ignored',true,true);check(event.type==='reset','init during dispatch ignored');});
+        check(child.dispatchEvent(event) && !event.defaultPrevented && !event.cancelable,'uncancelable dispatch');
+        child.addEventListener('stop',event=>{trace.push('first');event.stopPropagation();});child.addEventListener('stop',()=>trace.push('second'));parent.addEventListener('stop',()=>trace.push('parent'));
+        const stopped=new Event('stop',{bubbles:true});child.dispatchEvent(stopped);check(trace.join(',')==='first,second' && !stopped.cancelBubble,'stop retains same invocation listeners/cleans flags');
+        child.addEventListener('immediate',event=>{trace.push('immediate');event.stopImmediatePropagation();});child.addEventListener('immediate',()=>trace.push('forbidden'));
+        child.dispatchEvent(new Event('immediate'));check(!trace.includes('forbidden'),'immediate propagation');
+        let capture=0,bubble=0;parent.addEventListener('nonbubble',()=>capture++,true);parent.addEventListener('nonbubble',()=>bubble++);child.dispatchEvent(new Event('nonbubble'));check(capture===1 && bubble===0,'capture on nonbubbling event');
+        document.getElementById('event-result').textContent='Event behavior verified';
+        "#,
+    );
+}
+
+#[test]
+fn dom_handler_order_return_false_and_listener_guards_remain_correct() {
+    verify(
+        "<a id='link' href='/next'>link</a>",
+        r#"
+        const link=document.getElementById('link'),trace=[];
+        link.onclick=()=>trace.push('old');link.addEventListener('click',()=>trace.push('listener'));link.onclick=()=>{trace.push('replacement');return false;};
+        check(!link.dispatchEvent(new Event('click',{cancelable:true})) && trace.join(',')==='replacement,listener','property handler update/order/cancellation');
+        link.onclick=null;link.onclick=()=>trace.push('last');trace.length=0;link.dispatchEvent(new Event('click'));check(trace.join(',')==='listener,last','property handler removal/re-registration');
+        const reject=(callback,name)=>{try{callback();throw new Error('missing rejection');}catch(error){check(error.name===name,'Expected '+name+' got '+error.name);}};
+        reject(()=>new Event(),'TypeError');reject(()=>new CustomEvent(),'TypeError');reject(()=>new Event(Symbol()),'TypeError');reject(()=>new Event('x',true),'TypeError');
+        reject(()=>Event.prototype.preventDefault.call({}),'TypeError');reject(()=>Object.getOwnPropertyDescriptor(new Event('x'),'isTrusted').get.call({}),'TypeError');reject(()=>EventTarget.prototype.addEventListener.call({},'x',()=>{}),'TypeError');
+        reject(()=>link.addEventListener('x',42),'TypeError');reject(()=>link.addEventListener('x',()=>{},{signal:{aborted:true}}),'NotSupportedError');
+        let recursive=0;const event=new Event('recursive');link.addEventListener('recursive',()=>{reject(()=>link.dispatchEvent(event),'InvalidStateError');recursive++;});link.dispatchEvent(event);check(recursive===1,'reentrant dispatch blocked');
+        const cycle=document.createElement('i');cycle.parentNode=cycle;reject(()=>cycle.dispatchEvent(new Event('cycle')),'InvalidStateError');cycle.parentNode=null;check(cycle.dispatchEvent(new Event('cycle')),'failed dispatch cleanup');
+        const limited=new EventTarget(),callbacks=[];for(let index=0;index<512;index++){const fn=()=>{};callbacks.push(fn);limited.addEventListener('limit',fn);}
+        reject(()=>limited.addEventListener('limit',()=>{}),'RangeError');for(const callback of callbacks)limited.removeEventListener('limit',callback);limited.addEventListener('limit',()=>{});
+        document.getElementById('event-result').textContent='Event behavior verified';
+        "#,
+    );
+}
+
+#[test]
+fn thrown_listeners_continue_dispatch_and_produce_bounded_safe_diagnostics() {
+    let (html, warnings) = execute_case(
+        "",
+        r#"
+        const target=new EventTarget();let followed=0,coerced=0;
+        const hostile={get message(){coerced++;throw new Error('getter must not run');},toString(){coerced++;throw new Error('coercion must not run');}};
+        target.addEventListener('failure',()=>{throw hostile;});
+        target.addEventListener('failure',()=>{throw new Error('unsafe '+String.fromCharCode(0xd800,27)+']52;c;secret'+String.fromCharCode(7));});
+        for(let index=0;index<38;index++)target.addEventListener('failure',()=>{throw new Error('listener boom '+index);});
+        target.addEventListener('failure',event=>{followed++;event.preventDefault();});
+        check(!target.dispatchEvent(new Event('failure',{cancelable:true})) && followed===1 && coerced===0,'throw continuation/default cancellation');
+        document.getElementById('event-result').textContent='Event behavior verified';
+        "#,
+    );
+    assert!(crate::engine::render(&html, 100)
+        .unwrap()
+        .text()
+        .contains("Event behavior verified"));
+    assert!(
+        warnings
+            .iter()
+            .any(|warning| warning.contains("Event listener: unsafe")),
+        "{warnings:?}"
+    );
+    assert!(
+        warnings
+            .iter()
+            .any(|warning| warning.contains("Additional callback errors omitted: 8")),
+        "{warnings:?}"
+    );
+    assert!(warnings.len() <= 33, "{warnings:?}");
+    assert!(warnings
+        .iter()
+        .all(|warning| warning.chars().all(|c| !c.is_control())));
+}
+
+#[test]
+fn failed_timer_callbacks_do_not_prevent_other_callbacks_or_later_interval_ticks() {
+    let mut session = Session::new(
+        br#"<p id='event-result'>pending</p><script>
+        const result=document.getElementById('event-result');let count=0;
+        setTimeout(()=>{throw new Error('expected initial timer failure');},0);
+        setTimeout(()=>result.textContent='Other timer continued',0);
+        const interval=setInterval(()=>{if(++count===1)throw new Error('expected interval failure');clearInterval(interval);result.textContent='Interval recovered '+count;},10);
+        </script>"#,
+        &Default::default(),
+    )
+    .unwrap();
+    assert!(crate::engine::render(&session.snapshot().unwrap(), 100)
+        .unwrap()
+        .text()
+        .contains("Other timer continued"));
+    assert!(
+        session
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("Timer callback: expected initial timer failure")),
+        "{:?}",
+        session.warnings
+    );
+    session.tick(10).unwrap();
+    assert!(
+        session
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("Timer callback: expected interval failure")),
+        "{:?}",
+        session.warnings
+    );
+    assert!(session.has_timers().unwrap());
+    session.tick(20).unwrap();
+    assert!(crate::engine::render(&session.snapshot().unwrap(), 100)
+        .unwrap()
+        .text()
+        .contains("Interval recovered 2"));
+    assert!(!session.has_timers().unwrap());
+}
+
+#[test]
+fn bridge_events_are_trusted_but_public_dispatch_cannot_create_trust() {
+    let mut session = Session::new(
+        br#"<a id='native-click' href='/next'>native click</a><p id='event-result'>pending</p><script>
+        const target=document.getElementById('native-click'),result=document.getElementById('event-result');let nativeEvent=null;
+        document.addEventListener('DOMContentLoaded',event=>{if(!event.isTrusted || event.target!==document)throw new Error('lifecycle trust');});
+        window.addEventListener('load',event=>{if(!event.isTrusted || event.target!==window)throw new Error('window lifecycle trust');});
+        target.addEventListener('click',event=>{
+          if(event.isTrusted){event.preventDefault();nativeEvent=event;result.textContent='Trusted native click';}
+          else result.textContent='Synthetic click stays untrusted';
+        });
+        target.dispatchEvent(new Event('click',{isTrusted:true}));
+        setTimeout(()=>{if(nativeEvent)target.dispatchEvent(nativeEvent);},100);
+        </script>"#,
+        &Default::default(),
+    )
+    .unwrap();
+    assert!(session.warnings.is_empty(), "{:?}", session.warnings);
+    let snapshot = session.snapshot().unwrap();
+    let html = Html::parse_document(std::str::from_utf8(&snapshot).unwrap());
+    let id: usize = html
+        .select(&Selector::parse("#native-click").unwrap())
+        .next()
+        .unwrap()
+        .value()
+        .attr("data-metis-node-id")
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!(session.event(id, "click", None).unwrap());
+    assert!(crate::engine::render(&session.snapshot().unwrap(), 100)
+        .unwrap()
+        .text()
+        .contains("Trusted native click"));
+    session.tick(100).unwrap();
+    assert!(crate::engine::render(&session.snapshot().unwrap(), 100)
+        .unwrap()
+        .text()
+        .contains("Synthetic click stays untrusted"));
+    assert!(session.warnings.is_empty(), "{:?}", session.warnings);
+}
+
+#[test]
+fn stop_propagation_at_target_keeps_other_target_listeners() {
+    verify(
+        "<div id='parent'><button id='child'>child</button></div>",
+        r#"
+        const child=document.getElementById('child'),parent=child.parentNode,trace=[];
+        child.addEventListener('probe',event=>{trace.push('capture');event.stopPropagation();},true);
+        child.addEventListener('probe',()=>trace.push('bubble'));
+        parent.addEventListener('probe',()=>trace.push('ancestor'));
+        child.dispatchEvent(new Event('probe',{bubbles:true}));
+        check(trace.join(',')==='capture,bubble','target stopPropagation continues same target');
+        document.getElementById('event-result').textContent='Event behavior verified';
+    "#,
+    );
+}
+
+#[test]
+fn looping_listener_and_timer_cannot_swallow_execution_deadline() {
+    let fixture = |code: &str| format!("<script>{code}</script>");
+    assert!(execute(fixture("setTimeout(()=>{while(true){}},0);").as_bytes()).is_err());
+    assert!(execute(
+        fixture("document.addEventListener('DOMContentLoaded',()=>{while(true){}});").as_bytes()
+    )
+    .is_err());
+    let mut session = Session::new(
+        fixture("setTimeout(()=>{while(true){}},100);").as_bytes(),
+        &Default::default(),
+    )
+    .unwrap();
+    assert!(session.tick(100).is_err());
+}

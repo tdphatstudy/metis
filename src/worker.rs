@@ -145,6 +145,7 @@ struct Document {
     warnings: Vec<String>,
     started: Instant,
     last_html: Vec<u8>,
+    last_warnings: Vec<String>,
 }
 impl Document {
     fn new(request: RenderRequest) -> Result<Self> {
@@ -175,6 +176,7 @@ impl Document {
             warnings,
             started: Instant::now(),
             last_html: Vec::new(),
+            last_warnings: Vec::new(),
         })
     }
     fn page(&mut self, width: usize, only_if_changed: bool) -> Result<Option<Page>> {
@@ -189,10 +191,15 @@ impl Document {
             }
             None => self.request.html.as_bytes().to_vec(),
         };
-        if only_if_changed && html == self.last_html {
+        let mut warnings = self.warnings.clone();
+        if let Some(vm) = &self.vm {
+            warnings.extend(vm.warnings.clone());
+        }
+        if only_if_changed && html == self.last_html && warnings == self.last_warnings {
             return Ok(None);
         }
         self.last_html = html.clone();
+        self.last_warnings = warnings.clone();
         let mut page = engine::render_with_policy(
             &html,
             width,
@@ -200,9 +207,8 @@ impl Document {
             &self.request.base_url,
             &self.request.csp,
         )?;
-        page.warnings.extend(self.warnings.clone());
+        page.warnings.extend(warnings);
         if let Some(vm) = &self.vm {
-            page.warnings.extend(vm.warnings.clone());
             page.has_timers = vm.has_timers()?;
         }
         Ok(Some(page))

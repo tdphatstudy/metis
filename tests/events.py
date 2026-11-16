@@ -1,0 +1,104 @@
+"""DOM event ordering, error recovery and actual default navigation through the TUI."""
+import tempfile
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from startup import Session
+
+PAGE = b'''<!doctype html><title>Event fixture</title><div id="outer"><a id="action" href="/forbidden">Count 0</a></div><div id="alternate">Alternate container</div><p id="trace">pending</p><script>
+    const action=document.getElementById('action'),outer=document.getElementById('outer'),alternate=document.getElementById('alternate'),out=document.getElementById('trace');
+    let count=0,trace=[];
+    document.addEventListener('click',()=>{trace=['document capture'];},true);
+    outer.addEventListener('click',()=>trace.push('outer capture'),true);
+    alternate.addEventListener('click',()=>trace.push('alternate capture'),true);
+    outer.addEventListener('click',()=>trace.push('outer bubble'));
+    alternate.addEventListener('click',()=>trace.push('alternate bubble'));
+    action.addEventListener('click',event=>{trace.push('target');if(count===0)alternate.appendChild(action);if(!event.isTrusted)throw new Error('native event lost trust');});
+    action.addEventListener('click',()=>{throw new Error('listener boom recovered');});
+    action.addEventListener('click',()=>{action.textContent='Count '+(++count);});
+    window.addEventListener('click',function(event){if(this!==window || event.currentTarget!==window || event.target!==action)throw new Error('wrong window identity');trace.push('window bubble');out.textContent=trace.join(' / ');event.preventDefault();});
+    </script>'''
+
+
+class Handler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.server.requests.append(self.path)
+        body = PAGE
+        if self.path == '/landed':
+            body = b'<p>Default navigation landed</p>'
+        elif self.path == '/passive':
+            body = b'''<a id="action" href="/landed">Passive navigation fixture</a><script>
+                document.getElementById('action').addEventListener('click',event=>event.preventDefault(),{passive:true});
+                </script>'''
+        elif self.path == '/capture-stop':
+            body = b'''<a id="action" href="/landed">Capture stop fixture</a><script>
+                document.addEventListener('click',event=>event.stopPropagation(),true);
+                document.getElementById('action').addEventListener('click',event=>event.preventDefault());
+                </script>'''
+        elif self.path == '/handler':
+            body = b'''<p id="status">Handler pending</p><a href="/forbidden" onclick="document.getElementById('status').textContent='Handler return cancelled';return false">Handler fixture</a>'''
+        elif self.path == '/once':
+            body = b'''<button id="action">Once fixture</button><p id="status">Attempts 0</p><script>
+                let attempts=0,once=0;const action=document.getElementById('action');
+                action.addEventListener('click',()=>once++,{once:true});
+                action.addEventListener('click',()=>document.getElementById('status').textContent='Attempts '+(++attempts)+' / once '+once);
+                </script>'''
+        elif self.path == '/timer':
+            body = b'''<p id="status">Timer pending</p><script>
+                setTimeout(()=>{throw new Error('timer boom recovered');},0);
+                setTimeout(function(){if(this!==window)throw new Error('wrong timer receiver');document.getElementById('status').textContent='Other timer continued';},0);
+                </script>'''
+        elif self.path == '/warning-only':
+            body = b'''<p>Warning-only fixture</p><script>
+                setInterval(()=>{throw new Error('warning only callback');},200);
+                </script>'''
+        self.send_response(200)
+        self.send_header('Content-Type', 'text/html; charset=utf-8')
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *_):
+        pass
+
+
+server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+server.requests = []
+threading.Thread(target=server.serve_forever, daemon=True).start()
+base = f'http://127.0.0.1:{server.server_port}'
+try:
+    with tempfile.TemporaryDirectory(prefix='metis-events-') as data:
+        session = Session(data)
+        try:
+            session.wait_for('Create profile'); session.send(b'events\r'); session.wait_for('Welcome to Metis')
+            def visit(path, expected):
+                session.send(('\x0c' + base + path + '\r').encode())
+                session.wait_loaded(base + path); session.wait_for(expected)
+            visit('/', 'Count 0')
+            session.send(b'\r'); session.wait_for('Count 1')
+            session.wait_for('document capture / outer capture / target / outer bubble / window bubble')
+            assert '/forbidden' not in server.requests
+            session.send(b'\x1b[19~'); session.wait_for('listener boom recovered')
+            session.send(b'\x1b'); session.wait_for('Count 1')
+            session.send(b'\r'); session.wait_for('Count 2')
+            session.wait_for('document capture / alternate capture / target / alternate bubble / window bubble')
+            assert server.requests.count('/') == 1 and '/forbidden' not in server.requests
+            for path, expected in [('/passive', 'Passive navigation fixture'), ('/capture-stop', 'Capture stop fixture')]:
+                before = server.requests.count('/landed')
+                visit(path, expected); session.send(b'\r')
+                session.wait_for('Default navigation landed')
+                assert server.requests.count('/landed') == before + 1
+            visit('/handler', 'Handler fixture'); session.send(b'\r'); session.wait_for('Handler return cancelled')
+            assert '/forbidden' not in server.requests
+            visit('/once', 'Once fixture'); session.send(b'\r'); session.wait_for('Attempts 1 / once 1')
+            session.send(b'\r'); session.wait_for('Attempts 2 / once 1')
+            visit('/timer', 'Other timer continued')
+            session.send(b'\x1b[19~'); session.wait_for('Timer callback: timer boom recovered')
+            session.send(b'\x1b'); session.wait_for('Other timer continued')
+            visit('/warning-only', 'Warning-only fixture')
+            session.send(b'\x1b[19~'); session.wait_for('Timer callback: warning only callback')
+            session.send(b'\x1b'); session.wait_for('Warning-only fixture')
+            session.send(b'q'); assert session.process.wait(timeout=5) == 0
+        finally:
+            session.close()
+    print('PASS: capture/target/bubble and moved DOM, real window/trusted input, listener/timer failure recovery, passive/default navigation, handler return false, once and F8 diagnostics')
+finally:
+    server.shutdown(); server.server_close()

@@ -162,6 +162,7 @@ pub struct Session {
     _runtime: rquickjs::Runtime,
     deadline: std::sync::Arc<std::sync::Mutex<Instant>>,
     pub warnings: Vec<String>,
+    budget: Duration,
 }
 impl Session {
     #[cfg(test)]
@@ -261,6 +262,10 @@ impl Session {
                 .eval(include_str!("selectors.js"))
                 .context("Selector bootstrap failed")?;
             ctx.globals().set("__metisSelectorFactory", selectors)?;
+            let events: rquickjs::Function = ctx.eval(include_str!("events.js"))?;
+            ctx.globals().set("__metisEventFactory", events)?;
+            let styles: rquickjs::Function = ctx.eval(include_str!("style.js"))?;
+            ctx.globals().set("__metisStyleFactory", styles)?;
             ctx.globals()
                 .set("__metisInput", serde_json::to_string(&dom)?)?;
             ctx.globals().set(
@@ -318,6 +323,8 @@ impl Session {
                 ctx.catch();
                 warnings.push("Timer callback failed".into());
             }
+            Self::ensure_budget(&deadline, budget)?;
+            Self::drain_errors(&bridge, &mut warnings)?;
             warnings.truncate(100);
             Ok(rquickjs::Persistent::save(&ctx, bridge))
         })?;
@@ -327,7 +334,30 @@ impl Session {
             _runtime: runtime,
             deadline,
             warnings,
+            budget,
         })
+    }
+    fn drain_errors(bridge: &rquickjs::Object<'_>, warnings: &mut Vec<String>) -> Result<()> {
+        let take: rquickjs::Function = bridge.get("takeErrors")?;
+        let encoded: String = take.call(())?;
+        let details: Vec<String> = serde_json::from_str(&encoded)?;
+        for detail in details {
+            if !warnings.contains(&detail) && warnings.len() < 100 {
+                warnings.push(detail);
+            }
+        }
+        Ok(())
+    }
+    fn ensure_budget(deadline: &std::sync::Mutex<Instant>, budget: Duration) -> Result<()> {
+        if deadline
+            .lock()
+            .map_err(|_| anyhow::anyhow!("VM deadline lock"))?
+            .elapsed()
+            > budget
+        {
+            bail!("JavaScript execution deadline exceeded");
+        }
+        Ok(())
     }
     fn reset_deadline(&self) -> Result<()> {
         *self
@@ -373,6 +403,8 @@ impl Session {
                     break;
                 }
             }
+            Self::ensure_budget(&self.deadline, self.budget)?;
+            Self::drain_errors(&bridge, &mut self.warnings)?;
             Ok(prevented)
         })
     }
@@ -396,13 +428,19 @@ impl Session {
                     break;
                 }
             }
+            Self::ensure_budget(&self.deadline, self.budget)?;
+            Self::drain_errors(&bridge, &mut self.warnings)?;
             Ok(())
         })
     }
 }
 
 #[cfg(test)]
+mod event_tests;
+#[cfg(test)]
 mod selector_tests;
+#[cfg(test)]
+mod style_tests;
 
 #[cfg(test)]
 mod tests {

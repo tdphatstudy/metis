@@ -52,6 +52,10 @@ class Handler(BaseHTTPRequestHandler):
             body=b'x'*2_000_001
         elif self.path=='/deep':
             body=b'<div>'*300+b'hostile depth'+b'</div>'*300
+        elif self.path=='/event-loop':
+            body=b"<p>Event loop fallback survived</p><script>document.addEventListener('DOMContentLoaded',()=>{while(true){}})</script>"
+        elif self.path=='/timer-loop':
+            body=b"<p>Timer loop fallback survived</p><script>setTimeout(()=>{while(true){}},0)</script>"
         elif self.path=='/loop':
             body=b'<p>Loop fallback survived</p><script>while(true){}</script>'
         self.send_response(200)
@@ -93,6 +97,8 @@ try:
             navigate('/large','Unable to load page')
             navigate('/deep','Unable to load page')
             navigate('/loop','Loop fallback survived')
+            navigate('/event-loop','Event loop fallback survived')
+            navigate('/timer-loop','Timer loop fallback survived')
             # A failed renderer must not prevent a subsequent safe navigation.
             navigate('/plain','Plain-text sentinel')
             session.send(b'q');assert session.process.wait(timeout=5)==0

@@ -18,7 +18,14 @@ PAGE = '''<!doctype html><title>Border fixture</title><style>
     </style><div id="cards"><article><a id="change" href="/forbidden">Paint frame</a><br>Tiếng Việt 日本語</article><article id="second">Second card</article></div>
     <p id="count">Frame clicks 0</p><script>
     let count=0;document.getElementById('change').addEventListener('click',event=>{
-        event.preventDefault();document.documentElement.style.setProperty('--edge','lime');
+        event.preventDefault();
+        const style=document.documentElement.style;
+        if(style!==document.documentElement.style || !(style instanceof CSSStyleDeclaration))throw new Error('live style identity');
+        style.cssText='--edge:red !important;--keep:7';
+        style.setProperty('--edge','lime','important');
+        if(style.getPropertyValue('--edge')!=='lime' || style.getPropertyPriority('--edge')!=='important')throw new Error('style priority');
+        style.removeProperty('--keep');
+        if(style.length!==1 || style.item(0)!=='--edge')throw new Error('style enumeration/removal');
         document.getElementById('count').textContent='Frame clicks '+(++count);
     });</script>'''.encode()
 

@@ -1,0 +1,180 @@
+use super::*;
+
+fn verify(fixture: &str, script: &str) -> crate::engine::Page {
+    let html = format!(
+        "<!doctype html>{fixture}<p id='style-result'>pending</p><script>\
+         const check=(value,message)=>{{if(!value)throw new Error(message);}};\
+         {script}\
+         document.getElementById('style-result').textContent='Style declaration behavior verified';\
+         </script>"
+    );
+    let (html, warnings) = execute(html.as_bytes()).unwrap();
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let page = crate::engine::render(&html, 100).unwrap();
+    assert!(page.text().contains("Style declaration behavior verified"));
+    page
+}
+
+#[test]
+fn live_style_identity_attribute_updates_and_named_access_render() {
+    let page = verify(
+        "<div id='target' style='color:red'>Styled content</div>",
+        r#"
+        const target=document.getElementById('target'),style=target.style;
+        check(style===target.style && style instanceof CSSStyleDeclaration,'stable live style');
+        check(Object.prototype.toString.call(style)==='[object CSSStyleDeclaration]' && style.parentRule===null,'style identity');
+        check(style.color==='red' && style.getPropertyValue('COLOR')==='red','property names');
+        check(style.length===1 && style[0]==='color' && style.item(0)==='color' && style.item(999)==='','indexed properties');
+        check(Object.keys(style).join(',')==='0' && Array.from(style).join(',')==='color','iteration');
+        target.setAttribute('style','background-color: navy');
+        check(style.color==='' && style.backgroundColor==='navy' && style.length===1,'external attribute update');
+        target.removeAttribute('style');check(style.length===0 && style.cssText==='','external removal');
+        style.color='lime';style.backgroundColor='navy';style.fontWeight='bold';
+        check(style.getPropertyValue('background-color')==='navy' && style.fontWeight==='bold','camel properties');
+        check(target.getAttribute('style').includes('background-color: navy;'),'attribute writes');
+        style.setProperty('fictional-property','ignored');check(style.getPropertyValue('fictional-property')==='','unsupported CSS is not advertised');
+        check(typeof style.fictionalProperty==='undefined','unsupported named property');
+        let rejected=0;try{new CSSStyleDeclaration();}catch(e){if(e instanceof TypeError)rejected++;}
+        try{CSSStyleDeclaration.prototype.getPropertyValue.call({},'color');}catch(e){if(e instanceof TypeError)rejected++;}
+        check(rejected===2 && typeof __metisStyleFactory==='undefined','brand and private factory');
+        "#,
+    );
+    assert!(page
+        .runs
+        .iter()
+        .any(|run| run.style.color.as_deref() == Some("lime") && run.style.bold));
+    assert!(page
+        .backgrounds
+        .iter()
+        .any(|paint| paint.color == "#000080"));
+}
+
+#[test]
+fn token_values_comments_quotes_escapes_and_priorities_do_not_split_declarations() {
+    verify(
+        "<div id='target'>token fixture</div>",
+        r#"
+        const style=document.getElementById('target').style;
+        style.cssText='--Payload: "semi; colon: !important"; --Blocks: fn({a:b;c:d}, [1;2]); --Letters:a/**/b; color:red !/**/ IMPORTANT; color:blue; width:nope; height:2ch;';
+        check(style.getPropertyValue('--Payload')==='"semi; colon: !important"' && style.getPropertyPriority('--Payload')==='','quoted punctuation');
+        check(style.getPropertyValue('--Blocks')==='fn({a:b;c:d}, [1;2])','nested delimiters');
+        check(style.getPropertyValue('--Letters')==='a b','comment preserves token boundary');
+        check(style.color==='red' && style.getPropertyPriority('color')==='important' && style.width==='' && style.height==='2ch','parse priority and invalid value');
+        style.setProperty('color','blue !important');check(style.color==='red','value cannot inject priority');
+        style.setProperty('color','blue','urgent');check(style.color==='red','invalid priority ignored');
+        style.color='green';check(style.color==='green' && style.getPropertyPriority('color')==='','API replaces important declaration');
+        style.setProperty('color','','invalid-priority');check(style.color==='','empty value removes before priority validation');
+        style.setProperty('--Raw','"a;b:!important"');check(style.getPropertyValue('--Raw')==='"a;b:!important"','API value punctuation');
+        style.cssText=String.raw`co\6c or:red; --\54 one: token`;
+        check(style.color==='red' && style.getPropertyValue('--Tone')==='token','CSS escaped declaration names');
+        check(style.getPropertyValue(String.raw`co\lor`)==='','API property name is literal');
+        style.cssText='color:blue/*unterminated';check(style.color==='blue','EOF comment recovery');
+        style.cssText='@ignored { color:red; } color:lime';check(style.color==='lime','discarded block recovery');
+        "#,
+    );
+}
+
+#[test]
+fn supported_shorthands_expand_reflect_and_remove_without_resetting_other_styles() {
+    verify(
+        "<div id='target'>shorthand fixture</div>",
+        r#"
+        const style=document.getElementById('target').style;
+        style.padding='1ch 2ch 1ch 3ch';
+        check(style.length===4 && style.padding==='1ch 2ch 1ch 3ch' && style.paddingLeft==='3ch','four-value reflection');
+        style.paddingTop='2ch';check(style.padding==='2ch 2ch 1ch 3ch','longhand changes shorthand');
+        style.margin='1ch 2ch';check(style.margin==='1ch 2ch' && style.marginBottom==='1ch','two-value expansion');
+        style.gap='1ch 2ch';check(style.rowGap==='1ch' && style.columnGap==='2ch' && style.gap==='1ch 2ch','gap expansion');
+        style.border='1ch solid rgb(0, 255, 0)';
+        check(style.borderLeftWidth==='1ch' && style.borderBottomStyle==='solid' && style.borderColor==='rgb(0, 255, 0)','border components');
+        style.borderColor='red';check(style.border==='1ch solid red','border longhand shorthand');
+        style.borderLeftStyle='dotted';check(style.border==='' && style.borderLeft==='1ch dotted red','mixed-side reflection');
+        check(style.removeProperty('border')==='' && style.borderLeftWidth==='' && style.paddingLeft==='3ch','remove all border longhands');
+        check(style.removeProperty('gap')==='1ch 2ch' && style.rowGap==='','remove gap');
+        style.border='inherit';check(style.border==='inherit','CSS-wide shorthand reflection');
+        style.removeProperty('border');
+        style.cssText='margin:1ch!important;padding:2ch';
+        check(style.getPropertyPriority('margin')==='important' && style.getPropertyPriority('padding')==='','shorthand priorities');
+        "#,
+    );
+}
+
+#[test]
+fn pending_variables_keep_case_and_reject_unrepresentable_partial_mutations() {
+    let page = verify(
+        "<div id='target' style='--Tone:blue;--tone:red;--Space:1ch 2ch;padding:var(--Space)!important;padding:var(--Other);color:var(--Tone)'>Variable style</div>",
+        r#"
+        const style=document.getElementById('target').style;
+        check(style.getPropertyValue('--Tone')==='blue' && style.getPropertyValue('--tone')==='red','custom names case');
+        check(style.padding==='var(--Space)' && style.paddingLeft==='' && style.getPropertyPriority('padding-left')==='important','pending shorthand reflection');
+        const before=style.cssText;let rejected=0;
+        for(const change of [()=>style.setProperty('padding-left','3ch'),()=>style.removeProperty('padding-left')]){
+          try{change();}catch(error){if(error instanceof DOMException && error.name==='NotSupportedError')rejected++;else throw error;}
+        }
+        check(rejected===2 && style.cssText===before,'unsupported partial pending mutation is atomic');
+        style.setProperty('--Tone','lime');check(style.color==='var(--Tone)','specified value remains uncomputed');
+        check(style.removeProperty('padding')==='var(--Space)','whole pending shorthand removable');
+        style.padding='1ch';
+        check(style.paddingLeft==='1ch' && style.getPropertyPriority('padding')==='','ordinary style can replace pending declaration');
+        "#,
+    );
+    assert!(page
+        .runs
+        .iter()
+        .any(|run| run.style.color.as_deref() == Some("lime")));
+}
+
+#[test]
+fn malformed_values_and_utf8_declaration_limits_leave_existing_styles_intact() {
+    verify(
+        "<div id='target'>budget fixture</div>",
+        r#"
+        const style=document.getElementById('target').style;
+        style.color='red';const baseline=style.cssText;
+        style.color='not-a-color';style.width='-1px';style.setProperty('color','rgb(');
+        check(style.cssText===baseline,'invalid values cannot replace earlier style');
+        function reject(change,type){const before=style.cssText;try{change();throw new Error('quota accepted');}catch(error){check(error instanceof type,'wrong quota/conversion error');}check(style.cssText===before,'failed mutation changed style');}
+        reject(()=>style.setProperty('--Text','界'.repeat(1366)),RangeError);
+        reject(()=>style.setProperty('--Depth','('.repeat(16)+'x'+')'.repeat(16)),RangeError);
+        reject(()=>style.cssText='--x:'+('a'.repeat(65536)),RangeError);
+        reject(()=>style.setProperty('color',Symbol('value')),TypeError);
+        reject(()=>style.setProperty(Symbol('property'),'red'),TypeError);
+        style.setProperty('--Code','function(){globalThis.styleCodeExecuted=true;}');
+        check(typeof styleCodeExecuted==='undefined','CSS values are not code');
+        style.setProperty('--Boundary','é'.repeat(2048));
+        check(style.getPropertyValue('--Boundary').length===2048,'4096 UTF-8 byte boundary');
+        style.cssText=Array.from({length:512},(_,i)=>'--p'+i+':0').join(';');
+        check(style.length===512,'declaration budget boundary');
+        reject(()=>style.setProperty('--extra','1'),RangeError);
+        reject(()=>style.cssText=Array.from({length:513},(_,i)=>'--p'+i+':0').join(';'),RangeError);
+        style.cssText='color:lime';check(style.length===1 && style.color==='lime','recovery after quota failures');
+        "#,
+    );
+}
+
+#[test]
+fn style_mutations_work_under_csp_without_string_compilation() {
+    let html = br#"<!doctype html><div id='target'>CSP style fixture</div><script nonce='safe'>
+        const style=document.getElementById('target').style;
+        style.setProperty('--Tone','lime','important');style.color='var(--Tone)';style.padding='1ch';
+        if(style.getPropertyPriority('--Tone')!=='important' || style.color!=='var(--Tone)')throw new Error('live style under CSP');
+        let blocked=false;try{style.constructor.constructor('return 1')();}catch(error){blocked=error instanceof EvalError;}
+        if(!blocked)throw new Error('CSP string compilation bypass');
+        document.getElementById('target').textContent='CSP style mutation verified';
+        </script>"#;
+    let session = Session::new_policy(
+        html,
+        &Default::default(),
+        "https://fixture.invalid/",
+        &["script-src 'nonce-safe';style-src 'unsafe-inline'".into()],
+        &Default::default(),
+    )
+    .unwrap();
+    assert!(session.warnings.is_empty(), "{:?}", session.warnings);
+    let page = crate::engine::render(&session.snapshot().unwrap(), 100).unwrap();
+    assert!(page.text().contains("CSP style mutation verified"));
+    assert!(page
+        .runs
+        .iter()
+        .any(|run| run.style.color.as_deref() == Some("lime")));
+}

@@ -6,6 +6,11 @@
   delete globalThis.__metisEnvironment;
   const selectorFactory=globalThis.__metisSelectorFactory;
   delete globalThis.__metisSelectorFactory;
+  const eventFactory=globalThis.__metisEventFactory;
+  delete globalThis.__metisEventFactory;
+  const styleFactory=globalThis.__metisStyleFactory;
+  delete globalThis.__metisStyleFactory;
+  let now=0;
   const languages=Object.freeze(environment.languages);
   const navigators=new WeakSet();
   function navigatorInfo(value){if(!navigators.has(value))throw new TypeError('Illegal Navigator invocation');return environment;}
@@ -83,17 +88,21 @@
     const visit=node=>{for(const child of node.childNodes){if(child.nodeType===1 && match(child))result.push(child);visit(child);}};
     visit(root);return result;
   }
-  class Event {
-    constructor(type, options = {}) { this.type=String(type); this.bubbles=!!options.bubbles; this.cancelable=!!options.cancelable; this.defaultPrevented=false; this.target=null; this.currentTarget=null; this.stopped=false; }
-    preventDefault() { if(this.cancelable) this.defaultPrevented=true; }
-    stopPropagation() { this.stopped=true; }
-  }
-  class Node {
+  const events=eventFactory(DOMException,{
+    now:()=>now,
+    parent:(target,event)=>target instanceof Node?(target.nodeType===9?(event.type==='load'?null:globalThis):target.parentNode):null,
+    handler:(target,type)=>(target instanceof Node || target===globalThis)?target['on'+type]:null,
+    defaultPassive:(type,target)=>['touchstart','touchmove','wheel','mousewheel'].includes(type) && (target===globalThis || target instanceof Node && [9].includes(target.nodeType) || target instanceof Node && ['html','body'].includes(target.tag))
+  });
+  const {Event,CustomEvent,EventTarget}=events;
+  const styles=styleFactory(DOMException);
+  class Node extends EventTarget {
     constructor(data) {
+      super();
       if(++count > 50000) throw new RangeError('DOM node limit');
       nodes.set(count,this);ids.set(this,count);
       this.tag=data.tag; this.text=data.text || ''; this.attrs=Object.assign(Object.create(null),data.attrs);
-      this.childNodes=[]; this.parentNode=null; this.listeners=Object.create(null);
+      this.childNodes=[]; this.parentNode=null;
       for(const child of data.children || []) this.appendChild(makeNode(child));
       for(const [name,source] of Object.entries(this.attrs)){if(/^on[a-z]+$/.test(name))this[name]=new Function('event',source);}
     }
@@ -184,18 +193,7 @@
       for(let node=this;node;node=node.parentElement)if(node.nodeType===1 && match(node))return node;
       return null;
     }
-    addEventListener(type,callback) { if(typeof callback==='function')(this.listeners[type] ||= []).push(callback); }
-    removeEventListener(type,callback) { this.listeners[type]=(this.listeners[type]||[]).filter(f=>f!==callback); }
-    dispatchEvent(event) {
-      if(!(event instanceof Event))throw new TypeError('Expected Event');event.target=this;
-      for(let node=this;node;node=event.bubbles?node.parentNode:null){event.currentTarget=node;for(const fn of [...node.listeners[event.type]||[]])fn.call(node,event);const handler=node['on'+event.type];if(typeof handler==='function')handler.call(node,event);if(event.stopped)break;}
-      return !event.defaultPrevented;
-    }
-    get style() {
-      const node=this;
-      return new Proxy({}, {get(_,key){if(key==='setProperty')return (key,value)=>{const style=node.style;style[key]=value;};const name=(String(key).startsWith('--')?String(key):String(key).replace(/[A-Z]/g,c=>'-'+c.toLowerCase()));return (node.getAttribute('style')||'').split(';').map(s=>s.split(':')).find(p=>p[0].trim()===name)?.[1]?.trim() || '';},
-        set(_,key,value){const name=(String(key).startsWith('--')?String(key):String(key).replace(/[A-Z]/g,c=>'-'+c.toLowerCase()));const declarations=(node.getAttribute('style')||'').split(';').filter(s=>s.split(':')[0].trim()!==name && s.trim());declarations.push(name+':'+String(value));node.setAttribute('style',declarations.join(';'));return true;}});
-    }
+    get style() { return styles.getStyle(this); }
     get classList() {
       const node=this;return {add(...names){node.className=[...new Set([...selectors.words(node.className),...names])].join(' ');},remove(...names){node.className=selectors.words(node.className).filter(n=>!names.includes(n)).join(' ');},contains(name){return selectors.words(node.className).includes(name);},toggle(name){const exists=this.contains(name);if(exists)this.remove(name);else this.add(name);return !exists;}};
     }
@@ -214,6 +212,8 @@
     Object.defineProperty(Node,name,{value,enumerable:true});
     Object.defineProperty(Node.prototype,name,{value,enumerable:true});
   }
+  const handlerTypes='click dblclick submit input change keydown keyup keypress focus blur focusin focusout load error DOMContentLoaded mouseover mouseout mousemove mousedown mouseup wheel touchstart touchmove resize scroll hashchange'.split(' ');
+  events.defineHandlers(Node.prototype,handlerTypes);
   const document = new Node(initial);
   Object.defineProperties(document,{
     documentElement:{get:()=>document.children.find(n=>n.tag==='html')||null},
@@ -234,15 +234,16 @@
   document.createComment=text=>new Node({tag:'#comment',text:domString(text)});
   document.createDocumentFragment=()=>new DocumentFragment();
   document.readyState='loading';
-  const windowEvents=new Node({tag:'#window'});
+
   globalThis.document=document;globalThis.window=globalThis;globalThis.self=globalThis;
   globalThis.Node=Node;globalThis.Element=Element;globalThis.HTMLElement=Element;globalThis.Event=Event;
   globalThis.DocumentFragment=DocumentFragment;globalThis.DOMException=DOMException;
-  globalThis.addEventListener=windowEvents.addEventListener.bind(windowEvents);
-  globalThis.removeEventListener=windowEvents.removeEventListener.bind(windowEvents);
-  globalThis.dispatchEvent=windowEvents.dispatchEvent.bind(windowEvents);
+  Object.assign(globalThis,events.bind(globalThis));
+  events.defineHandlers(globalThis,handlerTypes);
+  globalThis.EventTarget=EventTarget;globalThis.CustomEvent=CustomEvent;
+  globalThis.CSSStyleDeclaration=styles.CSSStyleDeclaration;
   globalThis.console=Object.freeze({log(){},warn(){},error(){},debug(){},info(){}});
-  let now=0,id=0;const timers=new Map();
+  let id=0;const timers=new Map();
   globalThis.setTimeout=(callback,delay=0,...args)=>{if(typeof callback!=='function')throw new TypeError('Timer callback must be a function');if(timers.size>=100)throw new RangeError('Timer limit');const token=++id;timers.set(token,{callback,args,due:now+Math.max(0,Number(delay)||0)});return token;};
   globalThis.clearTimeout=token=>timers.delete(token);
   globalThis.setInterval=(callback,delay=0,...args)=>{const token=setTimeout(callback,delay,...args);timers.get(token).interval=Math.max(1,Number(delay)||0);return token;};
@@ -250,9 +251,10 @@
   globalThis.performance=Object.freeze({now:()=>now});
   return {
     setField(id,value,checked){const node=nodes.get(id);if(!node)throw new Error('Unknown field');const changed=node.value!==value || (checked!==null && checked!==undefined && node.checked!==checked);node.value=value;if(checked!==null && checked!==undefined)node.checked=checked;return changed;},
-    event(id,type,value){const node=nodes.get(id);if(!node)throw new Error('Unknown event target');if(value!==null && value!==undefined)node.value=value;const event=new Event(type,{bubbles:true,cancelable:true});return !node.dispatchEvent(event);},
-    ready(){document.readyState='interactive';document.dispatchEvent(new Event('DOMContentLoaded',{bubbles:true}));document.readyState='complete';windowEvents.dispatchEvent(new Event('load'));},
-    tick(time){now=time;let count=0;for(const [token,timer] of timers){if(timer.due<=now){timers.delete(token);if(timer.interval)timers.set(token,{...timer,due:now+timer.interval});timer.callback(...timer.args);if(++count>=100)break;}}return timers.size;},
+    event(id,type,value){const node=nodes.get(id);if(!node)throw new Error('Unknown event target');if(value!==null && value!==undefined)node.value=value;const event=new Event(type,{bubbles:true,cancelable:['click','submit'].includes(type)});return !events.dispatchTrusted(node,event);},
+    ready(){document.readyState='interactive';events.dispatchTrusted(document,new Event('DOMContentLoaded',{bubbles:true}));document.readyState='complete';events.dispatchTrusted(globalThis,new Event('load'));},
+    tick(time){now=time;let count=0;for(const [token,timer] of timers){if(timer.due<=now){timers.delete(token);if(timer.interval)timers.set(token,{...timer,due:now+timer.interval});try{Reflect.apply(timer.callback,globalThis,timer.args);}catch(error){events.reportError(error,'Timer callback');}if(++count>=100)break;}}return timers.size;},
+    takeErrors(){return stringify(events.takeErrors());},
     pending(){return timers.size>0;},
     serialize(){return stringify(document);}
   };

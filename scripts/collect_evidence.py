@@ -16,14 +16,14 @@ reports={name:json.loads((source/(name+'.json')).read_text()) for name in requir
 for name,report in reports.items():assert report['binary_sha256']==sha, f'{name}: stale binary'
 release=reports['release']
 assert release['source_fingerprint_sha256']==fingerprint()
-expected={'startup.py','browsing.py','security_browser.py','terminals.py','limits.py','resources.py','borders.py','experience.py','history.py','downloads.py','images.py','videos.py','suggestions.py','unicode_input.py','fuzz_worker.py','memory.py','github_smoke.py'}
+expected={'startup.py','browsing.py','security_browser.py','terminals.py','limits.py','resources.py','events.py','borders.py','experience.py','history.py','downloads.py','images.py','videos.py','suggestions.py','unicode_input.py','fuzz_worker.py','memory.py','github_smoke.py'}
 assert {r['test']for r in release['tests']}==expected
 memory=json.loads(next(r['output']for r in release['tests']if r['test']=='memory.py'))
 assert memory['fixture_pages']==5 and memory['navigation_rounds']==25 and memory['max_live_workers']==1
 assert memory['peak_total_rss_kib']*1024<=250_000_000
 for name in required:
     if name.startswith('linux-'):
-        assert {r['test']for r in reports[name]['tests']}=={'startup.py','browsing.py','security_browser.py','terminals.py','limits.py','resources.py','borders.py','experience.py','history.py','downloads.py','images.py','videos.py','suggestions.py','unicode_input.py'}
+        assert {r['test']for r in reports[name]['tests']}=={'startup.py','browsing.py','security_browser.py','terminals.py','limits.py','resources.py','events.py','borders.py','experience.py','history.py','downloads.py','images.py','videos.py','suggestions.py','unicode_input.py'}
 console=reports['console-vm']
 assert console['ram_mib']==1024 and console['tabs']==5 and console['navigation_rounds']==25 and console['exit_status']==0
 assert console['peak_total_browser_rss_kib']*1024<=250_000_000 and console['max_live_workers']==1
