@@ -9,11 +9,48 @@ use ratatui::{
     layout::{Constraint, Layout},
     style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, Borders, Clear, Paragraph},
+    widgets::{Block, Borders, Clear, Paragraph, Widget},
     Terminal,
 };
 use rusqlite::{params, Connection};
 use std::{sync::mpsc, time::Duration};
+
+// Browser-owned notices must not inherit a website's foreground/background.
+struct NativeNotice<'a> {
+    text: &'a str,
+    base: Style,
+    scroll: u16,
+}
+impl Widget for NativeNotice<'_> {
+    fn render(self, area: ratatui::layout::Rect, buffer: &mut ratatui::buffer::Buffer) {
+        Clear.render(area, buffer);
+        let style = Style::default()
+            .fg(Color::Reset)
+            .bg(Color::Reset)
+            .patch(self.base);
+        Paragraph::new(self.text)
+            .style(style)
+            .wrap(ratatui::widgets::Wrap { trim: false })
+            .scroll((self.scroll, 0))
+            .render(area, buffer);
+    }
+}
+fn empty_page_notice(page: &Page) -> String {
+    let cause = page
+        .warnings
+        .iter()
+        .find(|warning| {
+            warning.contains("Resource exceeds byte limit")
+                || warning.contains("Resource budget")
+                || warning.contains("deadline")
+                || warning.contains("JavaScript failed")
+        })
+        .or_else(|| page.warnings.first());
+    let reason = cause
+        .map(|warning| format!("\n{warning}"))
+        .unwrap_or_default();
+    format!("No visible page content.{reason}\nThis page may require web APIs that Metis does not support yet.\nF8 shows page/script diagnostics · r reloads · Ctrl+L opens another address.")
+}
 
 #[derive(Default)]
 struct Tab {
@@ -963,11 +1000,10 @@ pub fn run<B: Backend<Error = std::io::Error>>(
                 let mut lines = vec!["Page diagnostics".to_string(),t.url.clone(),format!("{} visible lines · {} links · {} resource references",t.page.lines.len(),t.page.links.len(),t.page.resources.len()),"Esc returns · Up/Down scroll".into(),String::new()];
                 lines.extend(t.page.warnings.iter().enumerate().map(|(i,w)|format!("{}. {w}",i+1)));
                 if t.page.warnings.is_empty(){lines.push("No document warnings".into());}
-                f.render_widget(Clear,areas[2]);
-                f.render_widget(Paragraph::new(lines.join("\n")).wrap(ratatui::widgets::Wrap{trim:false}).scroll((diagnostic_scroll,0)),areas[2]);
+                f.render_widget(NativeNotice{text:&lines.join("\n"),base,scroll:diagnostic_scroll},areas[2]);
             }
             if t.image.is_none()&&t.page.lines.iter().all(|line|line.trim().is_empty()) && !t.loading && mode==Mode::Browse && !t.url.is_empty() {
-                f.render_widget(Paragraph::new("No visible page content.\nThis page may require web APIs that Metis does not support yet.\nF8 shows page/script diagnostics · r reloads · Ctrl+L opens another address."),areas[2]);
+                f.render_widget(NativeNotice{text:&empty_page_notice(&t.page),base,scroll:0},areas[2]);
             }
             if mode==Mode::Images {
                 f.render_widget(Clear,areas[2]);
@@ -2149,6 +2185,66 @@ fn find(tab: &mut Tab, query: &str, next: bool, status: &mut String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn native_notices_replace_website_colors_and_wrap_within_the_panel() {
+        use ratatui::{buffer::Buffer, layout::Rect};
+        for (base, fg, bg) in [
+            (Style::default(), Color::Reset, Color::Reset),
+            (
+                Style::default().fg(Color::White).bg(Color::Black),
+                Color::White,
+                Color::Black,
+            ),
+            (
+                Style::default().fg(Color::Black).bg(Color::White),
+                Color::Black,
+                Color::White,
+            ),
+        ] {
+            let outside = Rect::new(0, 0, 32, 9);
+            let area = Rect::new(2, 1, 22, 6);
+            let mut buffer = Buffer::empty(outside);
+            buffer.set_style(outside, Style::default().fg(Color::White).bg(Color::White));
+            buffer[(2, 1)].set_symbol("x");
+            NativeNotice {
+                text: "No visible page content.\nF8 shows diagnostics.",
+                base,
+                scroll: 0,
+            }
+            .render(area, &mut buffer);
+            for y in area.y..area.bottom() {
+                for x in area.x..area.right() {
+                    assert_eq!((buffer[(x, y)].fg, buffer[(x, y)].bg), (fg, bg));
+                }
+            }
+            let text = (area.y..area.bottom())
+                .map(|y| {
+                    (area.x..area.right())
+                        .map(|x| buffer[(x, y)].symbol())
+                        .collect::<String>()
+                })
+                .collect::<Vec<_>>()
+                .join(" ");
+            assert!(
+                text.contains("No visible page") && text.contains("F8 shows diagnostics."),
+                "{text}"
+            );
+            assert_eq!(
+                (buffer[(0, 0)].fg, buffer[(0, 0)].bg),
+                (Color::White, Color::White)
+            );
+        }
+    }
+    #[test]
+    fn empty_notice_prioritizes_the_resource_failure_without_claiming_site_support() {
+        let mut page = message("");
+        page.warnings = vec![
+            "External script unavailable or blocked".into(),
+            "Subresource unavailable (script): Resource exceeds byte limit".into(),
+        ];
+        let text = empty_page_notice(&page);
+        assert!(text.contains("Resource exceeds byte limit") && text.contains("F8"));
+    }
     #[test]
     fn stale_response_cannot_replace_new_navigation() {
         let mut t = Tab::home(1, "test");
