@@ -53,6 +53,12 @@ fn from_node(node: NodeRef<'_, Node>, depth: usize, count: &mut usize) -> Result
         Node::Doctype(doctype) => {
             result.tag = "#doctype".into();
             result.text = doctype.name.to_string();
+            result
+                .attrs
+                .insert("publicId".into(), doctype.public_id.to_string());
+            result
+                .attrs
+                .insert("systemId".into(), doctype.system_id.to_string());
         }
         Node::ProcessingInstruction(instruction) => {
             result.tag = "#processing-instruction".into();
@@ -332,6 +338,9 @@ impl Session {
             ctx.globals().set("__metisSelectorFactory", selectors)?;
             let events: rquickjs::Function = ctx.eval(include_str!("events.js"))?;
             ctx.globals().set("__metisEventFactory", events)?;
+            let character_data: rquickjs::Function = ctx.eval(include_str!("character_data.js"))?;
+            ctx.globals()
+                .set("__metisCharacterDataFactory", character_data)?;
             let styles: rquickjs::Function = ctx.eval(include_str!("style.js"))?;
             ctx.globals().set("__metisStyleFactory", styles)?;
             ctx.globals()
@@ -537,6 +546,10 @@ impl Session {
     }
 }
 
+#[cfg(test)]
+mod character_data_tests;
+#[cfg(test)]
+mod document_tests;
 #[cfg(test)]
 mod event_tests;
 #[cfg(test)]

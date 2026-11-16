@@ -62,6 +62,26 @@ class Handler(BaseHTTPRequestHandler):
             body = b'''<p>Warning-only fixture</p><script>
                 setInterval(()=>{throw new Error('warning only callback');},200);
                 </script>'''
+        elif self.path == '/documents':
+            body = b'''<p id="status">Document workflow pending</p><script>
+                const inert=document.implementation.createHTMLDocument('inert title');
+                const host=inert.createElement('section'),button=inert.createElement('button');
+                button.id='inert-action';button.textContent='Adopted document action';host.append(button);inert.body.append(host);
+                let originalCalls=0;button.addEventListener('click',()=>originalCalls++);
+                const imported=document.importNode(host,true);document.body.append(imported);
+                const action=document.getElementById('inert-action'),text=action.firstChild;
+                const tail=text.splitText(7);text.appendData(tail.data);tail.remove();
+                if(!(action instanceof HTMLElement) || !(text instanceof Text) || action.ownerDocument!==document || text.ownerDocument!==document || button.ownerDocument!==inert)throw new Error('Document ownership/interface');
+                const extra=inert.createTextNode('Adopted detached text');document.adoptNode(extra);
+                if(extra.ownerDocument!==document || extra.parentNode!==null)throw new Error('Explicit adoption');
+                let calls=0;action.addEventListener('click',event=>{
+                    if(!event.isTrusted || !(event instanceof MouseEvent) || originalCalls!==0)throw new Error('Imported action/listener identity');
+                    document.getElementById('status').textContent='Imported document click '+(++calls);
+                });
+                let rejected=false;try{document.importNode(inert,true);}catch(error){rejected=error.name==='NotSupportedError';}
+                if(!rejected || inert.body.firstChild!==host)throw new Error('Document import rejection');
+                document.getElementById('status').textContent='Document workflow ready';
+                </script>'''
         self.send_response(200)
         self.send_header('Content-Type', 'text/html; charset=utf-8')
         self.end_headers()
@@ -107,12 +127,15 @@ try:
             visit('/animation', 'Animation frame 2')
             session.send(b'\x1b[19~'); session.wait_for('Timer callback: animation boom recovered')
             session.send(b'\x1b'); session.wait_for('Animation frame 2')
+            visit('/documents', 'Document workflow ready')
+            session.send(b'\r'); session.wait_for('Imported document click 1')
+            session.send(b'\r'); session.wait_for('Imported document click 2')
             visit('/warning-only', 'Warning-only fixture')
             session.send(b'\x1b[19~'); session.wait_for('Timer callback: warning only callback')
             session.send(b'\x1b'); session.wait_for('Warning-only fixture')
             session.send(b'q'); assert session.process.wait(timeout=5) == 0
         finally:
             session.close()
-    print('PASS: capture/target/bubble and moved DOM, real window/trusted input, listener/timer failure recovery, passive/default navigation, handler return false, once and F8 diagnostics')
+    print('PASS: capture/target/bubble, imported/adopted DOM and typed text, real window/trusted input, listener/timer failure recovery, passive/default navigation, handler return false, once and F8 diagnostics')
 finally:
     server.shutdown(); server.server_close()

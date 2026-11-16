@@ -269,8 +269,11 @@
     const index = state.listeners.indexOf(record);
     if (index >= 0) state.listeners.splice(index, 1);
   }
+  function register(target) {
+    weakSet(targets, target, {listeners: [], handlers: new NativeMap()});
+  }
   class EventTarget {
-    constructor() { targets.set(this, {listeners: [], handlers: new Map()}); }
+    constructor() { register(this); }
     addEventListener(type, callback, options = false) {
       if (arguments.length < 2) throw new TypeError('addEventListener requires type and callback');
       const state = targetData(this), name = eventType(type), listener = callbackValue(callback);
@@ -362,7 +365,7 @@
     }
   }
   function bind(target) {
-    if (!targets.has(target)) targets.set(target, {listeners: [], handlers: new Map()});
+    if (!weakHas(targets, target)) register(target);
     return {
       addEventListener: EventTarget.prototype.addEventListener.bind(target),
       removeEventListener: EventTarget.prototype.removeEventListener.bind(target),
@@ -397,5 +400,5 @@
     return result;
   }
   const dispatchTrusted = (target, event) => dispatch(target, event, true);
-  return {Event, CustomEvent, UIEvent, MouseEvent, EventTarget, createEvent, bind, dispatch, dispatchTrusted, defineHandlers, takeErrors, reportError: report};
+  return {Event, CustomEvent, UIEvent, MouseEvent, EventTarget, createEvent, bind, register, dispatch, dispatchTrusted, defineHandlers, takeErrors, reportError: report};
 })
