@@ -296,7 +296,7 @@ impl Session {
         strip_handlers(&mut dom, &policy);
         let runtime = rquickjs::Runtime::new().context("JavaScript runtime allocation failed")?;
         runtime.set_memory_limit(limits.javascript_memory_mb * 1024 * 1024);
-        runtime.set_max_stack_size(256 * 1024);
+        runtime.set_max_stack_size(limits.mode.javascript_stack_bytes());
         let deadline = std::sync::Arc::new(std::sync::Mutex::new(Instant::now()));
         let interrupt = deadline.clone();
         let budget = Duration::from_millis(limits.javascript_timeout_ms);
@@ -794,6 +794,47 @@ mod tests {
         assert!(page.text().contains("nonce allowed and eval blocked"));
         assert_ne!(page.title, "escaped");
         assert!(!session.warnings.is_empty());
+    }
+    #[test]
+    fn expanded_mode_accepts_a_large_valid_call_frame_and_bounds_recursion() {
+        let parameters = (0..20_000)
+            .map(|i| format!("a{i}"))
+            .collect::<Vec<_>>()
+            .join(",");
+        let source=format!("<p id='result'>before</p><script>function large({parameters}){{return 'Large call frame executed'}}document.getElementById('result').textContent=large();</script>");
+        let limits = crate::limits::Limits::expanded();
+        let session = Session::new_policy(
+            source.as_bytes(),
+            &Default::default(),
+            "https://fixture.invalid/",
+            &[],
+            &limits,
+        )
+        .unwrap();
+        assert!(session.warnings.is_empty(), "{:?}", session.warnings);
+        assert!(crate::engine::render(&session.snapshot().unwrap(), 80)
+            .unwrap()
+            .text()
+            .contains("Large call frame executed"));
+        let source=br#"<p id='result'>before</p><script>function recurse(){return 1+recurse()}try{recurse()}catch(error){if(!String(error.message).toLowerCase().includes('stack'))throw error;document.getElementById('result').textContent='Stack bound recovered'}</script>"#;
+        for limits in [
+            crate::limits::Limits::default(),
+            crate::limits::Limits::expanded(),
+        ] {
+            let session = Session::new_policy(
+                source,
+                &Default::default(),
+                "https://fixture.invalid/",
+                &[],
+                &limits,
+            )
+            .unwrap();
+            assert!(session.warnings.is_empty(), "{:?}", session.warnings);
+            assert!(crate::engine::render(&session.snapshot().unwrap(), 80)
+                .unwrap()
+                .text()
+                .contains("Stack bound recovered"));
+        }
     }
     #[test]
     fn infinite_loop_is_interrupted() {

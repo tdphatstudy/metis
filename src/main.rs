@@ -37,6 +37,11 @@ struct Args {
     /// Skip the profile picker and open this profile
     #[arg(long)]
     profile: Option<String>,
+    /// Capacity preset for this session: standard or expanded
+    #[arg(long, value_name = "MODE")]
+    resource_mode: Option<limits::ResourceMode>,
+    #[arg(long, hide = true, default_value = "standard")]
+    worker_resource_mode: limits::ResourceMode,
     #[arg(long, hide = true)]
     worker: bool,
     #[arg(long, hide = true, default_value_t = 192)]
@@ -143,7 +148,7 @@ impl Drop for Screen {
 fn main() -> Result<()> {
     let args = Args::parse();
     if args.worker {
-        return worker::run(args.worker_memory_mb);
+        return worker::run(args.worker_memory_mb, args.worker_resource_mode);
     }
     if matches!(args.command, Some(Action::Doctor)) {
         println!(
@@ -198,12 +203,23 @@ fn main() -> Result<()> {
     db.busy_timeout(std::time::Duration::from_secs(2))?;
     db.pragma_update(None, "journal_mode", "WAL")?;
     db.execute_batch("CREATE TABLE IF NOT EXISTS history(url TEXT NOT NULL, visited INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS bookmarks(url TEXT PRIMARY KEY);")?;
-    browser::run(&mut terminal, &db, &profile, args.url)
+    browser::run(&mut terminal, &db, &profile, args.url, args.resource_mode)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn resource_capacity_is_optional_and_worker_capacity_is_separate() {
+        let args = Args::try_parse_from(["metis"]).unwrap();
+        assert!(args.resource_mode.is_none());
+        assert_eq!(args.worker_resource_mode, limits::ResourceMode::Standard);
+        let args = Args::try_parse_from(["metis", "--resource-mode", "expanded"]).unwrap();
+        assert_eq!(args.resource_mode, Some(limits::ResourceMode::Expanded));
+        assert!(!args.worker);
+        assert_eq!(args.worker_resource_mode, limits::ResourceMode::Standard);
+        assert!(Args::try_parse_from(["metis", "--resource-mode", "unlimited"]).is_err());
+    }
     #[test]
     fn profile_names_cannot_escape_directory() {
         for s in ["", "..", "../x", "a/b", "a\\b"] {

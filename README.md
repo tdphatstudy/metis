@@ -32,6 +32,14 @@ Launching `metis` opens the profile picker. Use Up/Down and Enter to select a pr
 
 `--profile NAME` is an optional shortcut to skip the picker. A URL argument remains optional.
 
+For experimental larger-script pages, start a session with:
+
+```sh
+cargo run --locked -- --resource-mode expanded
+```
+
+This still opens the profile picker and browser TUI. Expanded mode permits 24 MB of shared script/CSS resources, a 96 MiB JavaScript heap, a bounded 1 MiB JS stack, a 2-second JS operation budget, a 384 MiB worker address-space ceiling and a 10-second IPC deadline. Serialized requests have a separate 40 MB ceiling; HTML and replies retain their existing bounds. The flag applies only to this session; saving unrelated settings does not persist it. To save a preset for a profile, open Settings (`s`), select Resource preset and press Enter, then reopen the profile to apply it. It does not establish YouTube/Google compatibility: browser APIs and other acceptance requirements remain incomplete. Normal no-argument startup preserves the standard v0.1 limits.
+
 Keys: `Ctrl+L` or `o` enters an address/search query, Enter loads/follows a link, Tab selects links, `j/k` scrolls, Left/Right scrolls code horizontally, Alt+Left/Right goes back/forward, Ctrl+T opens a tab, Ctrl+W closes it, F6 switches tabs, `/` finds text and `n` finds the next match, `b` saves a bookmark, `h` opens history, `B` opens bookmarks, `s` opens settings, `f` opens forms, `q` quits. Ctrl-C exits. Profile data is in `$XDG_DATA_HOME/metis` or `~/.local/share/metis`. A profile can only be opened by one process.
 
 ## Current implementation

@@ -25,6 +25,28 @@ pub(crate) fn http_url(url: &url::Url) -> Result<()> {
     }
     Ok(())
 }
+fn transport_failure(error: &anyhow::Error) -> Option<String> {
+    let mut transport = false;
+    let mut status = None;
+    for cause in error.chain().take(16) {
+        if let Some(error) = cause.downcast_ref::<reqwest::Error>() {
+            transport = true;
+            if error.is_timeout() {
+                return Some("Request timed out".into());
+            }
+            status = status.or(error.status());
+        }
+        if let Some(error) = cause.downcast_ref::<std::io::Error>() {
+            transport = true;
+            if error.kind() == std::io::ErrorKind::TimedOut {
+                return Some("Request timed out".into());
+            }
+        }
+    }
+    status
+        .map(|status| format!("HTTP {}", status.as_u16()))
+        .or_else(|| transport.then(|| "Request failed".into()))
+}
 fn read(response: reqwest::blocking::Response, limit: usize) -> Result<String> {
     let mut consumed = 0;
     read_counted(response, limit, &mut consumed)
@@ -230,8 +252,7 @@ impl Broker {
         let cached = self
             .cache
             .get(&self.key)
-            .context("Document is no longer cached; reload the page")?
-            .clone();
+            .context("Document is no longer cached; reload the page")?;
         if self.active.as_ref().is_none_or(|(key, _)| *key != self.key) {
             self.active = None;
             let mut worker = crate::worker::Worker::spawn(&cached.request.limits)?;
@@ -254,7 +275,7 @@ impl Broker {
         let mut reply = result?;
         if let Some(page) = &mut reply.page {
             page.url = cached.url.clone();
-            page.warnings.extend(cached.warnings);
+            page.warnings.extend(cached.warnings.iter().cloned());
             page.validate()?;
             if let Some(current) = self.cache.get_mut(&self.key) {
                 for policy in &page.policies {
@@ -1027,14 +1048,8 @@ impl Broker {
                 Err(error) => {
                     // reqwest errors may contain full URLs (including credentials
                     // or query tokens). Keep transport diagnostics independent of URLs.
-                    let detail = if let Some(error) = error.downcast_ref::<reqwest::Error>() {
-                        if let Some(status) = error.status() {
-                            format!("HTTP {}", status.as_u16())
-                        } else if error.is_timeout() {
-                            "Request timed out".into()
-                        } else {
-                            "Request failed".into()
-                        }
+                    let detail = if let Some(detail) = transport_failure(&error) {
+                        detail
                     } else {
                         error
                             .to_string()
@@ -1153,6 +1168,26 @@ mod navigation_tests {
             &page.url,
             "https://document.invalid/dir/page?old=2#start"
         ));
+    }
+    #[test]
+    fn wrapped_transport_failures_classify_without_exposing_request_urls() {
+        let timeout = anyhow::Error::new(std::io::Error::new(
+            std::io::ErrorKind::TimedOut,
+            "https://user:secret@example.com/private?token=hidden",
+        ))
+        .context("response body");
+        assert_eq!(
+            transport_failure(&timeout).as_deref(),
+            Some("Request timed out")
+        );
+        let failure = anyhow::Error::new(std::io::Error::other(
+            "https://user:secret@example.com/private?token=hidden",
+        ));
+        assert_eq!(
+            transport_failure(&failure).as_deref(),
+            Some("Request failed")
+        );
+        assert!(transport_failure(&anyhow::anyhow!("Resource exceeds byte limit")).is_none());
     }
     #[test]
     fn discovery_metadata_cannot_remove_http_policies_or_exceed_policy_bounds() {

@@ -35,3 +35,11 @@ base64 = "0.22"
 lto = "thin"
 codegen-units = 1
 strip = "symbols"
+
+# Keep the embedded interpreter practical under the same execution deadlines
+# when running the development TUI or its behavior tests.
+[profile.dev.package.rquickjs-sys]
+opt-level = 2
+
+[profile.test.package.rquickjs-sys]
+opt-level = 2

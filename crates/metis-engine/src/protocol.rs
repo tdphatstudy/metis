@@ -1,6 +1,14 @@
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 pub const MAX_REQUEST: usize = 8_000_000;
+/// Bounds serialized JSON, independently of decoded resource budgets.
+pub const EXPANDED_MAX_REQUEST: usize = 40_000_000;
+pub fn request_limit(mode: crate::limits::ResourceMode) -> usize {
+    match mode {
+        crate::limits::ResourceMode::Standard => MAX_REQUEST,
+        crate::limits::ResourceMode::Expanded => EXPANDED_MAX_REQUEST,
+    }
+}
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum NavigationKind {
@@ -110,6 +118,12 @@ pub struct RenderRequest {
     pub limits: crate::limits::Limits,
 }
 impl RenderRequest {
+    pub fn validate_for_mode(&self, mode: crate::limits::ResourceMode) -> anyhow::Result<()> {
+        if self.limits.mode != mode {
+            anyhow::bail!("Renderer resource mode differs from trusted worker mode");
+        }
+        self.validate()
+    }
     pub fn validate(&self) -> anyhow::Result<()> {
         self.limits.validate()?;
         if self.csp.len() > 32
@@ -198,6 +212,54 @@ pub struct Reply {
     pub prevented: bool,
     pub error: Option<String>,
 }
+/// Serializing must also stop at the wire budget: decoded strings can expand
+/// sixfold under JSON escaping. No partial frame is sent on serialization failure.
+pub fn encode_request(
+    envelope: &Envelope,
+    mode: crate::limits::ResourceMode,
+) -> anyhow::Result<Vec<u8>> {
+    let mut writer = FrameWriter {
+        bytes: Vec::new(),
+        limit: request_limit(mode) - 1,
+    };
+    serde_json::to_writer(&mut writer, envelope)?;
+    writer.bytes.push(b'\n');
+    Ok(writer.bytes)
+}
+struct FrameWriter {
+    bytes: Vec<u8>,
+    limit: usize,
+}
+impl std::io::Write for FrameWriter {
+    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+        let length = self
+            .bytes
+            .len()
+            .checked_add(data.len())
+            .filter(|length| *length <= self.limit)
+            .ok_or_else(|| {
+                std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "Renderer request exceeds serialized frame limit",
+                )
+            })?;
+        if length > self.bytes.capacity() {
+            let capacity = self
+                .bytes
+                .capacity()
+                .max(4096)
+                .saturating_mul(2)
+                .max(length)
+                .min(self.limit);
+            self.bytes.reserve_exact(capacity - self.bytes.len());
+        }
+        self.bytes.extend_from_slice(data);
+        Ok(data.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
 /// Every frame is bounded before JSON parsing, including a missing delimiter.
 pub fn frame(reader: &mut impl std::io::BufRead, max: usize) -> anyhow::Result<Option<Vec<u8>>> {
     use std::io::{BufRead, Read};
@@ -218,6 +280,72 @@ pub fn frame(reader: &mut impl std::io::BufRead, max: usize) -> anyhow::Result<O
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn request_serialization_bounds_escaping_before_allocating_the_complete_frame() {
+        use std::io::Write;
+        let mut writer = FrameWriter {
+            bytes: Vec::new(),
+            limit: 16,
+        };
+        writer.write_all(b"12345678").unwrap();
+        assert!(writer.write_all(b"123456789").is_err());
+        assert_eq!(writer.bytes, b"12345678");
+        assert!(writer.bytes.capacity() <= 16);
+        let envelope = Envelope {
+            id: 7,
+            payload: Command::Resize { width: 80 },
+        };
+        let mut expected = serde_json::to_vec(&envelope).unwrap();
+        expected.push(b'\n');
+        assert_eq!(
+            encode_request(&envelope, crate::limits::ResourceMode::Standard).unwrap(),
+            expected
+        );
+    }
+    #[test]
+    fn trusted_mode_controls_resource_validation_and_serialized_frame_budget() {
+        use crate::limits::{Limits, ResourceMode};
+        let mut request = RenderRequest {
+            version: 1,
+            html: "<p>page</p>".into(),
+            width: 80,
+            javascript: false,
+            resources: BTreeMap::from([("/large.js".into(), "x".repeat(3_000_000))]),
+            base_url: "https://example.com/".into(),
+            csp: vec![],
+            limits: Limits::default(),
+        };
+        assert!(request.validate().is_err());
+        request.limits = Limits::expanded();
+        request.validate_for_mode(ResourceMode::Expanded).unwrap();
+        assert!(request.validate_for_mode(ResourceMode::Standard).is_err());
+        request
+            .resources
+            .insert("/large.js".into(), "\0".repeat(7_000_000));
+        request.validate().unwrap();
+        let envelope = Envelope {
+            id: 1,
+            payload: Command::Render { request },
+        };
+        assert!(encode_request(&envelope, ResourceMode::Expanded).is_err());
+        let mut encoded = serde_json::to_vec(&envelope).unwrap();
+        encoded.push(b'\n');
+        assert!(encoded.len() > request_limit(ResourceMode::Expanded));
+        assert!(frame(
+            &mut std::io::Cursor::new(&encoded),
+            request_limit(ResourceMode::Expanded)
+        )
+        .is_err());
+        assert_eq!(request_limit(ResourceMode::Standard), 8_000_000);
+        assert_eq!(crate::engine::MAX_OUTPUT, 8_000_000);
+    }
+    #[test]
+    fn oversized_frames_stop_reading_at_the_bound() {
+        let mut input = std::io::Cursor::new(vec![b'x'; 100]);
+        assert!(frame(&mut input, 16).is_err());
+        assert_eq!(input.position(), 17);
+        assert!(frame(&mut std::io::Cursor::new(b"unterminated"), 100).is_err());
+    }
     #[test]
     fn location_metadata_is_canonical_consistent_and_byte_bounded() {
         let mut parts = LocationParts::new("https://example.com:443/path?x=1#part").unwrap();

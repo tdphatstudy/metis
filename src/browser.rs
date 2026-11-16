@@ -239,6 +239,7 @@ pub fn run<B: Backend<Error = std::io::Error>>(
     db: &Connection,
     profile: &str,
     initial: Option<String>,
+    resource_mode: Option<crate::limits::ResourceMode>,
 ) -> Result<()> {
     db.execute_batch(
         "CREATE TABLE IF NOT EXISTS page_metadata(url TEXT PRIMARY KEY,title TEXT NOT NULL)",
@@ -246,9 +247,19 @@ pub fn run<B: Backend<Error = std::io::Error>>(
     let depth = crate::terminal::Depth::detect();
     let config_path = crate::config::path(profile)?;
     let mut settings = crate::config::load(&config_path)?;
+    let mut effective_limits = resource_mode
+        .map(crate::limits::Limits::for_mode)
+        .unwrap_or_else(|| settings.limits.clone());
+    effective_limits.max_tabs = settings.limits.max_tabs;
+    effective_limits.validate()?;
+    let capacity_label = if effective_limits.mode == crate::limits::ResourceMode::Expanded {
+        "Expanded | "
+    } else {
+        ""
+    };
     let mut setting_index = 0usize;
     let mut broker =
-        crate::network::Broker::new(&crate::root()?.join(profile), settings.limits.clone())?;
+        crate::network::Broker::new(&crate::root()?.join(profile), effective_limits.clone())?;
     let download_manager =
         crate::downloads::Manager::new(&crate::root()?.join(profile), broker.cookies())?;
     let downloads = download_manager.handle.clone();
@@ -902,7 +913,7 @@ pub fn run<B: Backend<Error = std::io::Error>>(
                         .border_set(crate::config::border(settings.ascii_borders))
                         .borders(Borders::ALL)
                         .title(format!(
-                            "Metis | {profile} | {}",
+                            "Metis | {profile} | {capacity_label}{}",
                             if mode == Mode::Address {
                                 "Address — Enter opens"
                             } else {
@@ -998,6 +1009,7 @@ pub fn run<B: Backend<Error = std::io::Error>>(
             }
             if mode == Mode::Diagnostics {
                 let mut lines = vec!["Page diagnostics".to_string(),t.url.clone(),format!("{} visible lines · {} links · {} resource references",t.page.lines.len(),t.page.links.len(),t.page.resources.len()),"Esc returns · Up/Down scroll".into(),String::new()];
+                lines.insert(3,format!("Resource mode: {} · script/style budget {} bytes",effective_limits.mode,effective_limits.resource_bytes));
                 lines.extend(t.page.warnings.iter().enumerate().map(|(i,w)|format!("{}. {w}",i+1)));
                 if t.page.warnings.is_empty(){lines.push("No document warnings".into());}
                 f.render_widget(NativeNotice{text:&lines.join("\n"),base,scroll:diagnostic_scroll},areas[2]);
@@ -1085,6 +1097,7 @@ pub fn run<B: Backend<Error = std::io::Error>>(
                     format!("JavaScript: {}", settings.javascript),
                     format!("Online search suggestions: {} (sends typed searches to provider)", settings.search_suggestions),
                     format!("Suggestion URL: {}", settings.suggestion_url),
+                    format!("Resource preset: {} (active: {})",settings.limits.mode,effective_limits.mode),
                 ];
                 let text = if mode == Mode::SettingValue {
                     format!("Edit setting\n\n{input}\n\nEnter saves | Esc cancels")
@@ -1245,10 +1258,10 @@ pub fn run<B: Backend<Error = std::io::Error>>(
             continue;
         }
         if ctrl && key.code == KeyCode::Char('t') {
-            if tabs.len() == settings.limits.max_tabs {
+            if tabs.len() == effective_limits.max_tabs {
                 status = format!(
                     "Maximum {} tabs for this profile.",
-                    settings.limits.max_tabs
+                    effective_limits.max_tabs
                 );
                 continue;
             }
@@ -1590,7 +1603,7 @@ pub fn run<B: Backend<Error = std::io::Error>>(
             match key.code {
                 KeyCode::Esc => mode = Mode::Browse,
                 KeyCode::Up | KeyCode::Char('k') => setting_index = setting_index.saturating_sub(1),
-                KeyCode::Down | KeyCode::Char('j') => setting_index = (setting_index + 1).min(6),
+                KeyCode::Down | KeyCode::Char('j') => setting_index = (setting_index + 1).min(7),
                 KeyCode::Enter => {
                     match setting_index {
                         0 | 1 | 6 => {
@@ -1613,10 +1626,25 @@ pub fn run<B: Backend<Error = std::io::Error>>(
                         }
                         3 => settings.ascii_borders = !settings.ascii_borders,
                         4 => settings.javascript = !settings.javascript,
-                        _ => settings.search_suggestions = !settings.search_suggestions,
+                        5 => settings.search_suggestions = !settings.search_suggestions,
+                        7 => {
+                            let next =
+                                if settings.limits.mode == crate::limits::ResourceMode::Standard {
+                                    crate::limits::ResourceMode::Expanded
+                                } else {
+                                    crate::limits::ResourceMode::Standard
+                                };
+                            let tabs = settings.limits.max_tabs;
+                            settings.limits = crate::limits::Limits::for_mode(next);
+                            settings.limits.max_tabs = tabs;
+                        }
+                        _ => {}
                     }
                     if mode == Mode::Settings {
                         status = match crate::config::save(&config_path, &settings) {
+                            Ok(()) if setting_index == 7 => {
+                                "Resource preset saved; reopen this profile to apply".into()
+                            }
                             Ok(()) => "Settings saved".into(),
                             Err(e) => e.to_string(),
                         };

@@ -25,13 +25,15 @@ The TUI sends requests to the broker on a background thread, so slow requests do
 
 The broker first renders HTML without JavaScript to discover supported subresources and document policies. It loads bounded same-origin resources, then creates the active document worker. The active worker retains its VM between click, field-change, submit, timer and resize commands. A click or submit is dispatched before its default action; `preventDefault` suppresses navigation/submission. Dirty form fields remain pending until the corresponding response acknowledges them.
 
+The optional expanded preset is selected in the broker before launching a worker; its mode and actual address-space budget cannot be increased by request JSON. The settings editor stores a preset for the next profile open; a CLI preset is session-only. Active commands borrow cached resource data instead of duplicating it for every event/tick.
+
 Only one document worker remains active. Other tabs keep bounded source/resource snapshots and UI state. Activating one recreates its VM; arbitrary JavaScript heap state does not survive suspension. The five-tab contract does not promise background execution.
 
 ## Trust boundaries
 
 Only the broker accesses the network and profile storage. Website HTML/CSS/JavaScript runs in a separate Bubblewrap process with no profile mounts or network namespace access. After startup, seccomp blocks file opens, sockets and new processes. Sandbox failure fails closed.
 
-Both directions of IPC are byte bounded and numbered. The broker validates returned page metadata, ranges and text before displaying it. Resource limits bound HTML, DOM complexity, scripts, timers, memory and execution time. Errors kill or discard the affected worker/document state and leave the browser able to navigate again.
+Both directions of IPC are byte bounded and numbered. The broker validates returned page metadata, ranges and text before displaying it. The trusted launch mode chooses the inbound frame ceiling before JSON parsing (8 MB standard, 40 MB expanded); the broker also bounds frame serialization. Per-request JSON cannot upgrade a worker’s launch mode or actual address-space allocation. Resource limits bound HTML, DOM complexity, scripts, timers, memory and execution time. Errors kill or discard the affected worker/document state and leave the browser able to navigate again.
 
 The DOM ID index is rebuilt in tree order after element or ID mutations. Text changes retain the index, avoiding repeated selector scans for scripts that update many nodes. Tests cover duplicate IDs, literal IDs, reordering, removal, renaming and detached elements.
 

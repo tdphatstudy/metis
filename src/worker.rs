@@ -19,11 +19,14 @@ pub struct Worker {
     sequence: u64,
     timeout: Duration,
     healthy: bool,
+    mode: crate::limits::ResourceMode,
 }
 impl Worker {
     pub fn spawn(limits: &crate::limits::Limits) -> Result<Self> {
         limits.validate()?;
         let mut child = crate::sandbox()?
+            .arg("--worker-resource-mode")
+            .arg(limits.mode.as_str())
             .arg("--worker-memory-mb")
             .arg(limits.worker_memory_mb.to_string())
             .stdin(Stdio::piped())
@@ -62,23 +65,26 @@ impl Worker {
             sequence: 0,
             timeout: Duration::from_millis(limits.worker_timeout_ms),
             healthy: true,
+            mode: limits.mode,
         })
     }
     pub fn healthy(&self) -> bool {
         self.healthy
     }
     pub fn request(&mut self, payload: Command) -> Result<Reply> {
+        if let Command::Render { request } = &payload {
+            request.validate_for_mode(self.mode)?;
+        }
         let image_operation = matches!(&payload, Command::Image { .. });
         let mut recoverable = false;
         self.sequence += 1;
-        let mut encoded = serde_json::to_vec(&Envelope {
-            id: self.sequence,
-            payload,
-        })?;
-        encoded.push(b'\n');
-        if encoded.len() > protocol::MAX_REQUEST {
-            bail!("Renderer request too large");
-        }
+        let encoded = protocol::encode_request(
+            &Envelope {
+                id: self.sequence,
+                payload,
+            },
+            self.mode,
+        )?;
         let mut input = self.input.take().context("Renderer input unavailable")?;
         let (sent, written) = mpsc::sync_channel(1);
         // A compromised renderer cannot stall the broker by refusing stdin.
@@ -132,7 +138,7 @@ impl Worker {
         result
     }
     pub fn render(&mut self, request: RenderRequest) -> Result<Page> {
-        request.validate()?;
+        request.validate_for_mode(self.mode)?;
         self.request(Command::Render { request })?
             .page
             .context("Missing initial page")
@@ -223,8 +229,19 @@ impl Document {
         Ok(Some(page))
     }
 }
-pub fn run(memory_mb: usize) -> Result<()> {
-    if !(64..=192).contains(&memory_mb) {
+fn validate_worker_request(
+    request: &RenderRequest,
+    mode: crate::limits::ResourceMode,
+    memory_mb: usize,
+) -> Result<()> {
+    request.validate_for_mode(mode)?;
+    if request.limits.worker_memory_mb > memory_mb {
+        bail!("Renderer memory budget exceeds trusted worker allocation");
+    }
+    Ok(())
+}
+pub fn run(memory_mb: usize, mode: crate::limits::ResourceMode) -> Result<()> {
+    if !(64..=mode.worker_memory_ceiling()).contains(&memory_mb) {
         bail!("Invalid worker memory limit");
     }
     for (resource, limit) in [
@@ -244,7 +261,7 @@ pub fn run(memory_mb: usize) -> Result<()> {
     let mut input = BufReader::new(io::stdin().lock());
     let mut output = io::stdout().lock();
     let mut document: Option<Document> = None;
-    while let Some(frame) = protocol::frame(&mut input, protocol::MAX_REQUEST)? {
+    while let Some(frame) = protocol::frame(&mut input, protocol::request_limit(mode))? {
         let envelope: Envelope = serde_json::from_slice(&frame)?;
         let mut output_frame = None;
         let result = (|| -> Result<(Option<Page>, bool)> {
@@ -270,6 +287,7 @@ pub fn run(memory_mb: usize) -> Result<()> {
                     Ok((None, false))
                 }
                 Command::Render { request } => {
+                    validate_worker_request(&request, mode, memory_mb)?;
                     let width = request.width;
                     document = Some(Document::new(request)?);
                     Ok((
@@ -399,6 +417,25 @@ pub fn run(memory_mb: usize) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn serialized_document_cannot_raise_trusted_worker_capacity() {
+        use crate::limits::{Limits, ResourceMode};
+        let request = RenderRequest {
+            version: 1,
+            html: "<p>page</p>".into(),
+            width: 80,
+            javascript: false,
+            resources: Default::default(),
+            base_url: "https://fixture.invalid/".into(),
+            csp: vec![],
+            limits: Limits::expanded(),
+        };
+        let serialized = serde_json::to_vec(&request).unwrap();
+        let request: RenderRequest = serde_json::from_slice(&serialized).unwrap();
+        assert!(validate_worker_request(&request, ResourceMode::Standard, 192).is_err());
+        assert!(validate_worker_request(&request, ResourceMode::Expanded, 192).is_err());
+        validate_worker_request(&request, ResourceMode::Expanded, 384).unwrap();
+    }
     #[test]
     fn failed_script_initialization_reports_bounded_cause_and_keeps_original_html() {
         let request = RenderRequest {
