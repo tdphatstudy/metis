@@ -11,6 +11,10 @@ use std::{
 struct DomNode {
     tag: String,
     #[serde(default)]
+    namespace: Option<String>,
+    #[serde(default)]
+    prefix: Option<String>,
+    #[serde(default)]
     node_id: usize,
     #[serde(default)]
     text: String,
@@ -32,6 +36,8 @@ fn from_node(node: NodeRef<'_, Node>, depth: usize, count: &mut usize) -> Result
         }
         Node::Element(el) => {
             result.tag = el.name().into();
+            result.namespace = Some(el.name.ns.to_string());
+            result.prefix = el.name.prefix.as_ref().map(ToString::to_string);
             result.attrs = el
                 .attrs()
                 .filter(|(k, _)| *k != "data-metis-node-id")
@@ -67,8 +73,9 @@ fn escape(text: &str) -> String {
         .replace('>', "&gt;")
         .replace('"', "&quot;")
 }
-// Style text is an HTML RAWTEXT context: entity escaping would change CSS.
-// Collect text before escaping closing delimiters, including split text nodes.
+// Unprefixed STYLE can reparse as HTML RAWTEXT or as foreign text, depending
+// on its output ancestry. Collect text before escaping markup delimiters,
+// including delimiters split across text nodes.
 fn style_text(node: &DomNode, out: &mut String, depth: usize, count: &mut usize) -> Result<()> {
     *count += 1;
     if depth > 256 || *count > crate::engine::MAX_NODES {
@@ -99,17 +106,21 @@ fn to_html(node: &DomNode, out: &mut String, depth: usize, count: &mut usize) ->
         return Ok(());
     }
     let is_element = !node.tag.starts_with('#');
+    let qualified_name = node
+        .prefix
+        .as_ref()
+        .map(|prefix| format!("{prefix}:{}", node.tag))
+        .unwrap_or_else(|| node.tag.clone());
     if is_element {
-        if node.tag.is_empty()
-            || !node
-                .tag
+        if qualified_name.is_empty()
+            || !qualified_name
                 .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b':'))
         {
             bail!("Invalid DOM tag");
         }
         out.push('<');
-        out.push_str(&node.tag);
+        out.push_str(&qualified_name);
         if node.node_id > 0 {
             out.push_str(&format!(" data-metis-node-id=\"{}\"", node.node_id));
         }
@@ -132,19 +143,17 @@ fn to_html(node: &DomNode, out: &mut String, depth: usize, count: &mut usize) ->
         }
         out.push('>');
     }
-    if node.tag == "style" {
+    if qualified_name.eq_ignore_ascii_case("style") {
         let mut text = String::new();
         for child in &node.children {
             style_text(child, &mut text, depth + 1, count)?;
         }
-        for (index, ch) in text.char_indices() {
-            if ch == '<'
-                && text
-                    .get(index..index + 7)
-                    .is_some_and(|s| s.eq_ignore_ascii_case("</style"))
-            {
-                // A CSS escape preserves a literal '<' inside valid CSS tokens
-                // while preventing a page-created text node from ending STYLE.
+        for ch in text.chars() {
+            if ch == '<' {
+                // A CSS escape preserves '<' inside CSS strings and prevents
+                // markup creation in either HTML RAWTEXT or foreign text. This
+                // also protects HTML STYLE nodes moved below SVG: their stored
+                // namespace alone does not determine the HTML parser context.
                 out.push_str("\\3c ");
             } else {
                 out.push(ch);
@@ -160,7 +169,7 @@ fn to_html(node: &DomNode, out: &mut String, depth: usize, count: &mut usize) ->
     }
     if is_element
         && !matches!(
-            node.tag.as_str(),
+            qualified_name.as_str(),
             "area"
                 | "base"
                 | "br"
@@ -178,7 +187,7 @@ fn to_html(node: &DomNode, out: &mut String, depth: usize, count: &mut usize) ->
         )
     {
         out.push_str("</");
-        out.push_str(&node.tag);
+        out.push_str(&qualified_name);
         out.push('>');
     }
     Ok(())
@@ -532,6 +541,8 @@ impl Session {
 mod event_tests;
 #[cfg(test)]
 mod location_tests;
+#[cfg(test)]
+mod namespace_tests;
 #[cfg(test)]
 mod scheduling_tests;
 #[cfg(test)]

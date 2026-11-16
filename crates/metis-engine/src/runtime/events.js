@@ -6,9 +6,10 @@
   const weakGet = (map, key) => apply(weakGetMethod, map, [key]);
   const weakSet = (map, key, value) => apply(weakSetMethod, map, [key, value]);
   const weakHas = (map, key) => apply(weakHasMethod, map, [key]);
-  const defineProperty = Object.defineProperty, nativeString = String;
+  const defineProperty = Object.defineProperty, nativeString = String, createObject = Object.create;
   const codePointAt = String.prototype.codePointAt, fromCodePoint = String.fromCodePoint;
   const targets = new NativeWeakMap(), events = new NativeWeakMap(), details = new NativeWeakMap();
+  const uiEvents = new NativeWeakMap(), mouseEvents = new NativeWeakMap();
   const errors = [];
   const ownDescriptor = Object.getOwnPropertyDescriptor;
   const exceptionMessage = ownDescriptor(DOMException.prototype, 'message')?.get;
@@ -123,6 +124,108 @@
       apply(initializeEvent, this, [nextType, bubbles, cancelable]); weakSet(details, this, detail);
     }
   }
+  // UI state is private just like base Event state: assigning an event field
+  // cannot forge the data delivered to listeners or the broker's trust flag.
+  function uiData(event) {
+    const state = weakGet(uiEvents, event);
+    if (!state) throw new TypeError('Illegal UIEvent invocation');
+    return state;
+  }
+  function mouseData(event) {
+    const state = weakGet(mouseEvents, event);
+    if (!state) throw new TypeError('Illegal MouseEvent invocation');
+    return state;
+  }
+  const long = value => value === undefined ? 0 : +value >> 0;
+  const short = value => value === undefined ? 0 : (+value << 16) >> 16;
+  const unsignedShort = value => value === undefined ? 0 : +value & 65535;
+  const finiteNumber = Number.isFinite;
+  function coordinate(value) {
+    const number = value === undefined ? 0 : +value;
+    if (!finiteNumber(number)) throw new TypeError('Expected finite mouse coordinate');
+    return number;
+  }
+  function viewValue(value) {
+    if (value == null) return null;
+    if (typeof adapters.isWindow !== 'function' || !adapters.isWindow(value)) throw new TypeError('Expected Window');
+    return value;
+  }
+  function relatedValue(value) {
+    if (value == null) return null;
+    if (!weakHas(targets, value)) throw new TypeError('Expected EventTarget');
+    return value;
+  }
+  class UIEvent extends Event {
+    constructor(type, options = {}) {
+      if (arguments.length < 1) throw new TypeError('UIEvent requires a type');
+      const init = dictionary(options);
+      super(type, init);
+      const detail = long(init.detail), view = viewValue(init.view);
+      weakSet(uiEvents, this, {detail, view});
+    }
+    get view() { return uiData(this).view; }
+    get detail() { return uiData(this).detail; }
+    initUIEvent(type, bubbles = false, cancelable = false, view = null, detail = 0) {
+      if (arguments.length < 1) throw new TypeError('initUIEvent requires a type');
+      const ui = uiData(this), nextType = eventType(type), nextView = viewValue(view), nextDetail = long(detail);
+      if (eventData(this).dispatching) return;
+      apply(initializeEvent, this, [nextType, bubbles, cancelable]);
+      ui.view = nextView; ui.detail = nextDetail;
+    }
+  }
+  const initializeUIEvent = UIEvent.prototype.initUIEvent;
+  const modifierFields = [
+    ['Alt', 'altKey'], ['Control', 'ctrlKey'], ['Meta', 'metaKey'],
+    ['AltGraph', 'modifierAltGraph'], ['CapsLock', 'modifierCapsLock'],
+    ['Fn', 'modifierFn'], ['FnLock', 'modifierFnLock'], ['Hyper', 'modifierHyper'],
+    ['NumLock', 'modifierNumLock'], ['ScrollLock', 'modifierScrollLock'],
+    ['Super', 'modifierSuper'], ['Symbol', 'modifierSymbol'], ['SymbolLock', 'modifierSymbolLock'],
+    ['Shift', 'shiftKey'],
+  ];
+  class MouseEvent extends UIEvent {
+    constructor(type, options = {}) {
+      if (arguments.length < 1) throw new TypeError('MouseEvent requires a type');
+      const init = dictionary(options);
+      super(type, init);
+      const modifiers = createObject(null);
+      for (let index = 0; index < modifierFields.length; index++) {
+        const pair = modifierFields[index]; modifiers[pair[0]] = !!init[pair[1]];
+      }
+      const button = short(init.button), buttons = unsignedShort(init.buttons);
+      const clientX = coordinate(init.clientX), clientY = coordinate(init.clientY), relatedTarget = relatedValue(init.relatedTarget);
+      const screenX = coordinate(init.screenX), screenY = coordinate(init.screenY);
+      weakSet(mouseEvents, this, {modifiers, button, buttons, clientX, clientY, relatedTarget, screenX, screenY});
+    }
+    getModifierState(key) {
+      const state = mouseData(this);
+      if (arguments.length < 1) throw new TypeError('getModifierState requires a key');
+      return ownDescriptor(state.modifiers, domString(key))?.value === true;
+    }
+    initMouseEvent(type, bubbles = false, cancelable = false, view = null, detail = 0,
+      screenX = 0, screenY = 0, clientX = 0, clientY = 0,
+      ctrlKey = false, altKey = false, shiftKey = false, metaKey = false, button = 0, relatedTarget = null) {
+      if (arguments.length < 1) throw new TypeError('initMouseEvent requires a type');
+      const state = mouseData(this), nextType = eventType(type), nextView = viewValue(view), nextDetail = long(detail);
+      const nextScreenX = long(screenX), nextScreenY = long(screenY), nextClientX = long(clientX), nextClientY = long(clientY);
+      const nextButton = short(button), nextRelated = relatedValue(relatedTarget);
+      if (eventData(this).dispatching) return;
+      apply(initializeUIEvent, this, [nextType, bubbles, cancelable, nextView, nextDetail]);
+      state.screenX = nextScreenX; state.screenY = nextScreenY; state.clientX = nextClientX; state.clientY = nextClientY;
+      state.button = nextButton; state.relatedTarget = nextRelated;
+      for (let index = 0; index < modifierFields.length; index++) state.modifiers[modifierFields[index][0]] = false;
+      state.modifiers.Control = !!ctrlKey; state.modifiers.Alt = !!altKey;
+      state.modifiers.Shift = !!shiftKey; state.modifiers.Meta = !!metaKey;
+    }
+  }
+  for (const field of ['screenX', 'screenY', 'clientX', 'clientY', 'button', 'buttons', 'relatedTarget']) {
+    defineProperty(MouseEvent.prototype, field, {get() { return mouseData(this)[field]; }, enumerable: true, configurable: true});
+  }
+  for (const [field, key] of [['altKey', 'Alt'], ['ctrlKey', 'Control'], ['metaKey', 'Meta'], ['shiftKey', 'Shift']]) {
+    defineProperty(MouseEvent.prototype, field, {get() { return mouseData(this).modifiers[key]; }, enumerable: true, configurable: true});
+  }
+  for (const [field, source] of [['x', 'clientX'], ['y', 'clientY']]) {
+    defineProperty(MouseEvent.prototype, field, {get() { return mouseData(this)[source]; }, enumerable: true, configurable: true});
+  }
   function createEvent(eventInterface) {
     if (arguments.length < 1) throw new TypeError('createEvent requires an interface');
     const source = domString(eventInterface);
@@ -137,6 +240,8 @@
     const defaults = {bubbles: false, cancelable: false, composed: false, detail: null};
     if (name === 'event' || name === 'events' || name === 'htmlevents' || name === 'svgevents') event = new Event('', defaults);
     else if (name === 'customevent') event = new CustomEvent('', defaults);
+    else if (name === 'uievent' || name === 'uievents') event = new UIEvent('', defaults);
+    else if (name === 'mouseevent' || name === 'mouseevents') event = new MouseEvent('', defaults);
     else throw new DOMException('Unsupported legacy event interface', 'NotSupportedError');
     eventData(event).initialized = false;
     return event;
@@ -147,6 +252,8 @@
   }
   Object.defineProperty(Event.prototype, Symbol.toStringTag, {value: 'Event', configurable: true});
   Object.defineProperty(CustomEvent.prototype, Symbol.toStringTag, {value: 'CustomEvent', configurable: true});
+  defineProperty(UIEvent.prototype, Symbol.toStringTag, {value: 'UIEvent', configurable: true});
+  defineProperty(MouseEvent.prototype, Symbol.toStringTag, {value: 'MouseEvent', configurable: true});
 
   function captureOption(options) {
     return options !== null && (typeof options === 'object' || typeof options === 'function') ? !!options.capture : !!options;
@@ -290,5 +397,5 @@
     return result;
   }
   const dispatchTrusted = (target, event) => dispatch(target, event, true);
-  return {Event, CustomEvent, EventTarget, createEvent, bind, dispatch, dispatchTrusted, defineHandlers, takeErrors, reportError: report};
+  return {Event, CustomEvent, UIEvent, MouseEvent, EventTarget, createEvent, bind, dispatch, dispatchTrusted, defineHandlers, takeErrors, reportError: report};
 })

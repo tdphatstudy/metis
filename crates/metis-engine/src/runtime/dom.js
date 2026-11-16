@@ -40,6 +40,10 @@
   const stringify = JSON.stringify;
   let count = 0;
   const nodes=new Map();const ids=new WeakMap();
+  const elementNames=new WeakMap();
+  const HTML_NS='http://www.w3.org/1999/xhtml';
+  const XML_NS='http://www.w3.org/XML/1998/namespace',XMLNS_NS='http://www.w3.org/2000/xmlns/';
+  function elementName(node){const data=elementNames.get(node);if(!data)throw new TypeError('Illegal Element invocation');return data;}
   const nodeTypes=Object.assign(Object.create(null),{'#text':3,'#processing-instruction':7,'#comment':8,'#document':9,'#doctype':10,'#document-fragment':11});
   let idIndex=null;
   const domString=value=>{if(typeof value==='symbol')throw new TypeError('Cannot convert a Symbol to DOMString');return String(value);};
@@ -94,11 +98,12 @@
   }
   const events=eventFactory(DOMException,{
     now:()=>now,
+    isWindow:value=>value===globalThis,
     parent:(target,event)=>target instanceof Node?(target.nodeType===9?(event.type==='load'?null:globalThis):target.parentNode):null,
     handler:(target,type)=>(target instanceof Node || target===globalThis)?target['on'+type]:null,
     defaultPassive:(type,target)=>['touchstart','touchmove','wheel','mousewheel'].includes(type) && (target===globalThis || target instanceof Node && [9].includes(target.nodeType) || target instanceof Node && ['html','body'].includes(target.tag))
   });
-  const {Event,CustomEvent,EventTarget}=events;
+  const {Event,CustomEvent,EventTarget,UIEvent,MouseEvent}=events;
   const styles=styleFactory(DOMException);
   class Node extends EventTarget {
     constructor(data) {
@@ -106,12 +111,13 @@
       if(++count > 50000) throw new RangeError('DOM node limit');
       nodes.set(count,this);ids.set(this,count);
       this.tag=data.tag; this.text=data.text || ''; this.attrs=Object.assign(Object.create(null),data.attrs);
+      if(!data.tag.startsWith('#'))elementNames.set(this,{localName:data.tag,namespaceURI:Object.hasOwn(data,'namespace')?data.namespace:HTML_NS,prefix:data.prefix ?? null});
       this.childNodes=[]; this.parentNode=null;
       for(const child of data.children || []) this.appendChild(makeNode(child));
       for(const [name,source] of Object.entries(this.attrs)){if(/^on[a-z]+$/.test(name))this[name]=new Function('event',source);}
     }
     get nodeType() { return nodeTypes[this.tag] ?? (this.tag.startsWith('#')?0:1); }
-    get tagName() { return this.nodeType===1?this.tag.toUpperCase():undefined; }
+    get tagName() { if(this.nodeType!==1)return undefined;const data=elementName(this),name=data.prefix===null?data.localName:data.prefix+':'+data.localName;return data.namespaceURI===HTML_NS?name.toUpperCase():name; }
     get nodeName() { return this.nodeType===1?this.tagName:this.nodeType===10?this.text:this.nodeType===7?this.attrs.target:this.tag; }
     get children() { return this.childNodes.filter(n=>n.nodeType===1); }
     get childElementCount() { return this.children.length; }
@@ -141,9 +147,9 @@
     set value(value) { value=String(value);if(this.tag==='textarea')this.textContent=value;else if(this.tag==='select'){for(const option of this.querySelectorAll('option')){if((option.getAttribute('value') ?? option.textContent)===value)option.setAttribute('selected','');else option.removeAttribute('selected');}}else this.setAttribute('value',value); }
     get checked() { return this.hasAttribute('checked'); }
     set checked(value) { if(value)this.setAttribute('checked','');else this.removeAttribute('checked'); }
-    getAttribute(name) { name=selectors.lower(domString(name));return Object.hasOwn(this.attrs,name)?this.attrs[name]:null; }
-    setAttribute(name,value) { name=selectors.lower(domString(name));this.attrs[name]=domString(value);if(name==='id')idIndex=null; }
-    removeAttribute(name) { name=selectors.lower(domString(name));delete this.attrs[name];if(name==='id')idIndex=null; }
+    getAttribute(name) { name=domString(name);if(this.nodeType===1 && elementName(this).namespaceURI===HTML_NS)name=selectors.lower(name);return Object.hasOwn(this.attrs,name)?this.attrs[name]:null; }
+    setAttribute(name,value) { name=domString(name);if(this.nodeType===1 && elementName(this).namespaceURI===HTML_NS)name=selectors.lower(name);this.attrs[name]=domString(value);if(name==='id')idIndex=null; }
+    removeAttribute(name) { name=domString(name);if(this.nodeType===1 && elementName(this).namespaceURI===HTML_NS)name=selectors.lower(name);delete this.attrs[name];if(name==='id')idIndex=null; }
     hasAttribute(name) { return this.getAttribute(name)!==null; }
     appendChild(node) { return this.insertBefore(node,null); }
     insertBefore(node,ref) {
@@ -201,10 +207,13 @@
     get classList() {
       const node=this;return {add(...names){node.className=[...new Set([...selectors.words(node.className),...names])].join(' ');},remove(...names){node.className=selectors.words(node.className).filter(n=>!names.includes(n)).join(' ');},contains(name){return selectors.words(node.className).includes(name);},toggle(name){const exists=this.contains(name);if(exists)this.remove(name);else this.add(name);return !exists;}};
     }
-    toJSON() { return {node_id:ids.get(this),tag:this.tag,text:this.text,attrs:this.attrs,children:this.childNodes}; }
+    toJSON() { const name=elementNames.get(this);return {node_id:ids.get(this),tag:this.tag,namespace:name?.namespaceURI ?? null,prefix:name?.prefix ?? null,text:this.text,attrs:this.attrs,children:this.childNodes}; }
   }
   class Element extends Node {
-    getElementsByTagName(tag){tag=selectors.lower(domString(tag));return collectElements(this,node=>tag==='*' || node.tag===tag);}
+    get namespaceURI(){return elementName(this).namespaceURI;}
+    get localName(){return elementName(this).localName;}
+    get prefix(){return elementName(this).prefix;}
+    getElementsByTagName(tag){tag=domString(tag);const htmlTag=selectors.lower(tag);return collectElements(this,node=>tag==='*' || (node.namespaceURI===HTML_NS?node.localName===htmlTag:node.tagName===tag));}
     getElementsByClassName(value){const names=selectors.words(domString(value));return names.length?collectElements(this,node=>{const classes=selectors.words(node.className);return names.every(name=>classes.includes(name));}):[];}
   }
   function makeNode(data){return data.tag.startsWith('#')?new Node(data):new Element(data);}
@@ -234,6 +243,22 @@
   document.getElementsByTagName=Element.prototype.getElementsByTagName;
   document.getElementsByClassName=Element.prototype.getElementsByClassName;
   document.createElement=tag=>new Element({tag:selectors.lower(domString(tag))});
+  document.createElementNS=function(namespace,qualifiedName,options){
+    if(this!==document)throw new TypeError('Illegal Document invocation');
+    if(arguments.length<2)throw new TypeError('createElementNS requires namespace and qualified name');
+    namespace=namespace==null?null:domString(namespace);qualifiedName=domString(qualifiedName);
+    if(namespace==='')namespace=null;
+    if(qualifiedName.length>1024 || namespace!==null && namespace.length>4096)throw new DOMException('Element name or namespace limit','QuotaExceededError');
+    const colon=qualifiedName.indexOf(':'),prefix=colon<0?null:qualifiedName.slice(0,colon),localName=colon<0?qualifiedName:qualifiedName.slice(colon+1);
+    // The current DOM name rules allow more than XML Names; this bounded
+    // implementation rejects names outside the snapshot serializer's subset.
+    const validLocal=/^(?:[A-Za-z][^\0\t\n\f\r />]*|[:_\u0080-\u{10FFFF}][A-Za-z0-9_.:\u0080-\u{10FFFF}-]*)$/u;
+    if(!validLocal.test(localName) || prefix!==null && (!prefix || /[\0\t\n\f\r />]/.test(prefix)))fail('InvalidCharacterError');
+    if(prefix!==null && namespace===null || prefix==='xml' && namespace!==XML_NS || (qualifiedName==='xmlns' || prefix==='xmlns') && namespace!==XMLNS_NS || namespace===XMLNS_NS && qualifiedName!=='xmlns' && prefix!=='xmlns')fail('NamespaceError');
+    if(!/^[A-Za-z][A-Za-z0-9-]*$/.test(localName) || prefix!==null && !/^[A-Za-z][A-Za-z0-9-]*$/.test(prefix))throw new DOMException('Element name is outside the supported snapshot subset','NotSupportedError');
+    if(options!==null && typeof options==='object' && (options.is!==undefined || options.customElementRegistry!==undefined))throw new DOMException('Custom element creation options are unsupported','NotSupportedError');
+    return new Element({tag:localName,namespace,prefix});
+  };
   document.createEvent=events.createEvent;
   document.createTextNode=text=>new Node({tag:'#text',text:domString(text)});
   document.createComment=text=>new Node({tag:'#comment',text:domString(text)});
@@ -250,6 +275,7 @@
   Object.assign(globalThis,events.bind(globalThis));
   events.defineHandlers(globalThis,handlerTypes);
   globalThis.EventTarget=EventTarget;globalThis.CustomEvent=CustomEvent;
+  globalThis.UIEvent=UIEvent;globalThis.MouseEvent=MouseEvent;
   globalThis.CSSStyleDeclaration=styles.CSSStyleDeclaration;
   globalThis.console=Object.freeze({log(){},warn(){},error(){},debug(){},info(){}});
   let id=0;const timers=new Map();
@@ -265,7 +291,7 @@
     takeNavigation(){return stringify(locations.takeNavigation());},
     commitLocation(encoded){const event=locations.commit(JSON.parse(encoded));if(event)events.dispatchTrusted(globalThis,event);},
     setField(id,value,checked){const node=nodes.get(id);if(!node)throw new Error('Unknown field');const changed=node.value!==value || (checked!==null && checked!==undefined && node.checked!==checked);node.value=value;if(checked!==null && checked!==undefined)node.checked=checked;return changed;},
-    event(id,type,value){const node=nodes.get(id);if(!node)throw new Error('Unknown event target');if(value!==null && value!==undefined)node.value=value;const event=new Event(type,{bubbles:true,cancelable:['click','submit'].includes(type)});return !events.dispatchTrusted(node,event);},
+    event(id,type,value){const node=nodes.get(id);if(!node)throw new Error('Unknown event target');if(value!==null && value!==undefined)node.value=value;const event=type==='click'?new MouseEvent(type,{bubbles:true,cancelable:true,composed:true,view:globalThis,detail:0}):new Event(type,{bubbles:true,cancelable:type==='submit'});return !events.dispatchTrusted(node,event);},
     ready(){document.readyState='interactive';events.dispatchTrusted(document,new Event('DOMContentLoaded',{bubbles:true}));document.readyState='complete';events.dispatchTrusted(globalThis,new Event('load'));},
     tick(time){now=time;let count=0;for(const [token,timer] of timers){if(timer.due<=now){timers.delete(token);if(timer.interval)timers.set(token,{...timer,due:now+timer.interval});try{Reflect.apply(timer.callback,globalThis,timer.args);}catch(error){events.reportError(error,'Timer callback');}if(++count>=100)break;}}scheduling.tick();return timers.size;},
     takeErrors(){return stringify(events.takeErrors());},

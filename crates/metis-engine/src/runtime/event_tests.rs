@@ -219,7 +219,7 @@ fn legacy_event_factory_requires_initialization_and_preserves_alias_behavior() {
         }
         check(calls===6 && bubbled===6,'legacy bubbling');
         reject(()=>document.createEvent(),'TypeError');reject(()=>document.createEvent(Symbol('Event')),'TypeError');
-        for(const name of ['',' Event','Event ','CustomEvents','MouseEvent','MouseEvents','UIEvent','UIEvents','MutationEvents','KeyboardEvent','event\0','E'.repeat(10000)])reject(()=>document.createEvent(name),'NotSupportedError');
+        for(const name of ['',' Event','Event ','CustomEvents','MutationEvents','KeyboardEvent','event\0','E'.repeat(10000)])reject(()=>document.createEvent(name),'NotSupportedError');
         const converted=document.createEvent({toString(){return 'Events';}});converted.initEvent('converted');check(target.dispatchEvent(converted),'DOMString interface conversion');
         document.getElementById('event-result').textContent='Event behavior verified';
         "#,
@@ -259,6 +259,7 @@ fn bridge_events_are_trusted_but_public_dispatch_cannot_create_trust() {
         document.addEventListener('DOMContentLoaded',event=>{if(!event.isTrusted || event.target!==document)throw new Error('lifecycle trust');});
         window.addEventListener('load',event=>{if(!event.isTrusted || event.target!==window)throw new Error('window lifecycle trust');});
         target.addEventListener('click',event=>{
+          if(event.isTrusted && (!(event instanceof MouseEvent) || !(event instanceof UIEvent) || event.view!==window || event.detail!==0 || !event.composed || event.button!==0 || event.buttons!==0))throw new Error('native activation MouseEvent data');
           if(event.isTrusted){event.preventDefault();nativeEvent=event;result.textContent='Trusted native click';}
           else result.textContent='Synthetic click stays untrusted';
         });
@@ -323,4 +324,83 @@ fn looping_listener_and_timer_cannot_swallow_execution_deadline() {
     )
     .unwrap();
     assert!(session.tick(100).is_err());
+}
+
+#[test]
+fn mouse_and_ui_events_convert_data_and_dispatch_real_instances() {
+    verify(
+        "<div id='parent'><button id='child'>child</button></div>",
+        r#"
+        const target=document.getElementById('child'),parent=document.getElementById('parent');
+        const basic=new UIEvent('resize');check(basic instanceof Event && basic.view===null && basic.detail===0,'UIEvent defaults');
+        const empty=new MouseEvent('click');
+        check(empty instanceof UIEvent && empty instanceof Event && empty.view===null && empty.detail===0 && empty.relatedTarget===null,'MouseEvent inheritance/defaults');
+        check(empty.screenX===0 && empty.screenY===0 && empty.clientX===0 && empty.clientY===0 && empty.button===0 && empty.buttons===0 && !empty.ctrlKey && !empty.shiftKey && !empty.isTrusted,'MouseEvent field defaults');
+        const event=new MouseEvent('click',{view:window,detail:4294967298,clientX:'12.9',clientY:-3.9,screenX:1.25,screenY:-4.5,button:65537,buttons:65538,ctrlKey:true,altKey:1,shiftKey:false,metaKey:true,modifierAltGraph:true,modifierCapsLock:true,bubbles:true,cancelable:true,composed:true,relatedTarget:parent});
+        check(event.view===window && event.detail===2 && event.clientX===12.9 && event.clientY===-3.9 && event.x===12.9 && event.y===-3.9 && event.screenX===1.25 && event.screenY===-4.5,'WebIDL numeric conversions');
+        check(event.button===1 && event.buttons===2 && event.relatedTarget===parent && event.ctrlKey && event.altKey && event.metaKey && !event.shiftKey,'button/modifier/reference data');
+        check(event.getModifierState('Control') && event.getModifierState('Alt') && event.getModifierState('AltGraph') && event.getModifierState('CapsLock') && !event.getModifierState('control') && !event.getModifierState('__proto__'),'case-sensitive modifier lookup');
+        let received=0;
+        target.addEventListener('click',actual=>{check(actual===event && actual instanceof MouseEvent && actual.target===target && !actual.isTrusted,'target MouseEvent');actual.preventDefault();received++;});
+        parent.addEventListener('click',actual=>{check(actual===event && actual.view===window && actual.relatedTarget===parent && actual.clientX===12.9 && actual.defaultPrevented,'bubbled data');received++;});
+        check(!target.dispatchEvent(event) && received===2 && event.defaultPrevented,'MouseEvent cancellation and bubbling');
+        check(Object.prototype.toString.call(event)==='[object MouseEvent]' && Object.prototype.toString.call(basic)==='[object UIEvent]','interface tags');
+        let readonly=false;try{(function(){'use strict';event.clientX=99;})();}catch(error){readonly=error instanceof TypeError;}check(readonly && event.clientX===12.9,'readonly data');
+        document.getElementById('event-result').textContent='Event behavior verified';
+        "#,
+    );
+}
+
+#[test]
+fn legacy_mouse_ui_aliases_initialize_and_ignore_reinitialization_while_dispatching() {
+    verify(
+        "",
+        r#"
+        const target=new EventTarget(),related=document.body;
+        for(const name of ['UIEvent','UIEvents','uIeVeNtS']){
+          const event=document.createEvent(name);check(event instanceof UIEvent && !(event instanceof MouseEvent) && event.type==='' && event.detail===0 && event.view===null,'legacy UI defaults');
+          let rejected=false;try{target.dispatchEvent(event);}catch(error){rejected=error.name==='InvalidStateError';}check(rejected,'uninitialized UIEvent');
+          event.initUIEvent('ui',true,true,window,-5);check(event.type==='ui' && event.bubbles && event.cancelable && event.view===window && event.detail===-5 && target.dispatchEvent(event),'legacy UI initialization');
+          event.initUIEvent('reset');check(event.view===null && event.detail===0 && !event.bubbles && !event.cancelable,'UI reset defaults');
+        }
+        for(const name of ['MouseEvent','MouseEvents','mOuSeEvEnTs']){
+          const event=document.createEvent(name);check(event instanceof MouseEvent && event.type==='' && event.relatedTarget===null,'legacy Mouse defaults');
+          let rejected=false;try{target.dispatchEvent(event);}catch(error){rejected=error.name==='InvalidStateError';}check(rejected,'uninitialized MouseEvent');
+          event.initMouseEvent('legacy-mouse',true,true,window,2,10,20,30,40,true,false,true,false,2,related);
+          check(event.view===window && event.detail===2 && event.screenX===10 && event.screenY===20 && event.clientX===30 && event.clientY===40 && event.button===2 && event.relatedTarget===related && event.ctrlKey && !event.altKey && event.shiftKey && !event.metaKey,'legacy mouse arguments');
+          const listener=actual=>{actual.initMouseEvent('ignored');check(actual.type==='legacy-mouse' && actual.view===window && actual.clientX===30 && actual.relatedTarget===related && actual.ctrlKey,'init during dispatch ignored');actual.preventDefault();};
+          target.addEventListener('legacy-mouse',listener);
+          check(!target.dispatchEvent(event) && event.defaultPrevented && !event.isTrusted,'legacy cancellation');target.removeEventListener('legacy-mouse',listener);
+          event.initMouseEvent('reset');check(event.view===null && event.detail===0 && event.clientX===0 && event.relatedTarget===null && event.button===0 && !event.ctrlKey && !event.shiftKey && !event.defaultPrevented && event.target===null && !event.isTrusted,'legacy reset defaults');
+          check(target.dispatchEvent(event),'legacy reset dispatch');
+        }
+        document.getElementById('event-result').textContent='Event behavior verified';
+        "#,
+    );
+}
+
+#[test]
+fn mouse_ui_invalid_arguments_and_forged_receivers_fail_without_mutating_existing_events() {
+    verify(
+        "",
+        r#"
+        const reject=callback=>{let rejected=false;try{callback();}catch(error){rejected=error instanceof TypeError;}check(rejected,'Expected TypeError');};
+        reject(()=>new UIEvent());reject(()=>new MouseEvent());reject(()=>MouseEvent('click'));
+        reject(()=>new MouseEvent(Symbol('click')));reject(()=>new UIEvent('resize',42));
+        reject(()=>new UIEvent('resize',{view:{}}));reject(()=>new MouseEvent('click',{relatedTarget:{}}));
+        reject(()=>new MouseEvent('click',{clientX:1n}));reject(()=>new MouseEvent('click',{screenX:Infinity}));reject(()=>new MouseEvent('click',{clientY:NaN}));reject(()=>new MouseEvent('click',{buttons:Symbol()}));
+        reject(()=>new UIEvent('resize',{detail:1n}));
+        reject(()=>Object.getOwnPropertyDescriptor(UIEvent.prototype,'view').get.call(new Event('x')));
+        reject(()=>Object.getOwnPropertyDescriptor(MouseEvent.prototype,'clientX').get.call(new UIEvent('x')));
+        reject(()=>MouseEvent.prototype.getModifierState.call(new Event('x'),'Control'));
+        reject(()=>MouseEvent.prototype.initMouseEvent.call({},'click'));reject(()=>UIEvent.prototype.initUIEvent.call({},'resize'));
+        const event=new MouseEvent('original',{view:window,detail:3,clientX:9,ctrlKey:true});
+        reject(()=>event.getModifierState());reject(()=>event.getModifierState(Symbol()));
+        reject(()=>event.initMouseEvent());reject(()=>event.initUIEvent());
+        reject(()=>event.initMouseEvent('changed',true,true,{},1));
+        reject(()=>event.initMouseEvent('changed',true,true,null,1,2,3,4,5,false,false,false,false,0,{}));
+        check(event.type==='original' && event.view===window && event.detail===3 && event.clientX===9 && event.ctrlKey,'invalid legacy calls leave existing data intact');
+        document.getElementById('event-result').textContent='Event behavior verified';
+        "#,
+    );
 }
