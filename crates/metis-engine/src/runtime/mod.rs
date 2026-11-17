@@ -278,6 +278,16 @@ impl Session {
         headers: &[String],
         limits: &crate::limits::Limits,
     ) -> Result<Self> {
+        Self::new_policy_with_width(html, resources, base, headers, limits, 80)
+    }
+    pub fn new_policy_with_width(
+        html: &[u8],
+        resources: &BTreeMap<String, String>,
+        base: &str,
+        headers: &[String],
+        limits: &crate::limits::Limits,
+        columns: usize,
+    ) -> Result<Self> {
         #[cfg(test)]
         let _test_vm = isolate_test_vm();
         let document = Html::parse_document(&String::from_utf8_lossy(html));
@@ -331,7 +341,7 @@ impl Session {
                 warnings.push("JavaScript modules are unsupported".into());
             }
         }
-        Self::build(document, scripts, warnings, policy, limits, base)
+        Self::build(document, scripts, warnings, policy, limits, base, columns)
     }
 
     fn build(
@@ -341,6 +351,7 @@ impl Session {
         policy: crate::csp::Policy,
         limits: &crate::limits::Limits,
         document_url: &str,
+        columns: usize,
     ) -> Result<Self> {
         let mut dom =
             from_node(document.tree.root(), 0, &mut 0).context("DOM input construction failed")?;
@@ -371,6 +382,10 @@ impl Session {
         let context =
             rquickjs::Context::full(&runtime).context("JavaScript context allocation failed")?;
         let bridge = context.with(|ctx| -> Result<_> {
+            let media: rquickjs::Function = ctx.eval(include_str!("media_queries.js"))?;
+            ctx.globals().set("__metisMediaFactory", media)?;
+            ctx.globals()
+                .set("__metisViewportColumns", columns.clamp(10, 240))?;
             let scheduling: rquickjs::Function = ctx.eval(include_str!("scheduling.js"))?;
             ctx.globals().set("__metisSchedulingFactory", scheduling)?;
             let locations: rquickjs::Function = ctx.eval(include_str!("location.js"))?;
@@ -625,6 +640,30 @@ impl Session {
             Ok(jobs || pending.call::<_, bool>(())?)
         })
     }
+    pub fn set_viewport(&mut self, columns: usize) -> Result<()> {
+        #[cfg(test)]
+        let _test_vm = isolate_test_vm();
+        self.reset_deadline()?;
+        self.context.with(|ctx| -> Result<()> {
+            let bridge = self.bridge.clone().restore(&ctx)?;
+            let update: rquickjs::Function = bridge.get("viewport")?;
+            let result = update.call::<_, bool>((columns.clamp(10, 240),));
+            if result.is_err() {
+                ctx.catch();
+            }
+            Self::ensure_budget(&self.deadline, self.budget)?;
+            if result? {
+                for _ in 0..100 {
+                    if !ctx.execute_pending_job() {
+                        break;
+                    }
+                }
+                Self::ensure_budget(&self.deadline, self.budget)?;
+                Self::drain_errors(&bridge, &mut self.warnings)?;
+            }
+            Ok(())
+        })
+    }
     pub fn tick(&mut self, milliseconds: u32) -> Result<()> {
         #[cfg(test)]
         let _test_vm = isolate_test_vm();
@@ -661,6 +700,8 @@ mod document_tests;
 mod event_tests;
 #[cfg(test)]
 mod location_tests;
+#[cfg(test)]
+mod media_tests;
 #[cfg(test)]
 mod messaging_tests;
 #[cfg(test)]

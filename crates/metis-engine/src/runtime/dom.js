@@ -1,5 +1,7 @@
 (() => {
   'use strict';
+  const mediaFactory=globalThis.__metisMediaFactory;delete globalThis.__metisMediaFactory;
+  const viewportColumns=globalThis.__metisViewportColumns;delete globalThis.__metisViewportColumns;
   const messageCloneFactory=globalThis.__metisMessageCloneFactory;delete globalThis.__metisMessageCloneFactory;
   const messagingFactory=globalThis.__metisMessagingFactory;delete globalThis.__metisMessagingFactory;
   const traversalFactory=globalThis.__metisTraversalFactory;delete globalThis.__metisTraversalFactory;
@@ -209,6 +211,7 @@
   });
   const {Event,CustomEvent,EventTarget,UIEvent,MouseEvent}=events;
   messaging=messagingFactory(DOMException,events,messageCloneFactory(DOMException,{isPlatform:value=>value===globalThis || ids.has(value) || exceptions.has(value) || events.isPlatform(value)}));
+  const media=mediaFactory(DOMException,events,viewportColumns);
   const mutations=mutationFactory(DOMException,{isNode:node=>ids.has(node),parent:node=>node.parentNode,reportError:events.reportError});
   const styles=styleFactory(DOMException);
   function readTextValue(){if(!textValues.has(this))throw new TypeError('Illegal CharacterData invocation');return textValues.get(this);}
@@ -535,6 +538,8 @@
   globalThis.MutationObserver=mutations.MutationObserver;globalThis.MutationRecord=mutations.MutationRecord;
   globalThis.EventTarget=EventTarget;globalThis.CustomEvent=CustomEvent;
   globalThis.UIEvent=UIEvent;globalThis.MouseEvent=MouseEvent;globalThis.MessageEvent=events.MessageEvent;
+  globalThis.matchMedia=media.matchMedia;globalThis.MediaQueryList=media.MediaQueryList;globalThis.MediaQueryListEvent=media.MediaQueryListEvent;
+  defineProperty(globalThis,'innerWidth',{get:media.width,enumerable:true,configurable:true});
   globalThis.MessageChannel=messaging.MessageChannel;globalThis.MessagePort=messaging.MessagePort;
   globalThis.CSSStyleDeclaration=styles.CSSStyleDeclaration;
   globalThis.console=Object.freeze({log(){},warn(){},error(){},debug(){},info(){}});
@@ -548,6 +553,7 @@
   globalThis.requestAnimationFrame=scheduling.requestAnimationFrame;
   globalThis.cancelAnimationFrame=scheduling.cancelAnimationFrame;
   return {
+    viewport(columns){return media.update(columns);},
     takeNavigation(){return stringify(locations.takeNavigation());},
     commitLocation(encoded){const event=locations.commit(JSON.parse(encoded));if(event)events.dispatchTrusted(globalThis,event);},
     setField(id,value,checked){const node=nodes.get(id);if(!node)throw new Error('Unknown field');const changed=node.value!==value || (checked!==null && checked!==undefined && node.checked!==checked);node.value=value;if(checked!==null && checked!==undefined)node.checked=checked;return changed;},

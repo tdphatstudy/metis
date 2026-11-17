@@ -165,12 +165,13 @@ impl Document {
         request.validate()?;
         let mut warnings = Vec::new();
         let vm = if request.javascript {
-            match runtime::Session::new_policy(
+            match runtime::Session::new_policy_with_width(
                 request.html.as_bytes(),
                 &request.resources,
                 &request.base_url,
                 &request.csp,
                 &request.limits,
+                request.width,
             ) {
                 Ok(vm) => Some(vm),
                 Err(error) => {
@@ -197,7 +198,10 @@ impl Document {
         })
     }
     fn page(&mut self, width: usize, only_if_changed: bool) -> Result<Option<Page>> {
-        let snapshot = self.vm.as_ref().map(|vm| vm.snapshot());
+        let snapshot = self.vm.as_mut().map(|vm| {
+            vm.set_viewport(width)?;
+            vm.snapshot()
+        });
         let html = match snapshot {
             Some(Ok(html)) => html,
             Some(Err(_)) => {

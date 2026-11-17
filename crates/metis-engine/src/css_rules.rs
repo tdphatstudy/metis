@@ -189,6 +189,17 @@ fn query<'i>(input: &mut Parser<'i>, columns: usize) -> Result<bool, ParseError<
         let condition = input.parse_nested_block(|p| {
             let name = p.expect_ident_cloned()?;
             p.expect_colon()?;
+            if name.eq_ignore_ascii_case("forced-colors") {
+                let value = p.expect_ident_cloned()?;
+                p.expect_exhausted()?;
+                return if value.eq_ignore_ascii_case("none") {
+                    Ok(true)
+                } else if value.eq_ignore_ascii_case("active") {
+                    Ok(false)
+                } else {
+                    Err(ParseError::custom(()))
+                };
+            }
             let pixels = match p.next()?.clone() {
                 Token::Dimension { value, unit, .. } if unit.eq_ignore_ascii_case("px") => value,
                 Token::Dimension { value, unit, .. }

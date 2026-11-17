@@ -465,5 +465,5 @@
     return result;
   }
   const dispatchTrusted = (target, event) => dispatch(target, event, true);
-  return {isPlatform: value => weakHas(targets,value) || weakHas(events,value), Event, CustomEvent, UIEvent, MouseEvent, MessageEvent, messageEvent: data => {const event=makeMessage(MessageEvent, 'message', createObject(null));messageData(event).data=data;return event;}, EventTarget, createEvent, bind, register, dispatch, dispatchTrusted, defineHandlers, takeErrors, reportError: report};
+  return {eventObject: (Type,type,init) => {const event=createObject(Type.prototype);initialize(event,eventType(type),dictionary(init));return event;}, isPlatform: value => weakHas(targets,value) || weakHas(events,value), Event, CustomEvent, UIEvent, MouseEvent, MessageEvent, messageEvent: data => {const event=makeMessage(MessageEvent, 'message', createObject(null));messageData(event).data=data;return event;}, EventTarget, createEvent, bind, register, dispatch, dispatchTrusted, defineHandlers, takeErrors, reportError: report};
 })
