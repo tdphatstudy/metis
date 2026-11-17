@@ -404,3 +404,21 @@ fn mouse_ui_invalid_arguments_and_forged_receivers_fail_without_mutating_existin
         "#,
     );
 }
+
+#[test]
+fn text_targets_keep_handler_order_and_listener_state_after_initial_empty_dispatch() {
+    verify(
+        "<p id='host'>text</p>",
+        r#"
+        const host=document.getElementById('host'),text=host.firstChild,trace=[];
+        check(text.onclick===null && text.dispatchEvent(new Event('click')),'fresh text target with no handlers');
+        text.onclick=null;text.addEventListener('click',()=>trace.push('listener'));
+        text.onclick=()=>trace.push('handler');host.addEventListener('click',()=>trace.push('parent'));
+        text.dispatchEvent(new Event('click',{bubbles:true}));check(trace.join(',')==='listener,handler,parent','first handler retains registration order');
+        text.onclick=null;trace.length=0;text.dispatchEvent(new Event('click',{bubbles:true}));check(trace.join(',')==='listener,parent' && text.onclick===null,'cleared handler retains listener');
+        const other=document.createTextNode('independent');host.append(other);check(other.onclick===null,'independent text target state');
+        text.onclick=()=>trace.push('replacement');trace.length=0;text.dispatchEvent(new Event('click'));check(trace.join(',')==='listener,replacement','handler can be registered again');
+        document.getElementById('event-result').textContent='Event behavior verified';
+        "#,
+    );
+}

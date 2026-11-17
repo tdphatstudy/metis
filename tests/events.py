@@ -93,6 +93,17 @@ class Handler(BaseHTTPRequestHandler):
                 observer.observe(source,{subtree:true,characterData:true,characterDataOldValue:true,attributes:true,attributeOldValue:true,attributeFilter:['data-count']});
                 action.addEventListener('click',event=>{if(!event.isTrusted)throw new Error('Synthetic observer activation');source.firstChild.data='Click '+(++count);source.setAttribute('data-count',''+count);});
                 </script>'''
+        elif self.path == '/traversal':
+            body = b'''<button id="action">Traverse next card</button><section id="cards"><div><article>A</article></div><div class="reject"><article>Hidden</article></div><article>B</article></section><p id="status">Traversal waiting</p><script>
+                const root=document.getElementById('cards');
+                const walker=document.createTreeWalker(root,NodeFilter.SHOW_ELEMENT,node=>node.className==='reject'?NodeFilter.FILTER_REJECT:node.localName==='article'?NodeFilter.FILTER_ACCEPT:NodeFilter.FILTER_SKIP);
+                document.getElementById('action').addEventListener('click',event=>{
+                    if(!event.isTrusted)throw new Error('Traversal native activation');
+                    let next=walker.nextNode();if(next===null){walker.currentNode=root;next=walker.nextNode();}
+                    if(next===null || next.textContent==='Hidden')throw new Error('Traversal pruning failed');
+                    next.style.color='lime';document.getElementById('status').textContent='Walked '+next.textContent;
+                });
+                </script>'''
         self.send_response(200)
         self.send_header('Content-Type', 'text/html; charset=utf-8')
         self.end_headers()
@@ -146,6 +157,10 @@ try:
             session.send(b'\x1b[19~'); session.wait_for('Mutation observer callback: observer UI callback recovered')
             session.send(b'\x1b'); session.wait_for('Observer delivery 1')
             session.send(b'\r'); session.wait_for('Observer delivery 2')
+            visit('/traversal', 'Traversal waiting')
+            session.send(b'\r'); session.wait_for('Walked A')
+            session.send(b'\r'); session.wait_for('Walked B')
+            session.send(b'\r'); session.wait_for('Walked A')
             visit('/warning-only', 'Warning-only fixture')
             session.send(b'\x1b[19~'); session.wait_for('Timer callback: warning only callback')
             session.send(b'\x1b'); session.wait_for('Warning-only fixture')

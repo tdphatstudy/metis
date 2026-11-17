@@ -14,7 +14,7 @@
   const set = (map, key, value) => apply(weakSet, map, [key, value]);
   const MAX_ACTIVE = 64, MAX_REGISTRATIONS = 256, MAX_TRANSIENTS = 256;
   const MAX_RECORDS = 1024, MAX_TEXT = 1_048_576, MAX_REFERENCES = 32_768;
-  let active = 0, registrations = 0, transients = 0, queued = 0, retained = 0, references = 0, sequence = 0;
+  let active = 0, registrations = 0, subtrees = 0, transients = 0, queued = 0, retained = 0, references = 0, sequence = 0;
   let pending = privateList(), scheduled = false, ancestryWarning = false;
   // Own the scheduling promise's constructor so a page's Promise species or
   // prototype replacements cannot intercept/replace our microtask delivery.
@@ -101,7 +101,7 @@
   }
   function disconnect(observer) {
     if (observer.registrations.length) active--;
-    for (let index = 0; index < observer.registrations.length; index++) removeEntry(observer.registrations[index]);
+    for (let index = 0; index < observer.registrations.length; index++) {const entry=observer.registrations[index];if(entry.options.subtree)subtrees--;removeEntry(entry);}
     registrations -= observer.registrations.length; observer.registrations = privateList();
     clearTransients(observer); drain(observer); removePending(observer);
   }
@@ -154,23 +154,28 @@
   define(MutationRecord.prototype, Symbol.toStringTag, {value: 'MutationRecord', configurable: true});
   function queue(change) {
     if (!registrations && !transients) return;
-    const chain = ancestors(change.target), interested = privateList(), wantsOld = privateList();
-    for (let index = 0; index < chain.length; index++) {
-      const list = get(targets, chain[index]);
-      if (!list) continue;
-      for (let position = 0; position < list.length; position++) {
-        const entry = list[position], observer = entry.observer, init = entry.options;
-        if (observer.disabled || index > 0 && !init.subtree) continue;
-        if (change.type === 'attributes') {
-          if (!init.attributes || init.filter !== null && (change.attributeNamespace !== null && change.attributeNamespace !== undefined || apply(indexOf, init.filter, [change.attributeName]) < 0)) continue;
-        } else if (change.type === 'characterData') { if (!init.characterData) continue; }
-        else if (!init.childList) continue;
-        const old = change.type === 'attributes' ? init.attributeOldValue : change.type === 'characterData' && init.characterDataOldValue;
-        const found = apply(indexOf, interested, [observer]);
-        if (found < 0) { append(interested,observer); append(wantsOld,old); }
-        else if (old) wantsOld[found] = true;
+    // Most mutations happen in newly constructed, unobserved fragments. Walk
+    // registry links first and allocate private result lists only on a match.
+    let interested=null,wantsOld=null;
+    for(let node=change.target,depth=0;node!==null;node=adapters.parent(node),depth++){
+      if(!adapters.isNode(node) || depth>=512){
+        if(!ancestryWarning){ancestryWarning=true;report('Mutation ancestry limit or invalid tree');}break;
+      }
+      const list=get(targets,node);if(!list)continue;
+      for(let position=0;position<list.length;position++){
+        const entry=list[position],observer=entry.observer,init=entry.options;
+        if(observer.disabled || depth>0 && !init.subtree)continue;
+        if(change.type==='attributes'){
+          if(!init.attributes || init.filter!==null && (change.attributeNamespace!==null && change.attributeNamespace!==undefined || apply(indexOf,init.filter,[change.attributeName])<0))continue;
+        }else if(change.type==='characterData'){if(!init.characterData)continue;}
+        else if(!init.childList)continue;
+        const old=change.type==='attributes'?init.attributeOldValue:change.type==='characterData' && init.characterDataOldValue;
+        if(interested===null){interested=privateList();wantsOld=privateList();}
+        const found=apply(indexOf,interested,[observer]);
+        if(found<0){append(interested,observer);append(wantsOld,old);}else if(old)wantsOld[found]=true;
       }
     }
+    if(interested===null)return;
     for (let index = 0; index < interested.length; index++) {
       const observer = interested[index];
       const count = (change.addedNodes?.length || 0) + (change.removedNodes?.length || 0);
@@ -192,7 +197,7 @@
   }
 
   function removed(node, parent) {
-    if (!registrations && !transients) return;
+    if (!subtrees) return;
     const chain = ancestors(parent), sources = privateList();
     for (let index = 0; index < chain.length; index++) {
       const list = get(targets, chain[index]);
@@ -227,13 +232,13 @@
       if (observer.disabled) quota('Mutation observer was disabled after overflow');
       let existing = null;
       for (let index = 0; index < observer.registrations.length; index++) if (observer.registrations[index].target === target) { existing = observer.registrations[index]; break; }
-      if (existing) { clearTransients(observer, existing); existing.options = converted; return; }
+      if (existing) { clearTransients(observer, existing);if(existing.options.subtree)subtrees--;if(converted.subtree)subtrees++;existing.options = converted; return; }
       if (!observer.registrations.length && active >= MAX_ACTIVE) quota('Active MutationObserver limit');
       if (registrations >= MAX_REGISTRATIONS) quota('Mutation registration limit');
       const entry = {target, options: converted, observer, source: null};
       const list = registry(target); append(list,entry);
       if (!observer.registrations.length) active++;
-      append(observer.registrations,entry); registrations++;
+      append(observer.registrations,entry); registrations++;if(converted.subtree)subtrees++;
     }
     disconnect() { disconnect(state(this)); }
     takeRecords() { return drain(state(this)); }

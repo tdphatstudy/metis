@@ -271,7 +271,7 @@
     if (index >= 0) state.listeners.splice(index, 1);
   }
   function register(target) {
-    weakSet(targets, target, {listeners: [], handlers: new NativeMap()});
+    weakSet(targets, target, {listeners: [], handlers: null});
   }
   class EventTarget {
     constructor() { register(this); }
@@ -326,7 +326,7 @@
     // Backwards-compatible on* adapter for properties that have not yet been
     // installed through defineHandlers. Registered handler properties use their
     // actual position in the listener list instead of always running last.
-    if (!capture && !data.immediate && typeof adapters.handler === 'function' && !targetState.handlers.has(data.type)) {
+    if (!capture && !data.immediate && typeof adapters.handler === 'function' && !targetState.handlers?.has(data.type)) {
       try {
         const handler = adapters.handler(target, data.type);
         if (typeof handler === 'function' && handler.call(target, event) === false) cancel(data);
@@ -378,10 +378,10 @@
       const name = eventType(type);
       Object.defineProperty(prototype, 'on' + name, {
         enumerable: true, configurable: true,
-        get() { return targetData(this).handlers.get(name)?.callback || null; },
+        get() { return targetData(this).handlers?.get(name)?.callback || null; },
         set(value) {
           const state = targetData(this);
-          let record = state.handlers.get(name);
+          let record = state.handlers?.get(name);
           const callback = typeof value === 'function' ? value : null;
           if (record) {
             if (callback) record.callback = callback;
@@ -389,6 +389,7 @@
           } else if (callback) {
             if (listeners >= MAX_LISTENERS || state.listeners.length >= MAX_TARGET_LISTENERS) throw new RangeError('Event listener count limit');
             record = {type: name, callback, capture: false, once: false, passive: false, removed: false, handler: true};
+            if(!state.handlers)state.handlers=new NativeMap();
             state.handlers.set(name, record); state.listeners.push(record); listeners++;
           }
         },

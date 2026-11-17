@@ -113,6 +113,31 @@ fn replacement_operations_queue_combined_child_records() {
 }
 
 #[test]
+fn subtree_fast_path_tracks_reobserve_disconnect_and_batch_detachment() {
+    verify(
+        "<div id='host'><b>one</b><i>two</i></div>",
+        r#"
+        const host=document.getElementById('host'),children=host.childNodes;
+        const observer=new MutationObserver(()=>{throw new Error('records should be drained');});
+        observer.observe(host,{attributes:true,subtree:true});
+        observer.observe(host,{childList:true});
+        const first=host.firstChild;first.remove();first.setAttribute('data-detached','ignored');
+        check(observer.takeRecords().length===1,'reobserve removes old subtree registration');
+        observer.observe(host,{attributes:true,childList:true,subtree:true});
+        const second=host.firstChild;host.replaceChildren();second.setAttribute('data-detached','observed');
+        let records=observer.takeRecords();
+        check(host.childNodes===children && children.length===0 && second.parentNode===null,'batch removal preserves live collection and detaches nodes');
+        check(records.length===2 && records[0].removedNodes[0]===second && records[1].target===second,'batch detachment retains transient subtree observations');
+        observer.disconnect();
+        const third=document.createElement('u');host.append(third);
+        observer.observe(host,{attributes:true,subtree:true});third.remove();third.setAttribute('data-detached','again');
+        records=observer.takeRecords();check(records.length===1 && records[0].target===third,'subtree registration recovers after disconnect');
+        observer.disconnect();document.getElementById('mutation-result').textContent='Mutation behavior verified';
+        "#,
+    );
+}
+
+#[test]
 fn take_records_disconnect_and_reobserve_change_delivery_without_leaving_old_options() {
     verify(
         "<div id='host'></div>",

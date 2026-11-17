@@ -354,6 +354,8 @@ impl Session {
             ctx.globals().set("__metisEventFactory", events)?;
             let mutations: rquickjs::Function = ctx.eval(include_str!("mutations.js"))?;
             ctx.globals().set("__metisMutationFactory", mutations)?;
+            let traversal: rquickjs::Function = ctx.eval(include_str!("traversal.js"))?;
+            ctx.globals().set("__metisTraversalFactory", traversal)?;
             let character_data: rquickjs::Function = ctx.eval(include_str!("character_data.js"))?;
             ctx.globals()
                 .set("__metisCharacterDataFactory", character_data)?;
@@ -616,6 +618,8 @@ mod scheduling_tests;
 mod selector_tests;
 #[cfg(test)]
 mod style_tests;
+#[cfg(test)]
+mod traversal_tests;
 
 #[cfg(test)]
 mod tests {

@@ -1,5 +1,6 @@
 (() => {
   'use strict';
+  const traversalFactory=globalThis.__metisTraversalFactory;delete globalThis.__metisTraversalFactory;
   const mutationFactory=globalThis.__metisMutationFactory;delete globalThis.__metisMutationFactory;
   const characterDataFactory=globalThis.__metisCharacterDataFactory;delete globalThis.__metisCharacterDataFactory;
   const apply=Reflect.apply,createObject=Object.create,freezeObject=Object.freeze,assignObject=Object.assign;
@@ -66,6 +67,7 @@
   globalThis.Navigator=Navigator;
   for(const name of ['navigator','clientInformation'])Object.defineProperty(globalThis,name,{get:()=>navigator,enumerable:true,configurable:true});
   const stringify = JSON.stringify;
+  const emptyAttributes=freezeObject(createObject(null));
   let count = 0;
   const nodes=new PrivateMap();const ids=new PrivateWeakMap();
   const textValues=new PrivateWeakMap();
@@ -84,6 +86,7 @@
   const XML_NS='http://www.w3.org/XML/1998/namespace',XMLNS_NS='http://www.w3.org/2000/xmlns/';
   function elementName(node){const data=elementNames.get(node);if(!data)throw new TypeError('Illegal Element invocation');return data;}
   const nodeTypes=Object.assign(Object.create(null),{'#text':3,'#processing-instruction':7,'#comment':8,'#document':9,'#doctype':10,'#document-fragment':11});
+  let treeVersion=0;
   let idVersion=0;const idIndexes=new PrivateWeakMap();
   const domString=value=>{if(typeof value==='symbol')throw new TypeError('Cannot convert a Symbol to DOMString');return String(value);};
   const exceptions=new PrivateWeakMap();
@@ -130,7 +133,7 @@
     const parent=node.parentNode;if(!parent)return;nodeCheck(parent);
     const index=apply(arrayIndexOf,parent.childNodes,[node]);if(index<0)fail('NotFoundError');
     const previous=parent.childNodes[index-1]||null,next=parent.childNodes[index+1]||null;
-    apply(arraySplice,parent.childNodes,[index,1]);
+    apply(arraySplice,parent.childNodes,[index,1]);treeVersion++;
     if(mutations.active())mutations.removed(node,parent);
     node.parentNode=null;if(node.nodeType!==3)idVersion++;
     if(!suppress)childChange(parent,[],[node],previous,next);
@@ -140,7 +143,7 @@
     if(node===ref)ref=node.nextSibling;
     if(node.nodeType===11){
       changeOwner(node,nodeDocument(parent));
-      const moved=apply(arraySplice,node.childNodes,[0]);
+      const moved=apply(arraySplice,node.childNodes,[0]);if(moved.length)treeVersion++;
       for(let index=0;index<moved.length;index++){
         if(mutations.active())mutations.removed(moved[index],node);
         moved[index].parentNode=null;
@@ -151,20 +154,26 @@
       parent.childNodes.length+=moved.length;
       for(let position=length-1;position>=index;position--)parent.childNodes[position+moved.length]=parent.childNodes[position];
       for(let position=0;position<moved.length;position++){parent.childNodes[index+position]=moved[position];moved[position].parentNode=parent;}
-      if(moved.length)idVersion++;
+      if(moved.length){idVersion++;treeVersion++;}
       if(moved.length && !suppress)childChange(parent,moved,[],previous,ref);
       return node;
     }
     detachNode(node);changeOwner(node,nodeDocument(parent));
     const index=ref===null?parent.childNodes.length:apply(arrayIndexOf,parent.childNodes,[ref]);
     const previous=parent.childNodes[index-1]||null;
-    apply(arraySplice,parent.childNodes,[index,0,node]);node.parentNode=parent;if(node.nodeType!==3)idVersion++;
+    apply(arraySplice,parent.childNodes,[index,0,node]);treeVersion++;node.parentNode=parent;if(node.nodeType!==3)idVersion++;
     if(!suppress)childChange(parent,[node],[],previous,ref);return node;
   }
   function replaceAll(parent,node){
-    const removed=apply(arraySlice,parent.childNodes,[]);
     const added=node.nodeType===11?apply(arraySlice,node.childNodes,[]):[node];
-    for(let index=0;index<removed.length;index++)detachNode(removed[index],true);
+    // Remove the batch once. Repeated splice(0,1) shifts every remaining child
+    // for each removal and makes large reactive replacements quadratic.
+    const removed=apply(arraySplice,parent.childNodes,[0]);let elements=false;
+    for(let index=0;index<removed.length;index++){
+      const child=removed[index];if(mutations.active())mutations.removed(child,parent);
+      child.parentNode=null;if(child.nodeType!==3)elements=true;
+    }
+    if(removed.length){treeVersion++;if(elements)idVersion++;}
     insertInternal(parent,node,null,true,false);
     if(removed.length || added.length)childChange(parent,added,removed);
   }
@@ -205,11 +214,11 @@
         textValues.set(node,data.text||'');
         defineProperty(node,'text',{enumerable:true,get:readTextValue,set:writeTextValue});
       }else node.text=data.text||'';
-      node.attrs=assignObject(createObject(null),data.attrs);
+      node.attrs=data.tag.startsWith('#') && (data.attrs===undefined || data.attrs===emptyAttributes)?emptyAttributes:assignObject(createObject(null),data.attrs);
       if(!data.tag.startsWith('#'))elementNames.set(node,{localName:data.tag,namespaceURI:Object.hasOwn(data,'namespace')?data.namespace:HTML_NS,prefix:data.prefix ?? null});
       node.childNodes=[]; node.parentNode=null;
       for(const child of data.children || []) apply(insertNode,node,[makeNode(child,data.tag==='#document'?node:owner),null]);
-      if(!data.skipHandlers)for(const [name,source] of Object.entries(node.attrs)){if(/^on[a-z]+$/.test(name)){const callback=new Function('event',source);node[name]=callback;let handlers=inlineHandlers.get(node);if(!handlers){handlers=new PrivateMap();inlineHandlers.set(node,handlers);}handlers.set(name,{source,callback});}}
+      if(!data.skipHandlers && node.attrs!==emptyAttributes)for(const [name,source] of Object.entries(node.attrs)){if(/^on[a-z]+$/.test(name)){const callback=new Function('event',source);node[name]=callback;let handlers=inlineHandlers.get(node);if(!handlers){handlers=new PrivateMap();inlineHandlers.set(node,handlers);}handlers.set(name,{source,callback});}}
   }
   class Node extends EventTarget {
     constructor(){throw new TypeError('Illegal constructor');}
@@ -309,6 +318,8 @@
     toJSON() { const name=elementNames.get(this);return {node_id:ids.get(this),tag:this.tag,namespace:name?.namespaceURI ?? null,prefix:name?.prefix ?? null,text:this.text,attrs:this.attrs,children:this.childNodes}; }
   }
   const insertNode=Node.prototype.insertBefore;
+  const nativeNodeType=Object.getOwnPropertyDescriptor(Node.prototype,'nodeType').get;
+  const traversal=traversalFactory(DOMException,{isNode:node=>ids.has(node),parent:node=>node.parentNode,children:node=>node.childNodes,type:node=>apply(nativeNodeType,node,[]),version:()=>treeVersion});
   class Element extends Node {
     constructor(){throw new TypeError('Illegal constructor');}
     get namespaceURI(){return elementName(this).namespaceURI;}
@@ -414,6 +425,7 @@
       return characterData.make({tag:'#processing-instruction',text:data,attrs:{target}},this);
     }
     createDocumentFragment(){documentData(this);return allocateNode(DocumentFragment,{tag:'#document-fragment'},this);}
+    createTreeWalker(root,whatToShow=0xFFFFFFFF,filter=null){documentData(this);if(arguments.length<1)throw new TypeError('createTreeWalker requires a root');return traversal.create(root,whatToShow,filter);}
     createEvent(name){documentData(this);if(arguments.length<1)throw new TypeError('createEvent requires an interface');return events.createEvent(name);}
     getElementById(id){
       documentData(this);if(arguments.length<1)throw new TypeError('getElementById requires an ID');id=domString(id);if(!id)return null;
@@ -469,6 +481,7 @@
   globalThis.DocumentFragment=DocumentFragment;globalThis.DOMException=DOMException;
   Object.assign(globalThis,events.bind(globalThis));
   events.defineHandlers(globalThis,handlerTypes);
+  globalThis.NodeFilter=traversal.NodeFilter;globalThis.TreeWalker=traversal.TreeWalker;
   globalThis.MutationObserver=mutations.MutationObserver;globalThis.MutationRecord=mutations.MutationRecord;
   globalThis.EventTarget=EventTarget;globalThis.CustomEvent=CustomEvent;
   globalThis.UIEvent=UIEvent;globalThis.MouseEvent=MouseEvent;
