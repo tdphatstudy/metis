@@ -82,6 +82,17 @@ class Handler(BaseHTTPRequestHandler):
                 if(!rejected || inert.body.firstChild!==host)throw new Error('Document import rejection');
                 document.getElementById('status').textContent='Document workflow ready';
                 </script>'''
+        elif self.path == '/mutations':
+            body = b'''<button id="action">Mutation observer action</button><p id="source">Initial source</p><p id="status">Observer waiting</p><script>
+                const action=document.getElementById('action'),source=document.getElementById('source');let count=0;
+                const failed=new MutationObserver(()=>{throw new Error('observer UI callback recovered');});failed.observe(source,{subtree:true,characterData:true});
+                const observer=new MutationObserver(records=>{
+                    if(records.length!==2 || records[0].type!=='characterData' || records[0].target!==source.firstChild || records[1].type!=='attributes' || records[1].target!==source || records[1].attributeName!=='data-count')throw new Error('Wrong observer UI batch');
+                    document.getElementById('status').textContent='Observer delivery '+count;
+                });
+                observer.observe(source,{subtree:true,characterData:true,characterDataOldValue:true,attributes:true,attributeOldValue:true,attributeFilter:['data-count']});
+                action.addEventListener('click',event=>{if(!event.isTrusted)throw new Error('Synthetic observer activation');source.firstChild.data='Click '+(++count);source.setAttribute('data-count',''+count);});
+                </script>'''
         self.send_response(200)
         self.send_header('Content-Type', 'text/html; charset=utf-8')
         self.end_headers()
@@ -130,6 +141,11 @@ try:
             visit('/documents', 'Document workflow ready')
             session.send(b'\r'); session.wait_for('Imported document click 1')
             session.send(b'\r'); session.wait_for('Imported document click 2')
+            visit('/mutations', 'Observer waiting')
+            session.send(b'\r'); session.wait_for('Observer delivery 1')
+            session.send(b'\x1b[19~'); session.wait_for('Mutation observer callback: observer UI callback recovered')
+            session.send(b'\x1b'); session.wait_for('Observer delivery 1')
+            session.send(b'\r'); session.wait_for('Observer delivery 2')
             visit('/warning-only', 'Warning-only fixture')
             session.send(b'\x1b[19~'); session.wait_for('Timer callback: warning only callback')
             session.send(b'\x1b'); session.wait_for('Warning-only fixture')

@@ -60,7 +60,8 @@
       text += code < 32 || (code >= 127 && code < 160) ? ' ' :
         code >= 0xD800 && code <= 0xDFFF ? '\uFFFD' : fromCodePoint(code);
     }
-    const label = context === 'Timer callback' ? 'Timer callback' : 'Event listener';
+    const label = context === 'Timer callback' ? 'Timer callback' :
+      context === 'Mutation observer callback' ? 'Mutation observer callback' : 'Event listener';
     errors.push(label + ': ' + text);
   }
   function initialize(event, type, options) {

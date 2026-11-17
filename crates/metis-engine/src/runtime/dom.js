@@ -1,9 +1,11 @@
 (() => {
   'use strict';
+  const mutationFactory=globalThis.__metisMutationFactory;delete globalThis.__metisMutationFactory;
   const characterDataFactory=globalThis.__metisCharacterDataFactory;delete globalThis.__metisCharacterDataFactory;
   const apply=Reflect.apply,createObject=Object.create,freezeObject=Object.freeze,assignObject=Object.assign;
   const NativeMap=Map,NativeWeakMap=WeakMap,NativeWeakSet=WeakSet;
-  const arraySplice=Array.prototype.splice,arrayIndexOf=Array.prototype.indexOf;
+  const arraySplice=Array.prototype.splice,arrayIndexOf=Array.prototype.indexOf,arraySlice=Array.prototype.slice;
+  const defineProperty=Object.defineProperty,ownProperty=Object.hasOwn;
   const mapGet=Map.prototype.get,mapSet=Map.prototype.set,mapHas=Map.prototype.has,mapDelete=Map.prototype.delete,mapClear=Map.prototype.clear,mapEntries=Map.prototype.entries,mapEach=Map.prototype.forEach;
   const mapSize=Object.getOwnPropertyDescriptor(Map.prototype,'size').get,mapNext=Object.getPrototypeOf(new Map().entries()).next;
   const weakGet=WeakMap.prototype.get,weakSet=WeakMap.prototype.set,weakHas=WeakMap.prototype.has;
@@ -66,6 +68,7 @@
   const stringify = JSON.stringify;
   let count = 0;
   const nodes=new PrivateMap();const ids=new PrivateWeakMap();
+  const textValues=new PrivateWeakMap();
   const owners=new PrivateWeakMap(),documents=new PrivateWeakMap(),implementations=new PrivateWeakMap(),inlineHandlers=new PrivateWeakMap();
   let document=null;
   function nodeCheck(node){if(!ids.has(node))throw new TypeError('Expected Node');return node;}
@@ -120,10 +123,50 @@
       if(kept.some(n=>n.nodeType===1) || parent.childNodes.slice(index+1).some(n=>n.nodeType===10) || (child?.nodeType===10 && !excluded.includes(child)))fail('HierarchyRequestError');
     }else if(kept.some(n=>n.nodeType===10) || parent.childNodes.slice(0,index).some(n=>n.nodeType===1 && (child!==null || !excluded.includes(n))))fail('HierarchyRequestError');
   }
-  function detachNode(node){
+  function childChange(target,addedNodes,removedNodes,previousSibling=null,nextSibling=null){
+    if(mutations.active())mutations.queue({type:'childList',target,addedNodes,removedNodes,previousSibling,nextSibling});
+  }
+  function detachNode(node,suppress=false){
     const parent=node.parentNode;if(!parent)return;nodeCheck(parent);
     const index=apply(arrayIndexOf,parent.childNodes,[node]);if(index<0)fail('NotFoundError');
-    apply(arraySplice,parent.childNodes,[index,1]);node.parentNode=null;if(node.nodeType!==3)idVersion++;
+    const previous=parent.childNodes[index-1]||null,next=parent.childNodes[index+1]||null;
+    apply(arraySplice,parent.childNodes,[index,1]);
+    if(mutations.active())mutations.removed(node,parent);
+    node.parentNode=null;if(node.nodeType!==3)idVersion++;
+    if(!suppress)childChange(parent,[],[node],previous,next);
+  }
+  function insertInternal(parent,node,ref,suppress=false,validate=true){
+    if(validate)validInsertion(parent,node,ref);
+    if(node===ref)ref=node.nextSibling;
+    if(node.nodeType===11){
+      changeOwner(node,nodeDocument(parent));
+      const moved=apply(arraySplice,node.childNodes,[0]);
+      for(let index=0;index<moved.length;index++){
+        if(mutations.active())mutations.removed(moved[index],node);
+        moved[index].parentNode=null;
+      }
+      if(moved.length)childChange(node,[],moved);
+      const index=ref===null?parent.childNodes.length:apply(arrayIndexOf,parent.childNodes,[ref]);
+      const previous=parent.childNodes[index-1]||null,length=parent.childNodes.length;
+      parent.childNodes.length+=moved.length;
+      for(let position=length-1;position>=index;position--)parent.childNodes[position+moved.length]=parent.childNodes[position];
+      for(let position=0;position<moved.length;position++){parent.childNodes[index+position]=moved[position];moved[position].parentNode=parent;}
+      if(moved.length)idVersion++;
+      if(moved.length && !suppress)childChange(parent,moved,[],previous,ref);
+      return node;
+    }
+    detachNode(node);changeOwner(node,nodeDocument(parent));
+    const index=ref===null?parent.childNodes.length:apply(arrayIndexOf,parent.childNodes,[ref]);
+    const previous=parent.childNodes[index-1]||null;
+    apply(arraySplice,parent.childNodes,[index,0,node]);node.parentNode=parent;if(node.nodeType!==3)idVersion++;
+    if(!suppress)childChange(parent,[node],[],previous,ref);return node;
+  }
+  function replaceAll(parent,node){
+    const removed=apply(arraySlice,parent.childNodes,[]);
+    const added=node.nodeType===11?apply(arraySlice,node.childNodes,[]):[node];
+    for(let index=0;index<removed.length;index++)detachNode(removed[index],true);
+    insertInternal(parent,node,null,true,false);
+    if(removed.length || added.length)childChange(parent,added,removed);
   }
   function convertNodes(values,owner) {
     const converted=values.map(value=>ids.has(value)?value:makeNode({tag:'#text',text:domString(value)},owner));
@@ -145,12 +188,24 @@
     defaultPassive:(type,target)=>['touchstart','touchmove','wheel','mousewheel'].includes(type) && (target===globalThis || target instanceof Node && [9].includes(target.nodeType) || target instanceof Node && ['html','body'].includes(target.tag))
   });
   const {Event,CustomEvent,EventTarget,UIEvent,MouseEvent}=events;
+  const mutations=mutationFactory(DOMException,{isNode:node=>ids.has(node),parent:node=>node.parentNode,reportError:events.reportError});
   const styles=styleFactory(DOMException);
+  function readTextValue(){if(!textValues.has(this))throw new TypeError('Illegal CharacterData invocation');return textValues.get(this);}
+  function writeTextValue(value){
+    if(!textValues.has(this))throw new TypeError('Illegal CharacterData invocation');
+    value=domString(value);const oldValue=textValues.get(this);textValues.set(this,value);
+    if(mutations.active())mutations.queue({type:'characterData',target:this,oldValue});
+  }
   function allocateNode(Type,data,owner){const node=createObject(Type.prototype);events.register(node);initializeNode(node,data,owner);return node;}
   function initializeNode(node,data,owner){
       if(++count > 50000) throw new RangeError('DOM node limit');
       nodes.set(count,node);ids.set(node,count);owners.set(node,data.tag==='#document'?null:owner);
-      node.tag=data.tag; node.text=data.text || ''; node.attrs=assignObject(createObject(null),data.attrs);
+      node.tag=data.tag;
+      if(['#text','#comment','#processing-instruction'].includes(data.tag)){
+        textValues.set(node,data.text||'');
+        defineProperty(node,'text',{enumerable:true,get:readTextValue,set:writeTextValue});
+      }else node.text=data.text||'';
+      node.attrs=assignObject(createObject(null),data.attrs);
       if(!data.tag.startsWith('#'))elementNames.set(node,{localName:data.tag,namespaceURI:Object.hasOwn(data,'namespace')?data.namespace:HTML_NS,prefix:data.prefix ?? null});
       node.childNodes=[]; node.parentNode=null;
       for(const child of data.children || []) apply(insertNode,node,[makeNode(child,data.tag==='#document'?node:owner),null]);
@@ -193,44 +248,42 @@
     get checked() { return this.hasAttribute('checked'); }
     set checked(value) { if(value)this.setAttribute('checked','');else this.removeAttribute('checked'); }
     getAttribute(name) { name=domString(name);if(this.nodeType===1 && elementName(this).namespaceURI===HTML_NS && documents.get(owners.get(this))?.html)name=selectors.lower(name);return Object.hasOwn(this.attrs,name)?this.attrs[name]:null; }
-    setAttribute(name,value) { name=domString(name);if(this.nodeType===1 && elementName(this).namespaceURI===HTML_NS && documents.get(owners.get(this))?.html)name=selectors.lower(name);this.attrs[name]=domString(value);if(name==='id')idVersion++; }
-    removeAttribute(name) { name=domString(name);if(this.nodeType===1 && elementName(this).namespaceURI===HTML_NS && documents.get(owners.get(this))?.html)name=selectors.lower(name);delete this.attrs[name];if(name==='id')idVersion++; }
+    setAttribute(name,value) {
+      nodeCheck(this);name=domString(name);if(this.nodeType===1 && elementName(this).namespaceURI===HTML_NS && documents.get(owners.get(this))?.html)name=selectors.lower(name);
+      value=domString(value);const oldValue=ownProperty(this.attrs,name)?this.attrs[name]:null;
+      this.attrs[name]=value;if(name==='id')idVersion++;
+      if(mutations.active())mutations.queue({type:'attributes',target:this,attributeName:name,attributeNamespace:null,oldValue});
+    }
+    removeAttribute(name) {
+      nodeCheck(this);name=domString(name);if(this.nodeType===1 && elementName(this).namespaceURI===HTML_NS && documents.get(owners.get(this))?.html)name=selectors.lower(name);
+      if(!ownProperty(this.attrs,name))return;const oldValue=this.attrs[name];delete this.attrs[name];if(name==='id')idVersion++;
+      if(mutations.active())mutations.queue({type:'attributes',target:this,attributeName:name,attributeNamespace:null,oldValue});
+    }
     hasAttribute(name) { return this.getAttribute(name)!==null; }
     appendChild(node) { return apply(insertNode,this,[node,null]); }
     insertBefore(node,ref) {
       if(arguments.length<2)throw new TypeError('insertBefore requires two arguments');
-      if(ref===undefined)ref=null;
-      validInsertion(this,node,ref);
-      if(node===ref)return node;
-      if(node.nodeType===11){
-        changeOwner(node,nodeDocument(this));
-        // Move a batch once. Repeatedly removing its first child would shift
-        // the fragment's array for every node and make large batches quadratic.
-        const moved=node.childNodes.splice(0);
-        const index=ref===null?this.childNodes.length:this.childNodes.indexOf(ref);
-        const length=this.childNodes.length;
-        this.childNodes.length+=moved.length;
-        for(let i=length-1;i>=index;i--)this.childNodes[i+moved.length]=this.childNodes[i];
-        for(let i=0;i<moved.length;i++){this.childNodes[index+i]=moved[i];moved[i].parentNode=this;}
-        if(moved.some(child=>child.nodeType!==3))idVersion++;
-        return node;
-      }
-      detachNode(node);changeOwner(node,nodeDocument(this));
-      const i=ref===null?this.childNodes.length:this.childNodes.indexOf(ref);
-      this.childNodes.splice(i,0,node);node.parentNode=this;if(node.nodeType!==3)idVersion++;return node;
+      return insertInternal(this,node,ref===undefined?null:ref);
     }
     removeChild(node) {nodeCheck(this);nodeCheck(node);if(node.parentNode!==this)fail('NotFoundError');detachNode(node);return node;}
-    replaceChild(node,old) {if(!(old instanceof Node))throw new TypeError('Expected child Node');validInsertion(this,node,old,[old]);if(node===old)return old;let ref=old.nextSibling;if(ref===node)ref=node.nextSibling;this.removeChild(old);this.insertBefore(node,ref);return old;}
-    remove() { if(this.parentNode)this.parentNode.removeChild(this); }
+    replaceChild(node,old) {
+      if(arguments.length<2)throw new TypeError('replaceChild requires two arguments');
+      nodeCheck(old);validInsertion(this,node,old,[old]);
+      let reference=old.nextSibling;if(reference===node)reference=node.nextSibling;
+      const previous=old.previousSibling;
+      detachNode(node);changeOwner(node,nodeDocument(this));
+      const removed=old.parentNode?[old]:[];if(old.parentNode)detachNode(old,true);
+      const added=node.nodeType===11?apply(arraySlice,node.childNodes,[]):[node];
+      insertInternal(this,node,reference,true,false);
+      childChange(this,added,removed,previous,reference);return old;
+    }
+    remove() {nodeCheck(this);detachNode(this);}
     replaceChildren(...values) {
       const node=convertNodes(values,nodeDocument(this));
-      validInsertion(this,node,null,this.childNodes);
-      for(const child of this.childNodes)child.parentNode=null;
-      this.childNodes.length=0;idVersion++;
-      this.appendChild(node);
+      validInsertion(this,node,null,this.childNodes);replaceAll(this,node);
     }
-    append(...values) { this.appendChild(convertNodes(values,nodeDocument(this))); }
-    prepend(...values) { this.insertBefore(convertNodes(values,nodeDocument(this)),this.firstChild); }
+    append(...values) {insertInternal(this,convertNodes(values,nodeDocument(this)),null);}
+    prepend(...values) {insertInternal(this,convertNodes(values,nodeDocument(this)),this.firstChild);}
     matches(selector) {
       const match=selectors.compile(selector)(this);
       return this.nodeType===1 && match(this);
@@ -416,6 +469,7 @@
   globalThis.DocumentFragment=DocumentFragment;globalThis.DOMException=DOMException;
   Object.assign(globalThis,events.bind(globalThis));
   events.defineHandlers(globalThis,handlerTypes);
+  globalThis.MutationObserver=mutations.MutationObserver;globalThis.MutationRecord=mutations.MutationRecord;
   globalThis.EventTarget=EventTarget;globalThis.CustomEvent=CustomEvent;
   globalThis.UIEvent=UIEvent;globalThis.MouseEvent=MouseEvent;
   globalThis.CSSStyleDeclaration=styles.CSSStyleDeclaration;
@@ -437,7 +491,7 @@
     ready(){document.readyState='interactive';events.dispatchTrusted(document,new Event('DOMContentLoaded',{bubbles:true}));document.readyState='complete';events.dispatchTrusted(globalThis,new Event('load'));},
     tick(time){now=time;let count=0;for(const [token,timer] of timers){if(timer.due<=now){timers.delete(token);if(timer.interval)timers.set(token,{...timer,due:now+timer.interval});try{Reflect.apply(timer.callback,globalThis,timer.args);}catch(error){events.reportError(error,'Timer callback');}if(++count>=100)break;}}scheduling.tick();return timers.size;},
     takeErrors(){return stringify(events.takeErrors());},
-    pending(){return timers.size>0 || locations.pending() || scheduling.pending();},
+    pending(){return timers.size>0 || mutations.pending() || locations.pending() || scheduling.pending();},
     serialize(){return stringify(document);}
   };
 })()

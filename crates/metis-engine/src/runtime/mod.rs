@@ -7,6 +7,18 @@ use std::{
     time::{Duration, Instant},
 };
 
+// Resource tests use wall deadlines, and Metis admits one document VM at a
+// time. Keep unrelated unit-test VMs from spending one another's CPU budget;
+// production budgets and the actual stress workloads remain unchanged.
+#[cfg(test)]
+static VM_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+#[cfg(test)]
+fn isolate_test_vm() -> std::sync::MutexGuard<'static, ()> {
+    VM_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+}
+
 #[derive(Default, Serialize, Deserialize)]
 struct DomNode {
     tag: String,
@@ -239,6 +251,8 @@ impl Session {
         headers: &[String],
         limits: &crate::limits::Limits,
     ) -> Result<Self> {
+        #[cfg(test)]
+        let _test_vm = isolate_test_vm();
         let document = Html::parse_document(&String::from_utf8_lossy(html));
         let values = crate::csp::combined(&document, headers)?;
         let policy = crate::csp::Policy::new(base, &values);
@@ -338,6 +352,8 @@ impl Session {
             ctx.globals().set("__metisSelectorFactory", selectors)?;
             let events: rquickjs::Function = ctx.eval(include_str!("events.js"))?;
             ctx.globals().set("__metisEventFactory", events)?;
+            let mutations: rquickjs::Function = ctx.eval(include_str!("mutations.js"))?;
+            ctx.globals().set("__metisMutationFactory", mutations)?;
             let character_data: rquickjs::Function = ctx.eval(include_str!("character_data.js"))?;
             ctx.globals()
                 .set("__metisCharacterDataFactory", character_data)?;
@@ -383,7 +399,29 @@ impl Session {
                     .elapsed()
                     > budget
                 {
-                    bail!("JavaScript execution deadline exceeded");
+                    bail!(
+                        "JavaScript execution deadline exceeded (script {} evaluation)",
+                        index + 1
+                    );
+                }
+                // A completed classic script is a microtask checkpoint. Drain
+                // bounded native promise/observer jobs before the next script
+                // or DOMContentLoaded, within the same document CPU budget.
+                for _ in 0..100 {
+                    if !ctx.execute_pending_job() {
+                        break;
+                    }
+                }
+                if deadline
+                    .lock()
+                    .map_err(|_| anyhow::anyhow!("VM deadline lock"))?
+                    .elapsed()
+                    > budget
+                {
+                    bail!(
+                        "JavaScript execution deadline exceeded (script {} microtasks)",
+                        index + 1
+                    );
                 }
             }
             let ready: rquickjs::Function = bridge
@@ -448,6 +486,8 @@ impl Session {
         Ok(())
     }
     pub fn snapshot(&self) -> Result<Vec<u8>> {
+        #[cfg(test)]
+        let _test_vm = isolate_test_vm();
         self.reset_deadline()?;
         let result: String = self.context.with(|ctx| -> Result<_> {
             let bridge = self.bridge.clone().restore(&ctx)?;
@@ -466,6 +506,8 @@ impl Session {
         Ok(output.into_bytes())
     }
     pub fn take_navigation(&self) -> Result<Option<crate::protocol::NavigationRequest>> {
+        #[cfg(test)]
+        let _test_vm = isolate_test_vm();
         self.reset_deadline()?;
         self.context.with(|ctx| -> Result<_> {
             let bridge = self.bridge.clone().restore(&ctx)?;
@@ -480,6 +522,8 @@ impl Session {
         })
     }
     pub fn commit_location(&mut self, parts: &crate::protocol::LocationParts) -> Result<()> {
+        #[cfg(test)]
+        let _test_vm = isolate_test_vm();
         parts.validate()?;
         self.reset_deadline()?;
         self.context.with(|ctx| -> Result<_> {
@@ -496,6 +540,8 @@ impl Session {
         })
     }
     pub fn set_field(&mut self, field: &crate::protocol::FieldUpdate) -> Result<bool> {
+        #[cfg(test)]
+        let _test_vm = isolate_test_vm();
         self.reset_deadline()?;
         self.context.with(|ctx| -> Result<_> {
             let bridge = self.bridge.clone().restore(&ctx)?;
@@ -504,6 +550,8 @@ impl Session {
         })
     }
     pub fn event(&mut self, target: usize, kind: &str, value: Option<&str>) -> Result<bool> {
+        #[cfg(test)]
+        let _test_vm = isolate_test_vm();
         self.reset_deadline()?;
         self.context.with(|ctx| -> Result<bool> {
             let bridge = self.bridge.clone().restore(&ctx)?;
@@ -520,6 +568,8 @@ impl Session {
         })
     }
     pub fn has_timers(&self) -> Result<bool> {
+        #[cfg(test)]
+        let _test_vm = isolate_test_vm();
         self.reset_deadline()?;
         let jobs = self._runtime.is_job_pending();
         self.context.with(|ctx| -> Result<_> {
@@ -529,6 +579,8 @@ impl Session {
         })
     }
     pub fn tick(&mut self, milliseconds: u32) -> Result<()> {
+        #[cfg(test)]
+        let _test_vm = isolate_test_vm();
         self.reset_deadline()?;
         self.context.with(|ctx| -> Result<()> {
             let bridge = self.bridge.clone().restore(&ctx)?;
@@ -554,6 +606,8 @@ mod document_tests;
 mod event_tests;
 #[cfg(test)]
 mod location_tests;
+#[cfg(test)]
+mod mutation_tests;
 #[cfg(test)]
 mod namespace_tests;
 #[cfg(test)]
