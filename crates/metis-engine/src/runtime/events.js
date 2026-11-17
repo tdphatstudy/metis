@@ -10,6 +10,7 @@
   const codePointAt = String.prototype.codePointAt, fromCodePoint = String.fromCodePoint;
   const targets = new NativeWeakMap(), events = new NativeWeakMap(), details = new NativeWeakMap();
   const uiEvents = new NativeWeakMap(), mouseEvents = new NativeWeakMap();
+  const messageEvents = new NativeWeakMap(), arrayFrom = Array.from, NativeArray = Array, freeze = Object.freeze;
   const errors = [];
   const ownDescriptor = Object.getOwnPropertyDescriptor;
   const exceptionMessage = ownDescriptor(DOMException.prototype, 'message')?.get;
@@ -125,6 +126,67 @@
       apply(initializeEvent, this, [nextType, bubbles, cancelable]); weakSet(details, this, detail);
     }
   }
+  function messageData(event) {
+    const state = weakGet(messageEvents, event);
+    if (!state) throw new TypeError('Illegal MessageEvent invocation');
+    return state;
+  }
+  function usvString(value) {
+    const source=domString(value);let result='';
+    for(let index=0;index<source.length;){const code=apply(codePointAt,source,[index]);index+=code>0xFFFF?2:1;result+=code>=0xD800 && code<=0xDFFF?'\uFFFD':fromCodePoint(code);}
+    return result;
+  }
+  function messageSource(value) {
+    if (value == null) return null;
+    if (typeof adapters.isMessageSource !== 'function' || !adapters.isMessageSource(value)) throw new TypeError('Expected message source');
+    return value;
+  }
+  function messagePorts(value) {
+    if (value === undefined) return freeze([]);
+    if (value === null || (typeof value !== 'object' && typeof value !== 'function')) throw new TypeError('Expected MessagePort sequence');
+    let count = 0;
+    // Array.from closes iterators on mapper failure. WebIDL sequences require
+    // an iterable, rather than accepting arbitrary array-like objects.
+    const iterator = value[Symbol.iterator];
+    if (typeof iterator !== 'function') throw new TypeError('Expected iterable MessagePort sequence');
+    const iterable = {[Symbol.iterator]() { return apply(iterator, value, []); }};
+    const ports = apply(arrayFrom, NativeArray, [iterable, port => {
+      if (++count > 128) throw new DOMException('MessageEvent port count limit', 'QuotaExceededError');
+      if (typeof adapters.isMessagePort !== 'function' || !adapters.isMessagePort(port)) throw new TypeError('Expected MessagePort');
+      return port;
+    }]);
+    return freeze(ports);
+  }
+  function makeMessage(Type, type, init) {
+    const event = createObject(Type.prototype);
+    initialize(event, eventType(type), init);
+    const value = init.data, data = value === undefined ? null : value;
+    const idValue = init.lastEventId, lastEventId = idValue === undefined ? '' : domString(idValue);
+    const originValue = init.origin, origin = originValue === undefined ? '' : usvString(originValue);
+    const ports = messagePorts(init.ports), source = messageSource(init.source);
+    weakSet(messageEvents, event, {data, origin, lastEventId, ports, source});
+    return event;
+  }
+  class MessageEvent extends Event {
+    constructor(type, options = {}) {
+      if (!arguments.length) throw new TypeError('MessageEvent requires a type');
+      return makeMessage(new.target, type, dictionary(options));
+    }
+    initMessageEvent(type, bubbles = false, cancelable = false, data = null, origin = '', lastEventId = '', source = null, ports = []) {
+      const state = messageData(this);
+      if (!arguments.length) throw new TypeError('initMessageEvent requires a type');
+      const nextType = eventType(type), nextOrigin = usvString(origin), nextId = domString(lastEventId);
+      const nextSource = messageSource(source), nextPorts = messagePorts(ports);
+      if (eventData(this).dispatching) return;
+      apply(initializeEvent, this, [nextType, bubbles, cancelable]);
+      state.data = data; state.origin = nextOrigin; state.lastEventId = nextId; state.source = nextSource; state.ports = nextPorts;
+    }
+  }
+  for (const field of ['data', 'origin', 'lastEventId', 'source', 'ports']) {
+    defineProperty(MessageEvent.prototype, field, {get() { return messageData(this)[field]; }, enumerable: true, configurable: true});
+  }
+  defineProperty(MessageEvent.prototype, Symbol.toStringTag, {value: 'MessageEvent', configurable: true});
+
   // UI state is private just like base Event state: assigning an event field
   // cannot forge the data delivered to listeners or the broker's trust flag.
   function uiData(event) {
@@ -233,7 +295,7 @@
     // Legacy aliases use ASCII case matching, not Unicode case folding. Bound
     // the scan to the longest interface supported by this runtime subset.
     let name = '';
-    if (source.length <= 11) for (let index = 0; index < source.length; index++) {
+    if (source.length <= 12) for (let index = 0; index < source.length; index++) {
       const code = apply(codePointAt, source, [index]);
       name += fromCodePoint(code >= 65 && code <= 90 ? code + 32 : code);
     }
@@ -242,6 +304,7 @@
     if (name === 'event' || name === 'events' || name === 'htmlevents' || name === 'svgevents') event = new Event('', defaults);
     else if (name === 'customevent') event = new CustomEvent('', defaults);
     else if (name === 'uievent' || name === 'uievents') event = new UIEvent('', defaults);
+    else if (name === 'messageevent') event = makeMessage(MessageEvent, '', createObject(null));
     else if (name === 'mouseevent' || name === 'mouseevents') event = new MouseEvent('', defaults);
     else throw new DOMException('Unsupported legacy event interface', 'NotSupportedError');
     eventData(event).initialized = false;
@@ -402,5 +465,5 @@
     return result;
   }
   const dispatchTrusted = (target, event) => dispatch(target, event, true);
-  return {Event, CustomEvent, UIEvent, MouseEvent, EventTarget, createEvent, bind, register, dispatch, dispatchTrusted, defineHandlers, takeErrors, reportError: report};
+  return {isPlatform: value => weakHas(targets,value) || weakHas(events,value), Event, CustomEvent, UIEvent, MouseEvent, MessageEvent, messageEvent: data => {const event=makeMessage(MessageEvent, 'message', createObject(null));messageData(event).data=data;return event;}, EventTarget, createEvent, bind, register, dispatch, dispatchTrusted, defineHandlers, takeErrors, reportError: report};
 })

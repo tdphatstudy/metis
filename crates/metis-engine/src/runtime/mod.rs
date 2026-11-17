@@ -387,6 +387,10 @@ impl Session {
             ctx.globals().set("__metisEventFactory", events)?;
             let mutations: rquickjs::Function = ctx.eval(include_str!("mutations.js"))?;
             ctx.globals().set("__metisMutationFactory", mutations)?;
+            let clone: rquickjs::Function = ctx.eval(include_str!("message_clone.js"))?;
+            ctx.globals().set("__metisMessageCloneFactory", clone)?;
+            let messaging: rquickjs::Function = ctx.eval(include_str!("messaging.js"))?;
+            ctx.globals().set("__metisMessagingFactory", messaging)?;
             let traversal: rquickjs::Function = ctx.eval(include_str!("traversal.js"))?;
             ctx.globals().set("__metisTraversalFactory", traversal)?;
             let character_data: rquickjs::Function = ctx.eval(include_str!("character_data.js"))?;
@@ -472,9 +476,16 @@ impl Session {
                 }
             }
             let tick: rquickjs::Function = bridge.get("tick")?;
-            if tick.call::<_, usize>((0u32,)).is_err() {
+            if tick.call::<_, usize>((0u32, false)).is_err() {
                 ctx.catch();
                 warnings.push("Timer callback failed".into());
+            }
+            // Initial zero-delay timers may queue promise/observer jobs, but
+            // port messages are separate tasks driven by subsequent ticks.
+            for _ in 0..100 {
+                if !ctx.execute_pending_job() {
+                    break;
+                }
             }
             Self::ensure_budget(&deadline, budget)?;
             Self::drain_errors(&bridge, &mut warnings)
@@ -621,7 +632,15 @@ impl Session {
         self.context.with(|ctx| -> Result<()> {
             let bridge = self.bridge.clone().restore(&ctx)?;
             let tick: rquickjs::Function = bridge.get("tick")?;
-            tick.call::<_, usize>((milliseconds,))?;
+            let result = tick.call::<_, usize>((milliseconds,));
+            if result.is_err() {
+                // Clear the pending VM exception before inspecting the clock;
+                // an interrupt during dispatch cleanup is still a deadline
+                // failure, rather than an unexplained QuickJS exception.
+                ctx.catch();
+            }
+            Self::ensure_budget(&self.deadline, self.budget)?;
+            result?;
             for _ in 0..100 {
                 if !ctx.execute_pending_job() {
                     break;
@@ -642,6 +661,8 @@ mod document_tests;
 mod event_tests;
 #[cfg(test)]
 mod location_tests;
+#[cfg(test)]
+mod messaging_tests;
 #[cfg(test)]
 mod mutation_tests;
 #[cfg(test)]

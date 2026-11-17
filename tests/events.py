@@ -83,6 +83,17 @@ class Handler(BaseHTTPRequestHandler):
                 if(!rejected || inert.defaultView!==null || inert.body.firstChild!==host)throw new Error('Document import rejection');
                 document.getElementById('status').textContent='Document workflow ready';
                 </script>'''
+        elif self.path == '/messaging':
+            body = b'''<button id="action">Send cloned channel message</button><p id="status">Channel waiting</p><p id="received">No channel delivery</p><script>
+                const channel=new MessageChannel(),status=document.getElementById('status'),received=document.getElementById('received');let count=0;
+                channel.port1.addEventListener('message',event=>{if(event.data.value===1)throw new Error('message UI callback recovered');});
+                channel.port1.onmessage=function(event){
+                    if(this!==channel.port1 || !(event instanceof MessageEvent) || !event.isTrusted || event.data.value!==count)throw new Error('Message channel delivery identity');
+                    received.textContent='Cloned channel value '+event.data.value;received.style.color='lime';
+                    Promise.resolve().then(()=>status.textContent='Channel delivery '+event.data.value);
+                };
+                document.getElementById('action').addEventListener('click',event=>{if(!event.isTrusted)throw new Error('Native message action');const payload={value:++count};channel.port2.postMessage(payload);payload.value=-1;status.textContent='Channel queued';});
+                </script>'''
         elif self.path == '/templates':
             body = b'''<button id="activate">Activate template</button><template id="sample"><style>#template-card{color:lime}</style><p id="template-card">Activated card</p><button id="template-action">Template counter</button></template><p id="status">Template waiting</p><script>
                 const template=document.getElementById('sample'),status=document.getElementById('status');
@@ -186,6 +197,11 @@ try:
             visit('/documents', 'Document workflow ready')
             session.send(b'\r'); session.wait_for('Imported document click 1')
             session.send(b'\r'); session.wait_for('Imported document click 2')
+            visit('/messaging', 'Channel waiting')
+            session.send(b'\r'); session.wait_for('Channel delivery 1'); session.wait_for('Cloned channel value 1')
+            session.send(b'\x1b[19~'); session.wait_for('Event listener: message UI callback recovered')
+            session.send(b'\x1b'); session.wait_for('Channel delivery 1')
+            session.send(b'\r'); session.wait_for('Channel delivery 2'); session.wait_for('Cloned channel value 2')
             visit('/templates', 'Template waiting')
             assert 'Activated card' not in session.screen_text()
             session.send(b'\r'); session.wait_for('Template activated'); session.wait_for('Activated card')

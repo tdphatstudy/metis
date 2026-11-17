@@ -1,5 +1,7 @@
 (() => {
   'use strict';
+  const messageCloneFactory=globalThis.__metisMessageCloneFactory;delete globalThis.__metisMessageCloneFactory;
+  const messagingFactory=globalThis.__metisMessagingFactory;delete globalThis.__metisMessagingFactory;
   const traversalFactory=globalThis.__metisTraversalFactory;delete globalThis.__metisTraversalFactory;
   const mutationFactory=globalThis.__metisMutationFactory;delete globalThis.__metisMutationFactory;
   const characterDataFactory=globalThis.__metisCharacterDataFactory;delete globalThis.__metisCharacterDataFactory;
@@ -195,14 +197,18 @@
     const visit=node=>{for(const child of node.childNodes){if(child.nodeType===1 && match(child))result.push(child);visit(child);}};
     visit(root);return result;
   }
+  let messaging=null;
   const events=eventFactory(DOMException,{
     now:()=>now,
     isWindow:value=>value===globalThis,
+    isMessageSource:value=>value===globalThis || !!messaging?.isPort(value),
+    isMessagePort:value=>!!messaging?.isPort(value),
     parent:(target,event)=>ids.has(target)?(target.nodeType===9?(target===document && event.type!=='load'?globalThis:null):target.parentNode):null,
     handler:(target,type)=>(target instanceof Node || target===globalThis)?target['on'+type]:null,
     defaultPassive:(type,target)=>['touchstart','touchmove','wheel','mousewheel'].includes(type) && (target===globalThis || target instanceof Node && [9].includes(target.nodeType) || target instanceof Node && ['html','body'].includes(target.tag))
   });
   const {Event,CustomEvent,EventTarget,UIEvent,MouseEvent}=events;
+  messaging=messagingFactory(DOMException,events,messageCloneFactory(DOMException,{isPlatform:value=>value===globalThis || ids.has(value) || exceptions.has(value) || events.isPlatform(value)}));
   const mutations=mutationFactory(DOMException,{isNode:node=>ids.has(node),parent:node=>node.parentNode,reportError:events.reportError});
   const styles=styleFactory(DOMException);
   function readTextValue(){if(!textValues.has(this))throw new TypeError('Illegal CharacterData invocation');return textValues.get(this);}
@@ -528,7 +534,8 @@
   globalThis.NodeFilter=traversal.NodeFilter;globalThis.TreeWalker=traversal.TreeWalker;
   globalThis.MutationObserver=mutations.MutationObserver;globalThis.MutationRecord=mutations.MutationRecord;
   globalThis.EventTarget=EventTarget;globalThis.CustomEvent=CustomEvent;
-  globalThis.UIEvent=UIEvent;globalThis.MouseEvent=MouseEvent;
+  globalThis.UIEvent=UIEvent;globalThis.MouseEvent=MouseEvent;globalThis.MessageEvent=events.MessageEvent;
+  globalThis.MessageChannel=messaging.MessageChannel;globalThis.MessagePort=messaging.MessagePort;
   globalThis.CSSStyleDeclaration=styles.CSSStyleDeclaration;
   globalThis.console=Object.freeze({log(){},warn(){},error(){},debug(){},info(){}});
   let id=0;const timers=new PrivateMap();
@@ -546,9 +553,9 @@
     setField(id,value,checked){const node=nodes.get(id);if(!node)throw new Error('Unknown field');const changed=node.value!==value || (checked!==null && checked!==undefined && node.checked!==checked);node.value=value;if(checked!==null && checked!==undefined)node.checked=checked;return changed;},
     event(id,type,value){const node=nodes.get(id);if(!node)throw new Error('Unknown event target');if(value!==null && value!==undefined)node.value=value;const event=type==='click'?new MouseEvent(type,{bubbles:true,cancelable:true,composed:true,view:globalThis,detail:0}):new Event(type,{bubbles:true,cancelable:type==='submit'});return !events.dispatchTrusted(node,event);},
     ready(){document.readyState='interactive';events.dispatchTrusted(document,new Event('DOMContentLoaded',{bubbles:true}));document.readyState='complete';events.dispatchTrusted(globalThis,new Event('load'));},
-    tick(time){now=time;let count=0;for(const [token,timer] of timers){if(timer.due<=now){timers.delete(token);if(timer.interval)timers.set(token,{...timer,due:now+timer.interval});try{Reflect.apply(timer.callback,globalThis,timer.args);}catch(error){events.reportError(error,'Timer callback');}if(++count>=100)break;}}scheduling.tick();return timers.size;},
+    tick(time,messageTask=true){now=time;let count=0;for(const [token,timer] of timers){if(timer.due<=now){timers.delete(token);if(timer.interval)timers.set(token,{...timer,due:now+timer.interval});try{Reflect.apply(timer.callback,globalThis,timer.args);}catch(error){events.reportError(error,'Timer callback');}if(++count>=100)break;}}scheduling.tick();if(messageTask)messaging.tick();return timers.size;},
     takeErrors(){return stringify(events.takeErrors());},
-    pending(){return timers.size>0 || mutations.pending() || locations.pending() || scheduling.pending();},
+    pending(){return timers.size>0 || mutations.pending() || locations.pending() || scheduling.pending() || messaging.pending();},
     serialize(){return stringify(document);}
   };
 })()

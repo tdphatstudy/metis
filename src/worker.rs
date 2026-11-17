@@ -158,6 +158,7 @@ struct Document {
     started: Instant,
     last_html: Vec<u8>,
     last_warnings: Vec<String>,
+    last_pending: bool,
 }
 impl Document {
     fn new(request: RenderRequest) -> Result<Self> {
@@ -192,6 +193,7 @@ impl Document {
             started: Instant::now(),
             last_html: Vec::new(),
             last_warnings: Vec::new(),
+            last_pending: false,
         })
     }
     fn page(&mut self, width: usize, only_if_changed: bool) -> Result<Option<Page>> {
@@ -210,11 +212,22 @@ impl Document {
         if let Some(vm) = &self.vm {
             warnings.extend(vm.warnings.clone());
         }
-        if only_if_changed && html == self.last_html && warnings == self.last_warnings {
+        let pending = self
+            .vm
+            .as_ref()
+            .map(|vm| vm.has_timers())
+            .transpose()?
+            .unwrap_or(false);
+        if only_if_changed
+            && html == self.last_html
+            && warnings == self.last_warnings
+            && pending == self.last_pending
+        {
             return Ok(None);
         }
         self.last_html = html.clone();
         self.last_warnings = warnings.clone();
+        self.last_pending = pending;
         let mut page = engine::render_with_policy(
             &html,
             width,
@@ -223,9 +236,7 @@ impl Document {
             &self.request.csp,
         )?;
         page.warnings.extend(warnings);
-        if let Some(vm) = &self.vm {
-            page.has_timers = vm.has_timers()?;
-        }
+        page.has_timers = pending;
         Ok(Some(page))
     }
 }
@@ -469,5 +480,25 @@ mod tests {
             "{warning}"
         );
         assert!(warning.len() < 300 && !warning.contains(['\n', '\t', '\x1b']));
+    }
+
+    #[test]
+    fn idle_timer_and_message_queues_publish_their_final_pending_state_without_dom_changes() {
+        for script in [
+            "setTimeout(()=>{},1);",
+            "const channel=new MessageChannel();channel.port1.onmessage=()=>{};channel.port2.postMessage(null);",
+        ] {
+            let request=RenderRequest {
+                version:1,html:format!("<p>Stable content</p><script>{script}</script>"),width:80,javascript:true,
+                resources:Default::default(),base_url:"https://fixture.invalid/".into(),csp:vec![],limits:Default::default(),
+            };
+            let mut document=Document::new(request).unwrap();
+            let first=document.page(80,false).unwrap().unwrap();
+            assert!(first.has_timers,"{script}: {:?}",first.warnings);
+            document.vm.as_mut().unwrap().tick(1).unwrap();
+            let last=document.page(80,true).unwrap().expect("pending state change must reach broker");
+            assert_eq!(first.lines,last.lines);assert!(!last.has_timers);
+            assert!(document.page(80,true).unwrap().is_none());
+        }
     }
 }
