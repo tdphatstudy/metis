@@ -34,6 +34,8 @@ struct DomNode {
     attrs: BTreeMap<String, String>,
     #[serde(default)]
     children: Vec<DomNode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    template_content: Option<Box<DomNode>>,
 }
 fn from_node(node: NodeRef<'_, Node>, depth: usize, count: &mut usize) -> Result<DomNode> {
     *count += 1;
@@ -81,7 +83,15 @@ fn from_node(node: NodeRef<'_, Node>, depth: usize, count: &mut usize) -> Result
         }
     }
     for child in node.children() {
-        result.children.push(from_node(child, depth + 1, count)?);
+        let converted = from_node(child, depth + 1, count)?;
+        if result.tag == "template"
+            && result.namespace.as_deref() == Some("http://www.w3.org/1999/xhtml")
+            && matches!(child.value(), Node::Fragment)
+        {
+            result.template_content = Some(Box::new(converted));
+        } else {
+            result.children.push(converted);
+        }
     }
     Ok(result)
 }
@@ -108,6 +118,19 @@ fn style_text(node: &DomNode, out: &mut String, depth: usize, count: &mut usize)
         for child in &node.children {
             style_text(child, out, depth + 1, count)?;
         }
+    }
+    Ok(())
+}
+fn validate_snapshot_tree(node: &DomNode, depth: usize, count: &mut usize) -> Result<()> {
+    *count += 1;
+    if depth > 256 || *count > crate::engine::MAX_NODES {
+        bail!("Mutated DOM exceeds limits");
+    }
+    for child in &node.children {
+        validate_snapshot_tree(child, depth + 1, count)?;
+    }
+    if let Some(content) = &node.template_content {
+        validate_snapshot_tree(content, depth + 1, count)?;
     }
     Ok(())
 }
@@ -184,6 +207,10 @@ fn to_html(node: &DomNode, out: &mut String, depth: usize, count: &mut usize) ->
         for child in &node.children {
             to_html(child, out, depth + 1, count)?;
         }
+        // Associated template_content stays in the VM, not in layout HTML:
+        // re-parsing it below a foreign/prefixed template could activate inert
+        // styles, metadata or references. The complete JSON tree is validated
+        // before this projection, including every omitted content subtree.
     }
     if is_element
         && !matches!(
@@ -259,14 +286,17 @@ impl Session {
         let document_url = url::Url::parse(base)?;
         let resource_base = document
             .select(&Selector::parse("base[href]").expect("static selector"))
-            .next()
+            .find(|node| crate::html_tree::active(*node))
             .and_then(|node| node.value().attr("href"))
             .and_then(|href| document_url.join(href).ok())
             .filter(|url| policy.base(url))
             .unwrap_or(document_url);
         let mut scripts = Vec::new();
         let mut warnings = Vec::new();
-        for script in document.select(&Selector::parse("script").expect("static selector")) {
+        for script in document
+            .select(&Selector::parse("script").expect("static selector"))
+            .filter(|node| crate::html_tree::active(*node))
+        {
             let kind = script.value().attr("type").unwrap_or("");
             if matches!(kind, "" | "text/javascript" | "application/javascript") {
                 if let Some(src) = script.value().attr("src") {
@@ -320,6 +350,9 @@ impl Session {
             });
             for child in &mut node.children {
                 strip_handlers(child, policy);
+            }
+            if let Some(content) = &mut node.template_content {
+                strip_handlers(content, policy);
             }
         }
         strip_handlers(&mut dom, &policy);
@@ -500,6 +533,7 @@ impl Session {
             bail!("JavaScript DOM result too large");
         }
         let dom: DomNode = serde_json::from_str(&result)?;
+        validate_snapshot_tree(&dom, 0, &mut 0)?;
         let mut output = String::new();
         to_html(&dom, &mut output, 0, &mut 0)?;
         if output.len() > crate::engine::MAX_INPUT {
@@ -618,6 +652,8 @@ mod scheduling_tests;
 mod selector_tests;
 #[cfg(test)]
 mod style_tests;
+#[cfg(test)]
+mod template_tests;
 #[cfg(test)]
 mod traversal_tests;
 

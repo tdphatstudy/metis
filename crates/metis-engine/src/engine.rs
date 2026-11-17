@@ -502,6 +502,7 @@ impl Layout {
         let selector = Selector::parse("tr").expect("selector");
         let rows: Vec<Vec<_>> = element
             .select(&selector)
+            .filter(|row| crate::html_tree::active(*row))
             .filter(|row| {
                 row.ancestors()
                     .filter_map(ElementRef::wrap)
@@ -537,7 +538,7 @@ impl Layout {
                 && element.value().attr("cellpadding") == Some("0")
                 && element
                     .select(&Selector::parse("input,select,textarea").expect("selector"))
-                    .next()
+                    .find(|control| crate::html_tree::active(*control))
                     .is_some());
         let separator = if presentation { "  " } else { " | " };
         let available = limit
@@ -546,16 +547,19 @@ impl Layout {
         let mut widths = vec![3usize; columns];
         for row in &rows {
             for (col, cell) in row.iter().enumerate() {
-                let text = cell.text().collect::<String>();
+                let text = crate::html_tree::text(*cell);
                 let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
                 let width = unicode_width::UnicodeWidthStr::width(text.as_str());
                 widths[col] = widths[col].max(width.clamp(3, 40));
                 // Replaced controls/images contribute intrinsic width even
                 // though their DOM text is empty (notably search forms).
-                for control in cell.select(
-                    &Selector::parse("input:not([type=hidden]),textarea,select,img")
-                        .expect("selector"),
-                ) {
+                for control in cell
+                    .select(
+                        &Selector::parse("input:not([type=hidden]),textarea,select,img")
+                            .expect("selector"),
+                    )
+                    .filter(|control| crate::html_tree::active(*control))
+                {
                     let preferred = if control.value().name() == "img" {
                         control
                             .value()
@@ -1262,7 +1266,7 @@ pub fn render_with_policy(
     let mut base_url = document_url.to_owned();
     if let Some(base) = document
         .select(&Selector::parse("base[href]").expect("selector"))
-        .next()
+        .find(|node| crate::html_tree::active(*node))
     {
         if let Some(href) = base.value().attr("href") {
             if let Ok(target) = url::Url::parse(document_url).and_then(|u| u.join(href)) {
@@ -1275,23 +1279,27 @@ pub fn render_with_policy(
     let title = Selector::parse("title")
         .ok()
         .and_then(|s| {
-            document.select(&s).next().map(|e| {
-                safe_text(&e.text().collect::<String>())
-                    .replace(['\n', '\t'], " ")
-                    .chars()
-                    .take(512)
-                    .collect()
-            })
+            document
+                .select(&s)
+                .find(|node| crate::html_tree::active(*node))
+                .map(|e| {
+                    safe_text(&e.text().collect::<String>())
+                        .replace(['\n', '\t'], " ")
+                        .chars()
+                        .take(512)
+                        .collect()
+                })
         })
         .unwrap_or_default();
-    let has_script = document
-        .tree
-        .nodes()
-        .any(|n| ElementRef::wrap(n).is_some_and(|e| e.value().name() == "script"));
+    let has_script = document.tree.nodes().any(|n| {
+        ElementRef::wrap(n)
+            .is_some_and(|e| e.value().name() == "script" && crate::html_tree::active(e))
+    });
     let mut sheet = crate::css::Sheet::new(width);
     let mut requested = Vec::new();
-    for node in
-        document.select(&Selector::parse("style,link,script[src]").expect("static selector"))
+    for node in document
+        .select(&Selector::parse("style,link,script[src]").expect("static selector"))
+        .filter(|node| crate::html_tree::active(*node))
     {
         match node.value().name() {
             "style" if sheet.matches_media(node.value().attr("media")) => {

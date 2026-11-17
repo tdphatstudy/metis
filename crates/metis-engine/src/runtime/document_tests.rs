@@ -114,11 +114,15 @@ fn insertion_adopts_entire_subtrees_and_fragments_without_losing_identity_or_lis
         const sameChildren=child.childNodes;let calls=0;child.addEventListener('probe',()=>calls++);
         check(fragment.ownerDocument===inert && parent.ownerDocument===inert && child.ownerDocument===inert && text.ownerDocument===inert && comment.ownerDocument===inert,'creation owners');
         document.body.append(fragment);
-        check(fragment.ownerDocument===document && fragment.childNodes.length===0,'inserted fragment itself adopted and emptied');
+        check(fragment.ownerDocument===inert && fragment.childNodes.length===0,'insertion empties fragment without adopting the fragment itself');
         for(const node of [parent,child,text,comment])check(node.ownerDocument===document && node.isConnected,'recursive insertion adoption');
         check(child.childNodes===sameChildren && child.firstChild===text && child.lastChild===comment,'identity and collection retained');
         check(document.getElementById('adopted-parent')===parent && document.getElementById('adopted-child')===child && inert.getElementById('adopted-child')===null,'lookup after adoption');
         child.dispatchEvent(new Event('probe'));check(calls===1,'listeners retained on moved node');
+        const empty=inert.createDocumentFragment();document.body.append(empty);check(empty.ownerDocument===inert,'empty fragment insertion preserves owner');
+        const replacement=inert.createDocumentFragment(),replacementChild=inert.createElement('strong'),placeholder=document.createElement('em');replacement.append(replacementChild);document.body.append(placeholder);
+        document.body.replaceChild(replacement,placeholder);check(replacement.ownerDocument===document && replacementChild.ownerDocument===document && replacement.childNodes.length===0,'replaceChild explicitly adopts its fragment argument');
+
         child.remove();check(child.ownerDocument===document && text.ownerDocument===document && !child.isConnected,'detachment retains new owner');
         inert.body.append(child);check(child.ownerDocument===inert && text.ownerDocument===inert && comment.ownerDocument===inert && child.isConnected,'second insertion recursively changes owner');
         check(document.getElementById('adopted-child')===null && inert.getElementById('adopted-child')===child,'indexes update both directions');

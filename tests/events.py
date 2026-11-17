@@ -83,6 +83,25 @@ class Handler(BaseHTTPRequestHandler):
                 if(!rejected || inert.defaultView!==null || inert.body.firstChild!==host)throw new Error('Document import rejection');
                 document.getElementById('status').textContent='Document workflow ready';
                 </script>'''
+        elif self.path == '/templates':
+            body = b'''<button id="activate">Activate template</button><template id="sample"><style>#template-card{color:lime}</style><p id="template-card">Activated card</p><button id="template-action">Template counter</button></template><p id="status">Template waiting</p><script>
+                const template=document.getElementById('sample'),status=document.getElementById('status');
+                if(document.getElementById('template-card')!==null || template.childNodes.length)throw new Error('Template content leaked');
+                const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');
+                for(const name of ['template','h:template']){
+                    const foreign=document.createElementNS('http://www.w3.org/1999/xhtml',name),style=document.createElement('style'),link=document.createElement('link');
+                    style.textContent='button,p{display:none}';link.setAttribute('rel','stylesheet');link.setAttribute('href','/inert-namespace.css');foreign.content.append(style,link);svg.append(foreign);
+                }document.body.append(svg);
+
+                document.getElementById('activate').addEventListener('click',event=>{
+                    if(!event.isTrusted)throw new Error('Template activation trust');
+                    const fragment=document.importNode(template.content,true),card=fragment.getElementById('template-card'),action=fragment.getElementById('template-action');let count=0;
+                    document.body.append(fragment);
+                    if(card.ownerDocument!==document || !card.isConnected || template.content.firstChild.ownerDocument===document)throw new Error('Template ownership');
+                    action.addEventListener('click',click=>{if(!click.isTrusted)throw new Error('Template click trust');card.textContent='Template clicks '+(++count);status.textContent='Template click '+count;});
+                    status.textContent='Template activated';
+                });
+                </script>'''
         elif self.path == '/cdata':
             body = b'''<button id="action">Edit CDATA</button><p id="source"></p><p id="status">CDATA waiting</p><script>
                 const xml=new Document(),data=xml.createCDATASection('Literal <b>text</b>'),source=document.getElementById('source');
@@ -167,6 +186,12 @@ try:
             visit('/documents', 'Document workflow ready')
             session.send(b'\r'); session.wait_for('Imported document click 1')
             session.send(b'\r'); session.wait_for('Imported document click 2')
+            visit('/templates', 'Template waiting')
+            assert 'Activated card' not in session.screen_text()
+            session.send(b'\r'); session.wait_for('Template activated'); session.wait_for('Activated card')
+            session.send(b'\t\r'); session.wait_for('Template click 1'); session.wait_for('Template clicks 1')
+            session.send(b'\r'); session.wait_for('Template click 2')
+            assert '/inert-namespace.css' not in server.requests, server.requests
             visit('/cdata', 'CDATA waiting')
             session.wait_for('Literal <b>text</b>')
             session.send(b'\r'); session.wait_for('CDATA delivery 1')

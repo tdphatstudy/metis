@@ -291,6 +291,7 @@ fn hash_matches(source: &str, text: &str) -> bool {
 pub fn meta(document: &scraper::Html) -> Vec<String> {
     document
         .select(&scraper::Selector::parse("meta[http-equiv]").expect("selector"))
+        .filter(|node| crate::html_tree::active(*node))
         .filter(|el| {
             el.value()
                 .attr("http-equiv")

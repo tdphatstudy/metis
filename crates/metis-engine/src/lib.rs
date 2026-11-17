@@ -7,6 +7,7 @@ mod css_variables;
 pub mod engine;
 pub mod environment;
 pub mod forms;
+mod html_tree;
 pub mod limits;
 pub mod media;
 pub mod protocol;

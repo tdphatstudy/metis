@@ -37,6 +37,8 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == '/script-order':
             body += b'''<link rel="stylesheet" href="/huge.css">
                 <script src="/first.js"></script><script src="/last.js"></script>'''
+        if self.path == '/template-inert':
+            body += b'''<template id="inert"><base href="/wrong-base/"><meta http-equiv="Content-Security-Policy" content="script-src 'none'; style-src 'none'"><style>h1{display:none}</style><link rel="stylesheet" href="/inert-template.css"><script src="/inert-template.js"></script><script>throw new Error('Inert template script ran');</script><p>Invisible template content</p></template><script src="/template-active.js"></script>'''
         if self.path == '/huge.css':
             mime = 'text/css'
             body = b'/*' + b'x' * 2_000_001 + b'*/'
@@ -45,6 +47,8 @@ class Handler(BaseHTTPRequestHandler):
             body = {'/large.js': LARGE, '/second.js': SECOND, '/encoded.js': ENCODED,
                     '/partial.js': b'/*' + b'x' * 600_000, '/followup.js': FOLLOWUP}.get(
                 self.path, b'/*' + b'x' * 2_000_001 + b'*/')
+            if self.path == '/template-active.js':
+                body = b"const template=document.getElementById('inert');if(!(template instanceof HTMLTemplateElement) || template.childNodes.length || template.content.ownerDocument.defaultView!==null)throw new Error('Template boundary');document.getElementById('result').textContent='Template boundaries verified';"
             if self.path == '/first.js':
                 body = b'globalThis.resourceOrder="first";'
             if self.path == '/last.js':
@@ -78,7 +82,7 @@ try:
                 s.wait_for('Create profile')
                 s.send(b'resource\r')
                 s.wait_for('Welcome to Metis')
-                for path in ['/large', '/aggregate', '/encoded', '/encoded-aggregate', '/bad-integrity', '/too-big', '/unknown-length', '/truncated', '/style-first', '/script-order']:
+                for path in ['/large', '/aggregate', '/encoded', '/encoded-aggregate', '/bad-integrity', '/too-big', '/unknown-length', '/truncated', '/style-first', '/script-order', '/template-inert']:
                     before = len(server.requests)
                     s.send(('\x0c' + base + path + '\r').encode())
                     s.wait_loaded(base + path)
@@ -91,8 +95,16 @@ try:
                         expected = 'Followup executed'
                     if path == '/script-order':
                         expected = 'first then last'
+                    if path == '/template-inert':
+                        expected = 'Template boundaries verified'
                     s.wait_for(expected)
                     assert 'OVERBUDGET SCRIPT RAN' not in s.screen_text()
+                    if path == '/template-inert':
+                        assert server.requests[before:] == ['/template-inert', '/template-active.js'], server.requests[before:]
+                        assert 'Invisible template content' not in s.screen_text()
+                        s.send(b'\x1b[19~'); s.wait_for('No document warnings')
+                        s.send(b'\x1b'); s.wait_for(expected)
+
                     if path in ['/style-first', '/script-order']:
                         requests = server.requests[before:]
                         first_script = '/large.js' if path == '/style-first' else '/first.js'

@@ -1852,7 +1852,12 @@ pub fn run<B: Backend<Error = std::io::Error>>(
                 } else {
                     (t.link + t.page.links.len() - 1) % t.page.links.len()
                 };
-                t.scroll = t.page.links[t.link].line.min(u16::MAX as usize) as u16;
+                t.scroll = link_scroll(
+                    t.scroll,
+                    t.page.links[t.link].line,
+                    terminal.size()?.height.saturating_sub(6),
+                    t.page.lines.len(),
+                );
             }
             KeyCode::Enter if !t.page.links.is_empty() => activation = Some(t.link),
             KeyCode::Char(c) if c.is_ascii_digit() && c != '0' => {
@@ -1896,6 +1901,21 @@ pub fn run<B: Backend<Error = std::io::Error>>(
     }
     Ok(())
 }
+fn link_scroll(current: u16, line: usize, viewport: u16, total: usize) -> u16 {
+    let height = usize::from(viewport.max(1));
+    let maximum = total.saturating_sub(height).min(u16::MAX as usize);
+    let start = usize::from(current).min(maximum);
+    let line = line.min(total.saturating_sub(1));
+    let next = if line < start {
+        line
+    } else if line >= start + height {
+        line.saturating_add(1).saturating_sub(height)
+    } else {
+        start
+    };
+    next.min(maximum) as u16
+}
+
 fn rect_line(area: ratatui::layout::Rect) -> ratatui::layout::Rect {
     ratatui::layout::Rect {
         height: area.height.min(1),
@@ -2220,6 +2240,38 @@ fn find(tab: &mut Tab, query: &str, next: bool, status: &mut String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn link_focus_scroll_preserves_visible_context_and_moves_only_past_viewport_edges() {
+        assert_eq!(link_scroll(0, 7, 24, 10), 0, "short page stays at top");
+        assert_eq!(
+            link_scroll(10, 15, 24, 100),
+            10,
+            "visible link retains context"
+        );
+        assert_eq!(
+            link_scroll(10, 9, 24, 100),
+            9,
+            "previous link enters at top"
+        );
+        assert_eq!(
+            link_scroll(10, 34, 24, 100),
+            11,
+            "next link enters at bottom"
+        );
+        assert_eq!(
+            link_scroll(76, 0, 24, 100),
+            0,
+            "wrapped focus returns to top"
+        );
+        assert_eq!(
+            link_scroll(100, 9, 24, 10),
+            0,
+            "shrunk page clamps old scroll"
+        );
+        assert_eq!(link_scroll(0, 99, 24, 100), 76, "last page stays filled");
+        assert_eq!(link_scroll(u16::MAX, usize::MAX, 0, 0), 0);
+        assert_eq!(link_scroll(0, usize::MAX, 1, usize::MAX), u16::MAX);
+    }
     #[test]
     fn native_notices_replace_website_colors_and_wrap_within_the_panel() {
         use ratatui::{buffer::Buffer, layout::Rect};

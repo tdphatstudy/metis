@@ -72,14 +72,19 @@
   const nodes=new PrivateMap();const ids=new PrivateWeakMap();
   const textValues=new PrivateWeakMap();
   const owners=new PrivateWeakMap(),documents=new PrivateWeakMap(),implementations=new PrivateWeakMap(),inlineHandlers=new PrivateWeakMap();
+  const templates=new PrivateWeakMap(),templateHosts=new PrivateWeakMap();
   let document=null;
   function nodeCheck(node){if(!ids.has(node))throw new TypeError('Expected Node');return node;}
   function documentData(node){const state=documents.get(node);if(!state)throw new TypeError('Illegal Document invocation');return state;}
   function nodeDocument(node){nodeCheck(node);return node.nodeType===9?node:owners.get(node);}
   function changeOwner(node,owner){
     if(owners.get(node)===owner)return;
-    const pending=[node];
-    while(pending.length){const current=pending.pop();owners.set(current,owner);for(const child of current.childNodes)pending.push(child);}
+    const pending=[[node,owner]];
+    while(pending.length){
+      const [current,target]=pending.pop();owners.set(current,target);
+      for(const child of current.childNodes)pending.push([child,target]);
+      if(current.tag==='template'){const content=templates.get(current);if(content)pending.push([content,templateDocument(target)]);}
+    }
   }
   const elementNames=new PrivateWeakMap();
   const HTML_NS='http://www.w3.org/1999/xhtml';
@@ -110,7 +115,8 @@
     nodeCheck(parent);nodeCheck(node);
     if(child!==null)nodeCheck(child);
     if(![1,9,11].includes(parent.nodeType))fail('HierarchyRequestError');
-    for(let p=parent;p;p=p.parentNode)if(p===node)fail('HierarchyRequestError');
+    // Character-data nodes cannot be ancestors in a valid DOM tree.
+    if(node.nodeType===1 || node.nodeType===9 || node.nodeType===11)for(let p=parent;p;p=p.parentNode || (p.nodeType===11?templateHosts.get(p):null) || null)if(p===node)fail('HierarchyRequestError');
     if(child!==null && child.parentNode!==parent)fail('NotFoundError');
     if(![1,3,4,7,8,10,11].includes(node.nodeType))fail('HierarchyRequestError');
     if(parent.nodeType!==9){if(node.nodeType===10)fail('HierarchyRequestError');return;}
@@ -142,11 +148,11 @@
     if(validate)validInsertion(parent,node,ref);
     if(node===ref)ref=node.nextSibling;
     if(node.nodeType===11){
-      changeOwner(node,nodeDocument(parent));
+      const targetDocument=nodeDocument(parent),adopt=owners.get(node)!==targetDocument;
       const moved=apply(arraySplice,node.childNodes,[0]);if(moved.length)treeVersion++;
       for(let index=0;index<moved.length;index++){
         if(mutations.active())mutations.removed(moved[index],node);
-        moved[index].parentNode=null;
+        moved[index].parentNode=null;if(adopt)changeOwner(moved[index],targetDocument);
       }
       if(moved.length)childChange(node,[],moved);
       const index=ref===null?parent.childNodes.length:apply(arrayIndexOf,parent.childNodes,[ref]);
@@ -315,7 +321,7 @@
     get classList() {
       const node=this;return {add(...names){node.className=[...new Set([...selectors.words(node.className),...names])].join(' ');},remove(...names){node.className=selectors.words(node.className).filter(n=>!names.includes(n)).join(' ');},contains(name){return selectors.words(node.className).includes(name);},toggle(name){const exists=this.contains(name);if(exists)this.remove(name);else this.add(name);return !exists;}};
     }
-    toJSON() { const name=elementNames.get(this);return {node_id:ids.get(this),tag:this.tag,namespace:name?.namespaceURI ?? null,prefix:name?.prefix ?? null,text:this.text,attrs:this.attrs,children:this.childNodes}; }
+    toJSON() { const name=elementNames.get(this);return {node_id:ids.get(this),tag:this.tag,namespace:name?.namespaceURI ?? null,prefix:name?.prefix ?? null,text:this.text,attrs:this.attrs,children:this.childNodes,template_content:this.tag==='template'?templates.get(this):undefined}; }
   }
   const insertNode=Node.prototype.insertBefore;
   const nativeNodeType=Object.getOwnPropertyDescriptor(Node.prototype,'nodeType').get;
@@ -329,6 +335,16 @@
     getElementsByClassName(value){const names=selectors.words(domString(value));return names.length?collectElements(this,node=>{const classes=selectors.words(node.className);return names.every(name=>classes.includes(name));}):[];}
   }
   class HTMLElement extends Element {constructor(){throw new TypeError('Illegal constructor');}}
+  class HTMLTemplateElement extends HTMLElement {
+    constructor(){throw new TypeError('Illegal constructor');}
+    get content(){const content=templates.get(this);if(!content)throw new TypeError('Illegal HTMLTemplateElement invocation');return content;}
+  }
+  Object.defineProperty(HTMLTemplateElement.prototype,Symbol.toStringTag,{value:'HTMLTemplateElement',configurable:true});
+  function templateDocument(owner){
+    const state=documentData(owner);if(state.templateOwner)return owner;
+    if(!state.templateDocument)state.templateDocument=createDocument({html:state.html,templateOwner:true});
+    return state.templateDocument;
+  }
   class SVGElement extends Element {constructor(){throw new TypeError('Illegal constructor');}}
   class MathMLElement extends Element {constructor(){throw new TypeError('Illegal constructor');}}
   const characterData=characterDataFactory(Node,DOMException,{allocate:allocateNode,domString,document:()=>document});
@@ -339,6 +355,14 @@
     if(data.tag==='#document-fragment')return allocateNode(DocumentFragment,{tag:'#document-fragment'},owner);
     if(data.tag.startsWith('#'))return allocateNode(Node,data,owner);
     const namespace=Object.hasOwn(data,'namespace')?data.namespace:HTML_NS;
+    if(namespace===HTML_NS && data.tag==='template'){
+      const result=allocateNode(HTMLTemplateElement,assignObject({},data,{children:[]}),owner);
+      const inert=templateDocument(owner),content=allocateNode(DocumentFragment,{tag:'#document-fragment'},inert);
+      templates.set(result,content);templateHosts.set(content,result);
+      for(const child of data.children || [])apply(insertNode,result,[makeNode(child,owner),null]);
+      for(const child of data.template_content?.children || [])apply(insertNode,content,[makeNode(child,inert),null]);
+      return result;
+    }
     const Type=namespace===HTML_NS?HTMLElement:namespace==='http://www.w3.org/2000/svg'?SVGElement:namespace==='http://www.w3.org/1998/Math/MathML'?MathMLElement:Element;
     return allocateNode(Type,data,owner);
   }
@@ -382,13 +406,21 @@
       const handlers=inlineHandlers.get(node);
       if(handlers)handlers.forEach((handler,name)=>{if(node.attrs[name]===handler.source){copy[name]=handler.callback;let copied=inlineHandlers.get(copy);if(!copied){copied=new PrivateMap();inlineHandlers.set(copy,copied);}copied.set(name,handler);}});
     }
-    if(deep)for(const child of node.childNodes)apply(insertNode,copy,[clone(child,owner,true,depth+1),null]);
+    if(deep){
+      for(const child of node.childNodes)apply(insertNode,copy,[clone(child,owner,true,depth+1),null]);
+      if(node.tag==='template'){
+        const source=templates.get(node),target=templates.get(copy);
+        if(source)for(const child of source.childNodes)apply(insertNode,target,[clone(child,owners.get(target),true,depth+1),null]);
+      }
+    }
     return copy;
   }
   function createDocument(state,Type=Document){
-    const result=allocateNode(Type,state.tree||{tag:'#document'},null);
+    const tree=state.tree||{tag:'#document'};
+    const result=allocateNode(Type,assignObject({},tree,{children:[]}),null);
     const implementation=createObject(DOMImplementation.prototype);implementations.set(implementation,result);
-    documents.set(result,{html:!!state.html,url:state.url||'about:blank',view:state.view||null,implementation});
+    documents.set(result,{html:!!state.html,url:state.url||'about:blank',view:state.view||null,implementation,templateOwner:!!state.templateOwner,templateDocument:null});
+    for(const child of tree.children || [])apply(insertNode,result,[makeNode(child,result),null]);
     result.readyState=state.view?'loading':'complete';return result;
   }
   class Document extends Node {
@@ -487,7 +519,7 @@
   Object.defineProperty(globalThis,Symbol.toStringTag,{value:'Window',configurable:true});
   globalThis.Window=Window;
   globalThis.document=document;globalThis.window=globalThis;globalThis.self=globalThis;
-  globalThis.Node=Node;globalThis.Element=Element;globalThis.HTMLElement=HTMLElement;globalThis.SVGElement=SVGElement;globalThis.MathMLElement=MathMLElement;globalThis.Event=Event;
+  globalThis.Node=Node;globalThis.Element=Element;globalThis.HTMLElement=HTMLElement;globalThis.HTMLTemplateElement=HTMLTemplateElement;globalThis.SVGElement=SVGElement;globalThis.MathMLElement=MathMLElement;globalThis.Event=Event;
   globalThis.Document=Document;globalThis.DocumentType=DocumentType;globalThis.DOMImplementation=DOMImplementation;
   globalThis.CharacterData=CharacterData;globalThis.Text=Text;globalThis.CDATASection=CDATASection;globalThis.Comment=Comment;globalThis.ProcessingInstruction=ProcessingInstruction;
   globalThis.DocumentFragment=DocumentFragment;globalThis.DOMException=DOMException;
