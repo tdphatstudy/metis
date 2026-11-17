@@ -85,7 +85,7 @@
   const HTML_NS='http://www.w3.org/1999/xhtml';
   const XML_NS='http://www.w3.org/XML/1998/namespace',XMLNS_NS='http://www.w3.org/2000/xmlns/';
   function elementName(node){const data=elementNames.get(node);if(!data)throw new TypeError('Illegal Element invocation');return data;}
-  const nodeTypes=Object.assign(Object.create(null),{'#text':3,'#processing-instruction':7,'#comment':8,'#document':9,'#doctype':10,'#document-fragment':11});
+  const nodeTypes=Object.assign(Object.create(null),{'#text':3,'#cdata-section':4,'#processing-instruction':7,'#comment':8,'#document':9,'#doctype':10,'#document-fragment':11});
   let treeVersion=0;
   let idVersion=0;const idIndexes=new PrivateWeakMap();
   const domString=value=>{if(typeof value==='symbol')throw new TypeError('Cannot convert a Symbol to DOMString');return String(value);};
@@ -112,12 +112,12 @@
     if(![1,9,11].includes(parent.nodeType))fail('HierarchyRequestError');
     for(let p=parent;p;p=p.parentNode)if(p===node)fail('HierarchyRequestError');
     if(child!==null && child.parentNode!==parent)fail('NotFoundError');
-    if(![1,3,7,8,10,11].includes(node.nodeType))fail('HierarchyRequestError');
+    if(![1,3,4,7,8,10,11].includes(node.nodeType))fail('HierarchyRequestError');
     if(parent.nodeType!==9){if(node.nodeType===10)fail('HierarchyRequestError');return;}
-    if(node.nodeType===3)fail('HierarchyRequestError');
+    if(node.nodeType===3 || node.nodeType===4)fail('HierarchyRequestError');
     if(node.nodeType===7 || node.nodeType===8)return;
     if(node.nodeType===11){
-      if(node.children.length>1 || node.childNodes.some(n=>n.nodeType===3))fail('HierarchyRequestError');
+      if(node.children.length>1 || node.childNodes.some(n=>n.nodeType===3 || n.nodeType===4))fail('HierarchyRequestError');
       if(!node.children.length)return;
     }
     const kept=parent.childNodes.filter(n=>!excluded.includes(n));
@@ -210,7 +210,7 @@
       if(++count > 50000) throw new RangeError('DOM node limit');
       nodes.set(count,node);ids.set(node,count);owners.set(node,data.tag==='#document'?null:owner);
       node.tag=data.tag;
-      if(['#text','#comment','#processing-instruction'].includes(data.tag)){
+      if(['#text','#cdata-section','#comment','#processing-instruction'].includes(data.tag)){
         textValues.set(node,data.text||'');
         defineProperty(node,'text',{enumerable:true,get:readTextValue,set:writeTextValue});
       }else node.text=data.text||'';
@@ -238,14 +238,14 @@
     get parentElement() { return this.parentNode?.nodeType===1?this.parentNode:null; }
     get ownerDocument() { nodeCheck(this);return owners.get(this); }
     get isConnected() { nodeCheck(this);return this.getRootNode().nodeType===9; }
-    get nodeValue() {nodeCheck(this);return [3,7,8].includes(this.nodeType)?this.text:null;}
-    set nodeValue(value) {nodeCheck(this);if([3,7,8].includes(this.nodeType))this.text=value==null?'':domString(value);}
+    get nodeValue() {nodeCheck(this);return [3,4,7,8].includes(this.nodeType)?this.text:null;}
+    set nodeValue(value) {nodeCheck(this);if([3,4,7,8].includes(this.nodeType))this.text=value==null?'':domString(value);}
     cloneNode(deep=false){nodeCheck(this);return clone(this,owners.get(this),!!deep);}
     getRootNode() { let node=this;while(node.parentNode)node=node.parentNode;return node; }
     hasChildNodes() { return this.childNodes.length>0; }
     contains(other) { if(other==null)return false;if(!(other instanceof Node))throw new TypeError('Expected Node');for(let p=other;p;p=p.parentNode)if(p===this)return true;return false; }
-    get textContent() { return [3,7,8].includes(this.nodeType)?this.text:[9,10].includes(this.nodeType)?null:this.childNodes.filter(n=>n.nodeType===1 || n.nodeType===3).map(n=>n.textContent).join(''); }
-    set textContent(value) { value=value==null?'':domString(value);if([3,7,8].includes(this.nodeType))this.text=value;else if([1,11].includes(this.nodeType)){if(value)this.replaceChildren(makeNode({tag:'#text',text:value},nodeDocument(this)));else this.replaceChildren();} }
+    get textContent() { return [3,4,7,8].includes(this.nodeType)?this.text:[9,10].includes(this.nodeType)?null:this.childNodes.filter(n=>n.nodeType===1 || n.nodeType===3 || n.nodeType===4).map(n=>n.textContent).join(''); }
+    set textContent(value) { value=value==null?'':domString(value);if([3,4,7,8].includes(this.nodeType))this.text=value;else if([1,11].includes(this.nodeType)){if(value)this.replaceChildren(makeNode({tag:'#text',text:value},nodeDocument(this)));else this.replaceChildren();} }
     get innerText() { return this.textContent; }
     set innerText(value) { this.textContent=value; }
     get id() { return this.getAttribute('id') || ''; }
@@ -332,9 +332,9 @@
   class SVGElement extends Element {constructor(){throw new TypeError('Illegal constructor');}}
   class MathMLElement extends Element {constructor(){throw new TypeError('Illegal constructor');}}
   const characterData=characterDataFactory(Node,DOMException,{allocate:allocateNode,domString,document:()=>document});
-  const {CharacterData,Text,Comment,ProcessingInstruction}=characterData;
+  const {CharacterData,Text,CDATASection,Comment,ProcessingInstruction}=characterData;
   function makeNode(data,owner){
-    if(['#text','#comment','#processing-instruction'].includes(data.tag))return characterData.make(data,owner);
+    if(['#text','#cdata-section','#comment','#processing-instruction'].includes(data.tag))return characterData.make(data,owner);
     if(data.tag==='#doctype')return allocateNode(DocumentType,data,owner);
     if(data.tag==='#document-fragment')return allocateNode(DocumentFragment,{tag:'#document-fragment'},owner);
     if(data.tag.startsWith('#'))return allocateNode(Node,data,owner);
@@ -416,6 +416,11 @@
       const data=elementData(namespace,qualifiedName);creationOptions(options);return makeNode(data,this);
     }
     createTextNode(data){documentData(this);if(arguments.length<1)throw new TypeError('createTextNode requires data');return characterData.make({tag:'#text',text:domString(data)},this);}
+    createCDATASection(data){
+      const state=documentData(this);if(arguments.length<1)throw new TypeError('createCDATASection requires data');
+      data=domString(data);if(state.html)fail('NotSupportedError');if(data.includes(']]>'))fail('InvalidCharacterError');
+      return characterData.make({tag:'#cdata-section',text:data},this);
+    }
     createComment(data){documentData(this);if(arguments.length<1)throw new TypeError('createComment requires data');return characterData.make({tag:'#comment',text:domString(data)},this);}
     createProcessingInstruction(target,data){
       documentData(this);if(arguments.length<2)throw new TypeError('createProcessingInstruction requires target and data');
@@ -474,10 +479,17 @@
   globalThis.Location=locations.Location;globalThis.HashChangeEvent=locations.HashChangeEvent;
   for(const object of [globalThis,document])Object.defineProperty(object,'location',{get:()=>locations.location,set:value=>{locations.location.href=value;},enumerable:true,configurable:false});
   for(const key of ['URL','documentURI'])Object.defineProperty(document,key,{get:()=>locations.location.href,enumerable:true});
+  // This realm is the one active browsing context. Give its actual global
+  // object the Window/EventTarget chain; inert documents have no Window.
+  class Window extends EventTarget {constructor(){throw new TypeError('Illegal constructor');}}
+  Object.defineProperty(Window.prototype,Symbol.toStringTag,{value:'Window',configurable:true});
+  Object.setPrototypeOf(globalThis,Window.prototype);
+  Object.defineProperty(globalThis,Symbol.toStringTag,{value:'Window',configurable:true});
+  globalThis.Window=Window;
   globalThis.document=document;globalThis.window=globalThis;globalThis.self=globalThis;
   globalThis.Node=Node;globalThis.Element=Element;globalThis.HTMLElement=HTMLElement;globalThis.SVGElement=SVGElement;globalThis.MathMLElement=MathMLElement;globalThis.Event=Event;
   globalThis.Document=Document;globalThis.DocumentType=DocumentType;globalThis.DOMImplementation=DOMImplementation;
-  globalThis.CharacterData=CharacterData;globalThis.Text=Text;globalThis.Comment=Comment;globalThis.ProcessingInstruction=ProcessingInstruction;
+  globalThis.CharacterData=CharacterData;globalThis.Text=Text;globalThis.CDATASection=CDATASection;globalThis.Comment=Comment;globalThis.ProcessingInstruction=ProcessingInstruction;
   globalThis.DocumentFragment=DocumentFragment;globalThis.DOMException=DOMException;
   Object.assign(globalThis,events.bind(globalThis));
   events.defineHandlers(globalThis,handlerTypes);

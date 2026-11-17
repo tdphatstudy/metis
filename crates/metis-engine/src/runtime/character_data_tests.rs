@@ -18,6 +18,94 @@ fn verify(fixture: &str, script: &str) {
 }
 
 #[test]
+fn cdata_sections_use_real_text_identity_ownership_and_live_data() {
+    verify(
+        "<div id='host'></div>",
+        r#"
+        const xml=new Document(),root=xml.createElement('root');xml.append(root);
+        const data=xml.createCDATASection('日本語 <literal> 😀');root.append(data);
+        check(data instanceof CDATASection && data instanceof Text && data instanceof CharacterData && data instanceof Node && !(data instanceof Element),'CDATA inheritance');
+        check(data.nodeType===4 && data.nodeName==='#cdata-section' && data.ownerDocument===xml && data.parentNode===root,'CDATA identity and ownership');
+        check(Object.prototype.toString.call(data)==='[object CDATASection]' && data.data===data.nodeValue && data.data===data.textContent && root.textContent===data.data,'CDATA data views');
+        data.nodeValue='A😀B';data.insertData(1,'中');check(data.length===5 && data.substringData(2,2)==='😀','CDATA UTF16 edits');
+        data.textContent='edited';check(data.data==='edited' && root.textContent==='edited','CDATA textContent mutation');
+        const clone=data.cloneNode(true),imported=document.importNode(data,true);
+        check(clone instanceof CDATASection && clone.ownerDocument===xml && clone.parentNode===null && clone.data==='edited','CDATA clone retains interface');
+        check(imported instanceof CDATASection && imported.ownerDocument===document && imported.data==='edited','CDATA import into HTML retains interface');
+        const host=document.getElementById('host');host.append(imported);check(host.textContent==='edited','imported CDATA contributes descendant text');
+        const walker=document.createTreeWalker(host,NodeFilter.SHOW_CDATA_SECTION);check(walker.nextNode()===imported && walker.nextNode()===null,'CDATA traversal mask');
+        check(host.matches(':empty')===false,'CDATA content makes element nonempty');imported.data='';check(host.matches(':empty'),'empty CDATA has no nonempty text');
+        xml.adoptNode(imported);check(imported.ownerDocument===xml && imported.parentNode===null && host.childNodes.length===0,'CDATA adoption detaches actual node');
+        "#,
+    );
+}
+
+#[test]
+fn cdata_splitting_produces_text_and_whole_text_includes_both_interfaces() {
+    verify(
+        "",
+        r#"
+        const xml=new Document(),fragment=xml.createDocumentFragment(),left=xml.createTextNode('left'),data=xml.createCDATASection('A😀B'),right=xml.createTextNode('right'),barrier=xml.createComment('stop'),after=xml.createCDATASection('after');
+        fragment.append(left,data,right,barrier,after);
+        check(data.wholeText==='leftA😀Bright' && left.wholeText===data.wholeText && right.wholeText===data.wholeText && after.wholeText==='after','wholeText includes adjacent Text and CDATA');
+        const tail=data.splitText(3);
+        check(data instanceof CDATASection && data.data==='A😀' && tail.data==='B' && tail instanceof Text && !(tail instanceof CDATASection) && tail.nodeType===3,'CDATA split creates ordinary Text');
+        check(tail.ownerDocument===xml && tail.parentNode===fragment && data.nextSibling===tail && tail.nextSibling===right && tail.wholeText==='leftA😀Bright','split order and owner');
+        const detached=xml.createCDATASection('detached'),remainder=detached.splitText(3);
+        check(detached.data==='det' && remainder.data==='ached' && remainder.parentNode===null && remainder.ownerDocument===xml && !(remainder instanceof CDATASection),'detached split');
+        reject(()=>data.splitText(999),'IndexSizeError');check(data.data==='A😀' && data.nextSibling===tail,'failed split preserves data and tree');
+        "#,
+    );
+}
+
+#[test]
+fn cdata_creation_validation_and_document_insertion_fail_without_mutation() {
+    verify(
+        "",
+        r#"
+        const xml=new Document(),data=xml.createCDATASection('literal');
+        reject(()=>new CDATASection(),'TypeError');reject(()=>CDATASection(),'TypeError');
+        reject(()=>xml.createCDATASection(),'TypeError');reject(()=>xml.createCDATASection(Symbol()),'TypeError');
+        reject(()=>Document.prototype.createCDATASection.call({},'x'),'TypeError');
+        reject(()=>xml.createCDATASection('bad]]>end'),'InvalidCharacterError');
+        reject(()=>document.createCDATASection('x'),'NotSupportedError');reject(()=>document.createCDATASection('bad]]>end'),'NotSupportedError');
+        check(xml.createCDATASection(null).data==='null' && xml.createCDATASection(undefined).data==='undefined','required DOMString conversion');
+        reject(()=>xml.append(data),'HierarchyRequestError');check(xml.childNodes.length===0 && data.parentNode===null,'direct document CDATA insertion rejected');
+        const fragment=xml.createDocumentFragment();fragment.append(data);reject(()=>xml.append(fragment),'HierarchyRequestError');
+        check(fragment.firstChild===data && data.parentNode===fragment && xml.childNodes.length===0,'fragment rejection leaves source intact');
+        reject(()=>Text.prototype.splitText.call(Object.create(CDATASection.prototype),0),'TypeError');
+        reject(()=>Object.getOwnPropertyDescriptor(Text.prototype,'wholeText').get.call(new Comment('x')),'TypeError');
+        "#,
+    );
+}
+
+#[test]
+fn cdata_mutations_are_observed_and_serialized_as_literal_text() {
+    let source = br#"<div id='host'></div><p id='result'>pending</p><script>
+      const xml=new Document(),data=xml.createCDATASection('original'),host=document.getElementById('host');host.append(data);
+      const observer=new MutationObserver(()=>{throw new Error('Expected drained records');});observer.observe(host,{characterData:true,characterDataOldValue:true,subtree:true});
+      data.data='literal <img src=x onerror=bad> & end';data.appendData(']]>');
+      const records=observer.takeRecords();observer.disconnect();
+      if(records.length!==2 || records[0].target!==data || records[0].oldValue!=='original' || records[1].oldValue!=='literal <img src=x onerror=bad> & end')throw new Error('CDATA mutation records');
+      if(host.childNodes.length!==1 || host.textContent!==data.data || data.nodeValue!==data.data)throw new Error('CDATA live data');
+      const svg=document.createElementNS('http://www.w3.org/2000/svg','svg'),style=document.createElementNS('http://www.w3.org/2000/svg','style');
+      const css=xml.createCDATASection('p{color:lime}');style.append(css);svg.append(style);document.body.append(svg);
+      const unsafe=xml.createCDATASection('x');unsafe.data='<'+ '/style><img src=x><style>';style.append(unsafe);
+      document.getElementById('result').textContent='CDATA observed';
+      </script>"#;
+    let (html, warnings) = execute(source).unwrap();
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let parsed = Html::parse_document(std::str::from_utf8(&html).unwrap());
+    assert_eq!(parsed.select(&Selector::parse("img").unwrap()).count(), 0);
+    assert_eq!(parsed.select(&Selector::parse("style").unwrap()).count(), 1);
+    let rendered = crate::engine::render(&html, 100).unwrap();
+    assert!(rendered
+        .text()
+        .contains("literal <img src=x onerror=bad> & end]]>"));
+    assert!(rendered.text().contains("CDATA observed"));
+}
+
+#[test]
 fn character_data_interfaces_preserve_parsed_nodes_and_live_data_properties() {
     verify(
         "<div id='host'>initial<!--note--><b>element</b></div>",
@@ -139,7 +227,7 @@ fn character_data_allocation_does_not_call_mutable_public_super_constructors() {
     verify(
         "",
         r#"
-        const types=[CharacterData,Text,Comment,ProcessingInstruction],parents=types.map(type=>Object.getPrototypeOf(type));
+        const types=[CharacterData,Text,CDATASection,Comment,ProcessingInstruction],parents=types.map(type=>Object.getPrototypeOf(type));
         let intercepted=0,keys=[];
         function trap(...args){intercepted++;keys.push(...args);return {};}
         try{
@@ -149,6 +237,9 @@ fn character_data_allocation_does_not_call_mutable_public_super_constructors() {
           check(comment instanceof Comment && comment instanceof CharacterData && comment.data==='safe comment','Comment remains genuine after constructor chain mutation');
           const created=document.createTextNode('factory'),madeComment=document.createComment('factory comment'),pi=document.createProcessingInstruction('target','factory instruction');
           check(created instanceof Text && madeComment instanceof Comment && pi instanceof ProcessingInstruction && pi.target==='target','document factories bypass public constructors');
+          const cdata=new Document().createCDATASection('safe CDATA');
+          check(cdata instanceof CDATASection && cdata instanceof Text && cdata.data==='safe CDATA' && cdata.cloneNode().data==='safe CDATA','CDATA creation and cloning bypass public superclass');
+          reject(()=>new CDATASection(),'TypeError');
           const tail=text.splitText(4);check(text.data==='safe' && tail.data===' text' && tail instanceof Text && tail.ownerDocument===document,'split bypasses public constructors');
           class SubText extends Text{constructor(){super('subclass');}}
           const subclass=new SubText();check(subclass instanceof SubText && subclass instanceof Text && subclass.data==='subclass','public subclass construction retains new.target prototype');

@@ -14,6 +14,10 @@
     if (!state || kind !== undefined && state.kind !== kind) throw new TypeError('Illegal CharacterData invocation');
     return state;
   }
+  const isText = value => { const kind = get(value)?.kind; return kind === '#text' || kind === '#cdata-section'; };
+  function textRecord(value) {
+    if (!isText(value)) throw new TypeError('Illegal Text invocation');
+  }
   const part = (value, start, end) => apply(slice, value, [start, end]);
   const unsignedLong = value => +value >>> 0;
   function requireArguments(length, required, method) {
@@ -71,7 +75,7 @@
       return create(new.target, {tag: '#text', text: domString(data)}, document());
     }
     splitText(offset) {
-      record(this, '#text'); requireArguments(arguments.length, 1, 'splitText');
+      textRecord(this); requireArguments(arguments.length, 1, 'splitText');
       offset = unsignedLong(offset); range(this, offset);
       const source = this.text;
       const result = create(Text, {tag: '#text', text: part(source, offset)}, apply(ownerDocument, this, []));
@@ -82,15 +86,18 @@
       return result;
     }
     get wholeText() {
-      record(this, '#text');
+      textRecord(this);
       if (!this.parentNode) return this.text;
       const siblings = this.parentNode.childNodes;
       let first = apply(indexOf, siblings, [this]);
-      while (first > 0 && get(siblings[first - 1])?.kind === '#text') first--;
+      while (first > 0 && isText(siblings[first - 1])) first--;
       const values = [];
-      for (let index = first; index >= 0 && index < siblings.length && get(siblings[index])?.kind === '#text'; index++) values[values.length] = siblings[index].text;
+      for (let index = first; index >= 0 && index < siblings.length && isText(siblings[index]); index++) values[values.length] = siblings[index].text;
       return apply(join, values, ['']);
     }
+  }
+  class CDATASection extends Text {
+    constructor() { throw new TypeError('Illegal constructor'); }
   }
   class Comment extends CharacterData {
     constructor(data = '') {
@@ -101,14 +108,15 @@
     constructor() { throw new TypeError('Illegal constructor'); }
     get target() { return record(this, '#processing-instruction').target; }
   }
-  for (const [type, name] of [[CharacterData, 'CharacterData'], [Text, 'Text'], [Comment, 'Comment'], [ProcessingInstruction, 'ProcessingInstruction']]) {
+  for (const [type, name] of [[CharacterData, 'CharacterData'], [Text, 'Text'], [CDATASection, 'CDATASection'], [Comment, 'Comment'], [ProcessingInstruction, 'ProcessingInstruction']]) {
     defineProperty(type.prototype, Symbol.toStringTag, {value: name, configurable: true});
   }
   function make(data, owner) {
+    if (data.tag === '#cdata-section') return create(CDATASection, data, owner);
     if (data.tag === '#text') return create(Text, data, owner);
     if (data.tag === '#comment') return create(Comment, data, owner);
     if (data.tag === '#processing-instruction') return create(ProcessingInstruction, data, owner);
     throw new TypeError('Expected character data node');
   }
-  return {CharacterData, Text, Comment, ProcessingInstruction, make};
+  return {CharacterData, Text, CDATASection, Comment, ProcessingInstruction, make};
 })

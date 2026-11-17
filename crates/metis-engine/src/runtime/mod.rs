@@ -99,7 +99,7 @@ fn style_text(node: &DomNode, out: &mut String, depth: usize, count: &mut usize)
     if depth > 256 || *count > crate::engine::MAX_NODES {
         bail!("Mutated style exceeds limits");
     }
-    if node.tag == "#text" {
+    if matches!(node.tag.as_str(), "#text" | "#cdata-section") {
         if out.len().saturating_add(node.text.len()) > crate::engine::MAX_INPUT {
             bail!("Mutated style exceeds limits");
         }
@@ -119,7 +119,7 @@ fn to_html(node: &DomNode, out: &mut String, depth: usize, count: &mut usize) ->
     if node.tag == "script" {
         return Ok(());
     }
-    if node.tag == "#text" {
+    if matches!(node.tag.as_str(), "#text" | "#cdata-section") {
         out.push_str(&escape(&node.text));
         return Ok(());
     }

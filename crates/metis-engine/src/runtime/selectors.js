@@ -200,7 +200,7 @@
       if (name === 'root') return {match: node => node.parentNode?.nodeType === 9};
       // Keep interoperable :empty behavior: nonempty text, including whitespace,
       // affects emptiness, while comments and processing instructions do not.
-      if (name === 'empty') return {match: node => !node.childNodes.some(child => child.nodeType === 1 || (child.nodeType === 3 && child.text.length > 0))};
+      if (name === 'empty') return {match: node => !node.childNodes.some(child => child.nodeType === 1 || ((child.nodeType === 3 || child.nodeType === 4) && child.text.length > 0))};
       if (['first-child','last-child','only-child','first-of-type','last-of-type','only-of-type'].includes(name)) {
         const type = name.endsWith('of-type');
         const first = this.nth(type ? 'nth-of-type' : 'nth-child', '1');

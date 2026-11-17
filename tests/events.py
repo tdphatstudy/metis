@@ -64,6 +64,7 @@ class Handler(BaseHTTPRequestHandler):
                 </script>'''
         elif self.path == '/documents':
             body = b'''<p id="status">Document workflow pending</p><script>
+                if(!(window instanceof Window) || !(window instanceof EventTarget) || document.defaultView!==window)throw new Error('Window realm identity');
                 const inert=document.implementation.createHTMLDocument('inert title');
                 const host=inert.createElement('section'),button=inert.createElement('button');
                 button.id='inert-action';button.textContent='Adopted document action';host.append(button);inert.body.append(host);
@@ -79,8 +80,22 @@ class Handler(BaseHTTPRequestHandler):
                     document.getElementById('status').textContent='Imported document click '+(++calls);
                 });
                 let rejected=false;try{document.importNode(inert,true);}catch(error){rejected=error.name==='NotSupportedError';}
-                if(!rejected || inert.body.firstChild!==host)throw new Error('Document import rejection');
+                if(!rejected || inert.defaultView!==null || inert.body.firstChild!==host)throw new Error('Document import rejection');
                 document.getElementById('status').textContent='Document workflow ready';
+                </script>'''
+        elif self.path == '/cdata':
+            body = b'''<button id="action">Edit CDATA</button><p id="source"></p><p id="status">CDATA waiting</p><script>
+                const xml=new Document(),data=xml.createCDATASection('Literal <b>text</b>'),source=document.getElementById('source');
+                source.append(document.importNode(data,true));const imported=source.firstChild;let count=0;
+                if(!(imported instanceof CDATASection) || !(imported instanceof Text) || imported.ownerDocument!==document || source.children.length)throw new Error('CDATA import');
+                const observer=new MutationObserver(records=>{
+                    if(records.length!==1 || records[0].type!=='characterData' || records[0].target!==imported || records[0].oldValue===imported.data)throw new Error('CDATA observation');
+                    document.getElementById('status').textContent='CDATA delivery '+count;
+                });observer.observe(imported,{characterData:true,characterDataOldValue:true});
+                document.getElementById('action').addEventListener('click',event=>{
+                    if(!event.isTrusted)throw new Error('CDATA native activation');
+                    imported.data='Literal <b>text</b> '+(++count);
+                });
                 </script>'''
         elif self.path == '/mutations':
             body = b'''<button id="action">Mutation observer action</button><p id="source">Initial source</p><p id="status">Observer waiting</p><script>
@@ -152,6 +167,11 @@ try:
             visit('/documents', 'Document workflow ready')
             session.send(b'\r'); session.wait_for('Imported document click 1')
             session.send(b'\r'); session.wait_for('Imported document click 2')
+            visit('/cdata', 'CDATA waiting')
+            session.wait_for('Literal <b>text</b>')
+            session.send(b'\r'); session.wait_for('CDATA delivery 1')
+            session.wait_for('Literal <b>text</b> 1')
+            session.send(b'\r'); session.wait_for('CDATA delivery 2')
             visit('/mutations', 'Observer waiting')
             session.send(b'\r'); session.wait_for('Observer delivery 1')
             session.send(b'\x1b[19~'); session.wait_for('Mutation observer callback: observer UI callback recovered')

@@ -1,5 +1,49 @@
 use super::*;
 
+#[test]
+fn window_is_the_actual_global_event_target_and_inert_documents_have_no_window() {
+    let source = br#"<button id='result'>pending</button><script>
+      const check=(value,message)=>{if(!value)throw new Error(message);};
+      check(window===self && window===globalThis && document.defaultView===window,'actual Window identity');
+      check(window instanceof Window && window instanceof EventTarget && !(document instanceof Window),'Window/EventTarget inheritance');
+      check(Object.getPrototypeOf(window)===Window.prototype,'Window direct prototype');check(Object.getPrototypeOf(Window.prototype)===EventTarget.prototype,'Window EventTarget prototype');check(Object.prototype.toString.call(window)==='[object Window]','Window tag '+Object.prototype.toString.call(window));
+      const inert=document.implementation.createHTMLDocument('inert');check(inert.defaultView===null && new Document().defaultView===null,'inert documents lack browsing context');
+      let constructed=false;try{new Window();}catch(error){constructed=error instanceof TypeError;}check(constructed,'Window constructor is illegal');
+      const forged=Object.create(Window.prototype);let rejected=false;
+      try{EventTarget.prototype.dispatchEvent.call(forged,new Event('fake'));}catch(error){rejected=error instanceof TypeError;}check(rejected,'Window prototype cannot forge event state');
+      let invalidView=false;try{new MouseEvent('view',{view:forged});}catch(error){invalidView=error instanceof TypeError;}check(invalidView,'Window prototype cannot forge UIEvent view');
+      let calls=0;const handler=function(event){check(this===window && event.target===window && event.currentTarget===window && !event.isTrusted,'Window event identity');calls++;};
+      EventTarget.prototype.addEventListener.call(window,'window-test',handler);
+      check(window.dispatchEvent(new Event('window-test')) && calls===1,'global dispatch uses same registered target');
+      window.removeEventListener('window-test',handler);EventTarget.prototype.dispatchEvent.call(window,new Event('window-test'));check(calls===1,'global and inherited methods share listener state');
+      window.addEventListener('click',event=>{check(event.isTrusted && event.view===window && event.currentTarget===window,'trusted activation bubbles to actual Window');event.preventDefault();document.getElementById('result').textContent='Window activation verified';});
+      document.getElementById('result').textContent='Window behavior verified';
+      </script>"#;
+    let mut session = Session::new(source, &Default::default()).unwrap();
+    assert!(session.warnings.is_empty(), "{:?}", session.warnings);
+    assert!(crate::engine::render(&session.snapshot().unwrap(), 100)
+        .unwrap()
+        .text()
+        .contains("Window behavior verified"));
+    let snapshot = session.snapshot().unwrap();
+    let parsed = Html::parse_document(std::str::from_utf8(&snapshot).unwrap());
+    let id = parsed
+        .select(&Selector::parse("#result").unwrap())
+        .next()
+        .unwrap()
+        .value()
+        .attr("data-metis-node-id")
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!(session.event(id, "click", None).unwrap());
+    assert!(session.warnings.is_empty(), "{:?}", session.warnings);
+    assert!(crate::engine::render(&session.snapshot().unwrap(), 100)
+        .unwrap()
+        .text()
+        .contains("Window activation verified"));
+}
+
 fn execute_case(fixture: &str, script: &str) -> (Vec<u8>, Vec<String>) {
     execute(format!("<!doctype html>{fixture}<p id='event-result'>pending</p><script>const check=(value,message)=>{{if(!value)throw new Error(message);}};{script}</script>").as_bytes()).unwrap()
 }
