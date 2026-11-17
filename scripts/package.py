@@ -63,6 +63,12 @@ def notices():
     for name in ['COPYRIGHT.html','COPYRIGHT-library.html']:
         path=toolchain/'share/doc/rust'/name
         entries.append(('third-party/rust/'+name,path.read_bytes(),0o644))
+    vendor=REPO/'crates/metis-engine/src/runtime/vendor'
+    for package in json.loads((vendor/'SOURCES.json').read_text())['packages']:
+        prefix=f"third-party/{package['name']}-{package['version']}"
+        for name in ['LICENSE','provenance.json']:
+            entries.append((prefix+'/'+name,(vendor/package['name']/name).read_bytes(),0o644))
+        index.append({'name':package['name'],'version':package['version'],'license':package['license'],'source':package['url'],'notices':prefix})
     entries.append(('third-party/index.json',(json.dumps(index,indent=2)+'\n').encode(),0o644))
     return entries
 

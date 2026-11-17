@@ -95,8 +95,10 @@ class Handler(BaseHTTPRequestHandler):
                 document.getElementById('action').addEventListener('click',event=>{if(!event.isTrusted)throw new Error('Native message action');const payload={value:++count};channel.port2.postMessage(payload);payload.value=-1;status.textContent='Channel queued';});
                 </script>'''
         elif self.path == '/templates':
-            body = b'''<button id="activate">Activate template</button><template id="sample"><style>#template-card{color:lime}</style><p id="template-card">Activated card</p><button id="template-action">Template counter</button></template><p id="status">Template waiting</p><script>
+            body = b'''<button id="activate">Activate template</button><template id="sample"><p>Static template must be replaced</p></template><p id="status">Template waiting</p><script>
                 const template=document.getElementById('sample'),status=document.getElementById('status');
+                template.innerHTML='<style>#template-card{color:lime}</style><p id="template-card">Activated card</p><button id="template-action">Template counter</button><template><i>Nested inert card</i></template>';
+                if(!template.innerHTML.includes('<template><i>Nested inert card</i></template>'))throw new Error('Parsed template serialization');
                 if(document.getElementById('template-card')!==null || template.childNodes.length)throw new Error('Template content leaked');
                 const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');
                 for(const name of ['template','h:template']){
@@ -204,7 +206,11 @@ try:
             session.send(b'\r'); session.wait_for('Channel delivery 2'); session.wait_for('Cloned channel value 2')
             visit('/templates', 'Template waiting')
             assert 'Activated card' not in session.screen_text()
+            activation_offset=len(session.screen_bytes)
             session.send(b'\r'); session.wait_for('Template activated'); session.wait_for('Activated card')
+            assert 'Nested inert card' not in session.screen_text()
+            assert 'Static template must be replaced' not in session.screen_text()
+            assert b'38;5;46' in session.screen_bytes[activation_offset:], 'parsed active template stylesheet missing in 256-color terminal'
             session.send(b'\t\r'); session.wait_for('Template click 1'); session.wait_for('Template clicks 1')
             session.send(b'\r'); session.wait_for('Template click 2')
             assert '/inert-namespace.css' not in server.requests, server.requests

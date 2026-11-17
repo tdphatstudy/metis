@@ -213,7 +213,10 @@
     compound() {
       const tests = []; this.comments();
       if (this.source[this.i] === '*') { this.i++; tests.push({match: () => true}); }
-      else if (this.startsName()) { const tag = lower(this.identifier()); tests.push({match: node => node.tag === tag}); }
+      else if (this.startsName()) {
+        const name=this.identifier(),folded=lower(name);
+        tests.push({match:node=>node.namespaceURI==='http://www.w3.org/1999/xhtml' && node.ownerDocument?.contentType==='text/html'?node.tag===folded:node.tag===name});
+      }
       if (this.source[this.i] === '|') unsupported('type namespaces');
       for (;;) {
         this.comments(); const c = this.source[this.i];

@@ -35,6 +35,18 @@ class Handler(BaseHTTPRequestHandler):
                 </script>'''
         elif self.path=='/bad-integrity':
             body=b"<p id='result'>Integrity mismatch blocked</p><script src='/trusted.js' integrity='sha256-wrong'></script>"
+        elif self.path=='/html-fragment':
+            headers['Content-Security-Policy']="script-src 'nonce-trusted'; style-src 'none'"
+            body=b'''<div id="host"></div><p id="result">Fragment security pending</p><script nonce="trusted">
+                const template=document.createElement('template');globalThis.fragmentUnexpected=0;
+                template.innerHTML='<p>Parsed content survived CSP</p><script nonce="trusted">fragmentUnexpected=1<'+'/script><button onclick="fragmentUnexpected=2">Fragment action</button>';
+                const host=document.getElementById('host');host.append(template.content);
+                host.querySelector('button').addEventListener('click',event=>{if(!event.isTrusted || fragmentUnexpected!==0)throw new Error('Fragment trust/CSP');document.getElementById('result').textContent='Fragment scripts stayed inert';});
+                let rejected=0;for(const text of ['x'.repeat(1048577),'<b>'.repeat(270)]){try{host.innerHTML=text;}catch(error){if(error.name==='QuotaExceededError')rejected++;else throw error;}}
+                if(rejected!==2 || !host.querySelector('button') || fragmentUnexpected!==0)throw new Error('Fragment quota atomicity');
+                try{Function('fragmentUnexpected=3');throw new Error('CSP bypass');}catch(error){if(!(error instanceof EvalError))throw error;}
+                document.getElementById('result').textContent='Fragment quota and CSP preserved';
+                </script>'''
         elif self.path=='/trusted.js':
             mime='application/javascript';body=SCRIPT
         elif self.path=='/blocked-form':
@@ -92,6 +104,8 @@ try:
             navigate('/nonce','Nonce allowed eval blocked')
             assert 'Untrusted inline ran' not in session.screen_text()
             navigate('/sloppy-csp','Sloppy script preserved CSP')
+            navigate('/html-fragment','Fragment quota and CSP preserved')
+            session.wait_for('Parsed content survived CSP');session.send(b'\r');session.wait_for('Fragment scripts stayed inert')
             navigate('/integrity','Integrity script allowed')
             navigate('/bad-integrity','Integrity mismatch blocked')
             assert 'Integrity script allowed' not in session.screen_text()

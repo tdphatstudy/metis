@@ -1,5 +1,7 @@
 (() => {
   'use strict';
+  const htmlFragmentFactory=globalThis.__metisHTMLFragmentFactory;delete globalThis.__metisHTMLFragmentFactory;
+  const htmlParser=globalThis.__metisHTMLParser;delete globalThis.__metisHTMLParser;
   const mediaFactory=globalThis.__metisMediaFactory;delete globalThis.__metisMediaFactory;
   const viewportColumns=globalThis.__metisViewportColumns;delete globalThis.__metisViewportColumns;
   const messageCloneFactory=globalThis.__metisMessageCloneFactory;delete globalThis.__metisMessageCloneFactory;
@@ -337,6 +339,8 @@
   const traversal=traversalFactory(DOMException,{isNode:node=>ids.has(node),parent:node=>node.parentNode,children:node=>node.childNodes,type:node=>apply(nativeNodeType,node,[]),version:()=>treeVersion});
   class Element extends Node {
     constructor(){throw new TypeError('Illegal constructor');}
+    get innerHTML(){return fragments.get(this);}
+    set innerHTML(value){fragments.set(this,value);}
     get namespaceURI(){return elementName(this).namespaceURI;}
     get localName(){return elementName(this).localName;}
     get prefix(){return elementName(this).prefix;}
@@ -514,6 +518,13 @@
   }
   const handlerTypes='click dblclick submit input change keydown keyup keypress focus blur focusin focusout load error DOMContentLoaded mouseover mouseout mousemove mousedown mouseup wheel touchstart touchmove resize scroll hashchange'.split(' ');
   events.defineHandlers(Node.prototype,handlerTypes);
+  const fragments=htmlFragmentFactory(htmlParser,DOMException,{
+    name:elementName,type:node=>apply(nativeNodeType,node,[]),text:node=>textValues.get(node),
+    children:node=>node.childNodes,parent:node=>node.parentNode,attrs:node=>node.attrs,
+    content:node=>templates.get(node),owner:nodeDocument,isHTML:node=>documentData(nodeDocument(node)).html,
+    make:makeNode,createFragment:owner=>allocateNode(DocumentFragment,{tag:'#document-fragment'},owner),
+    append:(parent,node)=>apply(insertNode,parent,[node,null]),replace:replaceAll,allocated:()=>count,
+  });
   document=createDocument({tree:initial,html:true,view:globalThis});
 
   const locations=locationFactory(DOMException,Event,locationParts,()=>document.querySelector('base[href]')?.getAttribute('href') ?? null);

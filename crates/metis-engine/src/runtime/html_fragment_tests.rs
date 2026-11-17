@@ -1,0 +1,127 @@
+use super::*;
+
+fn verify(script: &str) {
+    let html = format!("<p id='result'>Pending fragment</p><script>const check=(value,message)=>{{if(!value)throw new Error(message);}};const reject=(callback,name)=>{{try{{callback();}}catch(error){{check(error.name===name,'Expected '+name+' got '+error.name);return;}}throw new Error('Missing '+name);}};{script}</script>");
+    let (html, warnings) = execute(html.as_bytes()).unwrap();
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert!(crate::engine::render(&html, 100)
+        .unwrap()
+        .text()
+        .contains("Fragment behavior verified"));
+}
+
+#[test]
+fn inner_html_builds_live_multilingual_nodes_decodes_entities_and_serializes_edits() {
+    verify(
+        r#"
+      const host=document.createElement('div');document.body.append(host);
+      host.innerHTML='<p data-title="&quot;&amp;">Tiếng Việt &amp; 日本語 &NotEqualTilde; &#x1F642;</p><!-- note --><b>bold<i>mixed</b>tail</i>';
+      check(host.firstChild.textContent==='Tiếng Việt & 日本語 ≂̸ 🙂','decoded Unicode/entity text');
+      check(host.firstChild.getAttribute('data-title')==='"&' && host.childNodes[1] instanceof Comment,'attributes and comment identity');
+      check(host.children.length===3 && host.children[1].textContent==='boldmixed' && host.lastChild.textContent==='tail','formatting reconstruction');
+      check(host.firstChild.ownerDocument===document && host.firstChild.isConnected,'real owned/connected nodes');
+      host.firstChild.textContent='<Live & edits>';host.firstChild.setAttribute('title','"&');
+      const encoded=host.innerHTML;check(encoded.includes('&lt;Live &amp; edits&gt;') && encoded.includes('title="&quot;&amp;"'),'getter uses current DOM and escapes');
+      host.innerHTML=encoded;check(host.firstChild.textContent==='<Live & edits>','serialized content round trips');
+      host.innerHTML=null;check(host.childNodes.length===0 && host.innerHTML==='','null empties');
+      host.innerHTML=undefined;check(host.textContent==='undefined','undefined conversion');
+      document.getElementById('result').textContent='Fragment behavior verified';
+    "#,
+    );
+}
+
+#[test]
+fn fragment_parsing_uses_table_select_rcdata_and_foreign_contexts() {
+    verify(
+        r#"
+      const table=document.createElement('table');table.innerHTML='<tr><td>Cell &amp; text</td></tr>';
+      check(table.firstChild && table.firstChild.localName==='tbody' && table.querySelector('td').textContent==='Cell & text','table insertion mode');
+      const select=document.createElement('select');select.innerHTML='<div>ignored tag</div><option value=a>Alpha<option value=b>Beta';
+      check(select.children.length===2 && select.children[0].localName==='option' && select.children[1].textContent==='Beta','select insertion mode');
+      const textarea=document.createElement('textarea');textarea.innerHTML='<b>&amp; plain</b>';
+      check(textarea.childNodes.length===1 && textarea.firstChild instanceof Text && textarea.textContent==='<b>& plain</b>','RCDATA context');
+      const host=document.createElement('div');host.innerHTML='<svg><linearGradient id="gradient"></linearGradient><foreignObject><p>HTML integration</p></foreignObject></svg><math><mi>x</mi></math>';
+      check(host.firstChild instanceof SVGElement && host.firstChild.firstChild.localName==='linearGradient','SVG name adjustment');
+      check(host.querySelector('linearGradient')===host.firstChild.firstChild && host.querySelector('lineargradient')===null,'foreign selector names stay case sensitive');
+      check(host.querySelector('p') instanceof HTMLElement && host.lastChild instanceof MathMLElement,'foreign integration namespace');
+      const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');svg.innerHTML='<circle cx="4"/><text>SVG text</text>';
+      check(svg.children.length===2 && svg.firstChild instanceof SVGElement,'SVG fragment context');
+      const form=document.createElement('form'),inside=document.createElement('div');form.append(inside);inside.innerHTML='<form><input name=q></form>';
+      check(inside.querySelector('form')===null && inside.querySelector('input')!==null,'form ancestor affects parsing');
+      document.getElementById('result').textContent='Fragment behavior verified';
+    "#,
+    );
+}
+
+#[test]
+fn template_inner_html_creates_inert_nested_content_with_real_activation_and_clone() {
+    verify(
+        r#"
+      const template=document.createElement('template');document.body.append(template);
+      template.innerHTML='<section><h2>Tiếng Việt</h2><button>Count 0</button><template><i>Nested</i></template></section>';
+      const content=template.content,section=content.firstChild,button=section.querySelector('button');
+      check(template.childNodes.length===0 && template.textContent==='' && template.querySelector('button')===null,'associated content stays inert');
+      check(section.ownerDocument===content.ownerDocument && !section.isConnected && content.ownerDocument.defaultView===null,'inert ownership');
+      const inner=section.querySelector('template');check(inner.content.firstChild.textContent==='Nested' && inner.content.ownerDocument===content.ownerDocument,'nested associated content');
+      check(template.innerHTML.includes('<template><i>Nested</i></template>'),'getter includes nested associated content');
+      button.textContent='Count 1';const copy=template.cloneNode(true);check(copy.content.querySelector('button').textContent==='Count 1','clone sees parsed live nodes');
+      let clicks=0;button.addEventListener('click',()=>{button.textContent='Count '+(++clicks+1);});
+      document.body.append(content);button.dispatchEvent(new Event('click'));
+      check(button.isConnected && button.ownerDocument===document && button.textContent==='Count 2' && content.childNodes.length===0,'actual nodes activated with retained listeners');
+      check(template.innerHTML==='' && inner.content.ownerDocument!==document,'content drained, nested template remains inert');
+      document.getElementById('result').textContent='Fragment behavior verified';
+    "#,
+    );
+}
+
+#[test]
+fn fragment_replacement_batches_observation_and_failed_admission_preserves_old_children() {
+    verify(
+        r#"
+      const host=document.createElement('div'),old=document.createElement('button');host.append(old);let calls=0;old.addEventListener('click',()=>calls++);
+      const records=[],observer=new MutationObserver(batch=>records.push(...batch));observer.observe(host,{childList:true});
+      host.innerHTML='<p>First</p><p>Second</p>';const added=host.childNodes.slice(),batch=observer.takeRecords();
+      check(batch.length===1 && batch[0].removedNodes[0]===old && batch[0].addedNodes.length===2 && batch[0].addedNodes[0]===added[0],'one replacement mutation with actual nodes');
+      check(old.parentNode===null,'old children detached');old.dispatchEvent(new Event('click'));check(calls===1,'detached listener retained');
+      reject(()=>{host.innerHTML='x'.repeat(1048577);},'QuotaExceededError');
+      reject(()=>{host.innerHTML='<b>'.repeat(270);},'QuotaExceededError');
+      reject(()=>{host.innerHTML='<tag_name>unsupported snapshot name</tag_name>';},'NotSupportedError');
+      reject(()=>{host.innerHTML=Symbol();},'TypeError');
+      reject(()=>{host.innerHTML={toString(){throw new RangeError('conversion');}};},'RangeError');
+      check(host.childNodes.length===2 && host.firstChild===added[0] && observer.takeRecords().length===0,'failed admission leaves old DOM and observer state intact');
+      const descriptor=Object.getOwnPropertyDescriptor(Element.prototype,'innerHTML');
+      reject(()=>descriptor.get.call({}),'TypeError');reject(()=>descriptor.set.call(document,'x'),'TypeError');
+      const xml=new Document(),element=xml.createElement('root');reject(()=>{element.innerHTML='<a/>';},'NotSupportedError');
+      check(typeof __metisHTMLParser==='undefined' && typeof __metisHTMLFragmentFactory==='undefined','private bootstrap removed');
+      document.getElementById('result').textContent='Fragment behavior verified';
+    "#,
+    );
+}
+
+#[test]
+fn fragment_scripts_and_event_attributes_never_compile_or_execute_during_insertion_or_clone() {
+    verify(
+        r#"
+      const host=document.createElement('div');document.body.append(host);globalThis.unexpected=0;
+      host.innerHTML='<script>unexpected=1<'+'/script><button onclick="unexpected=2">Safe button</button><img onerror="unexpected=3">';
+      const button=host.querySelector('button');button.dispatchEvent(new Event('click'));
+      const copy=host.cloneNode(true);copy.querySelector('button').dispatchEvent(new Event('click'));document.body.append(copy);
+      check(unexpected===0 && host.querySelector('script')!==null && host.querySelector('button').onclick===null,'scripts remain DOM nodes but never execute; handlers fail closed');
+      document.getElementById('result').textContent='Fragment behavior verified';
+    "#,
+    );
+}
+
+#[test]
+fn embedded_parser_does_not_install_file_or_network_module_loading() {
+    verify(
+        r#"
+      Promise.all(['file:///etc/passwd','https://fixture.invalid/code.js','/etc/passwd'].map(name=>import(name).then(()=>{throw new Error('External module was loaded');},()=>true))).then(values=>{
+        check(values.every(Boolean),'external module imports denied');
+        const element=document.createElement('div');element.innerHTML='<p>Still usable</p>';
+        check(element.firstChild.textContent==='Still usable','parser survives failed imports');
+        document.getElementById('result').textContent='Fragment behavior verified';
+      });
+    "#,
+    );
+}

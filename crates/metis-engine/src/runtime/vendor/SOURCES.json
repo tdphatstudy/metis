@@ -1,0 +1,134 @@
+{
+  "packages": [
+    {
+      "name": "parse5",
+      "version": "8.0.0",
+      "url": "https://registry.npmjs.org/parse5/-/parse5-8.0.0.tgz",
+      "integrity": "sha512-9m4m5GSgXjL4AjumKzq1Fgfp3Z8rsvjRNbnkVwfu2ImRqE5D0LnY2QfDen18FSY9C573YU5XxSapdHZTZ2WolA==",
+      "license": "MIT"
+    },
+    {
+      "name": "entities",
+      "version": "6.0.1",
+      "url": "https://registry.npmjs.org/entities/-/entities-6.0.1.tgz",
+      "integrity": "sha512-aN97NXWF6AWBTahfVOIrB/NShkzi5H7F9r1s9mD3cDj4Ko5f2qhhVoYMibXF7GlLveb/D2ioWay8lxI97Ven3g==",
+      "license": "BSD-2-Clause"
+    }
+  ],
+  "modules": [
+    {
+      "module": "parse5/common/unicode.js",
+      "path": "parse5/common/unicode.js",
+      "upstream_path": "package/dist/common/unicode.js",
+      "sha256": "69a0a52be895d2bcf88850beead4a098c5305c0b5669d1e8a0fe26f621ea25c6"
+    },
+    {
+      "module": "parse5/common/error-codes.js",
+      "path": "parse5/common/error-codes.js",
+      "upstream_path": "package/dist/common/error-codes.js",
+      "sha256": "b38ae5ac4f2a31ce2e1cfeca35cf7b89cc66736cd5be068cc433a3ccaca78be2"
+    },
+    {
+      "module": "parse5/tokenizer/preprocessor.js",
+      "path": "parse5/tokenizer/preprocessor.js",
+      "upstream_path": "package/dist/tokenizer/preprocessor.js",
+      "sha256": "12199175a31eb461dcecefa10ce2536c69ab92cdd2a1f67da3ea20b214599ac1"
+    },
+    {
+      "module": "parse5/common/token.js",
+      "path": "parse5/common/token.js",
+      "upstream_path": "package/dist/common/token.js",
+      "sha256": "52dac9efba3a637771818d633a5cf1df30c7913d05ff23235150c88319ea035a"
+    },
+    {
+      "module": "entities/generated/decode-data-html.js",
+      "path": "entities/generated/decode-data-html.js",
+      "upstream_path": "package/dist/esm/generated/decode-data-html.js",
+      "sha256": "b035b71d6969983297e39df1a06d760f2a8000a0f98444c4fe845fe1155da451"
+    },
+    {
+      "module": "entities/generated/decode-data-xml.js",
+      "path": "entities/generated/decode-data-xml.js",
+      "upstream_path": "package/dist/esm/generated/decode-data-xml.js",
+      "sha256": "e28599f48fddd869435e44e6ae8644e70a610450d97562e33c869c056e3b129f"
+    },
+    {
+      "module": "entities/decode-codepoint.js",
+      "path": "entities/decode-codepoint.js",
+      "upstream_path": "package/dist/esm/decode-codepoint.js",
+      "sha256": "5d8ee93923d609724c69c8c356147176af5226585d4f343c87a5eec6590ebca9"
+    },
+    {
+      "module": "entities/decode",
+      "path": "entities/decode.js",
+      "upstream_path": "package/dist/esm/decode.js",
+      "sha256": "8af227bae5682a686bf9e9a6547af8c388274f41cb857ff39592fe74fc848d25"
+    },
+    {
+      "module": "parse5/common/html.js",
+      "path": "parse5/common/html.js",
+      "upstream_path": "package/dist/common/html.js",
+      "sha256": "e6cf93f387be70ddcd4f2bec67fbeb53161094f6306d834de461ec888a9dab76"
+    },
+    {
+      "module": "parse5/tokenizer/index.js",
+      "path": "parse5/tokenizer/index.js",
+      "upstream_path": "package/dist/tokenizer/index.js",
+      "sha256": "738969a05c4e7d3c0ce566225e742d730d248db82972a84e517828cd97bc3bb4"
+    },
+    {
+      "module": "parse5/parser/open-element-stack.js",
+      "path": "parse5/parser/open-element-stack.js",
+      "upstream_path": "package/dist/parser/open-element-stack.js",
+      "sha256": "fe4b609a572c9aa06fbd45ac53632b3ad565168903f4126a6f98d5a9d1f42999"
+    },
+    {
+      "module": "parse5/parser/formatting-element-list.js",
+      "path": "parse5/parser/formatting-element-list.js",
+      "upstream_path": "package/dist/parser/formatting-element-list.js",
+      "sha256": "a6e04b000b228a0bf7eba4e5462b343ec1e13dbfbe40bce913ade646bbde4461"
+    },
+    {
+      "module": "parse5/tree-adapters/default.js",
+      "path": "parse5/tree-adapters/default.js",
+      "upstream_path": "package/dist/tree-adapters/default.js",
+      "sha256": "14b6408b0abb1c041e645644f977db34da280239be8a59a2eb3c9e282e89b7c4"
+    },
+    {
+      "module": "parse5/common/doctype.js",
+      "path": "parse5/common/doctype.js",
+      "upstream_path": "package/dist/common/doctype.js",
+      "sha256": "855d8cd764782cdc73003a9847d03ed261c5158f6a6901e563ccd4d3b92c8b16"
+    },
+    {
+      "module": "parse5/common/foreign-content.js",
+      "path": "parse5/common/foreign-content.js",
+      "upstream_path": "package/dist/common/foreign-content.js",
+      "sha256": "129a84a9d04b6050b6896de45a70e1ee468434e19bdd6486e3aef3405d137cac"
+    },
+    {
+      "module": "parse5/parser/index.js",
+      "path": "parse5/parser/index.js",
+      "upstream_path": "package/dist/parser/index.js",
+      "sha256": "23eb8e0f6b45abc36132c08f067899e0e615acbe9069762ba7780a66db78e65d"
+    },
+    {
+      "module": "entities/escape",
+      "path": "entities/escape.js",
+      "upstream_path": "package/dist/esm/escape.js",
+      "sha256": "50528d67b2fb87687f0658cfab58eb640ebbcd7e3bcfe8e5e2863e8293ae65b7"
+    },
+    {
+      "module": "parse5/serializer/index.js",
+      "path": "parse5/serializer/index.js",
+      "upstream_path": "package/dist/serializer/index.js",
+      "sha256": "bb11a62d05d463bf756814d89227ea889733d3808fe7ebe27cb4f607ed85a4c7"
+    },
+    {
+      "module": "parse5/index.js",
+      "path": "parse5/index.js",
+      "upstream_path": "package/dist/index.js",
+      "sha256": "b825162aced2e79be8d68d45efb1f89ec34ed4189467195a071a0d7b694a19d4"
+    }
+  ]
+}

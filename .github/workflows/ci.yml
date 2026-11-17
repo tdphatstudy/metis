@@ -18,6 +18,7 @@ jobs:
             sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           fi
       - run: cargo fmt --all --check
+      - run: python3 scripts/verify_html_parser.py
       - run: cargo test --workspace --locked
       - run: cargo test --locked --bin metis video::tests::sandbox_decodes_actual_webm_and_mp4 -- --ignored
       - run: cargo clippy --workspace --locked --all-targets -- -D warnings

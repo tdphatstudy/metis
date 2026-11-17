@@ -43,6 +43,9 @@ with tempfile.TemporaryDirectory(prefix='metis-package-')as temp:
     assert (root/'linux-x86_64'/prefix/dependencies['selectors']['notices']/'source/lib.rs').is_file()
     assert (root/'linux-x86_64'/prefix/dependencies['rquickjs-core']['notices']/'LICENSE').is_file()
     assert (notices/'rust/COPYRIGHT-library.html').is_file()
+    for name in ['parse5','entities']:
+        assert (root/'linux-x86_64'/prefix/dependencies[name]['notices']/'LICENSE').is_file()
+        assert (root/'linux-x86_64'/prefix/dependencies[name]['notices']/'provenance.json').is_file()
     source=root/'source'/prefix
     env={**os.environ,'CARGO_TARGET_DIR':str(repo/'target')}
     subprocess.run(['cargo','check','--workspace','--locked','--offline'],cwd=source,env=env,check=True)

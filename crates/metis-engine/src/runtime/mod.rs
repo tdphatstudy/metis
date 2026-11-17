@@ -7,6 +7,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod fragment_parser;
+
 // Resource tests use wall deadlines, and Metis admits one document VM at a
 // time. Keep unrelated unit-test VMs from spending one another's CPU budget;
 // production budgets and the actual stress workloads remain unchanged.
@@ -382,6 +384,15 @@ impl Session {
         let context =
             rquickjs::Context::full(&runtime).context("JavaScript context allocation failed")?;
         let bridge = context.with(|ctx| -> Result<_> {
+            let parser_bootstrap = fragment_parser::install(ctx.clone());
+            if parser_bootstrap.is_err() {
+                ctx.catch();
+            }
+            Self::ensure_budget(&deadline, budget)
+                .context("HTML fragment parser bootstrap failed")?;
+            parser_bootstrap.context("HTML fragment parser bootstrap failed")?;
+            let fragments: rquickjs::Function = ctx.eval(include_str!("html_fragments.js"))?;
+            ctx.globals().set("__metisHTMLFragmentFactory", fragments)?;
             let media: rquickjs::Function = ctx.eval(include_str!("media_queries.js"))?;
             ctx.globals().set("__metisMediaFactory", media)?;
             ctx.globals()
@@ -698,6 +709,8 @@ mod character_data_tests;
 mod document_tests;
 #[cfg(test)]
 mod event_tests;
+#[cfg(test)]
+mod html_fragment_tests;
 #[cfg(test)]
 mod location_tests;
 #[cfg(test)]
