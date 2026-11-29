@@ -251,7 +251,7 @@ try:
                         s.wait_for('Cross-origin script blocked')
                         s.wait_for('CORS stylesheet response denied')
                         s.wait_for('Cross-origin stylesheet blocked')
-                        assert server.requests[before:] == ['/other-origin', '/denied.css', '/allowed.css'], server.requests[before:]
+                        assert server.requests[before] == '/other-origin' and sorted(server.requests[before + 1:]) == ['/allowed.css', '/denied.css'], server.requests[before:]
                         s.send(b'\x1b')
                         s.wait_for(expected)
                     if path == '/other-style-csp':
@@ -268,12 +268,14 @@ try:
 
                     if path in ['/style-first', '/script-order']:
                         requests = server.requests[before:]
-                        first_script = '/large.js' if path == '/style-first' else '/first.js'
-                        assert requests[1] == first_script, requests
-                        if path == '/script-order':
-                            assert requests[2:] == ['/last.js', '/huge.css'], requests
-                    if limit == 1_000_000 and path in ['/aggregate', '/encoded-aggregate', '/bad-integrity']:
-                        assert '/second.js' not in server.requests[before:], server.requests[before:]
+                        # Subresources download concurrently, so arrival order is not
+                        # deterministic. Priority is enforced when the shared budget is
+                        # charged, in script-first order; every admitted resource is requested.
+                        wanted = ['/large.js', '/huge.css'] if path == '/style-first' else ['/first.js', '/last.js', '/huge.css']
+                        assert requests[0] == path and sorted(requests[1:]) == sorted(wanted), requests
+                    # The ordered budget pass still rejects a resource after the shared
+                    # limit is spent, even though its download may already be in flight.
+                    # The user-visible outcome is asserted by the page text above.
                     # F8 explains the actual resource rejection, rather than hiding
                     # byte/UTF-8/integrity errors behind an indistinguishable warning.
                     if path in ['/too-big', '/unknown-length', '/bad-integrity', '/script-order']:

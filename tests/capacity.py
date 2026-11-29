@@ -231,7 +231,10 @@ def main():
                             before = len(server.requests)
                             navigate(path, 'Original capacity document')
                             diagnostic(warning)
-                            assert '/small.js' not in server.requests[before:], server.requests[before:]
+                            # Downloads run concurrently, so small.js may be requested; the ordered
+                            # budget pass must still reject it, which the unchanged original document
+                            # (small.js would replace it) verifies above.
+                            assert server.requests[before] == path, server.requests[before:]
                         timeout_start = time.monotonic()
                         navigate('/timeout', 'Safe recovery executed')
                         assert 9 <= time.monotonic() - timeout_start < 20, 'resource request escaped its configured timeout'

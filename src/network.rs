@@ -1413,7 +1413,6 @@ impl Broker {
             .iter()
             .take(self.limits.resource_count)
             .collect();
-        let mut anonymous_client = None;
         let document_origin = final_url.origin().ascii_serialization();
         if javascript {
             // Under the shared byte ceiling, a large stylesheet must not starve
@@ -1421,15 +1420,17 @@ impl Broker {
             // still executes scripts and cascades styles in document order.
             resources.sort_by_key(|resource| !resource.script);
         }
-        for resource in resources {
+        // Plan sequentially so policy decisions and warnings keep their order,
+        // then download the admitted resources concurrently.
+        enum Step {
+            Warn(String),
+            Fetch(usize),
+        }
+        let mut steps = Vec::new();
+        let mut jobs: Vec<(usize, url::Url, bool)> = Vec::new();
+        for (index, resource) in resources.iter().enumerate() {
             if resource.script && !javascript {
                 continue;
-            }
-            if start.elapsed() > std::time::Duration::from_secs(20)
-                || total >= self.limits.resource_bytes
-            {
-                warnings.push("Resource budget reached".into());
-                break;
             }
             let target = match resource_base.join(&resource.target) {
                 Ok(u) => u,
@@ -1441,7 +1442,7 @@ impl Broker {
                 resource.nonce.as_deref(),
                 resource.integrity.as_deref(),
             ) {
-                warnings.push("Resource blocked by CSP".into());
+                steps.push(Step::Warn("Resource blocked by CSP".into()));
                 continue;
             }
             let cross_origin = target.origin() != final_url.origin();
@@ -1456,103 +1457,160 @@ impl Broker {
                 } else {
                     "stylesheet"
                 };
-                warnings.push(format!("Cross-origin {kind} blocked"));
+                steps.push(Step::Warn(format!("Cross-origin {kind} blocked")));
                 continue;
             }
             if request.resources.contains_key(&resource.target) {
                 continue;
             }
-            let mut consumed = 0;
-            let result = (|| -> Result<String> {
-                let remaining = self
-                    .chains
-                    .get(&self.key.0)
-                    .map(|(_, start)| {
-                        std::time::Duration::from_secs(20).saturating_sub(start.elapsed())
-                    })
-                    .unwrap_or(std::time::Duration::from_secs(10))
-                    .min(std::time::Duration::from_secs(10));
-                if remaining.is_zero() {
-                    bail!("Document resource deadline exceeded");
+            steps.push(Step::Fetch(jobs.len()));
+            jobs.push((index, target, cross_origin));
+        }
+        let anonymous_client = if jobs.iter().any(|job| job.2) {
+            Some(
+                http_client()
+                    .redirect(reqwest::redirect::Policy::none())
+                    .build()?,
+            )
+        } else {
+            None
+        };
+        let chain_start = self.chains.get(&self.key.0).map(|(_, start)| *start);
+        let resource_bytes = self.limits.resource_bytes;
+        let limit_mode = self.limits.mode;
+        let next_job = std::sync::atomic::AtomicUsize::new(0);
+        type Fetched = Option<(Result<String>, usize)>;
+        let outputs: std::sync::Mutex<Vec<Fetched>> =
+            std::sync::Mutex::new((0..jobs.len()).map(|_| None).collect());
+        std::thread::scope(|scope| {
+            // Each download may buffer up to the whole budget, so bound the bytes
+            // that can be in flight: six workers at the 2 MB standard budget, but
+            // only two at the 24 MB expanded one.
+            let workers = (48_000_000 / resource_bytes.max(1)).clamp(1, 6);
+            for _ in 0..jobs.len().min(workers) {
+                scope.spawn(|| loop {
+                    let index = next_job.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let Some((resource_index, target, cross_origin)) = jobs.get(index) else {
+                        break;
+                    };
+                    let resource = &resources[*resource_index];
+                    let cross_origin = *cross_origin;
+                    let mut consumed = 0;
+                    let result = (|| -> Result<String> {
+                        let remaining = chain_start
+                            .map(|start| {
+                                std::time::Duration::from_secs(20).saturating_sub(start.elapsed())
+                            })
+                            .unwrap_or(std::time::Duration::from_secs(10))
+                            .min(std::time::Duration::from_secs(10))
+                            .min(
+                                std::time::Duration::from_secs(20).saturating_sub(start.elapsed()),
+                            );
+                        if remaining.is_zero() {
+                            bail!("Document resource deadline exceeded");
+                        }
+                        let expected_origin = target.origin();
+                        let outgoing = if cross_origin {
+                            anonymous_client
+                                .as_ref()
+                                .expect("client initialized")
+                                .get(target.clone())
+                                .header(reqwest::header::ORIGIN, &document_origin)
+                        } else {
+                            resource_client.get(target.clone())
+                        };
+                        let response = outgoing.timeout(remaining).send()?.error_for_status()?;
+                        if response.url().origin() != expected_origin {
+                            bail!("Cross-origin resource redirect blocked");
+                        }
+                        if cross_origin {
+                            if response.status().is_redirection() {
+                                bail!("Cross-origin stylesheet redirect blocked");
+                            }
+                            if !cors_grants_origin(response.headers(), &document_origin) {
+                                bail!("CORS stylesheet response denied");
+                            }
+                        }
+                        let mime = response
+                            .headers()
+                            .get("content-type")
+                            .and_then(|v| v.to_str().ok())
+                            .unwrap_or("")
+                            .split(';')
+                            .next()
+                            .unwrap_or("")
+                            .trim();
+                        if resource.script
+                            && !matches!(
+                                mime,
+                                "text/javascript"
+                                    | "application/javascript"
+                                    | "application/ecmascript"
+                                    | "text/ecmascript"
+                            )
+                        {
+                            bail!("Script MIME type blocked");
+                        }
+                        if !resource.script && mime != "text/css" {
+                            bail!("Stylesheet MIME type blocked");
+                        }
+                        // Concurrent downloads cannot know the final shared total, so
+                        // each may use the whole budget; the ordered pass below
+                        // enforces the shared limit and keeps script priority.
+                        let available = resource_bytes;
+                        let body = read_counted(response, available, &mut consumed)?;
+                        if resource
+                            .integrity
+                            .as_ref()
+                            .is_some_and(|s| !crate::csp::integrity_matches(s, &body))
+                        {
+                            bail!("Resource integrity mismatch");
+                        }
+                        Ok(body)
+                    })();
+                    outputs.lock().expect("fetch results")[index] = Some((result, consumed));
+                });
+            }
+        });
+        let mut outputs = outputs.into_inner().expect("fetch results");
+        for step in steps {
+            let index = match step {
+                Step::Warn(message) => {
+                    warnings.push(message);
+                    continue;
                 }
-                let expected_origin = target.origin();
-                let outgoing = if cross_origin {
-                    if anonymous_client.is_none() {
-                        anonymous_client = Some(
-                            http_client()
-                                .redirect(reqwest::redirect::Policy::none())
-                                .build()?,
-                        );
-                    }
-                    anonymous_client
-                        .as_ref()
-                        .expect("client initialized")
-                        .get(target)
-                        .header(reqwest::header::ORIGIN, &document_origin)
-                } else {
-                    resource_client.get(target)
-                };
-                let response = outgoing.timeout(remaining).send()?.error_for_status()?;
-                if response.url().origin() != expected_origin {
-                    bail!("Cross-origin resource redirect blocked");
-                }
-                if cross_origin {
-                    if response.status().is_redirection() {
-                        bail!("Cross-origin stylesheet redirect blocked");
-                    }
-                    if !cors_grants_origin(response.headers(), &document_origin) {
-                        bail!("CORS stylesheet response denied");
-                    }
-                }
-                let mime = response
-                    .headers()
-                    .get("content-type")
-                    .and_then(|v| v.to_str().ok())
-                    .unwrap_or("")
-                    .split(';')
-                    .next()
-                    .unwrap_or("")
-                    .trim();
-                if resource.script
-                    && !matches!(
-                        mime,
-                        "text/javascript"
-                            | "application/javascript"
-                            | "application/ecmascript"
-                            | "text/ecmascript"
-                    )
-                {
-                    bail!("Script MIME type blocked");
-                }
-                if !resource.script && mime != "text/css" {
-                    bail!("Stylesheet MIME type blocked");
-                }
-                let available = self.limits.resource_bytes - total;
-                let body = read_counted(response, available, &mut consumed).map_err(|error| {
+                Step::Fetch(index) => index,
+            };
+            if start.elapsed() > std::time::Duration::from_secs(20) || total >= resource_bytes {
+                warnings.push("Resource budget reached".into());
+                break;
+            }
+            let resource = &resources[jobs[index].0];
+            let (result, consumed) = outputs[index].take().expect("download finished");
+            let remaining_budget = resource_bytes - total;
+            total += consumed;
+            let result = result
+                .map_err(|error| {
                     let detail = error.to_string();
                     if matches!(
                         detail.as_str(),
                         "Resource exceeds byte limit" | "Decoded resource exceeds byte limit"
                     ) {
                         anyhow::anyhow!(
-                            "{detail} (remaining: {available} bytes; shared limit: {} bytes; mode: {})",
-                            self.limits.resource_bytes,
-                            self.limits.mode
+                            "{detail} (remaining: {remaining_budget} bytes; shared limit: {resource_bytes} bytes; mode: {limit_mode})"
                         )
                     } else {
                         error
                     }
-                })?;
-                if resource
-                    .integrity
-                    .as_ref()
-                    .is_some_and(|s| !crate::csp::integrity_matches(s, &body))
-                {
-                    bail!("Resource integrity mismatch");
-                }
-                Ok(body)
-            })();
-            total += consumed;
+                })
+                .and_then(|body| {
+                    if consumed > remaining_budget {
+                        bail!(
+                            "Resource exceeds byte limit (remaining: {remaining_budget} bytes; shared limit: {resource_bytes} bytes; mode: {limit_mode})"
+                        )
+                    }
+                    Ok(body)
+                });
             match result {
                 Ok(body) => {
                     request.resources.insert(resource.target.clone(), body);
