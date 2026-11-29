@@ -352,6 +352,46 @@ struct Layout {
     sheet: std::rc::Rc<crate::css::Sheet>,
     style: TextStyle,
     policy: crate::csp::Policy,
+    /// Flex items whose cell width already resolved their own width, min-width
+    /// and max-width; walking them must not apply those percentages again.
+    fill_items: Vec<ego_tree::NodeId>,
+}
+fn is_block_tag(tag: &str) -> bool {
+    matches!(
+        tag,
+        "address"
+            | "article"
+            | "aside"
+            | "blockquote"
+            | "body"
+            | "div"
+            | "dl"
+            | "dt"
+            | "dd"
+            | "fieldset"
+            | "figure"
+            | "figcaption"
+            | "footer"
+            | "form"
+            | "h1"
+            | "h2"
+            | "h3"
+            | "h4"
+            | "h5"
+            | "h6"
+            | "header"
+            | "hr"
+            | "li"
+            | "main"
+            | "nav"
+            | "ol"
+            | "p"
+            | "pre"
+            | "section"
+            | "table"
+            | "tr"
+            | "ul"
+    )
 }
 impl Layout {
     fn element_style(
@@ -860,6 +900,356 @@ impl Layout {
         }
         Ok(())
     }
+    /// Intrinsic (min-content, max-content, is-block) outer widths in cells.
+    fn intrinsic(
+        &self,
+        element: ElementRef<'_>,
+        parent: &crate::css::Style,
+        depth: usize,
+        budget: &mut usize,
+    ) -> (usize, usize, bool) {
+        use crate::css::Length;
+        if skips_layout(element) {
+            return (0, 0, false);
+        }
+        if *budget == 0 || depth > 24 {
+            return (1, 16, false);
+        }
+        *budget -= 1;
+        let style = self.element_style(element, parent);
+        if style.hidden {
+            return (0, 0, false);
+        }
+        let tag = element.value().name();
+        let block = style.block.unwrap_or_else(|| is_block_tag(tag));
+        let borders = style.borders[1].cells() + style.borders[3].cells();
+        let inner_edges = style.padding[1] + style.padding[3] + borders;
+        let outer_edges = inner_edges + style.margin[1] + style.margin[3];
+        let word_width = |text: &str| UnicodeWidthStr::width(text);
+        let (mut min, mut max) = match tag {
+            "br" | "hr" => (0, 0),
+            "img" | "video" | "canvas" => {
+                let alt = element.value().attr("alt").unwrap_or("").trim();
+                let longest = alt.split_whitespace().map(word_width).max().unwrap_or(0);
+                (longest.min(12), word_width(alt).min(48))
+            }
+            "input" if element.value().attr("type") == Some("hidden") => (0, 0),
+            "input" | "select" | "textarea" => (8, 24),
+            _ if style.flex || style.grid => {
+                let mut min = 0;
+                let mut max = 0;
+                let mut count = 0usize;
+                for child in element.children() {
+                    let (cmin, cmax) = match child.value() {
+                        Node::Text(text) => {
+                            let words = text.split_whitespace().collect::<Vec<_>>();
+                            (
+                                words.iter().map(|w| word_width(w)).max().unwrap_or(0),
+                                if words.is_empty() {
+                                    0
+                                } else {
+                                    word_width(&words.join(" "))
+                                },
+                            )
+                        }
+                        Node::Element(_) => {
+                            let child = ElementRef::wrap(child).expect("element");
+                            let (cmin, cmax, _) = self.intrinsic(child, &style, depth + 1, budget);
+                            (cmin, cmax)
+                        }
+                        _ => (0, 0),
+                    };
+                    if cmax == 0 {
+                        continue;
+                    }
+                    min = min.max(cmin);
+                    max += cmax;
+                    count += 1;
+                }
+                (min, max + style.column_gap * count.saturating_sub(1))
+            }
+            _ => {
+                let mut min = 0;
+                let mut max = 0;
+                let mut line = 0;
+                for child in element.children() {
+                    match child.value() {
+                        Node::Text(text) => {
+                            let words = text.split_whitespace().collect::<Vec<_>>();
+                            if words.is_empty() {
+                                continue;
+                            }
+                            min = min.max(words.iter().map(|w| word_width(w)).max().unwrap_or(0));
+                            line += word_width(&words.join(" "));
+                            if text.ends_with(char::is_whitespace) {
+                                line += 1;
+                            }
+                        }
+                        Node::Element(_) => {
+                            let child = ElementRef::wrap(child).expect("element");
+                            if child.value().name() == "br" {
+                                max = max.max(line);
+                                line = 0;
+                                continue;
+                            }
+                            let (cmin, cmax, cblock) =
+                                self.intrinsic(child, &style, depth + 1, budget);
+                            min = min.max(cmin);
+                            if cblock {
+                                max = max.max(line).max(cmax);
+                                line = 0;
+                            } else {
+                                line += cmax;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                (min, max.max(line))
+            }
+        };
+        if matches!(tag, "a" | "button") {
+            // Numbered terminal actions add a `[n] ` marker.
+            max += 4;
+            min = min.max(5);
+        }
+        let box_adjust = |n: usize| {
+            if style.border_box {
+                n.saturating_sub(inner_edges)
+            } else {
+                n
+            }
+        };
+        if let Some(Length::Cells(n)) = style.width {
+            min = box_adjust(n);
+            max = min;
+        }
+        if let Some(Length::Cells(n)) = style.max_width {
+            max = max.min(box_adjust(n));
+            min = min.min(max);
+        }
+        if let Some(Length::Cells(n)) = style.min_width {
+            min = min.max(box_adjust(n));
+            max = max.max(min);
+        }
+        if matches!(tag, "a" | "button") && crate::html_tree::text(element).trim().is_empty() {
+            // Icon-only actions paint their aria-label or title after a marker.
+            if let Some(label) = action_label_for(element) {
+                let label = label.trim();
+                let longest = label.split_whitespace().map(word_width).max().unwrap_or(0);
+                max = max.max(word_width(label) + 5);
+                min = min.max(longest + 5);
+            }
+        }
+        (min + outer_edges, max + outer_edges, block)
+    }
+    /// A real flex row: basis, grow, shrink, wrap and justify-content.
+    fn flex_row(
+        &mut self,
+        children: &[ElementRef<'_>],
+        styles: &[crate::css::Style],
+        style: &crate::css::Style,
+        depth: usize,
+    ) -> Result<()> {
+        struct Item {
+            basis: usize,
+            min: usize,
+            max: usize,
+            grow: f32,
+            shrink: f32,
+        }
+        let available = self.width.saturating_sub(self.left).max(1);
+        let gap = style.column_gap.min(available / 4);
+        let mut items = Vec::with_capacity(children.len());
+        for (child, child_style) in children.iter().zip(styles) {
+            let mut budget = 2000;
+            let (intrinsic_min, intrinsic_max, _) =
+                self.intrinsic(*child, style, depth, &mut budget);
+            let extras = child_style.margin[1]
+                + child_style.margin[3]
+                + if child_style.border_box {
+                    0
+                } else {
+                    child_style.padding[1]
+                        + child_style.padding[3]
+                        + child_style.borders[1].cells()
+                        + child_style.borders[3].cells()
+                };
+            let outer = |length: crate::css::Length| length.resolve(available) + extras;
+            let basis = match child_style.flex_basis.or(child_style.width) {
+                Some(length) => outer(length),
+                None => intrinsic_max,
+            };
+            let mut min = match child_style.min_width {
+                Some(length) => outer(length),
+                None if child_style.width.is_some() => intrinsic_min.min(basis),
+                None => intrinsic_min,
+            };
+            let max = child_style.max_width.map_or(usize::MAX, outer);
+            // An icon-only action paints its label in the terminal, so its CSS
+            // icon size must not squeeze that text into a few cells.
+            let icon_action = matches!(child.value().name(), "a" | "button")
+                && crate::html_tree::text(*child).trim().is_empty()
+                && action_label_for(*child).is_some();
+            let basis = if icon_action {
+                min = intrinsic_min;
+                basis.max(intrinsic_max)
+            } else {
+                basis
+            };
+            min = min.min(max).min(available);
+            items.push(Item {
+                basis: basis.clamp(min.max(1), max.max(1)).min(available.max(1)),
+                min: min.max(1),
+                max,
+                grow: child_style.flex_grow,
+                shrink: child_style.flex_shrink.unwrap_or(1.0),
+            });
+        }
+        // Group into lines. Terminals cannot scroll horizontally, so a row that
+        // cannot fit even at minimum sizes wraps like `flex-wrap: wrap`.
+        let total_basis: usize =
+            items.iter().map(|i| i.basis).sum::<usize>() + gap * items.len().saturating_sub(1);
+        let total_min: usize =
+            items.iter().map(|i| i.min).sum::<usize>() + gap * items.len().saturating_sub(1);
+        let one_line = if style.flex_wrap {
+            total_basis <= available
+        } else {
+            total_basis <= available || total_min <= available
+        };
+        let mut lines: Vec<std::ops::Range<usize>> = Vec::new();
+        if one_line {
+            lines.push(0..items.len());
+        } else {
+            let mut start = 0;
+            let mut used = 0;
+            for (index, item) in items.iter().enumerate() {
+                let needed = item.basis + if index > start { gap } else { 0 };
+                if index > start && used + needed > available {
+                    lines.push(start..index);
+                    start = index;
+                    used = item.basis;
+                } else {
+                    used += needed;
+                }
+            }
+            lines.push(start..items.len());
+        }
+        for (line_index, range) in lines.into_iter().enumerate() {
+            let line = &mut items[range.clone()];
+            let count = line.len();
+            let gaps = gap * count.saturating_sub(1);
+            let mut sizes: Vec<usize> = line.iter().map(|i| i.basis).collect();
+            let used: usize = sizes.iter().sum::<usize>() + gaps;
+            if used < available {
+                let mut free = available - used;
+                let mut frozen = vec![false; count];
+                for _ in 0..count {
+                    let weight: f32 = (0..count)
+                        .filter(|&i| !frozen[i] && line[i].grow > 0.0 && sizes[i] < line[i].max)
+                        .map(|i| line[i].grow)
+                        .sum();
+                    if weight <= 0.0 || free == 0 {
+                        break;
+                    }
+                    let pool = free;
+                    for i in 0..count {
+                        if frozen[i] || line[i].grow <= 0.0 || sizes[i] >= line[i].max {
+                            continue;
+                        }
+                        let share = (pool as f32 * line[i].grow / weight).floor() as usize;
+                        let add = share.min(line[i].max - sizes[i]).min(free);
+                        sizes[i] += add;
+                        free -= add;
+                        if sizes[i] >= line[i].max {
+                            frozen[i] = true;
+                        }
+                    }
+                    // Hand out the rounding remainder one cell at a time.
+                    for i in 0..count {
+                        if free == 0 {
+                            break;
+                        }
+                        if line[i].grow > 0.0 && sizes[i] < line[i].max {
+                            sizes[i] += 1;
+                            free -= 1;
+                        }
+                    }
+                }
+            } else if used > available {
+                let mut deficit = used - available;
+                let mut frozen = vec![false; count];
+                for _ in 0..count {
+                    let weight: f32 = (0..count)
+                        .filter(|&i| !frozen[i] && sizes[i] > line[i].min)
+                        .map(|i| line[i].shrink * sizes[i] as f32)
+                        .sum();
+                    if weight <= 0.0 || deficit == 0 {
+                        break;
+                    }
+                    let pool = deficit;
+                    for i in 0..count {
+                        if frozen[i] || sizes[i] <= line[i].min {
+                            continue;
+                        }
+                        let share = (pool as f32 * line[i].shrink * sizes[i] as f32 / weight).ceil()
+                            as usize;
+                        let cut = share.min(sizes[i] - line[i].min).min(deficit);
+                        sizes[i] -= cut;
+                        deficit -= cut;
+                        if sizes[i] <= line[i].min {
+                            frozen[i] = true;
+                        }
+                    }
+                }
+                // Last resort for rigid items: trim the widest cells.
+                while deficit > 0 {
+                    let Some((i, _)) = sizes
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, w)| **w > 1)
+                        .max_by_key(|(_, w)| **w)
+                    else {
+                        break;
+                    };
+                    sizes[i] -= 1;
+                    deficit -= 1;
+                }
+            }
+            let leftover = available.saturating_sub(sizes.iter().sum::<usize>() + gaps);
+            use crate::css::Justify;
+            let (offset, separator) = match style.justify {
+                Justify::Center => (leftover / 2, gap),
+                Justify::End => (leftover, gap),
+                Justify::Between if count > 1 => (0, gap + leftover / (count - 1)),
+                Justify::Around => (leftover / (2 * count), gap + leftover / count),
+                Justify::Evenly => (leftover / (count + 1), gap + leftover / (count + 1)),
+                _ => (0, gap),
+            };
+            if line_index > 0 {
+                self.boundary()?;
+                for _ in 0..style.row_gap {
+                    self.flush()?;
+                }
+            }
+            let cells: Vec<ElementRef<'_>> = children[range.clone()].to_vec();
+            self.fill_items.extend(cells.iter().map(|cell| cell.id()));
+            let left = self.left;
+            self.left += offset;
+            let result = self.columns(
+                std::iter::once((&cells[..], style)),
+                depth,
+                sizes,
+                &" ".repeat(separator),
+                0,
+            );
+            self.left = left;
+            self.fill_items
+                .truncate(self.fill_items.len() - cells.len());
+            result?;
+        }
+        Ok(())
+    }
     fn grid(
         &mut self,
         node: NodeRef<'_, Node>,
@@ -877,6 +1267,7 @@ impl Layout {
             return Ok(false);
         }
         let mut children = Vec::new();
+        let mut child_styles = Vec::new();
         let mut positioned = Vec::new();
         for child in node
             .children()
@@ -899,10 +1290,19 @@ impl Layout {
                 positioned.push(child);
             } else {
                 children.push(child);
+                child_styles.push(child_style);
             }
         }
         if children.is_empty() {
             return Ok(false);
+        }
+        if style.flex && style.columns.is_none() {
+            self.flex_row(&children, &child_styles, style, depth)?;
+            // Keep overlay actions reachable in the terminal without reserving a track.
+            for child in positioned {
+                self.walk(*child, depth, style)?;
+            }
+            return Ok(true);
         }
         let mut tracks = style
             .columns
@@ -1074,12 +1474,19 @@ impl Layout {
                             width
                         }
                     };
-                    let mut width = style.width.map(resolve_width).unwrap_or(content);
-                    if let Some(max) = style.max_width {
-                        width = width.min(resolve_width(max));
-                    }
-                    if let Some(min) = style.min_width {
-                        width = width.max(resolve_width(min));
+                    let fill = self.fill_items.contains(&node.id());
+                    let mut width = if fill {
+                        content
+                    } else {
+                        style.width.map(resolve_width).unwrap_or(content)
+                    };
+                    if !fill {
+                        if let Some(max) = style.max_width {
+                            width = width.min(resolve_width(max));
+                        }
+                        if let Some(min) = style.min_width {
+                            width = width.max(resolve_width(min));
+                        }
                     }
                     // An icon's CSS width can be smaller than the terminal's
                     // numbered text action. Fit the fallback in the available track.
@@ -1553,6 +1960,7 @@ pub fn render_with_policy_in_mode(
         sheet: std::rc::Rc::new(sheet),
         style: TextStyle::default(),
         policy,
+        fill_items: Vec::new(),
     };
     layout.walk(document.tree.root(), 0, &crate::css::Style::default())?;
     layout.boundary()?;
@@ -2040,6 +2448,129 @@ mod tests {
         assert!(blocked.links.is_empty(), "{:?}", blocked.links);
     }
 
+    fn flex_columns(html: &str, width: usize) -> Vec<String> {
+        render(html.as_bytes(), width)
+            .unwrap()
+            .lines
+            .into_iter()
+            .filter(|line| !line.trim().is_empty())
+            .collect()
+    }
+    #[test]
+    fn flex_items_size_by_content_grow_and_basis_not_equal_tracks() {
+        // `flex: 1` takes the rest; the fixed 20px (3 cell) sidebar does not.
+        let lines = flex_columns(
+            "<div style='display:flex'><div style='flex:1'>Main</div><div style='flex:0 0 160px'>Side</div></div>",
+            60,
+        );
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].find("Side"), Some(40), "{lines:?}");
+        // Without grow, items stay content-sized and left-aligned.
+        let lines = flex_columns(
+            "<div style='display:flex'><span>One</span><span>Two</span></div>",
+            60,
+        );
+        assert_eq!(lines[0].trim_end(), "OneTwo");
+    }
+    #[test]
+    fn flex_percentage_items_do_not_compound_in_nested_containers() {
+        // MUI-style Grid: container > item(50%) > container > item(50%).
+        let html = "<div style='display:flex;flex-wrap:wrap;width:100%'>
+            <div style='flex-basis:50%;max-width:50%'>
+              <div style='display:flex;flex-wrap:wrap;width:100%'>
+                <div style='flex-basis:50%;max-width:50%'>AAAA BBBB CCCC DDDD</div>
+                <div style='flex-basis:50%;max-width:50%'>EEEE FFFF GGGG HHHH</div>
+              </div>
+            </div>
+            <div style='flex-basis:50%;max-width:50%'>IIII</div>
+          </div>";
+        for width in [80usize, 160, 240] {
+            let lines = flex_columns(html, width);
+            // The first inner item gets a quarter of the page, not an eighth.
+            let first = lines[0].find("AAAA").unwrap();
+            let second = lines[0].find("EEEE").unwrap();
+            assert_eq!(second - first, width / 4, "width {width}: {lines:?}");
+            assert_eq!(lines[0].find("IIII"), Some(width / 2), "width {width}");
+        }
+    }
+    #[test]
+    fn flex_justify_content_distributes_leftover_space() {
+        let html = |justify: &str| {
+            format!("<div style='display:flex;justify-content:{justify}'><span>L</span><span>R</span></div>")
+        };
+        let between = flex_columns(&html("space-between"), 40);
+        assert_eq!(between[0].find('R'), Some(39), "{between:?}");
+        let end = flex_columns(&html("flex-end"), 40);
+        assert_eq!(end[0].find('L'), Some(38), "{end:?}");
+        let center = flex_columns(&html("center"), 40);
+        assert_eq!(center[0].find('L'), Some(19), "{center:?}");
+    }
+    #[test]
+    fn flex_rows_wrap_when_minimum_sizes_do_not_fit() {
+        let html = "<div style='display:flex'><div style='width:200px'>aaa</div><div style='width:200px'>bbb</div><div style='width:200px'>ccc</div></div>";
+        // 25 cells each cannot share 40 columns without wrapping.
+        let lines = flex_columns(html, 40);
+        assert!(lines.len() >= 2, "{lines:?}");
+        assert!(lines.iter().all(|line| line.chars().count() <= 40));
+        let all = lines.join(" ");
+        assert!(all.contains("aaa") && all.contains("bbb") && all.contains("ccc"));
+    }
+    #[test]
+    fn calc_and_fractional_percent_widths_resolve() {
+        let lines = flex_columns(
+            "<div style='display:flex;width:calc(100% - 16px)'><div style='flex-basis:33.333333%'>x</div><div>y</div></div>",
+            48,
+        );
+        // calc(100% - 16px) is 48 - 2 = 46 cells; a third of that is 15.
+        assert_eq!(lines[0].find('y'), Some(15), "{lines:?}");
+    }
+    #[test]
+    fn flex_layout_keeps_words_whole_at_every_terminal_width() {
+        let html = "<div style='display:flex;flex-wrap:wrap;width:100%;max-width:1280px'>
+            <div style='flex-basis:50%;max-width:50%'>
+              <div style='display:flex;border:1px solid #000;padding:16px 28px'>
+                <button style='display:inline-flex'>Khám phá việc làm</button>
+              </div>
+              <p>Tìm các vị trí công nghệ đã được xác minh</p>
+            </div>
+            <div style='flex-basis:50%;max-width:50%'><p>Mức thưởng giới thiệu minh bạch</p></div>
+          </div>";
+        let words = [
+            "Khám",
+            "phá",
+            "việc",
+            "làm",
+            "Tìm",
+            "các",
+            "vị",
+            "trí",
+            "công",
+            "nghệ",
+            "Mức",
+            "thưởng",
+            "minh",
+            "bạch",
+        ];
+        for width in [40usize, 60, 80, 110, 150, 190, 240] {
+            let page = render(html.as_bytes(), width).unwrap();
+            let tokens: std::collections::HashSet<&str> = page
+                .lines
+                .iter()
+                .flat_map(|line| line.split_whitespace())
+                .collect();
+            for word in words {
+                assert!(
+                    tokens.contains(word),
+                    "width {width}: {word} split\n{}",
+                    page.text()
+                );
+            }
+            assert!(
+                page.lines.iter().all(|line| line.chars().count() <= width),
+                "width {width} overflowed"
+            );
+        }
+    }
     #[test]
     fn grid_and_flex_do_not_place_non_rendered_children_in_tracks() {
         for display in ["grid;grid-template-columns:1fr 1fr", "flex"] {
@@ -2057,7 +2588,9 @@ mod tests {
                 .collect();
             if display == "flex" {
                 assert_eq!(lines.len(), 1, "{}", page.text());
-                assert_eq!(lines[0].find("Next row"), Some(32), "{}", page.text());
+                // Content-sized items: Left (4) + Invisible (9) precede Next row. Hidden,
+                // template, script and CSS-hidden children contribute no cells.
+                assert_eq!(lines[0].find("Next row"), Some(13), "{}", page.text());
             } else {
                 assert_eq!(lines.len(), 2, "{}", page.text());
                 assert_eq!(lines[0].trim(), "Left");

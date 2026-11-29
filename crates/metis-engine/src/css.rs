@@ -23,11 +23,28 @@ pub struct Style {
     pub height: Option<usize>,
     pub columns: Option<Vec<Track>>,
     pub flex: bool,
+    pub flex_grow: f32,
+    /// `None` is the CSS initial value of 1.
+    pub flex_shrink: Option<f32>,
+    /// `None` is `auto`.
+    pub flex_basis: Option<Length>,
+    pub flex_wrap: bool,
+    pub justify: Justify,
     pub grid: bool,
     pub positioned_outside_flow: bool,
     pub column_gap: usize,
     pub row_gap: usize,
     pub variables: std::sync::Arc<std::collections::BTreeMap<String, Option<String>>>,
+}
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Justify {
+    #[default]
+    Start,
+    Center,
+    End,
+    Between,
+    Around,
+    Evenly,
 }
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum WhiteSpace {
@@ -160,12 +177,21 @@ pub enum Track {
 pub enum Length {
     Cells(usize),
     Percent(usize),
+    /// `calc(<percent> + <cells>)` with either term possibly negative.
+    Mixed {
+        percent: i32,
+        cells: i32,
+    },
 }
 impl Length {
     pub fn resolve(self, available: usize) -> usize {
         match self {
             Self::Cells(n) => n,
             Self::Percent(p) => available.saturating_mul(p) / 100,
+            Self::Mixed { percent, cells } => {
+                let base = (available as i64 * i64::from(percent) / 100) + i64::from(cells);
+                base.clamp(0, 100_000) as usize
+            }
         }
     }
 }
@@ -174,11 +200,25 @@ fn length(value: &str, vertical: bool) -> Option<Length> {
     if value == "0" {
         return Some(Length::Cells(0));
     }
+    if let Some(inner) = value
+        .strip_prefix("calc(")
+        .and_then(|rest| rest.strip_suffix(')'))
+    {
+        return calc(inner, vertical);
+    }
     if let Some(p) = value.strip_suffix('%') {
-        return p
-            .parse::<usize>()
-            .ok()
-            .map(|n| Length::Percent(n.min(1000)));
+        let n = p.parse::<f32>().ok()?;
+        if !n.is_finite() || n < 0.0 {
+            return None;
+        }
+        return Some(Length::Percent((n.round() as usize).min(1000)));
+    }
+    if let Some(number) = value.strip_suffix("vw") {
+        let n = number.parse::<f32>().ok()?;
+        if !n.is_finite() || n < 0.0 {
+            return None;
+        }
+        return Some(Length::Percent((n.round() as usize).min(1000)));
     }
     for (suffix, scale) in [
         ("px", if vertical { 16.0 } else { 8.0 }),
@@ -196,11 +236,81 @@ fn length(value: &str, vertical: bool) -> Option<Length> {
     }
     None
 }
+/// Sums percentage (or viewport-width) and absolute terms joined by `+` or `-`.
+fn calc(expression: &str, vertical: bool) -> Option<Length> {
+    let mut percent = 0i32;
+    let mut cells = 0i32;
+    let mut sign = 1i32;
+    let mut terms = 0;
+    for token in expression.split_whitespace() {
+        match token {
+            "+" => sign = 1,
+            "-" => sign = -1,
+            term => {
+                match length(term, vertical)? {
+                    Length::Percent(p) => percent += sign * p as i32,
+                    Length::Cells(n) => cells += sign * n as i32,
+                    Length::Mixed { .. } => return None,
+                }
+                sign = 1;
+                terms += 1;
+            }
+        }
+        if terms > 8 {
+            return None;
+        }
+    }
+    (terms > 0).then_some(Length::Mixed { percent, cells })
+}
 fn spacing(value: &str, vertical: bool) -> Option<usize> {
     match length(value, vertical)? {
         Length::Cells(n) => Some(n.min(if vertical { 8 } else { 120 })),
         _ => None,
     }
+}
+/// `flex` shorthand: returns (grow, shrink, basis) with `None` for `auto`.
+fn flex_shorthand(value: &str) -> Option<(f32, f32, Option<Length>)> {
+    match value.trim() {
+        "none" => return Some((0.0, 0.0, None)),
+        "auto" => return Some((1.0, 1.0, None)),
+        "initial" => return Some((0.0, 1.0, None)),
+        _ => {}
+    }
+    let tokens: Vec<&str> = value.split_whitespace().collect();
+    if tokens.is_empty() || tokens.len() > 3 {
+        return None;
+    }
+    let number = |token: &str| {
+        token
+            .parse::<f32>()
+            .ok()
+            .filter(|n| n.is_finite() && *n >= 0.0)
+            .map(|n| n.min(1000.0))
+    };
+    let mut grow = 0.0;
+    let mut shrink = 1.0;
+    // A bare number sets grow and leaves a zero basis, as in `flex: 1`.
+    let mut basis = Some(Length::Cells(0));
+    let mut index = 0;
+    if let Some(n) = number(tokens[0]) {
+        grow = n;
+        index = 1;
+        if let Some(m) = tokens.get(1).and_then(|t| number(t)) {
+            shrink = m;
+            index = 2;
+        }
+    } else {
+        basis = None;
+    }
+    if let Some(token) = tokens.get(index) {
+        basis = if *token == "auto" || *token == "content" {
+            None
+        } else {
+            Some(length(token, false)?)
+        };
+        index += 1;
+    }
+    (index == tokens.len()).then_some((grow, shrink, basis))
 }
 fn tracks(value: &str) -> Option<Vec<Track>> {
     let value = value.trim();
@@ -551,6 +661,13 @@ fn declarations(text: &str) -> Vec<(String, Value, bool)> {
                 | "background"
                 | "grid-template-columns"
                 | "flex-direction"
+                | "flex-flow"
+                | "flex"
+                | "flex-grow"
+                | "flex-shrink"
+                | "flex-basis"
+                | "flex-wrap"
+                | "justify-content"
                 | "gap"
                 | "column-gap"
                 | "row-gap"
@@ -693,7 +810,12 @@ impl Sheet {
             .collect::<HashMap<_, _>>();
         let column = values
             .get("flex-direction")
-            .is_some_and(|v| v.starts_with("column"));
+            .is_some_and(|v| v.starts_with("column"))
+            || values.get("flex-flow").is_some_and(|v| {
+                v.split_whitespace()
+                    .next()
+                    .is_some_and(|first| first.starts_with("column"))
+            });
         for (name, value) in values {
             match name.as_str() {
                 "display" => {
@@ -759,6 +881,55 @@ impl Sheet {
                 "height" => style.height = spacing(&value, true),
                 "grid-template-columns" => style.columns = tracks(&value),
                 "flex-direction" if value.starts_with("column") => style.flex = false,
+                "flex" => {
+                    if let Some((grow, shrink, basis)) = flex_shorthand(&value) {
+                        style.flex_grow = grow;
+                        style.flex_shrink = Some(shrink);
+                        style.flex_basis = basis;
+                    }
+                }
+                "flex-grow" => {
+                    if let Some(n) = value
+                        .parse::<f32>()
+                        .ok()
+                        .filter(|n| n.is_finite() && *n >= 0.0)
+                    {
+                        style.flex_grow = n.min(1000.0);
+                    }
+                }
+                "flex-shrink" => {
+                    if let Some(n) = value
+                        .parse::<f32>()
+                        .ok()
+                        .filter(|n| n.is_finite() && *n >= 0.0)
+                    {
+                        style.flex_shrink = Some(n.min(1000.0));
+                    }
+                }
+                "flex-basis" => match value.as_str() {
+                    "auto" | "content" => style.flex_basis = None,
+                    other => {
+                        if let Some(length) = length(other, false) {
+                            style.flex_basis = Some(length);
+                        }
+                    }
+                },
+                "flex-wrap" => style.flex_wrap = value.starts_with("wrap"),
+                "flex-flow" => {
+                    style.flex_wrap = value
+                        .split_whitespace()
+                        .any(|part| part.starts_with("wrap"));
+                }
+                "justify-content" => {
+                    style.justify = match value.as_str() {
+                        "center" => Justify::Center,
+                        "flex-end" | "end" | "right" => Justify::End,
+                        "space-between" => Justify::Between,
+                        "space-around" => Justify::Around,
+                        "space-evenly" => Justify::Evenly,
+                        _ => Justify::Start,
+                    };
+                }
                 "gap" => {
                     let values: Vec<_> = value.split_whitespace().collect();
                     if let Some(first) = values.first() {
