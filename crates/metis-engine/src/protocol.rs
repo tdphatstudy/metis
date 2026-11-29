@@ -104,6 +104,14 @@ pub struct NavigationCommit {
     pub url: String,
     pub same_document: bool,
 }
+#[derive(Clone, Copy, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NavigationTiming {
+    pub time_origin_ms: u64,
+    pub response_start_ms: u32,
+    pub response_end_ms: u32,
+    pub script_start_ms: u32,
+}
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RenderRequest {
@@ -114,6 +122,8 @@ pub struct RenderRequest {
     pub resources: BTreeMap<String, String>,
     pub base_url: String,
     pub csp: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub navigation_timing: Option<NavigationTiming>,
     #[serde(default)]
     pub limits: crate::limits::Limits,
 }
@@ -126,6 +136,15 @@ impl RenderRequest {
     }
     pub fn validate(&self) -> anyhow::Result<()> {
         self.limits.validate()?;
+        if self.navigation_timing.is_some_and(|timing| {
+            timing.time_origin_ms == 0
+                || timing.time_origin_ms > (1u64 << 53) - 120_001
+                || timing.response_start_ms > timing.response_end_ms
+                || timing.response_end_ms > timing.script_start_ms
+                || timing.script_start_ms > 120_000
+        }) {
+            anyhow::bail!("Invalid navigation timing");
+        }
         if self.csp.len() > 32
             || self
                 .csp
@@ -155,9 +174,184 @@ impl RenderRequest {
     }
 }
 
+pub const SCRIPT_HTTP_BODY_LIMIT: usize = 65536;
+pub const SCRIPT_HTTP_RESPONSE_LIMIT: usize = 1_048_576;
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ScriptLoad {
+    pub nonce: Option<String>,
+    pub integrity: Option<String>,
+    #[serde(default)]
+    pub allow_embedding: bool,
+}
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ScriptHttpRequest {
+    pub id: u32,
+    pub method: String,
+    pub target: String,
+    pub base: Option<String>,
+    pub headers: BTreeMap<String, String>,
+    pub body: Option<String>,
+    pub timeout_ms: u32,
+    pub interactive: bool,
+    #[serde(default)]
+    pub binary: bool,
+    #[serde(default)]
+    pub allow_cors: bool,
+    #[serde(default)]
+    pub omit_credentials: bool,
+    #[serde(default)]
+    pub script: Option<ScriptLoad>,
+    #[serde(default)]
+    pub media_probe: bool,
+}
+// Data URLs are decoded inside the broker. A larger local payload does not
+// expand the address budget for network requests, scripts or document bases.
+fn script_http_url_valid(value: &str, allow_data: bool) -> bool {
+    let limit = if allow_data
+        && value
+            .get(..5)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("data:"))
+    {
+        65_536
+    } else {
+        8192
+    };
+    value.len() <= limit && !value.chars().any(char::is_control)
+}
+
+impl ScriptHttpRequest {
+    pub fn validate(&self) -> anyhow::Result<()> {
+        if !(1..=64).contains(&self.id)
+            || !matches!(self.method.as_str(), "GET" | "HEAD" | "POST")
+            || !script_http_url_valid(&self.target, self.method == "GET" && self.script.is_none())
+            || (self.media_probe
+                && (self.method != "HEAD"
+                    || self.script.is_some()
+                    || self.binary
+                    || !self.omit_credentials
+                    || !self.headers.is_empty()))
+            || self.script.as_ref().is_some_and(|script| {
+                self.method != "GET"
+                    || self.binary
+                    || !self.headers.is_empty()
+                    || script
+                        .nonce
+                        .as_ref()
+                        .is_some_and(|value| value.len() > 4096)
+                    || script
+                        .integrity
+                        .as_ref()
+                        .is_some_and(|value| value.len() > 4096)
+            })
+            || self
+                .base
+                .as_deref()
+                .is_some_and(|base| !script_http_url_valid(base, false))
+            || self
+                .body
+                .as_ref()
+                .is_some_and(|body| self.method != "POST" || body.len() > SCRIPT_HTTP_BODY_LIMIT)
+            || self.headers.len() > 16
+            || self.headers.iter().any(|(name, value)| {
+                let allowed = matches!(name.as_str(), "accept" | "content-type")
+                    || (name == "range" && self.method == "GET" && valid_byte_range(value))
+                    || (name.starts_with("x-")
+                        && !matches!(
+                            name.as_str(),
+                            "x-http-method" | "x-http-method-override" | "x-method-override"
+                        ));
+                !allowed
+                    || name.len() > 64
+                    || value.len() > 2048
+                    || !name.bytes().all(|byte| {
+                        byte.is_ascii_lowercase()
+                            || byte.is_ascii_digit()
+                            || b"!#$%&'*+.^_`|~-".contains(&byte)
+                    })
+                    || !value
+                        .bytes()
+                        .all(|byte| byte == b'\t' || (32..=126).contains(&byte))
+            })
+        {
+            anyhow::bail!("Invalid script HTTP request");
+        }
+        Ok(())
+    }
+}
+fn valid_byte_range(value: &str) -> bool {
+    fn offset(value: &str) -> Option<u64> {
+        if value.is_empty() || value.len() > 20 || !value.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        value.parse().ok()
+    }
+    let Some((first, last)) = value.strip_prefix("bytes=").and_then(|v| v.split_once('-')) else {
+        return false;
+    };
+    offset(first)
+        .is_some_and(|first| last.is_empty() || offset(last).is_some_and(|last| last >= first))
+}
+#[derive(Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ScriptHttpResult {
+    pub id: u32,
+    pub status: u16,
+    pub status_text: String,
+    pub url: String,
+    pub headers: BTreeMap<String, String>,
+    pub text: String,
+    pub timed_out: bool,
+    #[serde(default)]
+    pub redirected: bool,
+    #[serde(default)]
+    pub cors: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub muted_script_errors: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bytes_base64: Option<String>,
+}
+impl ScriptHttpResult {
+    pub fn validate(&self) -> anyhow::Result<()> {
+        if !(1..=64).contains(&self.id)
+            || (self.status != 0 && !(100..=599).contains(&self.status))
+            || self.status_text.len() > 128
+            || !script_http_url_valid(&self.url, true)
+            || self.headers.len() > 32
+            || self.headers.iter().any(|(name, value)| {
+                name.len() > 64
+                    || value.len() > 2048
+                    || matches!(name.as_str(), "set-cookie" | "set-cookie2")
+            })
+            || self.text.len() > SCRIPT_HTTP_RESPONSE_LIMIT
+            || self.bytes_base64.as_ref().is_some_and(|bytes| {
+                let unpadded = bytes.trim_end_matches('=');
+                let padding = bytes.len() - unpadded.len();
+                self.status == 0
+                    || !self.text.is_empty()
+                    || bytes.len() > SCRIPT_HTTP_RESPONSE_LIMIT.div_ceil(3) * 4
+                    || bytes.len() % 4 != 0
+                    || padding > 2
+                    || bytes.len() / 4 * 3 - padding > SCRIPT_HTTP_RESPONSE_LIMIT
+                    || !unpadded
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'/'))
+            })
+        {
+            anyhow::bail!("Invalid script HTTP response");
+        }
+        Ok(())
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "command", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Command {
+    CompleteScriptHttp {
+        result: ScriptHttpResult,
+        width: usize,
+    },
     CommitLocation {
         parts: Box<LocationParts>,
         width: usize,
@@ -202,6 +396,8 @@ pub struct Envelope {
 #[serde(deny_unknown_fields)]
 pub struct Reply {
     pub id: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub script_http: Option<ScriptHttpRequest>,
     #[serde(default)]
     pub navigation: Option<NavigationRequest>,
     #[serde(default)]
@@ -313,6 +509,7 @@ mod tests {
             resources: BTreeMap::from([("/large.js".into(), "x".repeat(3_000_000))]),
             base_url: "https://example.com/".into(),
             csp: vec![],
+            navigation_timing: None,
             limits: Limits::default(),
         };
         assert!(request.validate().is_err());
@@ -370,6 +567,7 @@ mod tests {
             resources: BTreeMap::from([("/large.js".into(), "x".repeat(1_210_000))]),
             base_url: "https://example.com/".into(),
             csp: vec![],
+            navigation_timing: None,
             limits: Default::default(),
         };
         request.validate().unwrap();
@@ -410,6 +608,110 @@ mod tests {
         }
     }
     #[test]
+    fn script_http_accepts_only_single_forward_byte_ranges_on_get() {
+        for valid in ["bytes=0-", "bytes=1-3", "bytes=18446744073709551615-"] {
+            assert!(valid_byte_range(valid), "{valid}");
+        }
+        for invalid in [
+            "bytes=-3",
+            "bytes=2-1",
+            "bytes=1-2,4-5",
+            "bytes=+1-2",
+            "bytes=18446744073709551616-",
+        ] {
+            assert!(!valid_byte_range(invalid), "{invalid}");
+        }
+        let mut request: ScriptHttpRequest = serde_json::from_value(serde_json::json!({
+            "id": 1, "method": "GET", "target": "/segment", "base": null,
+            "headers": {"range": "bytes=0-9"}, "body": null, "timeout_ms": 0,
+            "interactive": false
+        }))
+        .unwrap();
+        assert!(request.validate().is_ok());
+        request.method = "POST".into();
+        assert!(request.validate().is_err());
+    }
+
+    #[test]
+    fn script_http_binary_response_requires_bounded_base64() {
+        let mut response = ScriptHttpResult {
+            id: 1,
+            status: 200,
+            bytes_base64: Some("AP+AwEE=".into()),
+            ..Default::default()
+        };
+        assert!(response.validate().is_ok());
+        response.text = "ambiguous".into();
+        assert!(response.validate().is_err());
+        response.text.clear();
+        for invalid in ["A===", "AAAA====", "A=A=", "A"] {
+            response.bytes_base64 = Some(invalid.into());
+            assert!(response.validate().is_err());
+        }
+        response.bytes_base64 = Some("A".repeat(SCRIPT_HTTP_RESPONSE_LIMIT.div_ceil(3) * 4));
+        assert!(response.validate().is_err());
+    }
+
+    #[test]
+    fn script_http_limits_reject_forbidden_headers_and_excessive_bodies() {
+        let mut request = ScriptHttpRequest {
+            id: 1,
+            method: "POST".into(),
+            target: "/endpoint".into(),
+            base: None,
+            headers: BTreeMap::from([("x-fixture".into(), "ok".into())]),
+            body: Some("body".into()),
+            timeout_ms: 0,
+            interactive: false,
+            binary: false,
+            allow_cors: false,
+            omit_credentials: false,
+            script: None,
+            media_probe: false,
+        };
+        assert!(request.validate().is_ok());
+        for header in [
+            "cookie",
+            "authorization",
+            "origin",
+            "x-http-method-override",
+        ] {
+            request.headers.insert(header.into(), "forged".into());
+            assert!(request.validate().is_err(), "{header}");
+            request.headers.remove(header);
+        }
+        request.body = Some("x".repeat(SCRIPT_HTTP_BODY_LIMIT + 1));
+        assert!(request.validate().is_err());
+        request.body = None;
+        request.method = "CONNECT".into();
+        assert!(request.validate().is_err());
+    }
+
+    #[test]
+    fn navigation_timing_rejects_reversed_or_excessive_clock_values() {
+        let mut request: RenderRequest = serde_json::from_value(serde_json::json!({
+            "version": 1, "html": "", "width": 80, "javascript": true,
+            "resources": {}, "base_url": "https://example.com/", "csp": []
+        }))
+        .unwrap();
+        assert!(request.navigation_timing.is_none());
+        for (start, end, script, valid) in [
+            (30, 35, 40, true),
+            (30, 20, 40, false),
+            (30, 40, 35, false),
+            (30, 40, 120_001, false),
+        ] {
+            request.navigation_timing = Some(NavigationTiming {
+                time_origin_ms: 1_700_000_000_000,
+                response_start_ms: start,
+                response_end_ms: end,
+                script_start_ms: script,
+            });
+            assert_eq!(request.validate().is_ok(), valid);
+        }
+    }
+
+    #[test]
     fn rejects_wrong_version_and_oversized_resources() {
         let mut request = RenderRequest {
             version: 2,
@@ -420,6 +722,7 @@ mod tests {
             limits: Default::default(),
             base_url: "https://metis.invalid/".into(),
             csp: Vec::new(),
+            navigation_timing: None,
         };
         assert!(request.validate().is_err());
         request.version = 1;

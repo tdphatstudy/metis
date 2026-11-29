@@ -90,6 +90,13 @@ fn unicode_escapes_ascii_whitespace_and_mutations_do_not_reuse_stale_results() {
         check(!document.getElementById('a:b').matches('.a') && document.getElementById('a:b').matches('.a\\a0 b'),'NBSP is not class whitespace');
         check(!document.getElementById('a:b').classList.contains('a') && document.getElementById('a:b').classList.contains('a b'),'DOM token whitespace agrees');
         check(document.getElementsByClassName('123')[0].id==='日本語','literal digit-leading class name');
+        const token=document.getElementById('日本語');
+        token.className='prefixhit hithit hit';
+        check(token.matches('.hit') && token.matches('[class~=hit]'),'literal token after overlapping substrings');
+        token.className='prefixhit hithit';
+        check(!token.matches('.hit') && !token.matches('[class~=hit]'),'partial tokens rejected');
+        token.className='left\tright';
+        check(!token.matches('.left\\ right') && document.getElementsByClassName('left right')[0]===token,'escaped spaces do not merge tokens');
         check(document.querySelector('[data-Ü=Exact]').id==='日本語' && document.querySelector('[data-ü=Exact]')===null,'attribute names fold ASCII only');
         const left=document.getElementById('left'),right=document.getElementById('right'),first=document.getElementById('first'),second=document.getElementById('second');
         check(left.querySelector(':scope > .hit')===first && right.querySelector(':scope > .hit').id==='third','cache does not bind a previous scope');
@@ -182,4 +189,79 @@ fn supported_queries_agree_with_the_layout_selector_library() {
         serde_json::to_string(&cases).unwrap()
     );
     verify(&fixture, &script);
+}
+
+#[test]
+fn native_selector_methods_are_discoverable_by_dom_polyfills() {
+    verify(
+        "<script id='main-script' type='application/json' src='https://example.test/base.js'></script><link id='main-link' rel='stylesheet' href='https://example.test/style.css'><main id='root'><span id='target' class='chosen'>Target</span></main>",
+        r#"
+        const root=document.getElementById('root'), target=document.getElementById('target');
+        const fragment=document.createDocumentFragment(), detached=document.createElement('div');
+        detached.className='chosen';fragment.append(detached);
+        for(const [prototype,receiver,expected] of [[Document.prototype,document,target],
+          [Element.prototype,root,target],[DocumentFragment.prototype,fragment,detached]]){
+          const one=Object.getOwnPropertyDescriptor(prototype,'querySelector');
+          const all=Object.getOwnPropertyDescriptor(prototype,'querySelectorAll');
+          check(one.writable && one.configurable && all.writable && all.configurable,'own selector descriptors');
+          check(one.value.call(receiver,'.chosen')===expected && all.value.call(receiver,'.chosen')[0]===expected,'captured selector methods');
+        }
+        const prototype=Element.prototype;
+        if(!Object.hasOwn(prototype,'matches'))prototype.matches=prototype.webkitMatchesSelector;
+        const native=prototype.matches;
+        check(typeof native==='function' && native.call(target,'.chosen'),'polyfill retains the native matches method');
+        prototype.matches=undefined;
+        check(target.closest('main')===root,'closest uses native matching independently');
+        prototype.matches=native;
+        const script=document.getElementById('main-script'), link=document.getElementById('main-link');
+        check(script.src==='https://example.test/base.js' && link.href==='https://example.test/style.css','resource URL reflection');
+        script.src='/updated.js';
+        check(script.getAttribute('src')==='/updated.js','script source assignment uses the content attribute');
+        for(const invocation of [()=>native.call(document,'.chosen'),()=>native.call(target),
+          ()=>Document.prototype.querySelector.call(document.createTextNode('text'),'.chosen')]){
+          let rejected=false;try{invocation()}catch(error){rejected=error instanceof TypeError}
+          check(rejected,'invalid selector receiver or argument');
+        }
+        "#,
+    );
+}
+
+#[test]
+fn selectors_read_native_attributes_under_svg_and_polyfill_overrides() {
+    verify(
+        r#"<main id="host"><svg><g id="shape" class="selected" data-mode="on"/></svg><span id="other"></span></main>"#,
+        r#"
+      const shape=document.getElementById('shape'), other=document.getElementById('other');
+      Object.defineProperty(shape,'tagName',{get(){throw Error('patched name');}});
+      Object.defineProperty(other,'namespaceURI',{get(){throw Error('patched namespace');}});
+      Object.defineProperty(shape,'className',{get(){return {baseVal:'selected'};}});
+      Object.defineProperty(other,'className',{get(){return undefined;}});
+      Object.defineProperty(shape,'id',{get(){return 'fake-id';}});
+      shape.getAttribute=()=>{throw Error('patched getter');};
+      shape.hasAttribute=()=>false;
+      check(document.querySelector('#shape.selected[data-mode="on"][class]')===shape,'native selector values');
+      check(document.querySelector('#fake-id')===null,'public property cannot change selector ID');
+      check(document.getElementsByClassName('selected')[0]===shape,'class search includes SVG');
+      check(document.getElementsByTagName('g')[0]===shape,'tag search uses the native SVG name');
+      check(document.getElementsByTagName('SPAN')[0]===other,'tag search folds the native HTML name');
+      check(document.getElementsByTagName('SPAN')[0]===other,'repeated lookup preserves the match');
+      check(document.querySelectorAll('.missing').length===0,'missing class is safe');
+    "#,
+    );
+}
+
+#[test]
+fn single_compounds_keep_query_scope_and_positional_filters() {
+    verify(
+        "<main id='root'><span id='a' class='pick'></span><span id='b'></span><span id='c' class='pick'></span></main>",
+        r#"
+        const root=document.getElementById('root');
+        check(ids(root.querySelectorAll(':nth-child(2 of .pick), #a'))==='a,c','ordered results across compounds');
+        check(ids(root.querySelectorAll(':is(:scope > .pick):not(#a)'))==='c','nested combinator uses query scope');
+        const fragment=document.createDocumentFragment();
+        fragment.append(root.cloneNode(true));
+        check(fragment.querySelector(':scope > main')===fragment.firstChild,'virtual fragment scope');
+        check(fragment.querySelector(':scope')===null,'fragment is not an element result');
+        "#,
+    );
 }

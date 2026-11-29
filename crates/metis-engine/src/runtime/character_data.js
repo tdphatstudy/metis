@@ -2,7 +2,7 @@
   'use strict';
   const allocate = adapters.allocate, domString = adapters.domString, document = adapters.document;
   const apply = Reflect.apply, slice = String.prototype.slice;
-  const indexOf = Array.prototype.indexOf, join = Array.prototype.join;
+  const min = Math.min, indexOf = Array.prototype.indexOf, join = Array.prototype.join;
   const weakGet = WeakMap.prototype.get, weakSet = WeakMap.prototype.set;
   const defineProperty = Object.defineProperty;
   const ownerDocument = Object.getOwnPropertyDescriptor(Node.prototype, 'ownerDocument').get;
@@ -29,7 +29,8 @@
   function replace(node, offset, count, value) {
     range(node, offset);
     const source = node.text;
-    node.text = part(source, 0, offset) + value + part(source, offset + count);
+    const removed = min(count, source.length - offset);
+    adapters.update(node, part(source, 0, offset) + value + part(source, offset + removed), offset, removed, value.length);
   }
   function create(Type, data, owner) {
     const node = allocate(Type, data, owner);
@@ -81,7 +82,12 @@
       const result = create(Text, {tag: '#text', text: part(source, offset)}, apply(ownerDocument, this, []));
       // Insert before shortening so an insertion failure leaves the old data
       // intact. Detached nodes still return a detached sibling candidate.
-      if (this.parentNode) apply(insertBefore, this.parentNode, [result, this.nextSibling]);
+      const parent = this.parentNode;
+      if (parent) {
+        const nextIndex = apply(indexOf, parent.childNodes, [this]) + 1;
+        apply(insertBefore, parent, [result, parent.childNodes[nextIndex] || null]);
+        adapters.split(this, result, offset, parent, nextIndex);
+      }
       replace(this, offset, source.length - offset, '');
       return result;
     }

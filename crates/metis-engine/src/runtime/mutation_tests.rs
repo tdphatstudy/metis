@@ -21,6 +21,31 @@ fn verify(fixture: &str, script: &str) {
 }
 
 #[test]
+fn text_content_updates_native_children_and_preserves_observer_batches() {
+    verify(
+        "<div id='host'></div>",
+        r#"
+        const host=document.getElementById('host'), live=host.childNodes;
+        host.replaceChildren=()=>{throw Error('page override');};
+        const observer=new MutationObserver(()=>{});
+        observer.observe(host,{childList:true});
+        host.textContent='first';
+        const first=host.firstChild;
+        host.textContent='second';
+        const second=host.firstChild;
+        host.textContent='';
+        host.textContent='';
+        const [add,replace,clear,...extra]=observer.takeRecords();
+        check(!extra.length && add.addedNodes[0]===first && !add.removedNodes.length,'first insert');
+        check(replace.addedNodes[0]===second && replace.removedNodes[0]===first,'single replacement record');
+        check(!clear.addedNodes.length && clear.removedNodes[0]===second,'clear record');
+        check(live===host.childNodes && !live.length && first.parentNode===null && second.parentNode===null,'live children');
+        document.getElementById('mutation-result').textContent='Mutation behavior verified';
+        "#,
+    );
+}
+
+#[test]
 fn attributes_batch_asynchronously_filter_and_deduplicate_overlapping_registrations() {
     verify(
         "<div id='host'><p id='child'>child</p></div>",
@@ -457,5 +482,128 @@ fn looping_observer_cannot_swallow_document_execution_deadline() {
     assert!(
         error.to_string().contains("script 1 microtasks"),
         "{error:#}"
+    );
+}
+
+#[test]
+fn a_full_record_queue_does_not_disable_an_unrelated_empty_observer() {
+    let (html, warnings) = execute_case(
+        "<div id='busy'></div><div id='small'></div>",
+        r#"
+        const busy=document.getElementById('busy'), small=document.getElementById('small');
+        const heavy=new MutationObserver(()=>{throw Error('overflowed batch delivered');});
+        const light=new MutationObserver(records=>{
+          check(records.length===1 && records[0].target===small,'unrelated record delivered');
+          document.getElementById('mutation-result').textContent='Mutation behavior verified';
+        });
+        heavy.observe(busy,{attributes:true});
+        light.observe(small,{attributes:true});
+        for(let i=0;i<1024;i++)busy.id='busy'+i;
+        small.id='changed';
+        reject(()=>heavy.observe(busy,{attributes:true}),'QuotaExceededError');
+    "#,
+    );
+    assert_eq!(
+        warnings,
+        ["Mutation observer callback: Mutation observer disabled: queued record limit (1024)"]
+    );
+    assert!(crate::engine::render(&html, 100)
+        .unwrap()
+        .text()
+        .contains("Mutation behavior verified"));
+}
+
+#[test]
+fn overflow_during_delivery_can_release_a_later_observers_queue() {
+    let (html, warnings) = execute_case(
+        "<div id='busy'></div><div id='small'></div><div id='trigger'></div>",
+        r#"
+        const busy=document.getElementById('busy'), small=document.getElementById('small');
+        const trigger=document.getElementById('trigger');
+        const first=new MutationObserver(()=>{
+          small.id='first-change';
+          small.id='second-change';
+        });
+        const heavy=new MutationObserver(()=>{throw Error('overflowed callback delivered');});
+        const light=new MutationObserver(records=>{
+          check(records.length===2 && records.every(record=>record.target===small),'both light records delivered');
+          document.getElementById('mutation-result').textContent='Mutation behavior verified';
+        });
+        first.observe(trigger,{attributes:true});
+        heavy.observe(busy,{attributes:true});
+        light.observe(small,{attributes:true});
+        trigger.id='go';
+        for(let i=0;i<1023;i++)busy.id='busy'+i;
+    "#,
+    );
+    assert_eq!(
+        warnings,
+        ["Mutation observer callback: Mutation observer disabled: queued record limit (1024)"]
+    );
+    assert!(crate::engine::render(&html, 100)
+        .unwrap()
+        .text()
+        .contains("Mutation behavior verified"));
+}
+
+#[test]
+fn expanded_observer_admits_larger_batches_with_a_sufficient_heap() {
+    let source = br#"<main id="host"></main><script>
+      const host=document.getElementById('host');
+      const observer=new MutationObserver(()=>{});
+      observer.observe(host,{childList:true,attributes:true,subtree:true});
+      for(let i=0;i<700;i++)host.appendChild(document.createElement('span'));
+      host.replaceChildren();
+      for(let i=0;i<4300;i++)host.id=String(i);
+      const records=observer.takeRecords();
+      if(records.length && (!(records[0] instanceof MutationRecord) ||
+          records[700].removedNodes.length!==700 || records[records.length-1].attributeName!=='id')){
+        throw Error('invalid materialized records');
+      }
+      document.title=String(records.length);
+    </script>"#;
+    for (memory, expected) in [(128, "5001"), (64, "0"), (32, "0")] {
+        let limits = crate::limits::Limits {
+            javascript_memory_mb: memory,
+            ..crate::limits::Limits::expanded()
+        };
+        let session = Session::new_policy(
+            source,
+            &Default::default(),
+            "https://fixture.invalid/",
+            &[],
+            &limits,
+        )
+        .unwrap();
+        let page = crate::engine::render(&session.snapshot().unwrap(), 80).unwrap();
+        assert_eq!(page.title, expected);
+        assert_eq!(
+            session.warnings.is_empty(),
+            memory == 128,
+            "{:?}",
+            session.warnings
+        );
+    }
+}
+
+#[test]
+fn mutation_node_lists_can_be_read_later_without_following_the_live_tree() {
+    verify(
+        "<div id='host'></div>",
+        r#"
+        const host=document.getElementById('host'), child=document.createElement('span');
+        const observer=new MutationObserver(()=>{});
+        observer.observe(host,{childList:true});
+        host.appendChild(child);
+        const [insertion]=observer.takeRecords();
+        child.remove();
+        const [removal]=observer.takeRecords();
+        document.body.appendChild(child);
+        check(insertion.addedNodes[0]===child && insertion.addedNodes.length===1,'delayed static insertion');
+        check(removal.removedNodes.item(0)===child && removal.removedNodes.length===1,'delayed static removal');
+        check(insertion.addedNodes===insertion.addedNodes,'stable list identity');
+        check(Object.isFrozen(insertion.addedNodes) && insertion.removedNodes!==removal.addedNodes,'independent immutable lists');
+        document.getElementById('mutation-result').textContent='Mutation behavior verified';
+        "#,
     );
 }

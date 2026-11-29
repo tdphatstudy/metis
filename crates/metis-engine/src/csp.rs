@@ -132,6 +132,20 @@ impl Policy {
             })
         })
     }
+    pub(crate) fn unrestricted_style_attributes(&self) -> bool {
+        self.policies.iter().all(|policy| {
+            Self::list(policy, &["style-src-attr", "style-src", "default-src"]).is_none_or(
+                |sources| {
+                    sources.iter().any(|source| source == "'unsafe-inline'")
+                        && !sources.iter().any(|source| {
+                            ["'nonce-", "'sha256-", "'sha384-", "'sha512-"]
+                                .iter()
+                                .any(|prefix| source.starts_with(prefix))
+                        })
+                },
+            )
+        })
+    }
     pub fn eval(&self) -> bool {
         self.policies.iter().all(|policy| {
             Self::sandbox(policy, "allow-scripts")
@@ -169,6 +183,14 @@ impl Policy {
         self.policies.iter().all(|policy| {
             Self::sandbox(policy, "allow-same-origin")
                 && Self::list(policy, &["media-src", "default-src"])
+                    .is_none_or(|sources| sources.iter().any(|source| self.source(source, target)))
+        })
+    }
+    pub fn connect(&self, target: &Url) -> bool {
+        self.policies.iter().all(|policy| {
+            Self::sandbox(policy, "allow-scripts")
+                && Self::sandbox(policy, "allow-same-origin")
+                && Self::list(policy, &["connect-src", "default-src"])
                     .is_none_or(|sources| sources.iter().any(|source| self.source(source, target)))
         })
     }

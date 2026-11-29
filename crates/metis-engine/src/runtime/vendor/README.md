@@ -28,3 +28,12 @@ keeps inserted scripts inert, and leaves inserted inline event attributes
 uncompiled until CSP admission can be implemented. XML fragment parsing,
 outerHTML, insertAdjacentHTML, DOMParser and complete DOM/namespace behavior
 remain separate work.
+
+## Embedded URL parser
+
+The worker also embeds the URL state machine from **whatwg-url 14.2.0** and
+host normalization from **tr46 5.1.1** and **punycode 2.3.1**. All three use
+the MIT license. The same manifest and upstream verifier cover the original
+sources, including the Unicode mapping table. A private bootstrap in
+`../url_parser.rs` supplies only the fixed source dependencies and Metis UTF-8
+helpers. Page code gets the URL interface without a module loader.

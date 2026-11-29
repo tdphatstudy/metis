@@ -18,6 +18,12 @@ impl ResourceMode {
             Self::Expanded => "expanded",
         }
     }
+    pub const fn page_bytes_ceiling(self) -> usize {
+        match self {
+            Self::Standard => 2_000_000,
+            Self::Expanded => 4_000_000,
+        }
+    }
     pub fn javascript_stack_bytes(self) -> usize {
         match self {
             Self::Standard => 256 * 1024,
@@ -66,7 +72,7 @@ impl Default for Limits {
         Self {
             mode: ResourceMode::Standard,
             max_tabs: 5,
-            page_bytes: 2_000_000,
+            page_bytes: ResourceMode::Standard.page_bytes_ceiling(),
             resource_bytes: 2_000_000,
             resource_count: 32,
             javascript_memory_mb: 24,
@@ -86,24 +92,34 @@ impl Limits {
     pub fn expanded() -> Self {
         Self {
             mode: ResourceMode::Expanded,
+            page_bytes: ResourceMode::Expanded.page_bytes_ceiling(),
             resource_bytes: 24_000_000,
-            javascript_memory_mb: 96,
+            javascript_memory_mb: 128,
             javascript_timeout_ms: 2000,
             worker_memory_mb: 384,
             worker_timeout_ms: 10_000,
             ..Self::default()
         }
     }
+    pub(crate) fn javascript_startup_timeout_ms(&self) -> u64 {
+        if self.mode == ResourceMode::Expanded && self.javascript_timeout_ms == 2000 {
+            // Keep at least half of the IPC allowance for transport and layout
+            // when the profile's worker deadline permits it.
+            (self.worker_timeout_ms / 2).max(self.javascript_timeout_ms)
+        } else {
+            self.javascript_timeout_ms
+        }
+    }
     pub fn validate(&self) -> Result<()> {
         let ceiling = Self::for_mode(self.mode);
         if !(1..=5).contains(&self.max_tabs)
-            || !(16_384..=2_000_000).contains(&self.page_bytes)
+            || !(16_384..=ceiling.page_bytes).contains(&self.page_bytes)
             || !(65_536..=ceiling.resource_bytes).contains(&self.resource_bytes)
             || self.resource_count > 32
             || !(4..=if self.mode == ResourceMode::Standard {
                 32
             } else {
-                96
+                ceiling.javascript_memory_mb
             })
                 .contains(&self.javascript_memory_mb)
             || !(10..=ceiling.javascript_timeout_ms).contains(&self.javascript_timeout_ms)
@@ -120,7 +136,7 @@ impl Limits {
 mod tests {
     use super::*;
     #[test]
-    fn expanded_is_opt_in_and_keeps_document_and_count_ceilings() {
+    fn expanded_is_opt_in_and_keeps_resource_count_ceiling() {
         let standard = Limits::default();
         assert_eq!(standard.mode, ResourceMode::Standard);
         assert_eq!(standard.resource_bytes, 2_000_000);
@@ -128,7 +144,8 @@ mod tests {
         assert_eq!(standard.worker_memory_mb, 192);
         let mut expanded = Limits::expanded();
         expanded.validate().unwrap();
-        assert_eq!(expanded.page_bytes, standard.page_bytes);
+        assert_eq!(standard.page_bytes, 2_000_000);
+        assert_eq!(expanded.page_bytes, 4_000_000);
         assert_eq!(expanded.resource_count, standard.resource_count);
         expanded.mode = ResourceMode::Standard;
         assert!(expanded.validate().is_err());
@@ -145,6 +162,16 @@ mod tests {
             }
             assert!(too_large.validate().is_err(), "field {field}");
         }
+    }
+    #[test]
+    fn startup_allowance_preserves_standard_and_tightened_profiles() {
+        assert_eq!(Limits::default().javascript_startup_timeout_ms(), 500);
+        let mut expanded = Limits::expanded();
+        assert_eq!(expanded.javascript_startup_timeout_ms(), 5000);
+        expanded.worker_timeout_ms = 6000;
+        assert_eq!(expanded.javascript_startup_timeout_ms(), 3000);
+        expanded.javascript_timeout_ms = 250;
+        assert_eq!(expanded.javascript_startup_timeout_ms(), 250);
     }
     #[test]
     fn old_serialized_limits_default_to_standard_and_unknown_modes_fail() {

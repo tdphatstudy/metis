@@ -1,5 +1,340 @@
 use super::*;
 
+#[test]
+fn hyperlink_components_read_and_update_the_resolved_destination() {
+    verify(
+        r#"<a id="link" href="/results?q=one#start">Results</a>"#,
+        r#"
+      const link=document.getElementById('link');
+      check(link.pathname==='/results' && link.origin==='https://metis.invalid' &&
+            link.hostname==='metis.invalid' && link.search==='?q=one','initial URL parts');
+      link.hash='top';link.pathname='/new page';
+      check(link.getAttribute('href')==='https://metis.invalid/new%20page?q=one#top','component setters');
+      const area=document.createElement('area');
+      check(area.pathname==='' && area.protocol===':','missing destination');
+      area.href='https://[';area.pathname='/ignored';
+      check(area.getAttribute('href')==='https://[' && area.pathname==='','malformed destination');
+      reject(()=>Object.getOwnPropertyDescriptor(HTMLAnchorElement.prototype,'pathname').get.call(area),'TypeError');
+    "#,
+    );
+}
+
+#[test]
+fn native_tree_getters_track_mutations_beneath_a_polyfill() {
+    verify(
+        "",
+        r#"
+      const descriptor=Object.getOwnPropertyDescriptor(Node.prototype,'parentNode');
+      const childDescriptor=Object.getOwnPropertyDescriptor(Node.prototype,'childNodes');
+      const parent=document.createElement('div'), child=document.createElement('span');
+      const list=childDescriptor.get.call(parent);
+      document.body.append(parent);
+      check(typeof descriptor.get==='function' && descriptor.set===undefined &&
+            !Object.hasOwn(child,'parentNode') && descriptor.get.call(child)===null,'prototype accessor');
+      reject(()=>descriptor.get.call({}),'TypeError');
+      reject(()=>childDescriptor.get.call({}),'TypeError');
+      Object.defineProperty(Node.prototype,'parentNode',{...descriptor,get(){return null;}});
+      Object.defineProperty(Node.prototype,'childNodes',{...childDescriptor,get(){return [];}});
+      try{
+        const fragment=document.createDocumentFragment();fragment.append(child);
+        check(descriptor.get.call(child)===fragment,'fragment parent');
+        parent.append(fragment);
+        check(descriptor.get.call(child)===parent && child.parentElement===parent && parent.contains(child),'internal move');
+        check(childDescriptor.get.call(parent)===list && list[0]===child && parent.firstChild===child,'native live list');
+        reject(()=>child.append(parent),'HierarchyRequestError');
+        child.remove();
+        check(descriptor.get.call(child)===null && list.length===0,'internal detachment');
+      }finally{
+        Object.defineProperty(Node.prototype,'parentNode',descriptor);
+        Object.defineProperty(Node.prototype,'childNodes',childDescriptor);
+      }
+    "#,
+    );
+}
+
+#[test]
+fn element_attribute_methods_can_be_captured_by_a_polyfill() {
+    verify(
+        "",
+        r#"
+      const element=document.createElement('div'), proto=Element.prototype;
+      const methods={};
+      for(const name of ['getAttribute','setAttribute','hasAttribute','removeAttribute']){
+        const descriptor=Object.getOwnPropertyDescriptor(proto,name);
+        check(typeof descriptor?.value==='function','own Element method '+name);
+        methods[name]=descriptor.value;
+        reject(()=>methods[name].call(document.createTextNode(''), 'data-value', 'one'),'TypeError');
+      }
+      const read=methods.getAttribute, has=methods.hasAttribute;
+      proto.getAttribute=()=>{throw Error('polyfill hook');};
+      try{
+        methods.setAttribute.call(element,'DATA-VALUE','one');
+        check(read.call(element,'DATA-VALUE')==='one' && has.call(element,'data-value'),'captured reads');
+        methods.removeAttribute.call(element,'DATA-VALUE');
+        check(read.call(element,'data-value')===null && !has.call(element,'data-value'),'captured removal');
+      }finally{proto.getAttribute=read;}
+    "#,
+    );
+}
+
+#[test]
+fn element_attributes_are_live_for_template_walkers() {
+    verify(
+        r#"<template id="source"><div id="row" class="one" data-value="1"></div></template>"#,
+        r#"
+      const fragment=document.importNode(document.getElementById('source').content,true);
+      const row=fragment.firstElementChild, attrs=row.attributes;
+      check(attrs===row.attributes && attrs instanceof NamedNodeMap,'stable map');
+      const names=Array.from(attrs,x=>x.name);
+      check(names.slice().sort().join(',')==='class,data-value,id','iteration includes attributes');
+      const id=attrs.getNamedItem('ID');
+      const index=names.indexOf('id');
+      check(id===attrs.item(index) && attrs[index]===id && id instanceof Attr && id.ownerElement===row,'lookup');
+      row.id='updated';check(id.value==='updated','live value');
+      id.value='renamed';check(fragment.getElementById('renamed')===row,'reflect attr edits');
+      row.removeAttribute('id');
+      check(id.ownerElement===null && id.value==='renamed' && attrs.length===2 && attrs.item(2)===null,'detached attr');
+      row.setAttribute('id','recreated');check(attrs.getNamedItem('id')!==id && attrs.length===3,'new Attr');
+      row.setAttributeNS('urn:fixture','p:Name','foreign');
+      const namespaced=attrs.getNamedItemNS('urn:fixture','Name');
+      namespaced.value='changed';
+      check(namespaced.prefix==='p' && namespaced.localName==='Name' &&
+          row.getAttributeNS('urn:fixture','Name')==='changed','namespace reflection');
+      reject(()=>NamedNodeMap.prototype.item.call({},0),'TypeError');
+    "#,
+    );
+}
+
+#[test]
+fn class_list_is_live_and_iterable() {
+    verify(
+        r#"<p id="tokens" class="a b a"></p>"#,
+        r#"
+      const element=document.getElementById('tokens'), list=element.classList;
+      check(list instanceof DOMTokenList && element.classList===list,'stable DOMTokenList');
+      check([...list].join(',')==='a,b' && list.item(1)==='b' && list[1]==='b','ordered tokens');
+      element.className='x y';
+      const iterator=list[Symbol.iterator]();
+      check(iterator.next().value==='x','iterator starts at current tokens');
+      list.add('z');
+      check(iterator.next().value==='y' && iterator.next().value==='z','iterator observes edits');
+      check(list.toggle('z',false)===false && list.replace('x','y')===true && list.value==='y','mutations');
+      reject(()=>list.add('new','bad token'),'InvalidCharacterError');
+      check(list.value==='y','invalid batch is atomic');
+      reject(()=>DOMTokenList.prototype.contains.call({},'y'),'TypeError');
+    "#,
+    );
+}
+
+#[test]
+fn text_encoding_handles_views_split_sequences_and_fatal_errors() {
+    verify(
+        "",
+        r#"
+      const encoder=new TextEncoder();
+      check(encoder.encoding==='utf-8' && encoder.encode('A\uD800').join(',')==='65,239,191,189','encode and USV');
+      const bytes=new Uint8Array([9,9,9,9,9,9,9,9]);
+      const small=encoder.encodeInto('A😀B',bytes.subarray(1,5));
+      check(small.read===1 && small.written===1 && bytes.join(',')==='9,65,9,9,9,9,9,9','no partial code point');
+      const enough=encoder.encodeInto('😀\uD800',bytes.subarray(1));
+      check(enough.read===3 && enough.written===7 && bytes.join(',')==='9,240,159,152,128,239,191,189','UTF-16 counts and view offsets');
+      reject(()=>encoder.encodeInto('A',new Uint8ClampedArray(4)),'TypeError');
+      reject(()=>encoder.encodeInto('A'),'TypeError');
+      const decoder=new TextDecoder(' UTF8 ');
+      const first=new Uint8Array([20,239,187,191,240,159,20]);
+      check(decoder.decode(new DataView(first.buffer,1,5),{stream:true})==='','skip BOM and buffer prefix');
+      check(decoder.decode(new Uint8Array([152,128]),{stream:true})==='😀' && decoder.decode()==='','finish non-BMP');
+      check(decoder.decode(new Uint8Array([239]),{stream:true})==='' &&
+            decoder.decode(new Uint8Array([187,191,65]))==='A','BOM split across chunks');
+      check(new TextDecoder('utf-8',{ignoreBOM:true}).decode(new Uint8Array([239,187,191]))==='\uFEFF','BOM preserved');
+      const fatal=new TextDecoder('utf-8',{fatal:true});
+      check(fatal.decode(new Uint8Array([226]),{stream:true})==='','buffer incomplete sequence');
+      reject(()=>fatal.decode(),'TypeError');
+      check(fatal.decode(encoder.encode('works'))==='works','fatal decoder recovers');
+      reject(()=>decoder.decode({}), 'TypeError');
+      reject(()=>new TextDecoder('unsupported'),'RangeError');
+    "#,
+    );
+}
+
+#[test]
+fn reflected_urls_use_only_the_admitted_base_and_preserve_raw_attributes() {
+    let html = br#"<base href="/assets/"><a id="link" href="../next?q=1">Open</a><p id="result">Pending</p>
+        <script>
+        const base=document.querySelector('base'), link=document.getElementById('link');
+        const approved=document.baseURI==='https://fixture.invalid/assets/';
+        if(base.href!=='https://fixture.invalid/assets/' || link.getAttribute('href')!=='../next?q=1')
+            throw Error('Raw attributes');
+        const image=document.createElement('img');
+        if(image.src!=='')throw Error('Absent attribute');
+        image.src='pic.png';
+        const directory=approved?'assets':'app';
+        if(image.src!=='https://fixture.invalid/'+directory+'/pic.png' || image.getAttribute('src')!=='pic.png')
+            throw Error('Incorrect source base');
+        base.remove();
+        if(image.baseURI!=='https://fixture.invalid/app/page' || image.src!=='https://fixture.invalid/app/pic.png')
+            throw Error('Removed base');
+        document.getElementById('result').textContent=approved?'Approved base':'Document fallback';
+        </script>"#;
+    for (headers, expected) in [
+        (vec![], "Approved base"),
+        (vec!["base-uri 'none'".into()], "Document fallback"),
+    ] {
+        let session = Session::new_policy(
+            html,
+            &Default::default(),
+            "https://fixture.invalid/app/page",
+            &headers,
+            &Default::default(),
+        )
+        .unwrap();
+        assert!(session.warnings.is_empty(), "{:?}", session.warnings);
+        assert!(String::from_utf8(session.snapshot().unwrap())
+            .unwrap()
+            .contains(expected));
+    }
+}
+
+#[test]
+fn javascript_url_resolves_relative_inputs_and_keeps_a_live_query_view() {
+    verify(
+        "",
+        r#"
+      check(!Object.hasOwn(globalThis,'__metisURLMappingTable'),'private URL mapping data');
+      const url=new URL('../watch?v=1#top','https://BÜCHER.example:443/a/b/');
+      check(url.href==='https://xn--bcher-kva.example/a/watch?v=1#top','relative IDNA URL');
+      check(url.origin==='https://xn--bcher-kva.example' && url.port==='' && url.pathname==='/a/watch','components');
+      const params=url.searchParams;
+      params.append('title','a b+');
+      check(url.search==='?v=1&title=a+b%2B','query edits serialize');
+      url.search='??q=2';
+      check(params===url.searchParams && params.get('?q')==='2','live query on search assignment');
+      url.href='https://[::1]:8443/?p=3';
+      check(params.get('p')==='3' && url.host==='[::1]:8443','live query on href assignment');
+      url.pathname='/two words';
+      url.hash='anchor';
+      check(url.toJSON()==='https://[::1]:8443/two%20words?p=3#anchor','component setters');
+      reject(()=>{url.href='https://[';},'TypeError');
+      check(params.get('p')==='3' && URL.canParse('/x',url) && !URL.canParse('https://['),'invalid input leaves state');
+      check(typeof __metisURLParserFactory==='undefined','private bootstrap');
+    "#,
+    );
+}
+
+#[test]
+fn visibility_identifies_the_active_view_and_inert_documents() {
+    verify(
+        "",
+        r#"
+      const inert=document.implementation.createHTMLDocument();
+      check(document.visibilityState==='visible' && document.hidden===false,'active view');
+      check(inert.visibilityState==='hidden' && inert.hidden===true,'inert document');
+      check(document.onvisibilitychange===null,'document event handler slot');
+      const getter=Object.getOwnPropertyDescriptor(Document.prototype,'visibilityState').get;
+      reject(()=>getter.call(document.body),'TypeError');
+    "#,
+    );
+}
+
+#[test]
+fn url_search_params_preserve_order_and_decode_malformed_utf8() {
+    verify(
+        "",
+        r#"
+      const params=new URLSearchParams('?v=a+b&v=c%2B&bad=%E2%82&bom=%EF%BB%BF&literal=%G0');
+      check(params.size===5 && params.getAll('v').join('|')==='a b|c+','duplicates and plus');
+      check(params.get('bad')==='\uFFFD' && params.get('bom')==='\uFEFF' && params.get('literal')==='%G0','decoding');
+      params.append('v','日本~!*');params.delete('v','c+');params.sort();
+      check(String(params)==='bad=%EF%BF%BD&bom=%EF%BB%BF&literal=%25G0&v=a+b&v=%E6%97%A5%E6%9C%AC%7E%21*','encoding and sort');
+      const clone=new URLSearchParams(params);clone.set('v','one');
+      check([...clone.keys()].join(',')==='bad,bom,literal,v' && params.getAll('v').length===2,'copy and set');
+      check(new URLSearchParams({q:'café'}).toString()==='q=caf%C3%A9','record');
+      reject(()=>new URLSearchParams([['one']]),'TypeError');
+      reject(()=>params.append('one'),'TypeError');
+      reject(()=>new URLSearchParams('q'.repeat(262145)),'RangeError');
+    "#,
+    );
+}
+
+#[test]
+fn current_script_survives_synchronous_error_reporting_and_is_cleared_before_load() {
+    let (html, warnings) = execute(
+        br#"<p id="result">Pending</p><script id="running">
+        'use strict';
+        const own=document.currentScript, trace=[];
+        if(own!==document.getElementById('running') ||
+           document.implementation.createHTMLDocument().currentScript!==null)
+            throw Error('Incorrect currentScript');
+        try { document.currentScript=null; throw Error('Writable currentScript'); }
+        catch(error) { if(!(error instanceof TypeError))throw error; }
+        own.remove();
+        if(document.currentScript!==own)throw Error('Lost removed script');
+        const check=(label,expected)=>{
+            if(document.currentScript!==expected)throw Error('Incorrect script in '+label);
+            trace.push(label);
+            document.getElementById('result').textContent=trace.join(' ');
+        };
+        window.addEventListener('error',event=>{check('error',own);event.preventDefault();});
+        Promise.resolve().then(()=>check('microtask',own));
+        window.addEventListener('load',()=>check('load',null));
+        throw Error('Expected script failure');
+        </script>"#,
+    )
+    .unwrap();
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert!(String::from_utf8(html)
+        .unwrap()
+        .contains("error microtask load"));
+}
+
+#[test]
+fn document_lifecycle_exposes_readiness_and_trusted_events_in_order() {
+    let (html, warnings) = execute(
+        br#"<p id="result">Pending</p><script>
+        'use strict';
+        const trace=[];
+        const inert=document.implementation.createHTMLDocument();
+        if(document.readyState!=='loading' || inert.readyState!=='complete')
+            throw new Error('Initial readiness');
+        try { document.readyState='complete'; throw new Error('Writable readiness'); }
+        catch(error) { if(!(error instanceof TypeError))throw error; }
+        for(const type of ['readystatechange','DOMContentLoaded','load']) {
+            (type==='load'?window:document).addEventListener(type,event=>{
+                if(type==='load' && event.target!==window ||
+                   type!=='load' && event.target!==document || !event.isTrusted ||
+                   event.bubbles!==(type==='DOMContentLoaded'))throw new Error('Lifecycle event flags');
+                trace.push(type+':'+document.readyState);
+                if(document.readyState==='interactive'){
+                    Promise.resolve().then(()=>trace.push('job:'+type+':'+document.readyState));
+                }
+                document.getElementById('result').textContent=trace.join(' ');
+            });
+        }
+        </script>"#,
+    )
+    .unwrap();
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert!(String::from_utf8(html).unwrap().contains(
+        "readystatechange:interactive job:readystatechange:interactive DOMContentLoaded:interactive job:DOMContentLoaded:interactive readystatechange:complete load:complete"
+    ));
+}
+
+#[test]
+fn document_content_loaded_microtasks_still_obey_the_startup_deadline() {
+    let error = execute(
+        br#"<script>
+          document.addEventListener('DOMContentLoaded',()=>{
+            Promise.resolve().then(()=>{while(true){}});
+          });
+        </script>"#,
+    )
+    .expect_err("looping startup microtask must fail");
+    assert!(
+        format!("{error:#}").contains("DOMContentLoaded microtask deadline"),
+        "{error:#}"
+    );
+}
+
 fn verify(fixture: &str, script: &str) {
     let source = format!(
         "<!doctype html>{fixture}<p id='document-result'>pending</p><script>\
@@ -316,5 +651,333 @@ fn internal_detachment_during_adoption_does_not_invoke_overridden_public_methods
         const target=document.createElement('section');target.insertBefore=()=>{called++;throw new Error('Overridden insertBefore invoked');};
         target.appendChild(child);check(called===0 && child.parentNode===target,'appendChild uses internal insertion');
         "#,
+    );
+}
+
+#[test]
+fn document_all_is_a_stable_live_collection_distinct_from_undefined() {
+    verify(
+        "<main><p>one</p></main>",
+        r#"
+        const all=document.all;
+        check(all!==undefined && all!==null && typeof all==='object','document.all is an object');
+        check(document.all===all,'document.all is stable');
+        check(all.length===document.getElementsByTagName('*').length && all[0]===document.documentElement,'all lists elements in document order');
+        const before=all.length;document.body.append(document.createElement('section'));
+        check(all.length===before+1,'document.all is live');
+        // Sanitizer pattern used by Polymer Resin: undefined must not match document.all.
+        const filter=value=>value||value===document.all?'sanitized':value;
+        check(filter(undefined)===undefined && filter(null)===null && filter(false)===false && filter(0)===0,'falsy values pass through');
+        check(filter('x')==='sanitized','truthy values reach the sanitizer');
+        check(new Document().all===undefined,'XML documents have no all collection');
+        "#,
+    );
+}
+
+#[test]
+fn parent_node_getters_survive_polyfill_wrappers() {
+    verify(
+        "<main><p>First</p><!-- gap --><aside>Last</aside></main>",
+        r#"
+        const root=document.documentElement, head=document.head, body=document.body;
+        const fragment=document.createDocumentFragment();
+        const main=document.querySelector('main');
+        fragment.append('text',document.createElement('div'));
+        for(const [type,node,first,last,count] of [
+          [Document,document,root,root,1],
+          [Element,main,main.querySelector('p'),main.querySelector('aside'),2],
+          [DocumentFragment,fragment,fragment.lastChild,fragment.lastChild,1]
+        ]){
+          const expected={children:count,firstElementChild:first,lastElementChild:last,childElementCount:count};
+          for(const [name,value] of Object.entries(expected)){
+            const descriptor=Object.getOwnPropertyDescriptor(type.prototype,name);
+            check(descriptor.configurable && descriptor.enumerable,'interface descriptor '+name);
+            const native=descriptor.get;
+            Object.defineProperty(type.prototype,name,{...descriptor,get(){return native.call(this);}});
+            check((name==='children'?node[name].length:node[name])===value,'wrapped getter '+name);
+            reject(()=>native.call(Object.create(type.prototype)),'TypeError');
+            reject(()=>native.call(document.createTextNode('text')),'TypeError');
+          }
+        }
+        for(const node of [document,root,main])Object.defineProperty(node,'children',{get(){throw Error('public children');}});
+        Object.defineProperty(document,'firstElementChild',{get(){throw Error('public firstElementChild');}});
+        check(document.documentElement===root && document.head===head && document.body===body,'document metadata ignores patched accessors');
+        check(main.childElementCount===2 && main.firstElementChild.localName==='p','related getters ignore public children');
+        fragment.lastChild.remove();
+        check(fragment.children.length===0 && fragment.lastElementChild===null,'mutation updates getters');
+        "#,
+    );
+}
+
+#[test]
+fn live_ranges_compare_select_and_follow_dom_mutations() {
+    verify(
+        "<div id='host'>alpha<b>bravo</b><!--gap--><em>charlie</em></div>",
+        r#"
+        const host=document.getElementById('host'), first=host.firstChild;
+        const bold=host.children[0], last=host.children[1], text=last.firstChild;
+        const range=document.createRange();
+        check(range instanceof Range && range.collapsed && range.startContainer===document,'initial state');
+        range.setStart(first,2);range.setEnd(text,3);
+        check(String(range)==='phabravocha' && range.commonAncestorContainer===host,'cross-node text');
+        check(range.intersectsNode(bold) && !range.intersectsNode(document.head),'node intersections');
+        check(range.comparePoint(first,1)===-1 && range.isPointInRange(text,3) && range.comparePoint(text,4)===1,'point ordering');
+        const copy=range.cloneRange();
+        check(copy!==range && copy.compareBoundaryPoints(Range.START_TO_START,range)===0,'range cloning');
+        check(copy.compareBoundaryPoints(Range.START_TO_END,range)===1 && copy.compareBoundaryPoints(Range.END_TO_START,range)===-1,'mixed comparisons');
+        reject(()=>range.setStart(first,99),'IndexSizeError');
+        reject(()=>range.selectNodeContents(document.firstChild),'InvalidNodeTypeError');
+        reject(()=>range.comparePoint(document.createTextNode('detached'),0),'WrongDocumentError');
+        reject(()=>Range.prototype.collapse.call({}),'TypeError');
+        check(String(range)==='phabravocha','failure preserves boundaries');
+        first.insertData(0,'X');check(range.startOffset===3 && String(range)==='phabravocha','text insertion');
+        first.replaceData(2,2,'z');check(range.startOffset===2,'replacement moves endpoints inside replaced data');
+        const split=text.splitText(1);
+        check(range.endContainer===split && range.endOffset===2,'split moves live end');
+        last.remove();
+        check(range.endContainer===host && range.endOffset===3 && String(range)==='zhabravo','detach retargets to index');
+        const selected=new Range();selected.selectNode(bold);
+        host.prepend(document.createElement('i'));
+        check(String(selected)==='bravo' && selected.startOffset===2,'insert before selected child');
+        host.replaceChildren(document.createTextNode('new'));
+        check(range.collapsed && selected.collapsed && selected.startContainer===host && selected.startOffset===0,'bulk replacement');
+        const table=document.createElement('tbody'), context=new Range();
+        context.selectNodeContents(table);
+        const fragment=context.createContextualFragment('<tr><td>Cell</td></tr>');
+        check(fragment instanceof DocumentFragment && fragment.firstChild instanceof HTMLTableRowElement && fragment.firstChild.textContent==='Cell','table context');
+        const scriptRange=document.createRange();
+        const scriptFragment=scriptRange.createContextualFragment('<script>globalThis.rangeScriptRan=true</scr'+'ipt><button onclick="globalThis.rangeHandlerRan=true">Test</button>');
+        document.body.append(scriptFragment);
+        document.querySelector('button').dispatchEvent(new MouseEvent('click'));
+        check(!globalThis.rangeScriptRan && !globalThis.rangeHandlerRan,'fragment code stays inert');
+        const other=document.implementation.createHTMLDocument(),inert=other.createRange();
+        check(inert.startContainer===other && !inert.isPointInRange(host,0),'inert document receiver');
+        reject(()=>range.compareBoundaryPoints(Range.START_TO_START,inert),'WrongDocumentError');
+        "#,
+    );
+}
+
+#[test]
+fn snapshot_preserves_deep_live_documents_within_dom_budget() {
+    let source = br#"<main id="root"></main><script>
+      let node=document.getElementById('root');
+      for(let i=0;i<180;i++){
+        const child=document.createElement('div');
+        node.appendChild(child);
+        node=child;
+      }
+      node.textContent='Deep live snapshot';
+      Node.prototype.toJSON=()=>{throw new Error('page JSON hook');};
+    </script>"#;
+    let (html, warnings) = execute(source).unwrap();
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let page = crate::engine::render(&html, 80).unwrap();
+    assert!(page.text().contains("Deep live snapshot"));
+}
+
+#[test]
+fn snapshot_reuses_depth_across_siblings_and_batch_boundaries() {
+    let source = br#"<main id="root"></main><script>
+      const root=document.getElementById('root');
+      for(let i=0;i<140;i++){
+        const child=document.createElement('div');
+        child.textContent='Sibling '+i;
+        root.appendChild(child);
+      }
+    </script>"#;
+    let session = Session::new(source, &Default::default()).unwrap();
+    let snapshot = session.snapshot().unwrap();
+    assert_eq!(session.snapshot().unwrap(), snapshot);
+    let page = crate::engine::render(&snapshot, 80).unwrap();
+    let expected: Vec<_> = (0..140).map(|index| format!("Sibling {index}")).collect();
+    assert_eq!(page.lines, expected);
+}
+
+#[test]
+fn snapshot_rejects_dom_deeper_than_the_worker_limit() {
+    let source = br#"<main id="root"></main><script>
+      let node=document.getElementById('root');
+      for(let i=0;i<270;i++){
+        const child=document.createElement('div');
+        node.appendChild(child);
+        node=child;
+      }
+    </script>"#;
+    assert!(execute(source).is_err());
+}
+
+#[test]
+fn terminal_node_index_does_not_retain_detached_dom() {
+    let source = br#"<button id="target">Original</button><script>
+      const deref=WeakRef.prototype.deref, button=document.getElementById('target');
+      const discarded=(()=>{
+        const parent=document.createElement('div'), child=document.createElement('span');
+        child.id='discarded';
+        parent.appendChild(child);
+        document.body.appendChild(parent);
+        if(document.getElementById('discarded')!==child)throw Error('ID cache did not warm');
+        parent.remove();
+        return new WeakRef(child);
+      })();
+      const startupScript=new WeakRef(document.currentScript);
+      document.currentScript.remove();
+      button.addEventListener('click',()=>{button.textContent='Still clickable';});
+      WeakRef.prototype.deref=()=>{throw Error('page WeakRef hook');};
+      setTimeout(()=>{
+        if(deref.call(discarded)!==undefined || deref.call(startupScript)!==undefined)throw Error('Detached DOM retained');
+        document.title='Detached DOM collected';
+      },1);
+    </script>"#;
+    let mut session = Session::new(source, &Default::default()).unwrap();
+    session._runtime.run_gc();
+    session.tick(10).unwrap();
+    assert!(session.warnings.is_empty(), "{:?}", session.warnings);
+    let page = crate::engine::render(&session.snapshot().unwrap(), 80).unwrap();
+    assert_eq!(page.title, "Detached DOM collected");
+    let html = Html::parse_document(std::str::from_utf8(&session.snapshot().unwrap()).unwrap());
+    let id = html
+        .select(&Selector::parse("#target").unwrap())
+        .next()
+        .unwrap()
+        .value()
+        .attr("data-metis-node-id")
+        .unwrap()
+        .parse()
+        .unwrap();
+    session.event(id, "click", None).unwrap();
+    let page = crate::engine::render(&session.snapshot().unwrap(), 80).unwrap();
+    assert!(page.text().contains("Still clickable"));
+}
+
+#[test]
+fn snapshot_restarts_after_a_low_memory_exception_between_batches() {
+    let source = format!(
+        "<main>{}<p id='tail'>Still rendered</p></main>",
+        "<span>x</span>".repeat(80)
+    );
+    let session = Session::new(source.as_bytes(), &Default::default()).unwrap();
+    session.context.with(|ctx| {
+        let bridge = session.bridge.clone().restore(&ctx).unwrap();
+        let original: rquickjs::Function = bridge.get("serialize").unwrap();
+        let wrap: rquickjs::Function = ctx
+            .eval(
+                r#"serialize=>{
+                    let batches=0, expected=128;
+                    return (restart,batchSize)=>{
+                        if(batchSize!==expected)throw Error('retry must use smaller batches');
+                        if(restart)batches=0;
+                        const chunk=serialize(restart,batchSize);
+                        if(++batches===2 && batchSize>1){
+                            expected=batchSize===128?16:1;
+                            throw new InternalError('out of memory');
+                        }
+                        return chunk;
+                    };
+                }"#,
+            )
+            .unwrap();
+        let wrapped: rquickjs::Function = wrap.call((original,)).unwrap();
+        bridge.set("serialize", wrapped).unwrap();
+    });
+    let html = session.snapshot().unwrap();
+    let tree = Html::parse_document(std::str::from_utf8(&html).unwrap());
+    assert_eq!(tree.select(&Selector::parse("span").unwrap()).count(), 80);
+    assert_eq!(tree.select(&Selector::parse("#tail").unwrap()).count(), 1);
+}
+
+#[test]
+fn document_id_cache_tracks_fragment_insertion_and_cross_document_moves() {
+    verify(
+        "<main id='host'></main>",
+        r#"
+      const host=document.getElementById('host'), other=document.implementation.createHTMLDocument('');
+      const fragment=document.createDocumentFragment(), target=document.createElement('span');
+      check(other.getElementById('shared')===null,'warm other cache');
+      target.id='shared';fragment.append(target);
+      check(document.getElementById('shared')===null,'detached fragment not indexed');
+      host.appendChild(fragment);
+      check(document.getElementById('shared')===target,'fragment insertion invalidates cache');
+      other.body.appendChild(target);
+      check(document.getElementById('shared')===null && other.getElementById('shared')===target,'move invalidates both caches');
+      target.id='renamed';
+      check(other.getElementById('shared')===null && other.getElementById('renamed')===target,'attribute mutation invalidates owner');
+      const named=other.createElement('span');
+      named.setAttributeNS('urn:fixture','id','qualified');
+      other.body.append(named);
+      check(other.getElementById('qualified')===null,'namespaced id excluded');
+      other.body.replaceChildren();
+      check(other.getElementById('renamed')===null && document.getElementById('host')===host,'bulk removal invalidates owner');
+    "#,
+    );
+}
+
+#[test]
+fn descendant_queries_skip_non_elements_without_losing_tree_order() {
+    verify(
+        "<main id='root'>before<!--ignored--><div id='first'><b id='second'></b>after</div><template><i id='inert'></i></template><div id='third'></div></main>",
+        r#"
+      const root=document.getElementById('root');
+      check(root.querySelector('div,b')===document.getElementById('first'),'first match');
+      check(root.querySelectorAll('div,b').map(node=>node.id).join(',')==='first,second,third','preorder');
+      check(root.getElementsByTagName('*').length===4,'all active elements');
+      check(document.getElementById('inert')===null && root.querySelector('#inert')===null,'template isolation');
+    "#,
+    );
+}
+
+#[test]
+fn script_http_handoff_retries_without_skipping_or_repeating_a_request() {
+    let source = br#"<script>
+      fetch('/first').catch(()=>{});
+      fetch('/second').catch(()=>{});
+    </script>"#;
+    let session = Session::new(source, &Default::default()).unwrap();
+    session.context.with(|ctx| {
+        let bridge = session.bridge.clone().restore(&ctx).unwrap();
+        let original: rquickjs::Function = bridge.get("takeScriptHttp").unwrap();
+        let wrap: rquickjs::Function = ctx
+            .eval(
+                r#"take=>{
+                    let first=true;
+                    return ()=>{
+                        const encoded=take();
+                        if(first){first=false;throw null;}
+                        return encoded;
+                    };
+                }"#,
+            )
+            .unwrap();
+        let wrapped: rquickjs::Function = wrap.call((original,)).unwrap();
+        bridge.set("takeScriptHttp", wrapped).unwrap();
+    });
+    let first = session.take_script_http().unwrap().unwrap();
+    let second = session.take_script_http().unwrap().unwrap();
+    assert_eq!((first.id, first.target.as_str()), (1, "/first"));
+    assert_eq!((second.id, second.target.as_str()), (2, "/second"));
+    assert!(session.take_script_http().unwrap().is_none());
+}
+
+#[test]
+fn toggle_attribute_preserves_values_and_queues_only_real_changes() {
+    verify(
+        "<div id='host' hidden='original'></div>",
+        r#"
+      const host=document.getElementById('host'), native=Element.prototype.toggleAttribute;
+      const read=Element.prototype.getAttribute;
+      const observer=new MutationObserver(()=>{});
+      observer.observe(host,{attributes:true,attributeOldValue:true});
+      host.removeAttribute=()=>{throw Error('polyfill must not be called');};
+      host.setAttribute=()=>{throw Error('polyfill must not be called');};
+      check(native.call(host,'HIDDEN',true)===true && read.call(host,'hidden')==='original','true retains value');
+      check(native.call(host,'missing',false)===false,'false absent');
+      check(native.call(host,'HIDDEN')===false && read.call(host,'hidden')===null,'toggle removes');
+      check(native.call(host,'HIDDEN',undefined)===true && read.call(host,'hidden')==='','toggle adds');
+      reject(()=>native.call(host,'bad name',false),'InvalidCharacterError');
+      reject(()=>native.call(host),'TypeError');
+      reject(()=>native.call({},'hidden'),'TypeError');
+      const records=observer.takeRecords();
+      check(records.length===2 && records[0].oldValue==='original' &&
+            records[1].oldValue===null && records.every(record=>record.attributeName==='hidden'),'actual mutations');
+    "#,
     );
 }

@@ -117,6 +117,7 @@ fn render(html: Vec<u8>, width: usize) -> Result<engine::Page> {
         limits: Default::default(),
         base_url: "https://metis.invalid/".into(),
         csp: Vec::new(),
+        navigation_timing: None,
     })
 }
 fn render_request(request: protocol::RenderRequest) -> Result<engine::Page> {

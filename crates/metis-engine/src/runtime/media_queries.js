@@ -94,5 +94,5 @@
     }
     return true;
   }
-  return {matchMedia,MediaQueryList,MediaQueryListEvent,update,width:()=>columns*8};
+  return {matchMedia,MediaQueryList,MediaQueryListEvent,update,condition:compile,width:()=>columns*8};
 })

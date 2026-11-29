@@ -25,6 +25,19 @@ class Handler(BaseHTTPRequestHandler):
         body = PAGE
         if self.path == '/landed':
             body = b'<p>Default navigation landed</p>'
+        elif self.path == '/keyboard-focus':
+            body = b'''<button id="action">Activate focus fixture</button><output id="result">Focus pending</output><script>
+                const button=document.getElementById('action'), result=document.getElementById('result');
+                let focused=0,clicked=0;
+                button.addEventListener('focus',event=>{
+                  if(event.isTrusted && document.activeElement===button)focused++;
+                });
+                button.addEventListener('click',event=>{
+                  clicked++;
+                  if(event.isTrusted && focused===1 && document.activeElement===button)
+                    result.textContent='Focused activation '+clicked;
+                });
+                </script>'''
         elif self.path == '/passive':
             body = b'''<a id="action" href="/landed">Passive navigation fixture</a><script>
                 document.getElementById('action').addEventListener('click',event=>event.preventDefault(),{passive:true});
@@ -94,6 +107,16 @@ class Handler(BaseHTTPRequestHandler):
                 };
                 document.getElementById('action').addEventListener('click',event=>{if(!event.isTrusted)throw new Error('Native message action');const payload={value:++count};channel.port2.postMessage(payload);payload.value=-1;status.textContent='Channel queued';});
                 </script>'''
+        elif self.path == '/elements':
+            body = '''<title>Typed element controls</title><style>#element-panel{color:lime}</style><button id="action">Toggle typed panel</button><div id="element-panel" hidden><p>Tiếng Việt 日本語 · live panel</p></div><p id="status">Element pending</p><script>
+                const action=document.getElementById('action'),panel=document.getElementById('element-panel'),status=document.getElementById('status'),child=panel.firstChild;let shows=0;
+                if(!(panel instanceof HTMLDivElement) || !(action instanceof HTMLButtonElement) || !(child instanceof HTMLParagraphElement) || !panel.hidden)throw new Error('Typed element state');
+                panel.title='Live reflected panel';panel.lang='vi';action.name='toggle';
+                if(panel.getAttribute('title')!==panel.title || panel.getAttribute('lang')!=='vi' || action.getAttribute('name')!=='toggle')throw new Error('Reflected attributes');
+                if(!panel.hasAttributes() || panel.getAttributeNames().indexOf('lang')<0)throw new Error('Attribute inspection');
+                action.addEventListener('click',event=>{if(!event.isTrusted || child!==panel.firstChild)throw new Error('Typed panel identity');panel.hidden=!panel.hidden;status.textContent=panel.hidden?'Element panel hidden':'Element panel shown '+(++shows);});
+                status.textContent='Typed elements ready';
+                </script>'''.encode()
         elif self.path == '/templates':
             body = b'''<button id="activate">Activate template</button><template id="sample"><p>Static template must be replaced</p></template><p id="status">Template waiting</p><script>
                 const template=document.getElementById('sample'),status=document.getElementById('status');
@@ -204,6 +227,12 @@ try:
             session.send(b'\x1b[19~'); session.wait_for('Event listener: message UI callback recovered')
             session.send(b'\x1b'); session.wait_for('Channel delivery 1')
             session.send(b'\r'); session.wait_for('Channel delivery 2'); session.wait_for('Cloned channel value 2')
+            visit('/elements', 'Typed elements ready')
+            assert 'live panel' not in session.screen_text()
+            session.send(b'\r'); session.wait_for('Element panel shown 1'); session.wait_for('Tiếng Việt 日本語 · live panel')
+            session.send(b'\r'); session.wait_for('Element panel hidden')
+            assert 'live panel' not in session.screen_text()
+            session.send(b'\r'); session.wait_for('Element panel shown 2'); session.wait_for('Tiếng Việt 日本語 · live panel')
             visit('/templates', 'Template waiting')
             assert 'Activated card' not in session.screen_text()
             activation_offset=len(session.screen_bytes)
@@ -231,6 +260,9 @@ try:
             visit('/warning-only', 'Warning-only fixture')
             session.send(b'\x1b[19~'); session.wait_for('Timer callback: warning only callback')
             session.send(b'\x1b'); session.wait_for('Warning-only fixture')
+            visit('/keyboard-focus', 'Activate focus fixture')
+            session.send(b'\r');session.wait_for('Focused activation 1')
+            session.send(b'\r');session.wait_for('Focused activation 2')
             session.send(b'q'); assert session.process.wait(timeout=5) == 0
         finally:
             session.close()

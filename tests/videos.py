@@ -29,7 +29,7 @@ class Handler(BaseHTTPRequestHandler):
                 else:self.wfile.write(body)
             except (BrokenPipeError,ConnectionResetError):pass
             return
-        body="<title>Video fixture</title><h1>Video fixture</h1><button id=increment>Increment</button><p id=count>Count 0</p><video src='/fixture.webm' title='Embedded WebM'></video><video title='Source MP4'><source src='/fixture.mp4' type='video/mp4'></video><video src='/bad' title='Bad video'></video><video src='/slow.webm' title='Slow video'></video><script>let n=0;document.getElementById('increment').addEventListener('click',()=>document.getElementById('count').textContent='Count '+(++n))</script>"
+        body="<title>Video fixture</title><h1>Video fixture</h1><button id=increment>Increment</button><p id=count>Count 0</p><video id='runtime-video' title='Embedded WebM'></video><video title='Source MP4'><source id='runtime-source' type='video/mp4'></video><video src='/bad' title='Bad video'></video><video src='/slow.webm' title='Slow video'></video><script>document.getElementById('runtime-video').src='/fixture.webm';document.getElementById('runtime-source').src='/fixture.mp4';let n=0;document.getElementById('increment').addEventListener('click',()=>document.getElementById('count').textContent='Count '+(++n))</script>"
         policy=None
         if self.path=='/blocked':policy="media-src 'none'"
         if self.path=='/sandbox':policy="sandbox allow-scripts;media-src *"

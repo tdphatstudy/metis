@@ -9,6 +9,16 @@ from startup import Session
 SCRIPT=b"document.getElementById('result').textContent='Integrity script allowed';"
 HASH=base64.b64encode(hashlib.sha256(SCRIPT).digest()).decode()
 class Handler(BaseHTTPRequestHandler):
+    def do_POST(self):
+        body=self.rfile.read(int(self.headers.get('Content-Length','0')))
+        self.server.beacons.append((self.path,self.headers.get('Content-Type'),body))
+        self.send_response(204)
+        self.end_headers()
+    def do_HEAD(self):
+        self.server.media_probes.append((self.path,self.headers.get("Cookie")))
+        self.send_response(200)
+        self.send_header('Content-Type','audio/ogg' if self.path=='/fixture.ogg' else 'text/html')
+        self.end_headers()
     def do_GET(self):
         headers={};mime='text/html';body=b'<p>Security fixture</p>'
         if self.path=='/plain':
@@ -76,10 +86,92 @@ class Handler(BaseHTTPRequestHandler):
             body=b'x'*2_000_001
         elif self.path=='/deep':
             body=b'<div>'*300+b'hostile depth'+b'</div>'*300
+        elif self.path=='/deep-live':
+            body=b'''<main id="root">Deep live fallback</main><script>
+                let parent=document.getElementById('root');
+                for(let i=0;i<270;i++){
+                    const child=document.createElement('div');
+                    parent.appendChild(child);
+                    parent=child;
+                }
+                parent.textContent='Oversized DOM rendered';
+                </script>'''
+        elif self.path=='/deep-live-request':
+            body=b'''<main id="root">Deep request fallback</main><script>
+                setTimeout(()=>{
+                    fetch('/must-not-submit').catch(()=>{});
+                    let parent=document.getElementById('root');
+                    for(let i=0;i<270;i++){
+                        const child=document.createElement('div');
+                        parent.appendChild(child);
+                        parent=child;
+                    }
+                    parent.textContent='Oversized timed mutation';
+                },100);
+                </script>'''
         elif self.path=='/event-loop':
             body=b"<p>Event loop fallback survived</p><script>document.addEventListener('DOMContentLoaded',()=>{while(true){}})</script>"
         elif self.path=='/timer-loop':
             body=b"<p>Timer loop fallback survived</p><script>setTimeout(()=>{while(true){}},0)</script>"
+        elif self.path=='/media-probe':
+            headers['Content-Security-Policy']="connect-src 'none'; media-src 'self'"
+            headers['Set-Cookie']="probe=isolated; Path=/"
+            body=b'''<p id="result">Media probe pending</p><script>
+                const media=new Audio('/fixture.ogg'), trace=[];
+                media.addEventListener('loadstart',()=>trace.push(media.networkState));
+                media.addEventListener('suspend',()=>{
+                  if(media.readyState!==0 || media.networkState!==1 || media.error!==null ||
+                      !media.currentSrc.endsWith('/fixture.ogg') || trace.join()!=='2')
+                    throw Error('Incorrect probe state');
+                  const bad=new Audio('/wrong-media');
+                  bad.addEventListener('error',()=>{
+                    if(bad.networkState===3 && bad.error.code===4)
+                      document.getElementById('result').textContent='Media probe verified';
+                  });
+                  bad.load();
+                });
+                media.load();
+                </script>'''
+        elif self.path in ('/beacon-page','/beacon-blocked'):
+            if self.path=='/beacon-blocked':
+                headers['Content-Security-Policy']="connect-src 'none'"
+            target='/beacon-received' if self.path=='/beacon-page' else '/beacon-denied'
+            confirmation="fetch('/beacon-order-check').catch(()=>document.getElementById('result').textContent='Blocked beacon drained');" if self.path=='/beacon-blocked' else ''
+            body=f'''<p id="result">Beacon pending</p><script>
+                if(navigator.sendBeacon('{target}','fixture') &&
+                  !navigator.sendBeacon('https://different.invalid/beacon','fixture')) {{
+                  document.getElementById('result').textContent='Beacon queued';
+                  {confirmation}
+                }}
+                </script>'''.encode()
+        elif self.path=='/media-probe-sources':
+            body=b'''<p id="result">Media candidates pending</p>
+                <audio id="media"><source src="/skip-type" type="text/html">
+                <source id="first-candidate" src="/wrong-media"><source src="/fixture.ogg" type="audio/ogg">
+                </audio><script>
+                const media=document.getElementById('media'), trace=[];
+                document.getElementById('first-candidate').addEventListener('error',()=>trace.push('first error'));
+                media.addEventListener('loadstart',()=>trace.push('start'));
+                media.addEventListener('suspend',()=>{
+                  if(media.currentSrc.endsWith('/fixture.ogg') && trace.join(',')==='start,first error')
+                    document.getElementById('result').textContent='Media candidates verified';
+                });
+                media.load();
+                </script>'''
+        elif self.path=='/media-probe-blocked':
+            headers['Content-Security-Policy']="media-src 'none'"
+            body=b'''<p id="result">Blocked media pending</p><script>
+                const media=new Audio('/blocked-media');
+                media.addEventListener('error',()=>{
+                  if(media.error.code===4)document.getElementById('result').textContent='Media CSP blocked';
+                });
+                media.load();
+                </script>'''
+        elif self.path=='/late-timer-loop':
+            body=b'''<p id="result">Late timer fallback</p><a href="/plain">Retained navigation</a><script>
+                document.getElementById('result').textContent='Live before timer';
+                setTimeout(()=>{fetch('/must-not-submit').catch(()=>{});while(true){}},800);
+                </script>'''
         elif self.path=='/loop':
             body=b'<p>Loop fallback survived</p><script>while(true){}</script>'
         self.send_response(200)
@@ -89,7 +181,7 @@ class Handler(BaseHTTPRequestHandler):
         try:self.wfile.write(body)
         except (BrokenPipeError,ConnectionResetError):pass
     def log_message(self,*_):pass
-server=ThreadingHTTPServer(('127.0.0.1',0),Handler);server.forbidden=0
+server=ThreadingHTTPServer(('127.0.0.1',0),Handler);server.forbidden=0;server.media_probes=[];server.beacons=[]
 threading.Thread(target=server.serve_forever,daemon=True).start()
 try:
     with tempfile.TemporaryDirectory(prefix='metis-security-') as data:
@@ -130,11 +222,35 @@ try:
             session.send(b'\x1b');session.wait_for('Selector failure remains readable')
             navigate('/large','Unable to load page')
             navigate('/deep','Unable to load page')
+            navigate('/deep-live','Deep live fallback')
+            assert 'Oversized DOM rendered' not in session.screen_text()
+            session.send(b'\x1b[19~');session.wait_for('JavaScript DOM exceeded limits')
+            session.send(b'\x1b');session.wait_for('Deep live fallback')
+            navigate('/deep-live-request','Deep request fallback')
+            session.wait_for('F8 details')
+            session.send(b'\x1b[19~');session.wait_for('JavaScript DOM exceeded limits')
+            assert server.forbidden==0
+            session.send(b'\x1b');session.wait_for('Deep request fallback')
             navigate('/loop','Loop fallback survived')
             navigate('/event-loop','Event loop fallback survived')
             navigate('/timer-loop','Timer loop fallback survived')
-            # A failed renderer must not prevent a subsequent safe navigation.
-            navigate('/plain','Plain-text sentinel')
+            navigate('/beacon-page','Beacon queued')
+            session.wait_until(lambda: bool(server.beacons),label='same-origin beacon received')
+            assert server.beacons==[('/beacon-received','text/plain;charset=UTF-8',b'fixture')]
+            navigate('/beacon-blocked','Blocked beacon drained')
+            navigate('/media-probe','Media probe verified')
+            assert len(server.beacons)==1,server.beacons
+            navigate('/media-probe-blocked','Media CSP blocked')
+            navigate('/media-probe-sources','Media candidates verified')
+            assert server.media_probes==[('/fixture.ogg',None),('/wrong-media',None),
+                                         ('/wrong-media',None),('/fixture.ogg',None)],server.media_probes
+            navigate('/late-timer-loop','Live before timer')
+            session.wait_for('F8 details')
+            session.send(b'\x1b[19~');session.wait_for('JavaScript background task failed')
+            session.wait_for('timer callback deadline')
+            assert server.forbidden==0
+            session.send(b'\x1b');session.wait_for('Live before timer')
+            session.send(b'\r');session.wait_for('Plain-text sentinel')
             session.send(b'q');assert session.process.wait(timeout=5)==0
         finally:session.close()
 finally:server.shutdown();server.server_close()

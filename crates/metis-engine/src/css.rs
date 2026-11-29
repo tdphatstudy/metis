@@ -7,13 +7,16 @@ pub struct Style {
     pub hidden: bool,
     pub invisible: bool,
     pub block: Option<bool>,
-    pub preserve: bool,
+    pub white_space: WhiteSpace,
     pub color: Option<String>,
     pub background: Option<String>,
     pub bold: bool,
     pub margin: [usize; 4],
+    pub auto_margin_left: bool,
+    pub auto_margin_right: bool,
     pub padding: [usize; 4],
     pub borders: [BorderSide; 4],
+    pub border_box: bool,
     pub width: Option<Length>,
     pub min_width: Option<Length>,
     pub max_width: Option<Length>,
@@ -21,9 +24,17 @@ pub struct Style {
     pub columns: Option<Vec<Track>>,
     pub flex: bool,
     pub grid: bool,
+    pub positioned_outside_flow: bool,
     pub column_gap: usize,
     pub row_gap: usize,
     pub variables: std::sync::Arc<std::collections::BTreeMap<String, Option<String>>>,
+}
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum WhiteSpace {
+    #[default]
+    Normal,
+    Preserve,
+    PreserveLines,
 }
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -332,6 +343,88 @@ impl Value {
         }
     }
 }
+fn valid_keyword(name: &str, value: &str) -> bool {
+    match name {
+        "position" => matches!(
+            value,
+            "static"
+                | "relative"
+                | "sticky"
+                | "absolute"
+                | "fixed"
+                | "inherit"
+                | "initial"
+                | "unset"
+                | "revert"
+                | "revert-layer"
+        ),
+        "display" => matches!(
+            value,
+            "none"
+                | "contents"
+                | "block"
+                | "inline"
+                | "flow-root"
+                | "inline-block"
+                | "list-item"
+                | "flex"
+                | "inline-flex"
+                | "grid"
+                | "inline-grid"
+                | "table"
+                | "inline-table"
+                | "table-row-group"
+                | "table-header-group"
+                | "table-footer-group"
+                | "table-row"
+                | "table-cell"
+                | "table-column-group"
+                | "table-column"
+                | "table-caption"
+                | "ruby"
+                | "ruby-base"
+                | "ruby-text"
+                | "ruby-base-container"
+                | "ruby-text-container"
+                | "inherit"
+                | "initial"
+                | "unset"
+                | "revert"
+                | "revert-layer"
+                | "block flow"
+                | "inline flow"
+                | "block flow-root"
+                | "inline flow-root"
+                | "block flex"
+                | "inline flex"
+                | "block grid"
+                | "inline grid"
+                | "block table"
+                | "inline table"
+        ),
+        "box-sizing" => matches!(
+            value,
+            "content-box" | "border-box" | "inherit" | "initial" | "unset"
+        ),
+        "visibility" => matches!(
+            value,
+            "visible" | "hidden" | "collapse" | "inherit" | "initial" | "unset"
+        ),
+        "white-space" => matches!(
+            value,
+            "normal"
+                | "nowrap"
+                | "pre"
+                | "pre-wrap"
+                | "pre-line"
+                | "break-spaces"
+                | "inherit"
+                | "initial"
+                | "unset"
+        ),
+        _ => true,
+    }
+}
 fn declarations(text: &str) -> Vec<(String, Value, bool)> {
     let mut result = Vec::new();
     for (name, value, important) in crate::css_rules::declarations(text) {
@@ -433,11 +526,17 @@ fn declarations(text: &str) -> Vec<(String, Value, bool)> {
                     important,
                 ));
             }
-        } else if name == "visibility"
-            && !value.to_ascii_lowercase().contains("var(")
-            && !matches!(
-                value.to_ascii_lowercase().as_str(),
-                "visible" | "hidden" | "collapse" | "inherit" | "initial" | "unset"
+        } else if matches!(
+            name.as_str(),
+            "display" | "box-sizing" | "visibility" | "white-space" | "position"
+        ) && !value.to_ascii_lowercase().contains("var(")
+            && !valid_keyword(
+                &name,
+                &value
+                    .to_ascii_lowercase()
+                    .split_ascii_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" "),
             )
         {
             continue;
@@ -445,6 +544,7 @@ fn declarations(text: &str) -> Vec<(String, Value, bool)> {
             name.as_str(),
             "display"
                 | "visibility"
+                | "position"
                 | "white-space"
                 | "color"
                 | "background-color"
@@ -455,6 +555,7 @@ fn declarations(text: &str) -> Vec<(String, Value, bool)> {
                 | "column-gap"
                 | "row-gap"
                 | "font-weight"
+                | "box-sizing"
                 | "width"
                 | "min-width"
                 | "max-width"
@@ -473,7 +574,7 @@ fn declarations(text: &str) -> Vec<(String, Value, bool)> {
     }
     result
 }
-fn specificity(selector: &str) -> u32 {
+pub(crate) fn specificity(selector: &str) -> u32 {
     let mut ids = 0;
     let mut classes = 0;
     let mut types = 0;
@@ -539,7 +640,10 @@ impl Sheet {
         parent: &Style,
         inline_allowed: bool,
     ) -> Style {
+        let hidden = element.value().attr("hidden");
+        let until_found = hidden.is_some_and(|value| value.eq_ignore_ascii_case("until-found"));
         let mut style = Style {
+            hidden: hidden.is_some(),
             color: parent.color.clone(),
             invisible: parent.invisible,
             bold: parent.bold
@@ -547,7 +651,11 @@ impl Sheet {
                     element.value().name(),
                     "b" | "strong" | "th" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6"
                 ),
-            preserve: parent.preserve || element.value().name() == "pre",
+            white_space: if element.value().name() == "pre" {
+                WhiteSpace::Preserve
+            } else {
+                parent.white_space
+            },
             background: parent.background.clone(),
             ..Style::default()
         };
@@ -588,21 +696,35 @@ impl Sheet {
             .is_some_and(|v| v.starts_with("column"));
         for (name, value) in values {
             match name.as_str() {
-                "display" => match value.as_str() {
-                    "none" => style.hidden = true,
-                    "block" => style.block = Some(true),
-                    "inline" => style.block = Some(false),
-                    "flex" | "inline-flex" => {
-                        style.flex = true;
-                        style.block = Some(true);
+                "display" => {
+                    let display = value.split_ascii_whitespace().collect::<Vec<_>>().join(" ");
+                    if !until_found
+                        && valid_keyword("display", &display)
+                        && !matches!(display.as_str(), "revert" | "revert-layer")
+                    {
+                        style.hidden = display == "none" || display == "inherit" && parent.hidden;
                     }
-                    "grid" | "inline-grid" => {
-                        style.grid = true;
-                        style.columns.get_or_insert(vec![Track::Fraction(1)]);
-                        style.block = Some(true);
+                    match display.as_str() {
+                        "none" => style.hidden = true,
+                        "block" | "block flow" | "flow-root" | "block flow-root" | "list-item" => {
+                            style.block = Some(true);
+                        }
+                        "inline" | "inline flow" | "inline-block" | "inline flow-root"
+                        | "initial" | "unset" => {
+                            style.block = Some(false);
+                        }
+                        "flex" | "inline-flex" | "block flex" | "inline flex" => {
+                            style.flex = true;
+                            style.block = Some(true);
+                        }
+                        "grid" | "inline-grid" | "block grid" | "inline grid" => {
+                            style.grid = true;
+                            style.columns.get_or_insert(vec![Track::Fraction(1)]);
+                            style.block = Some(true);
+                        }
+                        _ => {}
                     }
-                    _ => {}
-                },
+                }
                 "visibility" => match value.as_str() {
                     "hidden" | "collapse" => style.invisible = true,
                     "visible" | "initial" => style.invisible = false,
@@ -610,13 +732,26 @@ impl Sheet {
                     _ => {}
                 },
                 "white-space" => {
-                    style.preserve = matches!(value.as_str(), "pre" | "pre-wrap" | "break-spaces")
+                    style.white_space = match value.as_str() {
+                        "pre" | "pre-wrap" | "break-spaces" => WhiteSpace::Preserve,
+                        "pre-line" => WhiteSpace::PreserveLines,
+                        "normal" | "nowrap" | "initial" => WhiteSpace::Normal,
+                        _ => parent.white_space,
+                    };
                 }
                 "font-weight" => {
                     style.bold = matches!(
                         value.as_str(),
                         "bold" | "bolder" | "600" | "700" | "800" | "900"
                     )
+                }
+                "box-sizing" => {
+                    style.border_box =
+                        value == "border-box" || (value == "inherit" && parent.border_box);
+                }
+                "position" => {
+                    style.positioned_outside_flow = matches!(value.as_str(), "absolute" | "fixed")
+                        || value == "inherit" && parent.positioned_outside_flow;
                 }
                 "width" => style.width = length(&value, false),
                 "min-width" => style.min_width = length(&value, false),
@@ -663,7 +798,13 @@ impl Sheet {
                         Some("bottom") => 2,
                         _ => 3,
                     };
-                    if let Some(n) = spacing(&value, side % 2 == 0) {
+                    if value == "auto" {
+                        match name {
+                            "margin-left" => style.auto_margin_left = true,
+                            "margin-right" => style.auto_margin_right = true,
+                            _ => {}
+                        }
+                    } else if let Some(n) = spacing(&value, side % 2 == 0) {
                         if name.starts_with("margin-") {
                             style.margin[side] = n;
                         } else {
@@ -829,12 +970,12 @@ mod tests {
         let result = sheet.style(
             el,
             &Style {
-                preserve: true,
+                white_space: WhiteSpace::Preserve,
                 ..Style::default()
             },
         );
         assert_eq!(result.color.as_deref(), Some("green"));
         assert!(result.bold);
-        assert!(result.preserve);
+        assert_eq!(result.white_space, WhiteSpace::Preserve);
     }
 }

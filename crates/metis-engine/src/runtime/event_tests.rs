@@ -152,7 +152,10 @@ fn dom_handler_order_return_false_and_listener_guards_remain_correct() {
         reject(()=>Event.prototype.preventDefault.call({}),'TypeError');reject(()=>Object.getOwnPropertyDescriptor(new Event('x'),'isTrusted').get.call({}),'TypeError');reject(()=>EventTarget.prototype.addEventListener.call({},'x',()=>{}),'TypeError');
         reject(()=>link.addEventListener('x',42),'TypeError');reject(()=>link.addEventListener('x',()=>{},{signal:{aborted:true}}),'NotSupportedError');
         let recursive=0;const event=new Event('recursive');link.addEventListener('recursive',()=>{reject(()=>link.dispatchEvent(event),'InvalidStateError');recursive++;});link.dispatchEvent(event);check(recursive===1,'reentrant dispatch blocked');
-        const cycle=document.createElement('i');cycle.parentNode=cycle;reject(()=>cycle.dispatchEvent(new Event('cycle')),'InvalidStateError');cycle.parentNode=null;check(cycle.dispatchEvent(new Event('cycle')),'failed dispatch cleanup');
+        const cycle=document.createElement('i');link.append(cycle);
+        Object.defineProperty(cycle,'parentNode',{value:cycle});
+        let bubbles=0;link.addEventListener('cycle',()=>bubbles++);
+        check(cycle.dispatchEvent(new Event('cycle',{bubbles:true})) && bubbles===1,'dispatch uses the native tree');
         const limited=new EventTarget(),callbacks=[];for(let index=0;index<512;index++){const fn=()=>{};callbacks.push(fn);limited.addEventListener('limit',fn);}
         reject(()=>limited.addEventListener('limit',()=>{}),'RangeError');for(const callback of callbacks)limited.removeEventListener('limit',callback);limited.addEventListener('limit',()=>{});
         document.getElementById('event-result').textContent='Event behavior verified';
@@ -465,4 +468,218 @@ fn text_targets_keep_handler_order_and_listener_state_after_initial_empty_dispat
         document.getElementById('event-result').textContent='Event behavior verified';
         "#,
     );
+}
+
+#[test]
+fn keyboard_events_deliver_private_key_and_modifier_data() {
+    let source = br#"<button id='result'>pending</button><script>
+    const check=(ok,message)=>{if(!ok)throw Error(message);};
+    const button=document.getElementById('result');
+    const event=new KeyboardEvent('keydown',{key:'Enter',code:'NumpadEnter',location:3,
+      ctrlKey:true,modifierNumLock:true,repeat:true,keyCode:13,bubbles:true,cancelable:true,view:window});
+    check(event instanceof UIEvent && Object.prototype.toString.call(event)==='[object KeyboardEvent]','type');
+    check(event.code==='NumpadEnter' && event.location===KeyboardEvent.DOM_KEY_LOCATION_NUMPAD,'physical key');
+    check(event.which===13 && event.repeat && !event.isComposing && event.view===window,'state');
+    check(event.ctrlKey && event.getModifierState('Control') && event.getModifierState('NumLock'),'modifiers');
+    check(!event.getModifierState('control') && !event.getModifierState('__proto__'),'unknown modifier');
+    const defaults=new KeyboardEvent('keyup');
+    check(defaults.key==='' && defaults.code==='' && defaults.location===0 && defaults.which===0,'defaults');
+    check(new KeyboardEvent('keypress',{charCode:65}).which===65,'keypress legacy value');
+    for(const invalid of [
+      ()=>new KeyboardEvent(),
+      ()=>new KeyboardEvent('keydown',{key:Symbol()}),
+      ()=>Object.getOwnPropertyDescriptor(KeyboardEvent.prototype,'key').get.call(Object.create(KeyboardEvent.prototype))
+    ]){
+      let error;
+      try{invalid();}catch(caught){error=caught;}
+      check(error instanceof TypeError,'invalid construction or receiver');
+    }
+    document.addEventListener('keydown',e=>{
+      check(e===event && e.target===button && e.key==='Enter' && !e.isTrusted,'bubbling synthetic key');
+      e.preventDefault();button.textContent='Keyboard event verified';
+    });
+    check(!button.dispatchEvent(event),'default prevented');
+    </script>"#;
+    let (html, warnings) = execute(source).unwrap();
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert!(crate::engine::render(&html, 80)
+        .unwrap()
+        .text()
+        .contains("Keyboard event verified"));
+}
+
+#[test]
+fn focus_events_deliver_related_target_with_ui_event_semantics() {
+    let source = br#"<input id='from'><input id='to'><p id='result'>pending</p><script>
+      const from=document.getElementById('from'),to=document.getElementById('to');
+      const check=(ok,message)=>{if(!ok)throw Error(message)};
+      const event=new FocusEvent('focusin',{view:window,relatedTarget:from,bubbles:true});
+      check(event instanceof UIEvent && event.view===window && event.relatedTarget===from,'focus metadata');
+      check(new FocusEvent('blur').relatedTarget===null,'null by default');
+      for(const attempt of [()=>new FocusEvent(),()=>new FocusEvent('focus',{relatedTarget:{}}),
+          ()=>Object.getOwnPropertyDescriptor(FocusEvent.prototype,'relatedTarget').get.call({})]){
+        let error;try{attempt()}catch(e){error=e}
+        check(error instanceof TypeError,'invalid focus invocation');
+      }
+      document.addEventListener('focusin',e=>{
+        check(e.target===to && !e.isTrusted && e.relatedTarget===from,'bubbling focus');
+        document.getElementById('result').textContent='Focus event verified';
+      });
+      to.dispatchEvent(event);
+      </script>"#;
+    let (html, warnings) = execute(source).unwrap();
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert!(crate::engine::render(&html, 80)
+        .unwrap()
+        .text()
+        .contains("Focus event verified"));
+}
+
+#[test]
+fn animation_and_transition_events_expose_typed_synthetic_data() {
+    let source = br#"<p id='result'>pending</p><script>
+      const node=document.getElementById('result');
+      const check=(ok,message)=>{if(!ok)throw Error(message)};
+      const animation=new AnimationEvent('animationend',{animationName:'grow',elapsedTime:0.125,pseudoElement:'::before',bubbles:true});
+      const transition=new TransitionEvent('transitionend',{propertyName:'opacity',elapsedTime:0.5});
+      check(animation instanceof Event && animation.animationName==='grow' && animation.pseudoElement==='::before','animation data');
+      check(transition instanceof Event && transition.propertyName==='opacity' && transition.elapsedTime===0.5,'transition data');
+      check(new TransitionEvent('transitionstart').pseudoElement==='' && new AnimationEvent('animationstart',null).elapsedTime===0,'defaults');
+      for(const attempt of [()=>new AnimationEvent(),()=>new TransitionEvent('x',{elapsedTime:Infinity}),
+        ()=>Object.getOwnPropertyDescriptor(AnimationEvent.prototype,'elapsedTime').get.call(transition)]){
+        let rejected=false;try{attempt()}catch(e){rejected=e instanceof TypeError}check(rejected,'invalid event');
+      }
+      document.onanimationend=e=>{check(e===animation && e.target===node && !e.isTrusted,'bubbling animation');
+        node.textContent='CSS events verified';};
+      node.dispatchEvent(animation);
+      </script>"#;
+    let (html, warnings) = execute(source).unwrap();
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert!(crate::engine::render(&html, 80)
+        .unwrap()
+        .text()
+        .contains("CSS events verified"));
+}
+
+#[test]
+fn wheel_events_retain_mouse_metadata_and_fractional_deltas() {
+    let source = br#"<p id='result'>pending</p><script>
+      const node=document.getElementById('result');
+      const event=new WheelEvent('wheel',{deltaX:1.5,deltaY:-2.25,deltaMode:WheelEvent.DOM_DELTA_LINE,
+        clientX:42,ctrlKey:true,bubbles:true,cancelable:true});
+      const check=(value,message)=>{if(!value)throw Error(message)};
+      check(event instanceof MouseEvent && event.deltaX===1.5 && event.deltaY===-2.25 &&
+        event.deltaZ===0 && event.deltaMode===1 && event.clientX===42 && event.ctrlKey,'wheel metadata');
+      document.addEventListener('wheel',e=>{
+        check(e===event && !e.isTrusted && e.currentTarget===document,'wheel propagation');
+        e.preventDefault();node.textContent='Wheel event verified';
+      },{passive:false});
+      check(!node.dispatchEvent(event),'cancelable wheel event');
+      for(const attempt of [()=>new WheelEvent('wheel',{deltaX:Infinity}),
+          ()=>Object.getOwnPropertyDescriptor(WheelEvent.prototype,'deltaY').get.call(new MouseEvent('wheel'))]){
+        let failed=false;try{attempt()}catch(e){failed=e instanceof TypeError}check(failed,'invalid wheel receiver or data');
+      }
+      </script>"#;
+    let (html, warnings) = execute(source).unwrap();
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert!(crate::engine::render(&html, 80)
+        .unwrap()
+        .text()
+        .contains("Wheel event verified"));
+}
+
+#[test]
+fn window_error_events_deliver_thrown_values_and_support_cancellation() {
+    let source = br#"<p id='result'>pending</p><script>
+      const check=(ok,msg)=>{if(!ok)throw Error(msg)};
+      const value=new Error('scheduled failure'), target=document.getElementById('result');
+      const synthetic=new ErrorEvent('error',{message:'synthetic',filename:'/client.js',lineno:8,colno:4,error:value});
+      check(synthetic instanceof Event && synthetic.error===value && synthetic.lineno===8 && !synthetic.isTrusted,'synthetic fields');
+      check(new ErrorEvent('error').error===null,'default error');
+      let rejected=false;
+      try{Object.getOwnPropertyDescriptor(ErrorEvent.prototype,'message').get.call(new Event('error'));}catch(e){rejected=e instanceof TypeError}
+      check(rejected,'invalid receiver');
+      const delivered=[];
+      addEventListener('error',e=>{
+        check(e instanceof ErrorEvent && e.isTrusted,'reported event is trusted');
+        delivered.push(e.message);
+      });
+      window.onerror=function(message,filename,line,column,error){
+        check(this===window && filename==='' && line===0 && column===0 && error!==undefined,'legacy handler arguments');
+        return true;
+      };
+      target.addEventListener('probe',()=>{throw value;});
+      target.dispatchEvent(new Event('probe'));
+      reportError(new Error('explicit report'));
+      throw new Error('classic script failure');
+      </script><script>
+      check(delivered.join(',')==='scheduled failure,explicit report,classic script failure','delivery and script continuation');
+      document.getElementById('result').textContent='Window errors verified';
+      </script>"#;
+    let (html, warnings) = execute(source).unwrap();
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert!(crate::engine::render(&html, 80)
+        .unwrap()
+        .text()
+        .contains("Window errors verified"));
+}
+
+#[test]
+fn errors_thrown_by_error_handlers_do_not_recursively_dispatch() {
+    let source = br#"<p id='result'>pending</p><script>
+      let reports=0;
+      addEventListener('error',()=>{reports++;throw Error('error handler failure');});
+      reportError(Error('outer report'));
+      if(reports!==1)throw Error('recursive report');
+      document.getElementById('result').textContent='Error dispatch recovered';
+      </script>"#;
+    let (html, warnings) = execute(source).unwrap();
+    assert_eq!(
+        warnings,
+        [
+            "Event listener: error handler failure",
+            "Reported error: outer report"
+        ]
+    );
+    assert!(crate::engine::render(&html, 80)
+        .unwrap()
+        .text()
+        .contains("Error dispatch recovered"));
+}
+
+#[test]
+fn programmatic_focus_moves_through_the_active_document_and_dispatches_events() {
+    let (html, warnings) = execute(
+        br#"<input id="first"><button id="second">next</button><button id="disabled" disabled>disabled</button>
+        <output id="result">Pending</output><script>
+        const first=document.getElementById('first'), second=document.getElementById('second');
+        const trace=[];
+        const check=(ok,message)=>{if(!ok)throw Error(message);};
+        for(const type of ['focus','focusin','blur','focusout'])document.addEventListener(type,event=>{
+          check(event.isTrusted && event instanceof FocusEvent,'trusted typed focus event');
+          trace.push(type+':'+event.target.id+':'+(event.relatedTarget?.id??''));
+        },true);
+        check(document.activeElement===document.body,'initial body');
+        first.focus();first.focus();
+        check(document.activeElement===first,'active input');
+        document.getElementById('disabled').focus();
+        check(document.activeElement===first,'disabled does not steal focus');
+        second.focus();
+        check(document.activeElement===second,'active button');
+        check(trace.join()=== 'focus:first:,focusin:first:,blur:first:second,focusout:first:second,focus:second:first,focusin:second:first','focus event order');
+        second.remove();document.body.appendChild(second);
+        check(document.activeElement===document.body,'removal clears focus');
+        const inert=document.implementation.createHTMLDocument('');
+        check(inert.activeElement===null,'inert document has no active target');
+        first.focus();first.blur();
+        check(document.activeElement===document.body,'blur restore fallback');
+        document.getElementById('result').textContent='Focus behavior verified';
+        </script>"#,
+    )
+    .unwrap();
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert!(crate::engine::render(&html, 80)
+        .unwrap()
+        .text()
+        .contains("Focus behavior verified"));
 }

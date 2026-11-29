@@ -1,4 +1,4 @@
-((DOMException, adapters) => {
+((DOMException, multiplier, adapters) => {
   'use strict';
   const apply = Reflect.apply, define = Object.defineProperty, create = Object.create, freeze = Object.freeze;
   const NativeWeakMap = WeakMap, NativePromise = Promise, NativeTypeError = TypeError, NativeRangeError = RangeError;
@@ -12,10 +12,10 @@
   const observers = new NativeWeakMap(), records = new NativeWeakMap(), targets = new NativeWeakMap();
   const get = (map, key) => apply(weakGet, map, [key]);
   const set = (map, key, value) => apply(weakSet, map, [key, value]);
-  const MAX_ACTIVE = 64, MAX_REGISTRATIONS = 256, MAX_TRANSIENTS = 256;
-  const MAX_RECORDS = 1024, MAX_TEXT = 1_048_576, MAX_REFERENCES = 32_768;
+  const MAX_ACTIVE = 64, MAX_REGISTRATIONS = 256, MAX_TRANSIENTS = 256 * Math.min(multiplier, 4);
+  const MAX_RECORDS = 1024 * multiplier, MAX_TEXT = 1_048_576, MAX_REFERENCES = 32_768;
   let active = 0, registrations = 0, subtrees = 0, transients = 0, queued = 0, retained = 0, references = 0, sequence = 0;
-  let pending = privateList(), scheduled = false, ancestryWarning = false;
+  let pending = privateList(), delivering = null, scheduled = false, ancestryWarning = false;
   // Own the scheduling promise's constructor so a page's Promise species or
   // prototype replacements cannot intercept/replace our microtask delivery.
   const resolved = NativePromise.resolve();
@@ -87,10 +87,16 @@
       removeEntry(entry); apply(splice, observer.transients, [index, 1]); transients--;
     }
   }
-  function drain(observer) {
+  function drain(observer, discard = false) {
     const result = observer.records;
     queued -= result.length; retained -= observer.units; references -= observer.references;
     observer.records = privateList(); observer.units = 0; observer.references = 0;
+    if (discard) return;
+    for (let index = 0; index < result.length; index++) {
+      const object = create(MutationRecord.prototype);
+      set(records, object, result[index]);
+      result[index] = object;
+    }
     deleteProperty(result,'constructor');return result;
   }
   function removePending(observer) {
@@ -103,7 +109,7 @@
     if (observer.registrations.length) active--;
     for (let index = 0; index < observer.registrations.length; index++) {const entry=observer.registrations[index];if(entry.options.subtree)subtrees--;removeEntry(entry);}
     registrations -= observer.registrations.length; observer.registrations = privateList();
-    clearTransients(observer); drain(observer); removePending(observer);
+    clearTransients(observer); drain(observer, true); removePending(observer);
   }
   function disable(observer, reason) {
     if (observer.disabled) return;
@@ -116,16 +122,37 @@
   }
   function notify() {
     scheduled = false;
-    const list = pending; pending = privateList();
+    const list = pending; pending = privateList(); delivering = list;
     apply(sort, list, [(a, b) => a.index - b.index]);
     for (let index = 0; index < list.length; index++) list[index].pending = false;
-    for (let index = 0; index < list.length; index++) {
-      const observer = list[index];
-      const batch = drain(observer); clearTransients(observer);
-      if (!batch.length || observer.disabled) continue;
-      try { apply(observer.callback, observer.object, [batch, observer.object]); }
-      catch (error) { adapters.reportError(error, 'Mutation observer callback'); }
+    try {
+      for (let index = 0; index < list.length; index++) {
+        const observer = list[index];
+        clearTransients(observer);
+        try {
+          const batch = drain(observer);
+          if (batch.length && !observer.disabled) apply(observer.callback, observer.object, [batch, observer.object]);
+        }
+        catch (error) { adapters.reportError(error, 'Mutation observer callback'); }
+      }
+    } finally { delivering = null; }
+  }
+  function makeRecordRoom(observer) {
+    if (queued < MAX_RECORDS) return true;
+    let largest = observer;
+    // Charge overflow against the heaviest queue. A new observer should not
+    // lose all observation because an unrelated observer filled the pool.
+    for (let phase = 0; phase < 2; phase++) {
+      const list = phase === 0 ? pending : delivering;
+      if (!list) continue;
+      for (let index = 0; index < list.length; index++) {
+        const candidate = list[index];
+        if (!candidate.disabled && candidate.records.length > largest.records.length) largest = candidate;
+      }
     }
+    disable(largest, 'queued record limit (' + MAX_RECORDS + ')');
+    if (!observer.disabled && queued >= MAX_RECORDS) disable(observer, 'queued record limit (' + MAX_RECORDS + ')');
+    return !observer.disabled;
   }
   function ancestors(target) {
     const result = privateList();
@@ -138,6 +165,12 @@
     }
     return result;
   }
+  function copyNodeReferences(source) {
+    if (!source?.length) return null;
+    const copy = [];
+    for (let index = 0; index < source.length; index++) append(copy, source[index]);
+    return copy;
+  }
   function staticNodes(source) {
     const result = [];
     if (source) for (let index = 0; index < source.length; index++) append(result,source[index]);
@@ -148,8 +181,24 @@
     return freeze(result);
   }
   class MutationRecord { constructor() { throw new NativeTypeError('Illegal constructor'); } }
-  for (const name of ['type', 'target', 'addedNodes', 'removedNodes', 'previousSibling', 'nextSibling', 'attributeName', 'attributeNamespace', 'oldValue']) {
+  for (const name of ['type', 'target', 'previousSibling', 'nextSibling', 'attributeName', 'attributeNamespace', 'oldValue']) {
     define(MutationRecord.prototype, name, {get() { return record(this)[name]; }, enumerable: true, configurable: true});
+  }
+  const materializedNodes = new NativeWeakMap();
+  for (const name of ['addedNodes', 'removedNodes']) {
+    define(MutationRecord.prototype, name, {
+      get() {
+        const state = record(this);
+        let lists = get(materializedNodes, this);
+        if (!lists) { lists = create(null); set(materializedNodes, this, lists); }
+        if (lists[name] === undefined) {
+          lists[name] = staticNodes(state[name]);
+          state[name] = null;
+        }
+        return lists[name];
+      },
+      enumerable: true, configurable: true,
+    });
   }
   define(MutationRecord.prototype, Symbol.toStringTag, {value: 'MutationRecord', configurable: true});
   function queue(change) {
@@ -176,22 +225,26 @@
       }
     }
     if(interested===null)return;
+    let nodeSnapshot;
     for (let index = 0; index < interested.length; index++) {
       const observer = interested[index];
       const count = (change.addedNodes?.length || 0) + (change.removedNodes?.length || 0);
       const oldValue = wantsOld[index] ? change.oldValue ?? null : null;
       const units = (oldValue?.length || 0) + (change.attributeName?.length || 0) + (change.attributeNamespace?.length || 0);
-      if (queued >= MAX_RECORDS) { disable(observer, 'queued record limit (1024)'); continue; }
+      if (observer.disabled || !makeRecordRoom(observer)) continue;
       if (retained + units > MAX_TEXT) { disable(observer, 'queued text limit (1048576 UTF-16 units)'); continue; }
       if (references + count > MAX_REFERENCES) { disable(observer, 'queued node reference limit (32768)'); continue; }
-      const object = create(MutationRecord.prototype);
-      set(records, object, {
+      nodeSnapshot ??= {
+        added: copyNodeReferences(change.addedNodes),
+        removed: copyNodeReferences(change.removedNodes),
+      };
+      append(observer.records, {
         type: change.type, target: change.target,
-        addedNodes: staticNodes(change.addedNodes), removedNodes: staticNodes(change.removedNodes),
+        addedNodes: nodeSnapshot.added, removedNodes: nodeSnapshot.removed,
         previousSibling: change.previousSibling ?? null, nextSibling: change.nextSibling ?? null,
         attributeName: change.attributeName ?? null, attributeNamespace: change.attributeNamespace ?? null, oldValue
       });
-      append(observer.records,object); observer.units += units; observer.references += count;
+      observer.units += units; observer.references += count;
       queued++; retained += units; references += count; enqueue(observer);
     }
   }

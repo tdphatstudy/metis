@@ -1,13 +1,28 @@
 use anyhow::{bail, Context as _, Result};
-use ego_tree::NodeRef;
+use ego_tree::{NodeId, NodeRef};
 use scraper::{Html, Node, Selector};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::BTreeMap,
+    borrow::Cow,
+    cell::{Cell, RefCell},
+    collections::{BTreeMap, HashMap},
+    rc::Rc,
     time::{Duration, Instant},
 };
 
+mod computed_style;
 mod fragment_parser;
+mod url_parser;
+
+const MAX_CLASSIC_SCRIPTS: usize = 100;
+
+struct ClassicScript<'a> {
+    source: Option<Cow<'a, str>>,
+    slot: usize,
+    index: usize,
+    external: bool,
+    deferred: bool,
+}
 
 // Resource tests use wall deadlines, and Metis admits one document VM at a
 // time. Keep unrelated unit-test VMs from spending one another's CPU budget;
@@ -34,12 +49,26 @@ struct DomNode {
     text: String,
     #[serde(default)]
     attrs: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    attribute_namespaces: BTreeMap<String, (String, String)>,
     #[serde(default)]
     children: Vec<DomNode>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     template_content: Option<Box<DomNode>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    computed_rules: Vec<computed_style::FontRule>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    admitted_inline_style: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    initial_script: Option<usize>,
 }
-fn from_node(node: NodeRef<'_, Node>, depth: usize, count: &mut usize) -> Result<DomNode> {
+fn from_node(
+    node: NodeRef<'_, Node>,
+    depth: usize,
+    count: &mut usize,
+    styles: &mut computed_style::Styles<'_>,
+    script_indices: &HashMap<NodeId, usize>,
+) -> Result<DomNode> {
     *count += 1;
     if depth > 256 || *count > crate::engine::MAX_NODES {
         bail!("DOM complexity limit exceeded");
@@ -52,13 +81,36 @@ fn from_node(node: NodeRef<'_, Node>, depth: usize, count: &mut usize) -> Result
         }
         Node::Element(el) => {
             result.tag = el.name().into();
+            if el.name() == "script" {
+                result.initial_script = script_indices.get(&node.id()).copied();
+            }
             result.namespace = Some(el.name.ns.to_string());
             result.prefix = el.name.prefix.as_ref().map(ToString::to_string);
-            result.attrs = el
-                .attrs()
-                .filter(|(k, _)| *k != "data-metis-node-id")
-                .map(|(k, v)| (k.into(), v.into()))
-                .collect();
+            if let Some(element) = scraper::ElementRef::wrap(node) {
+                if matches!(el.name(), "style" | "link") {
+                    result.computed_rules = styles.rules(element);
+                }
+            }
+            result.admitted_inline_style = !styles.unrestricted_inline
+                && el
+                    .attr("style")
+                    .is_some_and(|text| styles.policy.inline(text, false, true, None));
+            for (name, value) in &el.attrs {
+                let local: &str = name.local.as_ref();
+                if local == "data-metis-node-id" {
+                    continue;
+                }
+                let qualified = name
+                    .prefix
+                    .as_ref()
+                    .map_or_else(|| local.to_owned(), |prefix| format!("{prefix}:{local}"));
+                if !name.ns.is_empty() {
+                    result
+                        .attribute_namespaces
+                        .insert(qualified.clone(), (name.ns.to_string(), local.to_owned()));
+                }
+                result.attrs.insert(qualified, value.to_string());
+            }
         }
         Node::Document => result.tag = "#document".into(),
         Node::Fragment => result.tag = "#document-fragment".into(),
@@ -85,7 +137,7 @@ fn from_node(node: NodeRef<'_, Node>, depth: usize, count: &mut usize) -> Result
         }
     }
     for child in node.children() {
-        let converted = from_node(child, depth + 1, count)?;
+        let converted = from_node(child, depth + 1, count, styles, script_indices)?;
         if result.tag == "template"
             && result.namespace.as_deref() == Some("http://www.w3.org/1999/xhtml")
             && matches!(child.value(), Node::Fragment)
@@ -97,56 +149,108 @@ fn from_node(node: NodeRef<'_, Node>, depth: usize, count: &mut usize) -> Result
     }
     Ok(result)
 }
-fn escape(text: &str) -> String {
-    text.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
+fn push_bounded(out: &mut String, text: &str, limit: usize) -> Result<()> {
+    if text.len() > limit.saturating_sub(out.len()) {
+        bail!("Mutated HTML exceeds limits");
+    }
+    out.push_str(text);
+    Ok(())
+}
+fn push_escaped(out: &mut String, text: &str, limit: usize) -> Result<()> {
+    let mut start = 0;
+    for (index, token) in text.match_indices(['&', '<', '>', '"']) {
+        let escaped = match token {
+            "&" => "&amp;",
+            "<" => "&lt;",
+            ">" => "&gt;",
+            _ => "&quot;",
+        };
+        push_bounded(out, &text[start..index], limit)?;
+        push_bounded(out, escaped, limit)?;
+        start = index + 1;
+    }
+    push_bounded(out, &text[start..], limit)
 }
 // Unprefixed STYLE can reparse as HTML RAWTEXT or as foreign text, depending
 // on its output ancestry. Collect text before escaping markup delimiters,
 // including delimiters split across text nodes.
-fn style_text(node: &DomNode, out: &mut String, depth: usize, count: &mut usize) -> Result<()> {
+fn style_text(
+    node: &DomNode,
+    out: &mut String,
+    depth: usize,
+    count: &mut usize,
+    limit: usize,
+) -> Result<()> {
     *count += 1;
     if depth > 256 || *count > crate::engine::MAX_NODES {
         bail!("Mutated style exceeds limits");
     }
     if matches!(node.tag.as_str(), "#text" | "#cdata-section") {
-        if out.len().saturating_add(node.text.len()) > crate::engine::MAX_INPUT {
+        if out.len().saturating_add(node.text.len()) > limit {
             bail!("Mutated style exceeds limits");
         }
         out.push_str(&node.text);
     } else if node.tag != "#comment" {
         for child in &node.children {
-            style_text(child, out, depth + 1, count)?;
+            style_text(child, out, depth + 1, count, limit)?;
         }
     }
     Ok(())
 }
-fn validate_snapshot_tree(node: &DomNode, depth: usize, count: &mut usize) -> Result<()> {
-    *count += 1;
-    if depth > 256 || *count > crate::engine::MAX_NODES {
-        bail!("Mutated DOM exceeds limits");
-    }
-    for child in &node.children {
-        validate_snapshot_tree(child, depth + 1, count)?;
-    }
-    if let Some(content) = &node.template_content {
-        validate_snapshot_tree(content, depth + 1, count)?;
-    }
-    Ok(())
+// The VM emits preorder rows so JSON nesting does not consume the DOM depth
+// budget. The worker validates the shape before building the render tree.
+#[derive(Deserialize)]
+struct SnapshotRow {
+    node: DomNode,
+    child_count: usize,
 }
-fn to_html(node: &DomNode, out: &mut String, depth: usize, count: &mut usize) -> Result<()> {
+
+fn decode_snapshot(rows: Vec<SnapshotRow>) -> Result<DomNode> {
+    fn read(rows: &mut std::vec::IntoIter<SnapshotRow>, depth: usize) -> Result<DomNode> {
+        if depth > 256 {
+            bail!("Mutated DOM exceeds depth limit");
+        }
+        let SnapshotRow {
+            mut node,
+            child_count,
+        } = rows.next().context("Missing snapshot node")?;
+        if child_count > rows.len() || !node.children.is_empty() || node.template_content.is_some()
+        {
+            bail!("Invalid snapshot node");
+        }
+        for _ in 0..child_count {
+            node.children.push(read(rows, depth + 1)?);
+        }
+        Ok(node)
+    }
+
+    if rows.len() > crate::engine::MAX_NODES {
+        bail!("Mutated DOM exceeds node limit");
+    }
+    let mut rows = rows.into_iter();
+    let root = read(&mut rows, 0)?;
+    if rows.len() != 0 {
+        bail!("Extra snapshot nodes");
+    }
+    Ok(root)
+}
+
+fn to_html(
+    node: &DomNode,
+    out: &mut String,
+    depth: usize,
+    count: &mut usize,
+    limit: usize,
+) -> Result<()> {
     *count += 1;
-    if depth > 256 || *count > crate::engine::MAX_NODES || out.len() > crate::engine::MAX_INPUT {
+    if depth > 256 || *count > crate::engine::MAX_NODES || out.len() > limit {
         bail!("Mutated DOM exceeds limits");
     }
     if node.tag == "script" {
         return Ok(());
     }
     if matches!(node.tag.as_str(), "#text" | "#cdata-section") {
-        out.push_str(&escape(&node.text));
-        return Ok(());
+        return push_escaped(out, &node.text, limit);
     }
     let is_element = !node.tag.starts_with('#');
     let qualified_name = node
@@ -168,7 +272,9 @@ fn to_html(node: &DomNode, out: &mut String, depth: usize, count: &mut usize) ->
             out.push_str(&format!(" data-metis-node-id=\"{}\"", node.node_id));
         }
         for (key, value) in &node.attrs {
-            if key == "data-metis-node-id" {
+            if key == "data-metis-node-id"
+                || (node.attribute_namespaces.contains_key(key) && !key.contains(':'))
+            {
                 continue;
             }
             if key.is_empty()
@@ -181,7 +287,7 @@ fn to_html(node: &DomNode, out: &mut String, depth: usize, count: &mut usize) ->
             out.push(' ');
             out.push_str(key);
             out.push_str("=\"");
-            out.push_str(&escape(value));
+            push_escaped(out, value, limit)?;
             out.push('"');
         }
         out.push('>');
@@ -189,7 +295,7 @@ fn to_html(node: &DomNode, out: &mut String, depth: usize, count: &mut usize) ->
     if qualified_name.eq_ignore_ascii_case("style") {
         let mut text = String::new();
         for child in &node.children {
-            style_text(child, &mut text, depth + 1, count)?;
+            style_text(child, &mut text, depth + 1, count, limit)?;
         }
         for ch in text.chars() {
             if ch == '<' {
@@ -201,18 +307,16 @@ fn to_html(node: &DomNode, out: &mut String, depth: usize, count: &mut usize) ->
             } else {
                 out.push(ch);
             }
-            if out.len() > crate::engine::MAX_INPUT {
+            if out.len() > limit {
                 bail!("Mutated style exceeds limits");
             }
         }
     } else {
         for child in &node.children {
-            to_html(child, out, depth + 1, count)?;
+            to_html(child, out, depth + 1, count, limit)?;
         }
-        // Associated template_content stays in the VM, not in layout HTML:
-        // re-parsing it below a foreign/prefixed template could activate inert
-        // styles, metadata or references. The complete JSON tree is validated
-        // before this projection, including every omitted content subtree.
+        // Template contents stay in the VM. The bridge counts them in its
+        // depth and node limits before discarding their content for layout.
     }
     if is_element
         && !matches!(
@@ -253,14 +357,21 @@ pub fn execute_resources(
     Ok((session.snapshot()?, session.warnings.clone()))
 }
 
+type PersistentValue = rquickjs::Persistent<rquickjs::Value<'static>>;
+type PromiseRejections = RefCell<Vec<(PersistentValue, PersistentValue, bool)>>;
+
 /// Owns the VM and bridge across events. Persistent values drop before context/runtime.
 pub struct Session {
     bridge: rquickjs::Persistent<rquickjs::Object<'static>>,
+    promise_rejections: Rc<PromiseRejections>,
     context: rquickjs::Context,
     _runtime: rquickjs::Runtime,
-    deadline: std::sync::Arc<std::sync::Mutex<Instant>>,
+    deadline: Rc<Cell<Instant>>,
     pub warnings: Vec<String>,
     budget: Duration,
+    snapshot_limit: usize,
+    gc_threshold: Option<usize>,
+    background_heap_recovered: bool,
 }
 impl Session {
     #[cfg(test)]
@@ -290,73 +401,146 @@ impl Session {
         limits: &crate::limits::Limits,
         columns: usize,
     ) -> Result<Self> {
+        Self::new_document(html, resources, base, headers, limits, columns, None)
+    }
+    pub fn new_document(
+        html: &[u8],
+        resources: &BTreeMap<String, String>,
+        base: &str,
+        headers: &[String],
+        limits: &crate::limits::Limits,
+        columns: usize,
+        timing: Option<crate::protocol::NavigationTiming>,
+    ) -> Result<Self> {
         #[cfg(test)]
         let _test_vm = isolate_test_vm();
+        if html.len() > limits.page_bytes.min(limits.mode.page_bytes_ceiling()) {
+            bail!("HTML exceeds input limit");
+        }
         let document = Html::parse_document(&String::from_utf8_lossy(html));
         let values = crate::csp::combined(&document, headers)?;
         let policy = crate::csp::Policy::new(base, &values);
         let document_url = url::Url::parse(base)?;
-        let resource_base = document
+        let admitted_base = document
             .select(&Selector::parse("base[href]").expect("static selector"))
             .find(|node| crate::html_tree::active(*node))
             .and_then(|node| node.value().attr("href"))
-            .and_then(|href| document_url.join(href).ok())
-            .filter(|url| policy.base(url))
-            .unwrap_or(document_url);
+            .and_then(|href| {
+                let target = document_url.join(href).ok()?;
+                policy.base(&target).then(|| (href.to_owned(), target))
+            });
+        let resource_base = admitted_base
+            .as_ref()
+            .map_or(&document_url, |(_, base)| base);
         let mut scripts = Vec::new();
+        let mut script_indices = HashMap::new();
         let mut warnings = Vec::new();
+        let (mut executable, mut unavailable) = (0, 0);
         for script in document
             .select(&Selector::parse("script").expect("static selector"))
             .filter(|node| crate::html_tree::active(*node))
         {
             let kind = script.value().attr("type").unwrap_or("");
-            if matches!(kind, "" | "text/javascript" | "application/javascript") {
-                if let Some(src) = script.value().attr("src") {
-                    let allowed = resource_base.join(src).is_ok_and(|u| {
-                        policy.resource_integrity(
-                            &u,
-                            true,
-                            script.value().attr("nonce"),
-                            script.value().attr("integrity"),
-                        )
-                    });
-                    if let Some(source) = resources.get(src).filter(|body| {
+            if !matches!(kind, "" | "text/javascript" | "application/javascript") {
+                if kind == "module" {
+                    warnings.push("JavaScript modules are unsupported".into());
+                }
+                continue;
+            }
+            let attrs = script.value();
+            let src = attrs.attr("src");
+            let source = if let Some(src) = src {
+                let allowed = resource_base.join(src).is_ok_and(|u| {
+                    policy.resource_integrity(
+                        &u,
+                        true,
+                        attrs.attr("nonce"),
+                        attrs.attr("integrity"),
+                    )
+                });
+                resources
+                    .get(src)
+                    .filter(|body| {
                         allowed
-                            && script
-                                .value()
+                            && attrs
                                 .attr("integrity")
                                 .is_none_or(|s| crate::csp::integrity_matches(s, body))
-                    }) {
-                        scripts.push(source.clone());
-                    } else {
-                        warnings.push("External script unavailable or blocked".into());
-                    }
-                } else {
-                    let source = script.text().collect::<String>();
-                    if policy.inline(&source, true, false, script.value().attr("nonce")) {
-                        scripts.push(source);
-                    } else {
-                        warnings.push("Inline script blocked by CSP".into());
-                    }
+                    })
+                    .map(|body| Cow::Borrowed(body.as_str()))
+            } else {
+                let source = script.text().collect::<String>();
+                if !policy.inline(&source, true, false, attrs.attr("nonce")) {
+                    warnings.push("Inline script blocked by CSP".into());
+                    continue;
                 }
-            } else if kind == "module" {
-                warnings.push("JavaScript modules are unsupported".into());
+                Some(Cow::Owned(source))
+            };
+            if source.is_some() {
+                if executable == MAX_CLASSIC_SCRIPTS {
+                    continue;
+                }
+                executable += 1;
+            } else {
+                warnings.push("External script unavailable or blocked".into());
+                if unavailable == MAX_CLASSIC_SCRIPTS {
+                    continue;
+                }
+                unavailable += 1;
             }
+            let slot = scripts.len() + 1;
+            script_indices.insert(script.id(), slot);
+            scripts.push(ClassicScript {
+                source,
+                slot,
+                index: executable,
+                external: src.is_some(),
+                deferred: src.is_some()
+                    && attrs.attr("defer").is_some()
+                    && attrs.attr("async").is_none(),
+            });
         }
-        Self::build(document, scripts, warnings, policy, limits, base, columns)
+        scripts.sort_by_key(|script| script.deferred);
+        let dom = from_node(
+            document.tree.root(),
+            0,
+            &mut 0,
+            &mut computed_style::Styles {
+                policy: &policy,
+                base: resource_base,
+                resources,
+                unrestricted_inline: policy.unrestricted_style_attributes(),
+                remaining_rules: 2048,
+                remaining_bytes: 262144,
+            },
+            &script_indices,
+        )
+        .context("DOM input construction failed")?;
+        // The browser arena and VM input do not need to coexist during evaluation.
+        drop(document);
+        Self::build(
+            dom,
+            scripts,
+            warnings,
+            policy,
+            limits,
+            base,
+            (columns, timing, admitted_base),
+        )
     }
 
     fn build(
-        document: Html,
-        scripts: Vec<String>,
+        mut dom: DomNode,
+        scripts: Vec<ClassicScript<'_>>,
         mut warnings: Vec<String>,
         policy: crate::csp::Policy,
         limits: &crate::limits::Limits,
         document_url: &str,
-        columns: usize,
+        (columns, timing, admitted_base): (
+            usize,
+            Option<crate::protocol::NavigationTiming>,
+            Option<(String, url::Url)>,
+        ),
     ) -> Result<Self> {
-        let mut dom =
-            from_node(document.tree.root(), 0, &mut 0).context("DOM input construction failed")?;
         fn strip_handlers(node: &mut DomNode, policy: &crate::csp::Policy) {
             node.attrs.retain(|key, value| {
                 !key.starts_with("on") || policy.inline(value, true, true, None)
@@ -370,17 +554,42 @@ impl Session {
         }
         strip_handlers(&mut dom, &policy);
         let runtime = rquickjs::Runtime::new().context("JavaScript runtime allocation failed")?;
-        runtime.set_memory_limit(limits.javascript_memory_mb * 1024 * 1024);
+        let heap_limit = limits.javascript_memory_mb * 1024 * 1024;
+        runtime.set_memory_limit(heap_limit);
+        let promise_rejections = Rc::new(PromiseRejections::default());
+        let tracker = Rc::downgrade(&promise_rejections);
+        runtime.set_host_promise_rejection_tracker(Some(Box::new(
+            move |ctx, promise, reason, handled| {
+                let Some(rejections) = tracker.upgrade() else {
+                    return;
+                };
+                let promise = rquickjs::Persistent::save(&ctx, promise);
+                let mut pending = rejections.borrow_mut();
+                if handled {
+                    if let Some(index) = pending
+                        .iter()
+                        .position(|(queued, _, handled)| !*handled && *queued == promise)
+                    {
+                        pending.remove(index);
+                        return;
+                    }
+                }
+                if pending.len() < 64 {
+                    pending.push((promise, rquickjs::Persistent::save(&ctx, reason), handled));
+                }
+            },
+        )));
+
+        // QuickJS can grow its automatic GC threshold above the heap cap.
+        // Re-arm collection at task boundaries for large-document profiles.
+        let gc_threshold =
+            (limits.mode == crate::limits::ResourceMode::Expanded).then_some(heap_limit * 2 / 3);
         runtime.set_max_stack_size(limits.mode.javascript_stack_bytes());
-        let deadline = std::sync::Arc::new(std::sync::Mutex::new(Instant::now()));
+        let startup_budget = Duration::from_millis(limits.javascript_startup_timeout_ms());
+        let deadline = Rc::new(Cell::new(Instant::now() + startup_budget));
         let interrupt = deadline.clone();
         let budget = Duration::from_millis(limits.javascript_timeout_ms);
-        runtime.set_interrupt_handler(Some(Box::new(move || {
-            interrupt
-                .lock()
-                .map(|start| start.elapsed() > budget)
-                .unwrap_or(true)
-        })));
+        runtime.set_interrupt_handler(Some(Box::new(move || Instant::now() > interrupt.get())));
         let context =
             rquickjs::Context::full(&runtime).context("JavaScript context allocation failed")?;
         let bridge = context.with(|ctx| -> Result<_> {
@@ -388,22 +597,56 @@ impl Session {
             if parser_bootstrap.is_err() {
                 ctx.catch();
             }
-            Self::ensure_budget(&deadline, budget)
-                .context("HTML fragment parser bootstrap failed")?;
+            Self::ensure_budget(&deadline).context("HTML fragment parser bootstrap failed")?;
             parser_bootstrap.context("HTML fragment parser bootstrap failed")?;
             let fragments: rquickjs::Function = ctx.eval(include_str!("html_fragments.js"))?;
             ctx.globals().set("__metisHTMLFragmentFactory", fragments)?;
+            let canvas: rquickjs::Function = ctx.eval(include_str!("canvas.js"))?;
+            ctx.globals().set("__metisCanvasFactory", canvas)?;
+            let named_colors: BTreeMap<_, _> = cssparser::color::all_named_colors().collect();
+            ctx.globals()
+                .set("__metisCanvasColors", serde_json::to_string(&named_colors)?)?;
+            let elements: rquickjs::Function = ctx.eval(include_str!("html_elements.js"))?;
+            ctx.globals().set("__metisHTMLElementFactory", elements)?;
             let media: rquickjs::Function = ctx.eval(include_str!("media_queries.js"))?;
             ctx.globals().set("__metisMediaFactory", media)?;
+            let timer_limit = match limits.mode {
+                crate::limits::ResourceMode::Standard => 100,
+                crate::limits::ResourceMode::Expanded => 256,
+            };
+            ctx.globals().set("__metisTimerLimit", timer_limit)?;
             ctx.globals()
                 .set("__metisViewportColumns", columns.clamp(10, 240))?;
+            ctx.globals()
+                .set("__metisNavigationTiming", serde_json::to_string(&timing)?)?;
             let scheduling: rquickjs::Function = ctx.eval(include_str!("scheduling.js"))?;
             ctx.globals().set("__metisSchedulingFactory", scheduling)?;
+            let fetch: rquickjs::Function = ctx.eval(include_str!("fetch.js"))?;
+            ctx.globals().set("__metisFetchFactory", fetch)?;
+            let url_search_params: rquickjs::Function =
+                ctx.eval(include_str!("url_search_params.js"))?;
+            ctx.globals()
+                .set("__metisURLSearchParamsFactory", url_search_params)?;
+            url_parser::install(ctx.clone()).context("URL parser bootstrap failed")?;
+            let url: rquickjs::Function = ctx.eval(include_str!("url.js"))?;
+            ctx.globals().set("__metisURLFactory", url)?;
+            let xhr: rquickjs::Function = ctx.eval(include_str!("xhr.js"))?;
+            ctx.globals().set("__metisXhrFactory", xhr)?;
+            let range: rquickjs::Function = ctx.eval(include_str!("range.js"))?;
+            ctx.globals().set("__metisRangeFactory", range)?;
+            let history: rquickjs::Function = ctx.eval(include_str!("history.js"))?;
+            ctx.globals().set("__metisHistoryFactory", history)?;
             let locations: rquickjs::Function = ctx.eval(include_str!("location.js"))?;
             ctx.globals().set("__metisLocationFactory", locations)?;
             ctx.globals().set(
                 "__metisLocationParts",
                 serde_json::to_string(&crate::protocol::LocationParts::new(document_url)?)?,
+            )?;
+            ctx.globals().set(
+                "__metisAdmittedBase",
+                serde_json::to_string(
+                    &admitted_base.as_ref().map(|(raw, url)| (raw, url.as_str())),
+                )?,
             )?;
             let selectors: rquickjs::Function = ctx
                 .eval(include_str!("selectors.js"))
@@ -413,6 +656,13 @@ impl Session {
             ctx.globals().set("__metisEventFactory", events)?;
             let mutations: rquickjs::Function = ctx.eval(include_str!("mutations.js"))?;
             ctx.globals().set("__metisMutationFactory", mutations)?;
+            let observer_multiplier = match (limits.mode, limits.javascript_memory_mb) {
+                (crate::limits::ResourceMode::Expanded, 128..) => 8,
+                (crate::limits::ResourceMode::Expanded, 64..) => 4,
+                _ => 1,
+            };
+            ctx.globals()
+                .set("__metisObserverMultiplier", observer_multiplier)?;
             let clone: rquickjs::Function = ctx.eval(include_str!("message_clone.js"))?;
             ctx.globals().set("__metisMessageCloneFactory", clone)?;
             let messaging: rquickjs::Function = ctx.eval(include_str!("messaging.js"))?;
@@ -422,52 +672,117 @@ impl Session {
             let character_data: rquickjs::Function = ctx.eval(include_str!("character_data.js"))?;
             ctx.globals()
                 .set("__metisCharacterDataFactory", character_data)?;
+            let computed: rquickjs::Function = ctx.eval(include_str!("computed_style.js"))?;
+            ctx.globals().set("__metisComputedStyleFactory", computed)?;
+            ctx.globals().set(
+                "__metisStyleAttributesAllowed",
+                policy.unrestricted_style_attributes(),
+            )?;
             let styles: rquickjs::Function = ctx.eval(include_str!("style.js"))?;
             ctx.globals().set("__metisStyleFactory", styles)?;
-            ctx.globals()
-                .set("__metisInput", serde_json::to_string(&dom)?)?;
+            let initial_tree = serde_json::to_string(&dom)?;
+            drop(dom);
+            ctx.globals().set("__metisInput", initial_tree)?;
             ctx.globals().set(
                 "__metisEnvironment",
                 serde_json::to_string(&crate::environment::navigator())?,
             )?;
-            let bridge: rquickjs::Object = ctx
-                .eval(include_str!("dom.js"))
-                .context("DOM bootstrap failed")?;
+            let bridge = ctx.eval::<rquickjs::Object, _>(include_str!("dom.js"));
+            if bridge.is_err() {
+                ctx.catch();
+                Self::ensure_budget(&deadline).context("DOM bootstrap failed")?;
+            }
+            let bridge = bridge.context("DOM bootstrap failed")?;
             if !policy.eval() {
                 ctx.eval::<(), _>(include_str!("lockdown.js"))
                     .context("CSP lockdown failed")?;
             }
-            for (index, script) in scripts.iter().take(100).enumerate() {
+            let emit_script_error: rquickjs::Function = bridge.get("emitScriptError")?;
+            let script_state: rquickjs::Object = bridge.get("scriptState")?;
+            let script_event: rquickjs::Function = bridge.get("scriptEvent")?;
+            let notify_script = |slot, event: &str| -> Result<()> {
+                script_event.call::<_, ()>((slot, event))?;
+                for _ in 0..100 {
+                    if !ctx.execute_pending_job() {
+                        break;
+                    }
+                }
+                Self::ensure_budget(&deadline)
+            };
+            let interactive: rquickjs::Function = bridge.get("interactive")?;
+            let mut is_interactive = false;
+            for script in scripts {
+                if script.deferred && !is_interactive {
+                    interactive.call::<_, ()>(())?;
+                    is_interactive = true;
+                    for _ in 0..100 {
+                        if !ctx.execute_pending_job() {
+                            break;
+                        }
+                    }
+                    Self::ensure_budget(&deadline)?;
+                }
+                let Some(source) = script.source else {
+                    notify_script(script.slot, "error")?;
+                    continue;
+                };
+                let index = script.index;
                 // QuickJS's Rust wrapper defaults to strict mode. HTML classic
                 // scripts instead opt in through their own "use strict" directive.
                 let mut options = rquickjs::context::EvalOptions::default();
                 options.strict = false;
-                if ctx
-                    .eval_with_options::<(), _>(script.as_bytes(), options)
-                    .is_err()
-                {
-                    let error = ctx.catch();
-                    let detail = error
-                        .as_exception()
-                        .and_then(|e| e.message())
-                        .unwrap_or_else(|| "execution failed".into());
-                    let detail: String = crate::engine::safe_text(&detail)
-                        .replace(['\n', '\t'], " ")
-                        .chars()
-                        .take(180)
-                        .collect();
-                    warnings.push(format!("Script {}: {detail}", index + 1));
+                options.filename = Some(format!("metis-script-{index}"));
+                script_state.set("index", script.slot)?;
+                let evaluation =
+                    ctx.eval_with_options::<(), _>(source.into_owned().into_bytes(), options);
+                if let Err(failure) = evaluation {
+                    if Instant::now() <= deadline.get() {
+                        let (error, detail) = if matches!(failure, rquickjs::Error::Exception) {
+                            let error = ctx.catch();
+                            let detail = error
+                                .as_exception()
+                                .and_then(|e| e.message())
+                                .or_else(|| {
+                                    error.as_string().and_then(|value| value.to_string().ok())
+                                })
+                                .unwrap_or_else(|| {
+                                    if error.is_null() {
+                                        "threw null".into()
+                                    } else if error.is_undefined() {
+                                        "threw undefined".into()
+                                    } else {
+                                        "threw a value without an error message".into()
+                                    }
+                                });
+                            (Some(error), detail)
+                        } else {
+                            (None, failure.to_string())
+                        };
+                        let detail: String = crate::engine::safe_text(&detail)
+                            .replace(['\n', '\t'], " ")
+                            .chars()
+                            .take(180)
+                            .collect();
+                        let canceled = if let Some(error) = error {
+                            match emit_script_error.call::<_, bool>((error, detail.as_str())) {
+                                Ok(canceled) => canceled,
+                                Err(_) => {
+                                    ctx.catch();
+                                    false
+                                }
+                            }
+                        } else {
+                            false
+                        };
+                        if !canceled {
+                            warnings.push(format!("Script {index}: {detail}"));
+                        }
+                    } else if matches!(failure, rquickjs::Error::Exception) {
+                        ctx.catch();
+                    }
                 }
-                if deadline
-                    .lock()
-                    .map_err(|_| anyhow::anyhow!("VM deadline lock"))?
-                    .elapsed()
-                    > budget
-                {
-                    bail!(
-                        "JavaScript execution deadline exceeded (script {} evaluation)",
-                        index + 1
-                    );
+                if Instant::now() > deadline.get() {
+                    bail!("JavaScript execution deadline exceeded (script {index} evaluation)");
                 }
                 // A completed classic script is a microtask checkpoint. Drain
                 // bounded native promise/observer jobs before the next script
@@ -477,35 +792,40 @@ impl Session {
                         break;
                     }
                 }
-                if deadline
-                    .lock()
-                    .map_err(|_| anyhow::anyhow!("VM deadline lock"))?
-                    .elapsed()
-                    > budget
-                {
-                    bail!(
-                        "JavaScript execution deadline exceeded (script {} microtasks)",
-                        index + 1
-                    );
+                script_state.set("index", 0)?;
+                if Instant::now() > deadline.get() {
+                    bail!("JavaScript execution deadline exceeded (script {index} microtasks)");
+                }
+                if script.external {
+                    notify_script(script.slot, "load")?;
                 }
             }
-            let ready: rquickjs::Function = bridge
-                .get("ready")
-                .context("Initialization bridge unavailable")?;
-            if ready.call::<_, ()>(()).is_err() {
-                ctx.catch();
-                warnings.push("Page initialization event failed".into());
-            }
-            for _ in 0..100 {
-                if !ctx.execute_pending_job() {
-                    break;
+            for (method, phase) in [
+                ("interactive", "interactive readystatechange"),
+                ("contentLoaded", "DOMContentLoaded"),
+                ("complete", "document load"),
+            ] {
+                let task: rquickjs::Function = bridge.get(method)?;
+                if task.call::<_, ()>(()).is_err() {
+                    ctx.catch();
+                    warnings.push(format!("Page initialization event failed ({phase})"));
                 }
+                Self::ensure_budget(&deadline)
+                    .with_context(|| format!("{phase} event deadline"))?;
+                for _ in 0..100 {
+                    if !ctx.execute_pending_job() {
+                        break;
+                    }
+                }
+                Self::ensure_budget(&deadline)
+                    .with_context(|| format!("{phase} microtask deadline"))?;
             }
             let tick: rquickjs::Function = bridge.get("tick")?;
             if tick.call::<_, usize>((0u32, false)).is_err() {
                 ctx.catch();
                 warnings.push("Timer callback failed".into());
             }
+            Self::ensure_budget(&deadline).context("Initial timer deadline")?;
             // Initial zero-delay timers may queue promise/observer jobs, but
             // port messages are separate tasks driven by subsequent ticks.
             for _ in 0..100 {
@@ -513,7 +833,7 @@ impl Session {
                     break;
                 }
             }
-            Self::ensure_budget(&deadline, budget)?;
+            Self::ensure_budget(&deadline).context("Initial timer microtask deadline")?;
             Self::drain_errors(&bridge, &mut warnings)
                 .context("Initial event diagnostic drain failed")?;
             warnings.truncate(100);
@@ -521,11 +841,15 @@ impl Session {
         })?;
         Ok(Self {
             bridge,
+            promise_rejections,
             context,
             _runtime: runtime,
             deadline,
             warnings,
             budget,
+            snapshot_limit: limits.mode.page_bytes_ceiling(),
+            gc_threshold,
+            background_heap_recovered: false,
         })
     }
     fn drain_errors(bridge: &rquickjs::Object<'_>, warnings: &mut Vec<String>) -> Result<()> {
@@ -539,49 +863,206 @@ impl Session {
         }
         Ok(())
     }
-    fn ensure_budget(deadline: &std::sync::Mutex<Instant>, budget: Duration) -> Result<()> {
-        if deadline
-            .lock()
-            .map_err(|_| anyhow::anyhow!("VM deadline lock"))?
-            .elapsed()
-            > budget
-        {
+    fn ensure_budget(deadline: &Cell<Instant>) -> Result<()> {
+        if Instant::now() > deadline.get() {
             bail!("JavaScript execution deadline exceeded");
         }
         Ok(())
     }
-    fn reset_deadline(&self) -> Result<()> {
-        *self
-            .deadline
-            .lock()
-            .map_err(|_| anyhow::anyhow!("VM deadline lock"))? = Instant::now();
-        Ok(())
+    fn reset_deadline(&self) {
+        self.deadline.set(Instant::now() + self.budget);
+    }
+    fn rearm_collection(&self) {
+        if let Some(threshold) = self.gc_threshold {
+            self._runtime.set_gc_threshold(threshold);
+        }
     }
     pub fn snapshot(&self) -> Result<Vec<u8>> {
         #[cfg(test)]
         let _test_vm = isolate_test_vm();
-        self.reset_deadline()?;
-        let result: String = self.context.with(|ctx| -> Result<_> {
-            let bridge = self.bridge.clone().restore(&ctx)?;
-            let serialize: rquickjs::Function = bridge.get("serialize")?;
-            Ok(serialize.call(())?)
-        })?;
-        if result.len() > crate::engine::MAX_OUTPUT {
-            bail!("JavaScript DOM result too large");
-        }
-        let dom: DomNode = serde_json::from_str(&result)?;
-        validate_snapshot_tree(&dom, 0, &mut 0)?;
+        self.reset_deadline();
+        self.rearm_collection();
+        let mut batch_size = 128;
+        let rows = loop {
+            let mut heap_pressure = false;
+            match self.snapshot_rows(batch_size, &mut heap_pressure) {
+                Err(_) if heap_pressure && batch_size > 1 => {
+                    Self::ensure_budget(&self.deadline).context("DOM serialization timed out")?;
+                    self._runtime.run_gc();
+                    Self::ensure_budget(&self.deadline).context("DOM serialization timed out")?;
+                    batch_size = if batch_size == 128 { 16 } else { 1 };
+                }
+                result => break result?,
+            }
+        };
+        let dom = decode_snapshot(rows).context("DOM structure rejected")?;
         let mut output = String::new();
-        to_html(&dom, &mut output, 0, &mut 0)?;
-        if output.len() > crate::engine::MAX_INPUT {
+        to_html(&dom, &mut output, 0, &mut 0, self.snapshot_limit)
+            .context("DOM to HTML conversion failed")?;
+        if output.len() > self.snapshot_limit {
             bail!("Mutated HTML exceeds limit");
         }
         Ok(output.into_bytes())
     }
+    fn snapshot_rows(
+        &self,
+        batch_size: usize,
+        heap_pressure: &mut bool,
+    ) -> Result<Vec<SnapshotRow>> {
+        self.context.with(|ctx| -> Result<_> {
+            let bridge = self
+                .bridge
+                .clone()
+                .restore(&ctx)
+                .context("DOM bridge unavailable")?;
+            let serialize: rquickjs::Function =
+                bridge.get("serialize").context("DOM bridge unavailable")?;
+            let mut rows = Vec::new();
+            let mut bytes = 0;
+            let mut restart = true;
+            loop {
+                let chunk: Option<String> = match serialize.call((restart, batch_size)) {
+                    Ok(chunk) => chunk,
+                    Err(error) => {
+                        *heap_pressure = Self::is_heap_pressure(&ctx, &error);
+                        Self::ensure_budget(&self.deadline)
+                            .context("DOM serialization timed out")?;
+                        if *heap_pressure {
+                            return Err(error)
+                                .context("DOM serialization exhausted JavaScript heap");
+                        }
+                        return Err(error).context("DOM serialization failed");
+                    }
+                };
+                let Some(chunk) = chunk else { break };
+                restart = false;
+                bytes += chunk.len();
+                if bytes > crate::engine::MAX_OUTPUT {
+                    bail!("JavaScript DOM result too large");
+                }
+                let batch: Vec<SnapshotRow> =
+                    serde_json::from_str(&chunk).context("Invalid serialized DOM")?;
+                rows.extend(batch);
+                if rows.len() > crate::engine::MAX_NODES {
+                    bail!("Mutated DOM exceeds node limit");
+                }
+                Self::ensure_budget(&self.deadline).context("DOM serialization timed out")?;
+            }
+            Ok(rows)
+        })
+    }
+    fn is_heap_pressure(ctx: &rquickjs::Ctx<'_>, error: &rquickjs::Error) -> bool {
+        if !matches!(error, rquickjs::Error::Exception) {
+            return false;
+        }
+        let exception = ctx.catch();
+        // QuickJS returns null when it cannot allocate its error object.
+        exception.is_null()
+            || exception
+                .as_exception()
+                .and_then(|error| error.message())
+                .is_some_and(|message| message == "out of memory")
+    }
+    pub fn take_script_http(&self) -> Result<Option<crate::protocol::ScriptHttpRequest>> {
+        self.reset_deadline();
+        let mut heap_pressure = false;
+        let submit = |heap_pressure: &mut bool| {
+            self.context.with(|ctx| -> Result<_> {
+                let bridge = self.bridge.clone().restore(&ctx)?;
+                let take: rquickjs::Function = bridge.get("takeScriptHttp")?;
+                let encoded: String = match take.call(()) {
+                    Ok(encoded) => encoded,
+                    Err(error) => {
+                        *heap_pressure = Self::is_heap_pressure(&ctx, &error);
+                        return Err(error.into());
+                    }
+                };
+                let request: Option<crate::protocol::ScriptHttpRequest> =
+                    serde_json::from_str(&encoded)?;
+                if request.is_some() {
+                    let acknowledge: rquickjs::Function = bridge.get("acknowledgeScriptHttp")?;
+                    acknowledge.call::<_, ()>(())?;
+                }
+                Ok(request)
+            })
+        };
+        let result = submit(&mut heap_pressure);
+        if !heap_pressure || Instant::now() > self.deadline.get() {
+            return result;
+        }
+        self._runtime.run_gc();
+        Self::ensure_budget(&self.deadline)?;
+        // The bridge holds the selected request until the broker side accepts
+        // its serialization, so retrying cannot silently skip that request.
+        submit(&mut heap_pressure)
+    }
+    pub fn complete_script_http(
+        &mut self,
+        result: &crate::protocol::ScriptHttpResult,
+    ) -> Result<()> {
+        result.validate()?;
+        self.reset_deadline();
+        self.rearm_collection();
+        self.context.with(|ctx| -> Result<()> {
+            let bridge = self.bridge.clone().restore(&ctx)?;
+            let start_script: rquickjs::Function = bridge.get("startDynamicScript")?;
+            let call = if start_script.call::<_, bool>((result.id,))? {
+                let loaded = (200..=299).contains(&result.status);
+                if loaded {
+                    let mut options = rquickjs::context::EvalOptions::default();
+                    options.strict = false;
+                    options.filename = Some(format!("metis-dynamic-script-{}", result.id));
+                    let evaluation =
+                        ctx.eval_with_options::<(), _>(result.text.as_bytes().to_vec(), options);
+                    if let Err(error) = evaluation {
+                        if matches!(error, rquickjs::Error::Exception) {
+                            let mut value = ctx.catch();
+                            Self::ensure_budget(&self.deadline)?;
+                            let emit: rquickjs::Function = bridge.get("emitScriptError")?;
+                            let detail = if result.muted_script_errors {
+                                value = rquickjs::Value::new_null(ctx.clone());
+                                "Script error."
+                            } else {
+                                "Dynamic script raised an exception"
+                            };
+                            if !emit.call::<_, bool>((value, detail))? {
+                                self.warnings.push(detail.into());
+                            }
+                        } else {
+                            return Err(error.into());
+                        }
+                    }
+                    for _ in 0..100 {
+                        if !ctx.execute_pending_job() {
+                            break;
+                        }
+                    }
+                    Self::ensure_budget(&self.deadline)?;
+                }
+                let finish: rquickjs::Function = bridge.get("finishDynamicScript")?;
+                finish.call::<_, ()>((if loaded { "load" } else { "error" },))
+            } else {
+                let complete: rquickjs::Function = bridge.get("completeScriptHttp")?;
+                complete.call::<_, ()>((serde_json::to_string(result)?,))
+            };
+            if call.is_err() {
+                ctx.catch();
+            }
+            Self::ensure_budget(&self.deadline)?;
+            call?;
+            for _ in 0..100 {
+                if !ctx.execute_pending_job() {
+                    break;
+                }
+            }
+            Self::ensure_budget(&self.deadline)?;
+            Self::drain_errors(&bridge, &mut self.warnings)
+        })
+    }
     pub fn take_navigation(&self) -> Result<Option<crate::protocol::NavigationRequest>> {
         #[cfg(test)]
         let _test_vm = isolate_test_vm();
-        self.reset_deadline()?;
+        self.reset_deadline();
         self.context.with(|ctx| -> Result<_> {
             let bridge = self.bridge.clone().restore(&ctx)?;
             let take: rquickjs::Function = bridge.get("takeNavigation")?;
@@ -598,7 +1079,7 @@ impl Session {
         #[cfg(test)]
         let _test_vm = isolate_test_vm();
         parts.validate()?;
-        self.reset_deadline()?;
+        self.reset_deadline();
         self.context.with(|ctx| -> Result<_> {
             let bridge = self.bridge.clone().restore(&ctx)?;
             let commit: rquickjs::Function = bridge.get("commitLocation")?;
@@ -608,14 +1089,14 @@ impl Session {
                     break;
                 }
             }
-            Self::ensure_budget(&self.deadline, self.budget)?;
+            Self::ensure_budget(&self.deadline)?;
             Self::drain_errors(&bridge, &mut self.warnings)
         })
     }
     pub fn set_field(&mut self, field: &crate::protocol::FieldUpdate) -> Result<bool> {
         #[cfg(test)]
         let _test_vm = isolate_test_vm();
-        self.reset_deadline()?;
+        self.reset_deadline();
         self.context.with(|ctx| -> Result<_> {
             let bridge = self.bridge.clone().restore(&ctx)?;
             let set: rquickjs::Function = bridge.get("setField")?;
@@ -625,7 +1106,8 @@ impl Session {
     pub fn event(&mut self, target: usize, kind: &str, value: Option<&str>) -> Result<bool> {
         #[cfg(test)]
         let _test_vm = isolate_test_vm();
-        self.reset_deadline()?;
+        self.reset_deadline();
+        self.rearm_collection();
         self.context.with(|ctx| -> Result<bool> {
             let bridge = self.bridge.clone().restore(&ctx)?;
             let event: rquickjs::Function = bridge.get("event")?;
@@ -635,7 +1117,7 @@ impl Session {
                     break;
                 }
             }
-            Self::ensure_budget(&self.deadline, self.budget)?;
+            Self::ensure_budget(&self.deadline)?;
             Self::drain_errors(&bridge, &mut self.warnings)?;
             Ok(prevented)
         })
@@ -643,8 +1125,8 @@ impl Session {
     pub fn has_timers(&self) -> Result<bool> {
         #[cfg(test)]
         let _test_vm = isolate_test_vm();
-        self.reset_deadline()?;
-        let jobs = self._runtime.is_job_pending();
+        self.reset_deadline();
+        let jobs = self._runtime.is_job_pending() || !self.promise_rejections.borrow().is_empty();
         self.context.with(|ctx| -> Result<_> {
             let bridge = self.bridge.clone().restore(&ctx)?;
             let pending: rquickjs::Function = bridge.get("pending")?;
@@ -654,7 +1136,7 @@ impl Session {
     pub fn set_viewport(&mut self, columns: usize) -> Result<()> {
         #[cfg(test)]
         let _test_vm = isolate_test_vm();
-        self.reset_deadline()?;
+        self.reset_deadline();
         self.context.with(|ctx| -> Result<()> {
             let bridge = self.bridge.clone().restore(&ctx)?;
             let update: rquickjs::Function = bridge.get("viewport")?;
@@ -662,44 +1144,185 @@ impl Session {
             if result.is_err() {
                 ctx.catch();
             }
-            Self::ensure_budget(&self.deadline, self.budget)?;
+            Self::ensure_budget(&self.deadline)?;
             if result? {
                 for _ in 0..100 {
                     if !ctx.execute_pending_job() {
                         break;
                     }
                 }
-                Self::ensure_budget(&self.deadline, self.budget)?;
+                Self::ensure_budget(&self.deadline)?;
                 Self::drain_errors(&bridge, &mut self.warnings)?;
             }
             Ok(())
         })
     }
+    fn drain_background_jobs(
+        ctx: &rquickjs::Ctx<'_>,
+        yield_at: Instant,
+        remaining: &mut usize,
+    ) -> bool {
+        while *remaining > 0 && Instant::now() < yield_at {
+            if !ctx.execute_pending_job() {
+                return true;
+            }
+            *remaining -= 1;
+        }
+        false
+    }
+    fn run_background_callbacks(
+        bridge: &rquickjs::Object<'_>,
+        milliseconds: u32,
+        yield_at: Instant,
+        deadline: &Cell<Instant>,
+        mut checkpoint: impl FnMut() -> Result<bool>,
+    ) -> Result<()> {
+        let check = |result: rquickjs::Result<()>, phase: &'static str| {
+            if Instant::now() > deadline.get() {
+                bail!("JavaScript execution deadline exceeded ({phase} callback deadline)");
+            }
+            result.context(phase)
+        };
+        let start: rquickjs::Function = bridge.get("startTimerTurn")?;
+        let run: rquickjs::Function = bridge.get("runDueTimer")?;
+        check(start.call::<_, ()>((milliseconds,)), "timer")?;
+        for _ in 0..8 {
+            if Instant::now() >= yield_at {
+                break;
+            }
+            let ran = run.call::<_, bool>(());
+            if Instant::now() > deadline.get() {
+                bail!("JavaScript execution deadline exceeded (timer callback deadline)");
+            }
+            if !ran.context("timer")? {
+                break;
+            }
+            if !checkpoint()? {
+                return Ok(());
+            }
+        }
+        if Instant::now() < yield_at {
+            check(
+                (|| {
+                    let start: rquickjs::Function = bridge.get("startFrame")?;
+                    let run: rquickjs::Function = bridge.get("runFrameCallback")?;
+                    if start.call::<_, bool>(())? {
+                        while Instant::now() < yield_at && run.call::<_, bool>(())? {}
+                    }
+                    Ok(())
+                })(),
+                "animation frame",
+            )?;
+        }
+        for (name, phase) in [("runMessageTask", "message"), ("runHistoryTask", "history")] {
+            if Instant::now() >= yield_at {
+                break;
+            }
+            check(
+                bridge
+                    .get::<_, rquickjs::Function>(name)
+                    .and_then(|task| task.call(())),
+                phase,
+            )?;
+        }
+        Ok(())
+    }
     pub fn tick(&mut self, milliseconds: u32) -> Result<()> {
         #[cfg(test)]
         let _test_vm = isolate_test_vm();
-        self.reset_deadline()?;
-        self.context.with(|ctx| -> Result<()> {
-            let bridge = self.bridge.clone().restore(&ctx)?;
-            let tick: rquickjs::Function = bridge.get("tick")?;
-            let result = tick.call::<_, usize>((milliseconds,));
-            if result.is_err() {
-                // Clear the pending VM exception before inspecting the clock;
-                // an interrupt during dispatch cleanup is still a deadline
-                // failure, rather than an unexplained QuickJS exception.
-                ctx.catch();
-            }
-            Self::ensure_budget(&self.deadline, self.budget)?;
-            result?;
-            for _ in 0..100 {
-                if !ctx.execute_pending_job() {
-                    break;
+        self.reset_deadline();
+        let yield_at = self.deadline.get() - self.budget / 2;
+        self.rearm_collection();
+        let resume_checkpoint = self._runtime.is_job_pending();
+        let mut heap_pressure = false;
+        let result = self.context.with(|ctx| -> Result<()> {
+            let result = (|| -> Result<()> {
+                let bridge = self
+                    .bridge
+                    .clone()
+                    .restore(&ctx)
+                    .context("runtime bridge")?;
+                let mut remaining_jobs = 32;
+                let mut checkpoint = || {
+                    let drained = Self::drain_background_jobs(&ctx, yield_at, &mut remaining_jobs);
+                    Self::ensure_budget(&self.deadline)
+                        .context("JavaScript execution deadline exceeded (microtask deadline)")?;
+                    Ok(drained)
+                };
+                if resume_checkpoint {
+                    // A pending checkpoint belongs to the previous task. Advance
+                    // the clock for jobs without starting another callback.
+                    bridge
+                        .get::<_, rquickjs::Function>("startTimerTurn")?
+                        .call::<_, ()>((milliseconds,))?;
+                } else {
+                    Self::run_background_callbacks(
+                        &bridge,
+                        milliseconds,
+                        yield_at,
+                        &self.deadline,
+                        &mut checkpoint,
+                    )?;
+                }
+                // Do not start another job late in this tick. A job that does
+                // start still runs under the original hard execution deadline.
+                let jobs_drained = checkpoint()?;
+                if jobs_drained
+                    && Instant::now() < yield_at
+                    && !self.promise_rejections.borrow().is_empty()
+                {
+                    let notify: rquickjs::Function = bridge
+                        .get("promiseRejection")
+                        .context("Promise rejection bridge")?;
+                    // A handler may reject or handle a promise while being called.
+                    // Remove one event before calling it and release the Rust borrow.
+                    let count = self.promise_rejections.borrow().len();
+                    for _ in 0..count {
+                        if Instant::now() >= yield_at {
+                            break;
+                        }
+                        let event = {
+                            let mut pending = self.promise_rejections.borrow_mut();
+                            (!pending.is_empty()).then(|| pending.remove(0))
+                        };
+                        let Some((promise, reason, handled)) = event else {
+                            break;
+                        };
+                        notify
+                            .call::<_, ()>((promise.restore(&ctx)?, reason.restore(&ctx)?, handled))
+                            .context("Promise rejection dispatch")?;
+                    }
+                    Self::ensure_budget(&self.deadline)
+                        .context("Promise rejection event deadline")?;
+                }
+                Self::drain_errors(&bridge, &mut self.warnings).context("diagnostic collection")?;
+                Ok(())
+            })();
+            if let Err(error) = &result {
+                match error.downcast_ref::<rquickjs::Error>() {
+                    Some(error) => heap_pressure = Self::is_heap_pressure(&ctx, error),
+                    None => {
+                        ctx.catch();
+                    }
                 }
             }
-            Self::ensure_budget(&self.deadline, self.budget)?;
-            Self::drain_errors(&bridge, &mut self.warnings)?;
-            Ok(())
-        })
+            result
+        });
+        if result.is_ok() {
+            self.background_heap_recovered = false;
+        } else if heap_pressure && !self.background_heap_recovered {
+            self.background_heap_recovered = true;
+            self._runtime.run_gc();
+            Self::ensure_budget(&self.deadline).context("Background heap recovery deadline")?;
+            let warning = "JavaScript background heap pressure; deferred remaining tasks";
+            if self.warnings.len() < 100 && !self.warnings.iter().any(|entry| entry == warning) {
+                self.warnings.push(warning.into());
+            }
+            // A callback may already have changed the DOM. Never re-run it
+            // during recovery; the next tick can continue pending work.
+            return Ok(());
+        }
+        result
     }
 }
 
@@ -709,6 +1332,8 @@ mod character_data_tests;
 mod document_tests;
 #[cfg(test)]
 mod event_tests;
+#[cfg(test)]
+mod html_element_tests;
 #[cfg(test)]
 mod html_fragment_tests;
 #[cfg(test)]
@@ -768,7 +1393,11 @@ mod tests {
             try{navigator.languages.push('unexpected');}catch(e){if(e instanceof TypeError)rejected++;}
             check(rejected===3,'construct/brand/frozen guards');
             navigator.userAgent='pretend browser';check(navigator.userAgent.startsWith('Metis/'),'read-only identity');
-            check(typeof __metisEnvironment==='undefined' && typeof navigator.sendBeacon==='undefined' && typeof navigator.clipboard==='undefined','no leaked state or fake capabilities');
+            check(typeof __metisEnvironment==='undefined' && typeof navigator.clipboard==='undefined','no leaked state or fake capabilities');
+            check(navigator.sendBeacon('https://different.invalid/beacon','text')===false,'cross-origin beacon denied');
+            for(const action of [()=>navigator.sendBeacon(),()=>navigator.sendBeacon('file:///tmp'),()=>Navigator.prototype.sendBeacon.call({},'/beacon')]){
+                try{action();throw new Error('invalid beacon accepted');}catch(e){if(!(e instanceof TypeError))throw e;}
+            }
             document.getElementById('result').textContent='Navigator metadata verified '+navigator.userAgent;
             </script>"#).unwrap();
         assert!(warnings.is_empty(), "{warnings:?}");
@@ -930,9 +1559,26 @@ mod tests {
         assert!(String::from_utf8(html).unwrap().contains("class=\"done\""));
     }
     #[test]
+    fn classic_script_diagnostics_distinguish_thrown_values_from_missing_messages() {
+        let (_, warnings) = execute(
+            br#"<script>throw 'text failure';</script><script>throw null;</script><script>throw undefined;</script>"#,
+        )
+        .unwrap();
+        assert_eq!(
+            warnings,
+            [
+                "Script 1: text failure",
+                "Script 2: threw null",
+                "Script 3: threw undefined"
+            ]
+        );
+    }
+
+    #[test]
     fn unsupported_api_preserves_initial_page() {
         let (html, warnings) =
-            execute(b"<p>readable</p><script>fetch('/secret')</script>").unwrap();
+            execute(b"<p>readable</p><script>new WebSocket('wss://fixture.invalid/')</script>")
+                .unwrap();
         assert!(!warnings.is_empty());
         assert!(crate::engine::render(&html, 80)
             .unwrap()
@@ -971,6 +1617,67 @@ mod tests {
                 .title,
             "delayed"
         );
+    }
+    #[test]
+    fn deferred_classic_scripts_run_in_order_after_interactive_and_before_dom_content_loaded() {
+        let html = br#"
+            <script>const order=[];</script>
+            <script id="one" src="/deferred.js" defer></script>
+            <script defer>order.push(document.readyState);</script>
+            <script src="/async.js" async defer></script>
+            <script id="two" src="/deferred.js" defer></script>
+            <p id="result">Pending</p>
+            <script>
+                document.addEventListener('readystatechange',()=>{
+                    if(document.readyState==='interactive')Promise.resolve().then(()=>order.push('ready'));
+                });
+                document.addEventListener('DOMContentLoaded',()=>{
+                    document.getElementById('result').textContent=order.join(' ');
+                });
+            </script>
+        "#;
+        let resources = BTreeMap::from([
+            (
+                "/deferred.js".into(),
+                "order.push(document.currentScript.id+':'+document.readyState);".into(),
+            ),
+            (
+                "/async.js".into(),
+                "order.push('async:'+document.readyState);".into(),
+            ),
+        ]);
+        let (html, warnings) = execute_resources(html, &resources).unwrap();
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert!(String::from_utf8(html)
+            .unwrap()
+            .contains("loading async:loading ready one:interactive two:interactive"));
+    }
+
+    #[test]
+    fn repeated_external_script_bodies_execute_for_each_admitted_element() {
+        let html = br#"
+            <p id="counter">initial</p>
+            <script id="first">let calls=0;const seen=[];seen.push(document.currentScript.id);</script>
+            <script type="application/json">{"data":true}</script>
+            <script id="second" src="/counter.js"></script>
+            <script>if(calls!==1)throw Error('first external script did not run');</script>
+            <script id="third" src="/counter.js"></script>
+            <script>
+                if(seen.join(',')!=='first,second,third')throw Error('incorrect script identity');
+                document.getElementById('counter').textContent='Script calls '+calls;
+            </script>
+        "#;
+        let resources = BTreeMap::from([(
+            "/counter.js".into(),
+            "{calls++;const running=document.currentScript;if(!(running instanceof HTMLScriptElement) || running.src!=='https://metis.invalid/counter.js')throw Error('missing external script element');seen.push(running.id);}"
+                .into(),
+        )]);
+        let (html, warnings) = execute_resources(html, &resources).unwrap();
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert!(crate::engine::render(&html, 80)
+            .unwrap()
+            .text()
+            .contains("Script calls 2"));
     }
     #[test]
     fn csp_nonce_and_eval_lockdown_are_enforced_in_vm() {

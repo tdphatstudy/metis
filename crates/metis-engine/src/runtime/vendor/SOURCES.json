@@ -13,6 +13,30 @@
       "url": "https://registry.npmjs.org/entities/-/entities-6.0.1.tgz",
       "integrity": "sha512-aN97NXWF6AWBTahfVOIrB/NShkzi5H7F9r1s9mD3cDj4Ko5f2qhhVoYMibXF7GlLveb/D2ioWay8lxI97Ven3g==",
       "license": "BSD-2-Clause"
+    },
+    {
+      "name": "whatwg-url",
+      "version": "14.2.0",
+      "url": "https://registry.npmjs.org/whatwg-url/-/whatwg-url-14.2.0.tgz",
+      "integrity": "sha512-De72GdQZzNTUBBChsXueQUnPKDkg/5A5zp7pFDuQAj5UFoENpiACU0wlCvzpAGnTkj++ihpKwKyYewn/XNUbKw==",
+      "license": "MIT",
+      "upstream_license": "package/LICENSE.txt"
+    },
+    {
+      "name": "tr46",
+      "version": "5.1.1",
+      "url": "https://registry.npmjs.org/tr46/-/tr46-5.1.1.tgz",
+      "integrity": "sha512-hdF5ZgjTqgAntKkklYw0R03MG2x/bSzTtkxmIRw/sTNV8YXsCJ1tfLAX23lhxhHJlEf3CRCOCGGWw3vI3GaSPw==",
+      "license": "MIT",
+      "upstream_license": "package/LICENSE.md"
+    },
+    {
+      "name": "punycode",
+      "version": "2.3.1",
+      "url": "https://registry.npmjs.org/punycode/-/punycode-2.3.1.tgz",
+      "integrity": "sha512-vYt7UD1U9Wg6138shLtLOvdAu+8DsC/ilFtEVHcH+wydcSpNE20AfSOduf6MkRFahL5FY7X1oU7nKVZFtfq8Fg==",
+      "license": "MIT",
+      "upstream_license": "package/LICENSE-MIT.txt"
     }
   ],
   "modules": [
@@ -129,6 +153,69 @@
       "path": "parse5/index.js",
       "upstream_path": "package/dist/index.js",
       "sha256": "b825162aced2e79be8d68d45efb1f89ec34ed4189467195a071a0d7b694a19d4"
+    },
+    {
+      "module": "whatwg-url/lib/infra.js",
+      "path": "whatwg-url/lib/infra.js",
+      "upstream_path": "package/lib/infra.js",
+      "sha256": "91fbea02892661405243c59d70441718b92e405e3787ae3297e4ab36bc825bfa",
+      "bootstrap": "url_parser.rs"
+    },
+    {
+      "module": "whatwg-url/lib/encoding.js",
+      "path": "whatwg-url/lib/encoding.js",
+      "upstream_path": "package/lib/encoding.js",
+      "sha256": "a63171ed7efc4bf570f07d06aab52ffcda1f0ee965a0bb0fca35e8be5ec3624d",
+      "bootstrap": "url_parser.rs"
+    },
+    {
+      "module": "whatwg-url/lib/percent-encoding.js",
+      "path": "whatwg-url/lib/percent-encoding.js",
+      "upstream_path": "package/lib/percent-encoding.js",
+      "sha256": "1a5beae2cbd7def6e7a58a1320a4673f4de07106081d68fafcb580ffb815fd78",
+      "bootstrap": "url_parser.rs"
+    },
+    {
+      "module": "whatwg-url/lib/url-state-machine.js",
+      "path": "whatwg-url/lib/url-state-machine.js",
+      "upstream_path": "package/lib/url-state-machine.js",
+      "sha256": "42b04c1134efa5940fcc87963fe38536befa98462cb0fd112ba4e92e2cd720d7",
+      "bootstrap": "url_parser.rs"
+    },
+    {
+      "module": "tr46/index.js",
+      "path": "tr46/index.js",
+      "upstream_path": "package/index.js",
+      "sha256": "dd2eae4174a287b5a081feba8c41dd85d713d8b5185b5e98313c7ffe83834646",
+      "bootstrap": "url_parser.rs"
+    },
+    {
+      "module": "tr46/lib/regexes.js",
+      "path": "tr46/lib/regexes.js",
+      "upstream_path": "package/lib/regexes.js",
+      "sha256": "891f21489462424d90b2b028ff3f4900d45cfb7700ccf945a235d09f77c76bd0",
+      "bootstrap": "url_parser.rs"
+    },
+    {
+      "module": "tr46/lib/statusMapping.js",
+      "path": "tr46/lib/statusMapping.js",
+      "upstream_path": "package/lib/statusMapping.js",
+      "sha256": "ab7f706a1e3e74f4efd276560bb50e15f71dd0b20f85e87e21d1c18259420064",
+      "bootstrap": "url_parser.rs"
+    },
+    {
+      "module": "tr46/lib/mappingTable.json",
+      "path": "tr46/lib/mappingTable.json",
+      "upstream_path": "package/lib/mappingTable.json",
+      "sha256": "49c6079c1713c0561432acf010fa8d8c88d475e392eb6af0e3b795ca3be8edb5",
+      "bootstrap": "url_parser.rs"
+    },
+    {
+      "module": "punycode/punycode.js",
+      "path": "punycode/punycode.js",
+      "upstream_path": "package/punycode.js",
+      "sha256": "6052a80eac47e46bd4de17ae0095e0192c336d3d7c387d292ad2176ebfc53d04",
+      "bootstrap": "url_parser.rs"
     }
   ]
 }

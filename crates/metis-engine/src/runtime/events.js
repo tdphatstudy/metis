@@ -9,7 +9,7 @@
   const defineProperty = Object.defineProperty, nativeString = String, createObject = Object.create;
   const codePointAt = String.prototype.codePointAt, fromCodePoint = String.fromCodePoint;
   const targets = new NativeWeakMap(), events = new NativeWeakMap(), details = new NativeWeakMap();
-  const uiEvents = new NativeWeakMap(), mouseEvents = new NativeWeakMap();
+  const uiEvents = new NativeWeakMap(), mouseEvents = new NativeWeakMap(), keyboardEvents = new NativeWeakMap();
   const messageEvents = new NativeWeakMap(), arrayFrom = Array.from, NativeArray = Array, freeze = Object.freeze;
   const errors = [];
   const ownDescriptor = Object.getOwnPropertyDescriptor;
@@ -41,28 +41,44 @@
     return type;
   }
   function cancel(state) { if (state.cancelable && !state.passive) state.canceled = true; }
-  function report(error, context = 'Event listener') {
-    if (errors.length >= 32) { omittedErrors++; return; }
-    let source;
+  let reporting = false, reports = 0;
+  function messageOf(error) {
     try {
       if (error !== null && (typeof error === 'object' || typeof error === 'function')) {
         const message = ownDescriptor(error, 'message');
-        if (typeof message?.value === 'string') source = message.value;
-        else if (error instanceof DOMException && exceptionMessage) source = apply(exceptionMessage, error, []);
-        else source = 'Listener threw an object';
-      } else source = nativeString(error);
-    }
-    catch (_) { source = 'Unprintable listener exception'; }
+        if (typeof message?.value === 'string') return message.value;
+        if (error instanceof DOMException && exceptionMessage) return apply(exceptionMessage, error, []);
+        return 'Listener threw an object';
+      }
+      return nativeString(error);
+    } catch (_) { return 'Unprintable listener exception'; }
+  }
+  const stringSlice = String.prototype.slice;
+  function emitError(error, message) {
+    if (reporting || reports >= 32 || !adapters.window || !weakHas(targets,adapters.window)) return false;
+    reports++;
+    reporting = true;
+    try {
+      const event=createObject(ErrorEvent.prototype);
+      initialize(event,'error',{cancelable:true});
+      weakSet(errorEvents,event,{message:apply(stringSlice,message,[0,4096]),filename:'',lineno:0,colno:0,error});
+      return !dispatch(adapters.window,event,true);
+    } finally { reporting=false; }
+  }
+  function report(error, context = 'Event listener') {
+    if (errors.length >= 32) { omittedErrors++; return; }
+    const source = messageOf(error);
+    if (emitError(error,source)) return;
     let text = '';
-    // Bound work before sanitizing; do not scan/copy a page-controlled megabyte
-    // message merely to produce a short diagnostic.
+    // Bound work before sanitizing a page-controlled error message.
     for (let i = 0, count = 0; i < source.length && count < 180; count++) {
       const code = apply(codePointAt, source, [i]); i += code > 0xFFFF ? 2 : 1;
       text += code < 32 || (code >= 127 && code < 160) ? ' ' :
         code >= 0xD800 && code <= 0xDFFF ? '\uFFFD' : fromCodePoint(code);
     }
-    const label = context === 'Timer callback' ? 'Timer callback' :
-      context === 'Mutation observer callback' ? 'Mutation observer callback' : 'Event listener';
+    const label = context === 'Timer callback' || context === 'Microtask callback' ? context :
+      context === 'Mutation observer callback' ? 'Mutation observer callback' :
+      context === 'reportError' ? 'Reported error' : 'Event listener';
     errors.push(label + ': ' + text);
   }
   function initialize(event, type, options) {
@@ -108,6 +124,96 @@
     }
   }
   const initializeEvent=Event.prototype.initEvent;
+  const errorEvents = new NativeWeakMap();
+  class ErrorEvent extends Event {
+    constructor(type, options = {}) {
+      if (!arguments.length) throw new TypeError('ErrorEvent requires a type');
+      const init=dictionary(options);
+      super(type,init);
+      const message=init.message, filename=init.filename, error=init.error;
+      weakSet(errorEvents,this,{
+        message:message===undefined?'':domString(message),
+        filename:filename===undefined?'':domString(filename),
+        lineno:+init.lineno>>>0,colno:+init.colno>>>0,error:error===undefined?null:error,
+      });
+    }
+  }
+  for (const name of ['message','filename','lineno','colno','error']) defineProperty(ErrorEvent.prototype,name,{
+    enumerable:true,configurable:true,
+    get(){
+      const state=weakGet(errorEvents,this);
+      if(!state)throw new TypeError('Illegal ErrorEvent invocation');
+      return state[name];
+    },
+  });
+  defineProperty(ErrorEvent.prototype,Symbol.toStringTag,{value:'ErrorEvent',configurable:true});
+  const rejectionEvents = new NativeWeakMap(), reportedRejections = new NativeWeakMap();
+  class PromiseRejectionEvent extends Event {
+    constructor(type, options) {
+      if (arguments.length < 2) throw new TypeError('PromiseRejectionEvent requires type and options');
+      const init = dictionary(options);
+      const promise = init.promise;
+      if ((typeof promise !== 'object' || promise === null) && typeof promise !== 'function')
+        throw new TypeError('Expected a promise object');
+      super(type, init);
+      weakSet(rejectionEvents, this, {promise, reason: init.reason});
+    }
+  }
+  for (const name of ['promise', 'reason']) defineProperty(PromiseRejectionEvent.prototype, name, {
+    enumerable: true, configurable: true,
+    get() {
+      const state = weakGet(rejectionEvents, this);
+      if (!state) throw new TypeError('Illegal PromiseRejectionEvent invocation');
+      return state[name];
+    },
+  });
+  defineProperty(PromiseRejectionEvent.prototype, Symbol.toStringTag, {value: 'PromiseRejectionEvent', configurable: true});
+  function promiseRejection(promise, reason, handled) {
+    if (handled && !weakGet(reportedRejections, promise)) return;
+    weakSet(reportedRejections, promise, !handled);
+    const event = new PromiseRejectionEvent(handled ? 'rejectionhandled' : 'unhandledrejection', {
+      promise, reason, cancelable: !handled,
+    });
+    dispatch(adapters.window, event, true);
+  }
+  const cssEvents = new NativeWeakMap(), finiteElapsed = Number.isFinite;
+  function initCssEvent(event, kind, init) {
+    const rawName = init[kind], rawTime = init.elapsedTime, rawPseudo = init.pseudoElement;
+    const name = rawName === undefined ? '' : domString(rawName);
+    const elapsedTime = rawTime === undefined ? 0 : +rawTime;
+    if (!finiteElapsed(elapsedTime)) throw new TypeError('Expected finite elapsed time');
+    const pseudoElement = rawPseudo === undefined ? '' : domString(rawPseudo);
+    weakSet(cssEvents,event,{kind,name,elapsedTime,pseudoElement});
+  }
+  function cssEventData(event, kind) {
+    const state = weakGet(cssEvents,event);
+    if (!state || state.kind !== kind) throw new TypeError('Illegal CSS event invocation');
+    return state;
+  }
+  class AnimationEvent extends Event {
+    constructor(type, options = {}) {
+      if (!arguments.length) throw new TypeError('AnimationEvent requires a type');
+      const init = dictionary(options);
+      super(type,init);
+      initCssEvent(this,'animationName',init);
+    }
+    get animationName() { return cssEventData(this,'animationName').name; }
+    get elapsedTime() { return cssEventData(this,'animationName').elapsedTime; }
+    get pseudoElement() { return cssEventData(this,'animationName').pseudoElement; }
+  }
+  class TransitionEvent extends Event {
+    constructor(type, options = {}) {
+      if (!arguments.length) throw new TypeError('TransitionEvent requires a type');
+      const init = dictionary(options);
+      super(type,init);
+      initCssEvent(this,'propertyName',init);
+    }
+    get propertyName() { return cssEventData(this,'propertyName').name; }
+    get elapsedTime() { return cssEventData(this,'propertyName').elapsedTime; }
+    get pseudoElement() { return cssEventData(this,'propertyName').pseudoElement; }
+  }
+  defineProperty(AnimationEvent.prototype,Symbol.toStringTag,{value:'AnimationEvent',configurable:true});
+  defineProperty(TransitionEvent.prototype,Symbol.toStringTag,{value:'TransitionEvent',configurable:true});
   class CustomEvent extends Event {
     constructor(type, options = {}) {
       if (arguments.length < 1) throw new TypeError('CustomEvent requires a type');
@@ -236,6 +342,21 @@
       ui.view = nextView; ui.detail = nextDetail;
     }
   }
+  const focusEvents = new NativeWeakMap();
+  class FocusEvent extends UIEvent {
+    constructor(type, options = {}) {
+      if (arguments.length < 1) throw new TypeError('FocusEvent requires a type');
+      const init = dictionary(options);
+      super(type, init);
+      weakSet(focusEvents,this,{relatedTarget:relatedValue(init.relatedTarget)});
+    }
+    get relatedTarget() {
+      const state = weakGet(focusEvents,this);
+      if (!state) throw new TypeError('Illegal FocusEvent invocation');
+      return state.relatedTarget;
+    }
+  }
+  defineProperty(FocusEvent.prototype,Symbol.toStringTag,{value:'FocusEvent',configurable:true});
   const initializeUIEvent = UIEvent.prototype.initUIEvent;
   const modifierFields = [
     ['Alt', 'altKey'], ['Control', 'ctrlKey'], ['Meta', 'metaKey'],
@@ -245,15 +366,56 @@
     ['Super', 'modifierSuper'], ['Symbol', 'modifierSymbol'], ['SymbolLock', 'modifierSymbolLock'],
     ['Shift', 'shiftKey'],
   ];
+  function readModifiers(init) {
+    const modifiers = createObject(null);
+    for (let index = 0; index < modifierFields.length; index++) {
+      const pair = modifierFields[index];
+      modifiers[pair[0]] = !!init[pair[1]];
+    }
+    return modifiers;
+  }
+  function keyboardData(event) {
+    const state = weakGet(keyboardEvents, event);
+    if (!state) throw new TypeError('Illegal KeyboardEvent invocation');
+    return state;
+  }
+  class KeyboardEvent extends UIEvent {
+    constructor(type, options = {}) {
+      if (arguments.length < 1) throw new TypeError('KeyboardEvent requires a type');
+      const init = dictionary(options);
+      super(type, init);
+      const modifiers = readModifiers(init);
+      const key = init.key, code = init.code;
+      weakSet(keyboardEvents, this, {
+        modifiers, key: key === undefined ? '' : domString(key), code: code === undefined ? '' : domString(code),
+        location: +init.location >>> 0, repeat: !!init.repeat, isComposing: !!init.isComposing,
+        charCode: +init.charCode >>> 0, keyCode: +init.keyCode >>> 0,
+      });
+    }
+    get which() { const state = keyboardData(this); return eventData(this).type === 'keypress' ? state.charCode : state.keyCode; }
+    getModifierState(key) {
+      const state = keyboardData(this);
+      if (arguments.length < 1) throw new TypeError('getModifierState requires a key');
+      return ownDescriptor(state.modifiers, domString(key))?.value === true;
+    }
+  }
+  for (const field of ['key', 'code', 'location', 'repeat', 'isComposing', 'charCode', 'keyCode']) {
+    defineProperty(KeyboardEvent.prototype, field, {get() { return keyboardData(this)[field]; }, enumerable: true, configurable: true});
+  }
+  for (const [field, key] of [['altKey', 'Alt'], ['ctrlKey', 'Control'], ['metaKey', 'Meta'], ['shiftKey', 'Shift']]) {
+    defineProperty(KeyboardEvent.prototype, field, {get() { return keyboardData(this).modifiers[key]; }, enumerable: true, configurable: true});
+  }
+  for (const [name, value] of [['STANDARD', 0], ['LEFT', 1], ['RIGHT', 2], ['NUMPAD', 3]]) {
+    for (const object of [KeyboardEvent, KeyboardEvent.prototype])
+      defineProperty(object, 'DOM_KEY_LOCATION_' + name, {value, enumerable: true});
+  }
+  defineProperty(KeyboardEvent.prototype, Symbol.toStringTag, {value: 'KeyboardEvent', configurable: true});
   class MouseEvent extends UIEvent {
     constructor(type, options = {}) {
       if (arguments.length < 1) throw new TypeError('MouseEvent requires a type');
       const init = dictionary(options);
       super(type, init);
-      const modifiers = createObject(null);
-      for (let index = 0; index < modifierFields.length; index++) {
-        const pair = modifierFields[index]; modifiers[pair[0]] = !!init[pair[1]];
-      }
+      const modifiers = readModifiers(init);
       const button = short(init.button), buttons = unsignedShort(init.buttons);
       const clientX = coordinate(init.clientX), clientY = coordinate(init.clientY), relatedTarget = relatedValue(init.relatedTarget);
       const screenX = coordinate(init.screenX), screenY = coordinate(init.screenY);
@@ -289,6 +451,30 @@
   for (const [field, source] of [['x', 'clientX'], ['y', 'clientY']]) {
     defineProperty(MouseEvent.prototype, field, {get() { return mouseData(this)[source]; }, enumerable: true, configurable: true});
   }
+  const wheelEvents = new NativeWeakMap();
+  class WheelEvent extends MouseEvent {
+    constructor(type, options = {}) {
+      if (!arguments.length) throw new TypeError('WheelEvent requires a type');
+      const init = dictionary(options);
+      super(type,init);
+      const deltaX = coordinate(init.deltaX), deltaY = coordinate(init.deltaY), deltaZ = coordinate(init.deltaZ);
+      const deltaMode = +init.deltaMode >>> 0;
+      weakSet(wheelEvents,this,{deltaX,deltaY,deltaZ,deltaMode});
+    }
+  }
+  for (const name of ['deltaX','deltaY','deltaZ','deltaMode']) defineProperty(WheelEvent.prototype,name,{
+    enumerable:true,configurable:true,
+    get(){
+      const state = weakGet(wheelEvents,this);
+      if (!state) throw new TypeError('Illegal WheelEvent invocation');
+      return state[name];
+    },
+  });
+  for (const [name,value] of [['DOM_DELTA_PIXEL',0],['DOM_DELTA_LINE',1],['DOM_DELTA_PAGE',2]]) {
+    defineProperty(WheelEvent,name,{value,enumerable:true});
+    defineProperty(WheelEvent.prototype,name,{value,enumerable:true});
+  }
+  defineProperty(WheelEvent.prototype,Symbol.toStringTag,{value:'WheelEvent',configurable:true});
   function createEvent(eventInterface) {
     if (arguments.length < 1) throw new TypeError('createEvent requires an interface');
     const source = domString(eventInterface);
@@ -375,13 +561,17 @@
       data.passive = record.passive;
       try {
         let result;
-        if (typeof record.callback === 'function') result = record.callback.call(target, event);
+        const errorState = record.handler && target === adapters.window && data.type === 'error' ? weakGet(errorEvents,event) : null;
+        if (errorState) {
+          result = apply(record.callback,target,[errorState.message,errorState.filename,errorState.lineno,errorState.colno,errorState.error]);
+          if (result === true) cancel(data);
+        } else if (typeof record.callback === 'function') result = apply(record.callback,target,[event]);
         else {
           const method = record.callback.handleEvent;
           if (typeof method !== 'function') throw new TypeError('Listener handleEvent is not callable');
-          result = method.call(record.callback, event);
+          result = apply(method,record.callback,[event]);
         }
-        if (record.handler && result === false) cancel(data);
+        if (record.handler && !errorState && result === false) cancel(data);
       } catch (error) { report(error); }
       finally { data.passive = false; }
       if (data.immediate) break;
@@ -461,9 +651,10 @@
   }
   function takeErrors() {
     const result = errors.splice(0);
+    reports = 0;
     if (omittedErrors) { result.push('Additional callback errors omitted: ' + omittedErrors); omittedErrors = 0; }
     return result;
   }
   const dispatchTrusted = (target, event) => dispatch(target, event, true);
-  return {eventObject: (Type,type,init) => {const event=createObject(Type.prototype);initialize(event,eventType(type),dictionary(init));return event;}, isPlatform: value => weakHas(targets,value) || weakHas(events,value), Event, CustomEvent, UIEvent, MouseEvent, MessageEvent, messageEvent: data => {const event=makeMessage(MessageEvent, 'message', createObject(null));messageData(event).data=data;return event;}, EventTarget, createEvent, bind, register, dispatch, dispatchTrusted, defineHandlers, takeErrors, reportError: report};
+  return {eventObject: (Type,type,init) => {const event=createObject(Type.prototype);initialize(event,eventType(type),dictionary(init));return event;}, isPlatform: value => weakHas(targets,value) || weakHas(events,value), Event, CustomEvent, UIEvent, MouseEvent, KeyboardEvent, FocusEvent, AnimationEvent, TransitionEvent, WheelEvent, ErrorEvent, emitError, PromiseRejectionEvent, promiseRejection, MessageEvent, messageEvent: data => {const event=makeMessage(MessageEvent, 'message', createObject(null));messageData(event).data=data;return event;}, EventTarget, createEvent, bind, register, dispatch, dispatchTrusted, defineHandlers, takeErrors, reportError: report};
 })

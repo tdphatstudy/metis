@@ -1,0 +1,8 @@
+{
+  "name": "punycode",
+  "version": "2.3.1",
+  "url": "https://registry.npmjs.org/punycode/-/punycode-2.3.1.tgz",
+  "integrity": "sha512-vYt7UD1U9Wg6138shLtLOvdAu+8DsC/ilFtEVHcH+wydcSpNE20AfSOduf6MkRFahL5FY7X1oU7nKVZFtfq8Fg==",
+  "license": "MIT",
+  "upstream_license": "package/LICENSE-MIT.txt"
+}

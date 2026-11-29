@@ -30,7 +30,7 @@ def verify(upstream=False):
     try:
         if upstream:
             for name, archive in archives.items():
-                source = archive.extractfile('package/LICENSE')
+                source = archive.extractfile(packages[name].get('upstream_license', 'package/LICENSE'))
                 assert source is not None and source.read() == (VENDOR / name / 'LICENSE').read_bytes(), f'Upstream license differs: {name}'
         paths = set()
         for module in manifest['modules']:
@@ -44,10 +44,10 @@ def verify(upstream=False):
             if upstream:
                 source = archives[relative.parts[0]].extractfile(module['upstream_path'])
                 assert source is not None and source.read() == data, f'Upstream source differs: {relative}'
-        assert paths == set(VENDOR.rglob('*.js')), 'Unlisted JavaScript source'
-        declarations = (VENDOR.parent / 'fragment_parser.rs').read_text()
+        assert {path for path in paths if path.suffix == '.js'} == set(VENDOR.rglob('*.js')), 'Unlisted JavaScript source'
         for module in manifest['modules']:
-            assert f'"{module["module"]}"' in declarations
+            declarations = (VENDOR.parent / module.get('bootstrap', 'fragment_parser.rs')).read_text()
+            assert f'{module["module"]}' in declarations
             assert f'"vendor/{module["path"]}"' in declarations
     finally:
         for archive in archives.values():

@@ -23,7 +23,7 @@
     ...sides.map(side => ['border-' + side, ['width', 'style', 'color'].map(part => 'border-' + side + '-' + part)]),
     ...['width', 'style', 'color'].map(part => ['border-' + part, sides.map(side => 'border-' + side + '-' + part)]),
   ]);
-  const supported = new Set(('display visibility white-space color background-color grid-template-columns flex-direction column-gap row-gap font-weight width min-width max-width height').split(' '));
+  const supported = new Set(('display visibility white-space color background-color grid-template-columns flex-direction column-gap row-gap font-weight font-size box-sizing width min-width max-width height').split(' '));
   for (const [name, longhands] of shorthands) { supported.add(name); for (const longhand of longhands) supported.add(longhand); }
   const namedColors = new Set(('aliceblue antiquewhite aqua aquamarine azure beige bisque black blanchedalmond blue blueviolet brown burlywood cadetblue chartreuse chocolate coral cornflowerblue cornsilk crimson cyan darkblue darkcyan darkgoldenrod darkgray darkgreen darkgrey darkkhaki darkmagenta darkolivegreen darkorange darkorchid darkred darksalmon darkseagreen darkslateblue darkslategray darkslategrey darkturquoise darkviolet deeppink deepskyblue dimgray dimgrey dodgerblue firebrick floralwhite forestgreen fuchsia gainsboro ghostwhite gold goldenrod gray green greenyellow grey honeydew hotpink indianred indigo ivory khaki lavender lavenderblush lawngreen lemonchiffon lightblue lightcoral lightcyan lightgoldenrodyellow lightgray lightgreen lightgrey lightpink lightsalmon lightseagreen lightskyblue lightslategray lightslategrey lightsteelblue lightyellow lime limegreen linen magenta maroon mediumaquamarine mediumblue mediumorchid mediumpurple mediumseagreen mediumslateblue mediumspringgreen mediumturquoise mediumvioletred midnightblue mintcream mistyrose moccasin navajowhite navy oldlace olive olivedrab orange orangered orchid palegoldenrod palegreen paleturquoise palevioletred papayawhip peachpuff peru pink plum powderblue purple rebeccapurple red rosybrown royalblue saddlebrown salmon sandybrown seagreen seashell sienna silver skyblue slateblue slategray slategrey snow springgreen steelblue tan teal thistle tomato turquoise violet wheat white whitesmoke yellow yellowgreen transparent currentcolor').split(' '));
   const borderStyles = new Set(['none', 'hidden', 'solid', 'dashed', 'dotted', 'double']);
@@ -162,10 +162,12 @@
     else if (name.startsWith('margin-')) valid = lower(value) === 'auto' || length(value, true);
     else if (name.startsWith('padding-')) valid = length(value);
     else if (name.endsWith('-gap')) valid = lower(value) === 'normal' || length(value);
+    else if (name === 'box-sizing') valid = ['content-box','border-box'].includes(lower(value));
     else if (['width','height','min-width','max-width'].includes(name)) valid = length(value) || (name === 'max-width' ? ['none','min-content','max-content','fit-content'] : ['auto','min-content','max-content','fit-content']).includes(lower(value));
     else if (name === 'display') valid = ['none','block','inline','inline-block','flex','inline-flex','grid','inline-grid','contents','table','table-row','table-cell','list-item','flow-root'].includes(lower(value));
     else if (name === 'visibility') valid = ['visible','hidden','collapse'].includes(lower(value));
     else if (name === 'white-space') valid = ['normal','pre','pre-wrap','pre-line','nowrap','break-spaces'].includes(lower(value));
+    else if (name === 'font-size') valid = /^(?:[+]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?(?:px|pt|pc|in|cm|mm|q|em|rem|vw|%)|0|xx-small|x-small|small|medium|large|x-large|xx-large|xxx-large|larger|smaller)$/i.test(value);
     else if (name === 'font-weight') valid = ['normal','bold','bolder','lighter'].includes(lower(value)) || /^(?:[1-9]\d{0,2}|1000)$/.test(value);
     else if (name === 'flex-direction') valid = ['row','row-reverse','column','column-reverse'].includes(lower(value));
     else if (name === 'grid-template-columns') valid = lower(value) === 'none' || words.every(word => /^\d+(?:\.\d+)?fr$/i.test(word) || length(word) || /^(?:minmax|repeat)\(.+\)$/i.test(word));
@@ -261,11 +263,14 @@
   }
   function stateOf(value) { const state = states.get(value); if (!state) throw new TypeError('Illegal CSSStyleDeclaration invocation'); return state; }
   function read(state) {
+    if (state.compute) return state.compute();
     const raw = state.node.getAttribute('style') || '';
     if (raw !== state.raw) { const records = parse(raw); state.raw = raw; state.records = records; }
     return state.records;
   }
+  function writable(state) { if (state.compute) throw new DOMException('Computed style is read-only','NoModificationAllowedError'); }
   function commit(state, records) {
+    writable(state);
     const raw = serialize(records); state.node.setAttribute('style', raw); state.raw = raw; state.records = records;
   }
   function getValue(records, name) {
@@ -287,6 +292,7 @@
     return strings.join(' ');
   }
   function setProperty(state, name, value, priority) {
+    writable(state);
     if (!name) return;
     const records = new Map(read(state));
     if (value === '') { remove(records, name); commit(state, records); return; }
@@ -303,15 +309,15 @@
   }
   class CSSStyleDeclaration {
     constructor() { throw new TypeError('Illegal constructor'); }
-    get cssText() { return serialize(read(stateOf(this))); }
-    set cssText(value) { const state = stateOf(this); commit(state, parse(value === null ? '' : domString(value))); }
+    get cssText() { const state=stateOf(this); return state.compute ? '' : serialize(read(state)); }
+    set cssText(value) { const state = stateOf(this); writable(state); commit(state, parse(value === null ? '' : domString(value))); }
     get length() { return properties(read(stateOf(this))).length; }
     get parentRule() { stateOf(this); return null; }
     item(index) { if (!arguments.length) throw new TypeError('item requires an index'); if (typeof index === 'bigint') throw new TypeError('Cannot convert BigInt to index'); return properties(read(stateOf(this)))[Number(index) >>> 0] || ''; }
     getPropertyValue(name) { if (!arguments.length) throw new TypeError('getPropertyValue requires a property'); return getValue(read(stateOf(this)), property(name)); }
     getPropertyPriority(name) { if (!arguments.length) throw new TypeError('getPropertyPriority requires a property'); name = property(name); if (!name) return ''; const records = read(stateOf(this)); return scope(name).every(part => winner(records, part)?.priority === 'important') ? 'important' : ''; }
     setProperty(name, value, priority = '') { if (arguments.length < 2) throw new TypeError('setProperty requires property and value'); name = property(name); value = value === null ? '' : domString(value); priority = domString(priority); setProperty(stateOf(this), name, value, priority); }
-    removeProperty(name) { if (!arguments.length) throw new TypeError('removeProperty requires a property'); const state = stateOf(this); name = property(name); if (!name) return ''; const records = new Map(read(state)), value = getValue(records, name); remove(records, name); commit(state, records); return value; }
+    removeProperty(name) { if (!arguments.length) throw new TypeError('removeProperty requires a property'); const state = stateOf(this); writable(state); name = property(name); if (!name) return ''; const records = new Map(read(state)), value = getValue(records, name); remove(records, name); commit(state, records); return value; }
     *[Symbol.iterator]() { for (let index = 0; index < this.length; index++) yield this.item(index); }
   }
   Object.defineProperty(CSSStyleDeclaration.prototype, Symbol.toStringTag, {value:'CSSStyleDeclaration', configurable:true});
@@ -321,11 +327,9 @@
     return property(key.replace(/[A-Z]/g, c => '-' + lower(c)));
   }
   const index = key => typeof key === 'string' && /^(?:0|[1-9]\d*)$/.test(key) && Number(key) < 0xFFFFFFFF;
-  function getStyle(node) {
-    let style = styles.get(node);
-    if (style) return style;
-    const target = Object.create(CSSStyleDeclaration.prototype), state = {node, raw:null, records:new Map()};
-    style = new Proxy(target, {
+  function declaration(state) {
+    const target = Object.create(CSSStyleDeclaration.prototype);
+    const style = new Proxy(target, {
       get(target, key, receiver) {
         if (Reflect.has(target, key)) return Reflect.get(target, key, receiver);
         if (index(key)) return properties(read(state))[Number(key)];
@@ -345,7 +349,26 @@
       deleteProperty(target, key) { return index(key) ? false : Reflect.deleteProperty(target, key); },
       preventExtensions() { return false; },
     });
-    states.set(style, state); states.set(target, state); styles.set(node, style); return style;
+    states.set(style, state); states.set(target, state); return style;
   }
-  return {getStyle, CSSStyleDeclaration};
+  function getStyle(node) {
+    let style = styles.get(node);
+    if (!style) {
+      style = declaration({node, raw:null, records:new Map()});
+      styles.set(node,style);
+    }
+    return style;
+  }
+  function computed(fontSize) {
+    return declaration({compute(){
+      const records=new Map(), value=fontSize();
+      if(value!=='')records.set('font-size',{name:'font-size',value,priority:''});
+      return records;
+    }});
+  }
+  function fontDeclaration(raw){
+    try { return winner(parse(raw),'font-size'); }
+    catch(error) { if(error instanceof RangeError)return null; throw error; }
+  }
+  return {getStyle, CSSStyleDeclaration, computed, fontDeclaration};
 })

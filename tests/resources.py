@@ -37,6 +37,109 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == '/script-order':
             body += b'''<link rel="stylesheet" href="/huge.css">
                 <script src="/first.js"></script><script src="/last.js"></script>'''
+        if self.path == '/defer-order':
+            body += b'''<script src="/deferred.js" defer></script>
+                <script>globalThis.deferredOrder='inline '+document.readyState;</script>'''
+        if self.path == '/script-events':
+            body += b'''<script>
+                const seen=[];
+                for(const [id,type] of [['blocked-script','error'],['loaded-script','load']]){
+                    const script=document.getElementById(id);
+                    script.addEventListener(type,event=>{
+                        if(event.target!==script || !event.isTrusted || event.bubbles ||
+                           document.currentScript!==null)throw Error('Incorrect script event');
+                        seen.push(type);
+                    });
+                }
+                document.addEventListener('DOMContentLoaded',()=>{
+                    document.getElementById('result').textContent=seen.join(' ');
+                });
+                </script>
+                <script id="blocked-script" src="/ready.js" integrity="sha256-wrong"></script>
+                <script id="loaded-script" src="/ready.js" defer></script>'''
+        if self.path == '/dynamic-scripts':
+            body += br'''<script nonce="boot">
+                const seen=[];
+                function add(src, nonce, integrity) {
+                    return new Promise(resolve=>{
+                        const el=document.createElement('script');
+                        el.src=src;
+                        if(nonce)el.setAttribute('nonce',nonce);
+                        if(integrity)el.integrity=integrity;
+                        el.onload=e=>resolve(e.isTrusted && document.currentScript===null?'load':'bad load');
+                        el.onerror=e=>resolve(e.isTrusted && document.currentScript===null?'error':'bad error');
+                        document.head.appendChild(el);
+                    });
+                }
+                const inert=document.createElement('div');
+                inert.innerHTML='<script src="/never-inert.js"><\/script>';
+                document.body.appendChild(inert);
+                (async()=>{
+                    const loaded=await add('/dynamic-ok.js','boot');
+                    const blocked=await add('/never-policy.js');
+                    const integrity=await add('/dynamic-ok.js','boot','sha256-wrong');
+                    const cross=await add('//localhost:'+location.port+'/unshared-script.js','boot');
+                    if(loaded==='load' && blocked==='error' && integrity==='error' && cross==='error' && seen.join(',')==='executed'){
+                        const large=await add('/dynamic-large.js','boot');
+                        document.getElementById('result').textContent='Dynamic scripts verified '+large;
+                    }
+                })();
+                </script>'''
+        if self.path == '/dynamic-embed':
+            body += b'''<script nonce="boot">
+                const seen=[];
+                window.addEventListener('error',e=>{
+                    if(e.message==='Script error.' && e.error===null)e.preventDefault();
+                    else seen.push('unmuted');
+                });
+                const script=document.createElement('script');
+                script.src='//localhost:'+location.port+'/embeddable.js';
+                script.setAttribute('nonce','boot');
+                script.onload=()=>{
+                    if(seen.join(',')==='executed')
+                        document.getElementById('result').textContent='Embedded classic script verified';
+                };
+                document.head.appendChild(script);
+                </script>'''
+        if self.path == '/dynamic-cors':
+            body += b'''<script nonce="boot">
+                const seen=[];
+                function load(path,mode,nonce='boot'){
+                    return new Promise(resolve=>{
+                        const script=document.createElement('script');
+                        script.src='//localhost:'+location.port+path;
+                        script.crossOrigin=mode;
+                        script.setAttribute('nonce',nonce);
+                        script.onload=()=>resolve('load');
+                        script.onerror=()=>resolve('error');
+                        document.head.appendChild(script);
+                    });
+                }
+                (async()=>{
+                    const loaded=await load('/allowed-cross.js','anonymous');
+                    const denied=await load('/denied-cross.js','');
+                    const credentials=await load('/never-credentialed.js','use-credentials');
+                    const policy=await load('/never-csp.js','anonymous','wrong');
+                    if([loaded,denied,credentials,policy].join(' ')==='load error error error' &&
+                       seen.join(' ')==='approved')
+                        document.getElementById('result').textContent='Anonymous script verified';
+                })();
+                </script>'''
+        if self.path == '/other-origin':
+            origin = f'http://localhost:{self.server.server_port}'.encode()
+            body += b'<script src="' + origin + b'/other.js"></script>'
+            body += b'<link rel="stylesheet" href="' + origin + b'/denied.css">'
+            body += b'<link rel="stylesheet" href="' + origin + b'/allowed.css">'
+            body += b'<link rel="stylesheet" crossorigin="use-credentials" href="' + origin + b'/credentialed.css">'
+            body += b'<p class="cross-hide">Cross-origin stylesheet should hide this</p>'
+        if self.path == '/other-style-csp':
+            origin = f'http://localhost:{self.server.server_port}'.encode()
+            body += b'<link rel="stylesheet" href="' + origin + b'/never-style.css">'
+        if self.path in ['/denied.css','/allowed.css']:
+            origin=f'http://127.0.0.1:{self.server.server_port}'
+            assert self.headers.get('Origin') == origin and not self.headers.get('Cookie')
+            mime='text/css'
+            body=b'.cross-hide {display:none}' if self.path == '/allowed.css' else b'h1 {display:none}'
         if self.path == '/template-inert':
             body += b'''<template id="inert"><base href="/wrong-base/"><meta http-equiv="Content-Security-Policy" content="script-src 'none'; style-src 'none'"><style>h1{display:none}</style><link rel="stylesheet" href="/inert-template.css"><script src="/inert-template.js"></script><script>throw new Error('Inert template script ran');</script><p>Invisible template content</p></template><script src="/template-active.js"></script>'''
         if self.path == '/huge.css':
@@ -53,8 +156,35 @@ class Handler(BaseHTTPRequestHandler):
                 body = b'globalThis.resourceOrder="first";'
             if self.path == '/last.js':
                 body = b'document.getElementById("result").textContent=resourceOrder+" then last";'
+            if self.path == '/deferred.js':
+                body = b'document.getElementById("result").textContent=deferredOrder+" then deferred "+document.readyState;'
+            if self.path == '/ready.js':
+                body = b"seen.push('executed');"
+            if self.path == '/dynamic-ok.js':
+                body = b"if(document.currentScript?.getAttribute('src')==='/dynamic-ok.js')seen.push('executed');"
+            if self.path == '/dynamic-large.js':
+                body = b'/*' + b'x' * 1_010_000 + b'*/'
+            if self.path == '/unshared-script.js':
+                body = b"seen.push('unexpected');"
+            if self.path == '/embeddable.js':
+                assert not self.headers.get('Cookie') and not self.headers.get('Origin')
+                body = b"seen.push('executed');throw new Error('Embedded error detail');"
+            if self.path in ['/allowed-cross.js','/denied-cross.js']:
+                origin=f'http://127.0.0.1:{self.server.server_port}'
+                assert self.headers.get('Origin') == origin and not self.headers.get('Cookie')
+                body = b"seen.push('approved');" if self.path == '/allowed-cross.js' else b"seen.push('denied');"
         self.send_response(200)
         self.send_header('Content-Type', mime)
+        if self.path == '/allowed.css':
+            self.send_header('Access-Control-Allow-Origin', origin)
+        if self.path == '/other-style-csp':
+            self.send_header('Content-Security-Policy', "style-src 'self'")
+        if self.path in ['/dynamic-scripts','/dynamic-cors','/dynamic-embed']:
+            self.send_header('Content-Security-Policy', "script-src 'nonce-boot'; connect-src 'none'")
+        if self.path == '/embeddable.js':
+            self.send_header('Cross-Origin-Resource-Policy', 'cross-origin')
+        if self.path == '/allowed-cross.js':
+            self.send_header('Access-Control-Allow-Origin',origin)
         if self.path != '/unknown-length.js':
             self.send_header('Content-Length', str(len(body) + (100 if self.path == '/partial.js' else 0)))
         self.end_headers()
@@ -82,7 +212,7 @@ try:
                 s.wait_for('Create profile')
                 s.send(b'resource\r')
                 s.wait_for('Welcome to Metis')
-                for path in ['/large', '/aggregate', '/encoded', '/encoded-aggregate', '/bad-integrity', '/too-big', '/unknown-length', '/truncated', '/style-first', '/script-order', '/template-inert']:
+                for path in ['/large', '/aggregate', '/encoded', '/encoded-aggregate', '/bad-integrity', '/too-big', '/unknown-length', '/truncated', '/style-first', '/script-order', '/defer-order', '/script-events', '/dynamic-scripts', '/dynamic-cors', '/dynamic-embed', '/template-inert', '/other-origin', '/other-style-csp']:
                     before = len(server.requests)
                     s.send(('\x0c' + base + path + '\r').encode())
                     s.wait_loaded(base + path)
@@ -95,10 +225,41 @@ try:
                         expected = 'Followup executed'
                     if path == '/script-order':
                         expected = 'first then last'
+                    if path == '/defer-order':
+                        expected = 'inline loading then deferred interactive'
+                    if path == '/script-events':
+                        expected = 'error executed load'
+                    if path == '/dynamic-scripts':
+                        expected = 'Dynamic scripts verified ' + ('load' if limit == 2_000_000 else 'error')
+                    if path == '/dynamic-cors':
+                        expected = 'Anonymous script verified'
+                    if path == '/dynamic-embed':
+                        expected = 'Embedded classic script verified'
                     if path == '/template-inert':
                         expected = 'Template boundaries verified'
                     s.wait_for(expected)
                     assert 'OVERBUDGET SCRIPT RAN' not in s.screen_text()
+                    if path == '/dynamic-scripts':
+                        assert server.requests[before:] == ['/dynamic-scripts', '/dynamic-ok.js', '/dynamic-ok.js', '/unshared-script.js', '/dynamic-large.js'], server.requests[before:]
+                    if path == '/dynamic-cors':
+                        assert server.requests[before:] == ['/dynamic-cors', '/allowed-cross.js', '/denied-cross.js'], server.requests[before:]
+                    if path == '/dynamic-embed':
+                        assert server.requests[before:] == ['/dynamic-embed', '/embeddable.js'], server.requests[before:]
+                    if path == '/other-origin':
+                        assert 'Cross-origin stylesheet should hide this' not in s.screen_text()
+                        s.send(b'\x1b[19~')
+                        s.wait_for('Cross-origin script blocked')
+                        s.wait_for('CORS stylesheet response denied')
+                        s.wait_for('Cross-origin stylesheet blocked')
+                        assert server.requests[before:] == ['/other-origin', '/denied.css', '/allowed.css'], server.requests[before:]
+                        s.send(b'\x1b')
+                        s.wait_for(expected)
+                    if path == '/other-style-csp':
+                        assert server.requests[before:] == ['/other-style-csp'], server.requests[before:]
+                        s.send(b'\x1b[19~')
+                        s.wait_for('Resource blocked by CSP')
+                        s.send(b'\x1b')
+                        s.wait_for(expected)
                     if path == '/template-inert':
                         assert server.requests[before:] == ['/template-inert', '/template-active.js'], server.requests[before:]
                         assert 'Invisible template content' not in s.screen_text()

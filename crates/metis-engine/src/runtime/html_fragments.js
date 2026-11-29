@@ -72,12 +72,16 @@
         if(child.nodeName==='#text')data={tag:'#text',text:child.value};
         else if(child.nodeName==='#comment')data={tag:'#comment',text:child.data};
         else {
-          const attrs=create(null);
-          for(const attribute of child.attrs)attrs[attribute.prefix?attribute.prefix+':'+attribute.name:attribute.name]=attribute.value;
+          const attrs=create(null),attribute_namespaces=create(null);
+          for(const attribute of child.attrs){
+            const key=attribute.prefix?attribute.prefix+':'+attribute.name:attribute.name;
+            attrs[key]=attribute.value;
+            if(attribute.namespace)attribute_namespaces[key]=[attribute.namespace,attribute.name];
+          }
           // Fragment-inserted scripts are inert. Inline event attributes stay
           // text-only too, until their CSP admission can be implemented without
           // exposing compilation or policy callbacks to untrusted JavaScript.
-          data={tag:child.tagName,namespace:child.namespaceURI,attrs,skipHandlers:true};
+          data={tag:child.tagName,namespace:child.namespaceURI,attrs,attribute_namespaces,skipHandlers:true};
         }
         const node=dom.make(data,document);dom.append(parent,node);
         if(child.content){const content=dom.content(node);pending.push([child.content,content,dom.owner(content)]);}
@@ -86,15 +90,18 @@
     }
     return result;
   }
-  function set(element,value){
+  function parse(element,value,owner){
     check(element);
-    if(value===null)value='';else {if(typeof value==='symbol')throw new TypeError('Cannot convert Symbol to DOMString');value=string(value);}
     if(value.length>MAX_TEXT)quota();
     const tree=parseFragment(context(element),value,{treeAdapter:boundedAdapter(),scriptingEnabled:true});
     validate(tree);
-    const target=dom.content(element)||element,fragment=makeFragment(tree,dom.owner(target));
-    // Build and validate before replacing: invalid/oversized input leaves the
-    // old children, their listeners and observer state intact.
+    return makeFragment(tree,owner);
+  }
+  function set(element,value){
+    if(value===null)value='';else {if(typeof value==='symbol')throw new TypeError('Cannot convert Symbol to DOMString');value=string(value);}
+    const target=dom.content(element)||element;
+    const fragment=parse(element,value,dom.owner(target));
+    // Build and validate before replacing to preserve the old children on failure.
     dom.replace(target,fragment);
   }
   function get(element){
@@ -121,5 +128,5 @@
     }
     const output=serialize(root,{treeAdapter:adapter,scriptingEnabled:true});if(output.length>MAX_TEXT*2)quota();return output;
   }
-  return {get,set};
+  return {get,set,parse};
 })

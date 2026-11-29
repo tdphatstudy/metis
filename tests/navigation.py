@@ -79,11 +79,23 @@ class Handler(BaseHTTPRequestHandler):
             headers['Content-Security-Policy'] = "base-uri 'none'"
             body = '''<base href="/forbidden/"><h1>Blocked base source</h1><a id="go" href="/forbidden">Navigate fallback</a><script>
                 document.getElementById('go').addEventListener('click',event=>{event.preventDefault();location.assign('landing');});</script>'''
+        elif path == '/state-history':
+            body = """<p id="state">State history pending</p><script>
+                const state=document.getElementById('state');
+                history.replaceState({value:'first'},'');
+                history.pushState({value:'second'},'');
+                onpopstate=event=>{
+                    if(!event.isTrusted || event.state.value!=='first' || history.length!==2)
+                        throw new Error('Incorrect state traversal');
+                    state.textContent='State history retained document';
+                };
+                history.back();
+                </script>"""
         elif path == '/hash':
-            body = '''<p id="state">Hash pending</p><a id="go" href="/forbidden">Change fragment</a><p id="count">Hash count 0</p><script>
+            body = '''<base href="/ignored/"><p id="state">Hash pending</p><a id="go" href="/forbidden">Change fragment</a><p id="count">Hash count 0</p><script>
                 let count=0,events=0;document.getElementById('state').textContent='Hash initial '+location.hash;
                 addEventListener('hashchange',event=>{if(!(event instanceof HashChangeEvent) || event.target!==window)throw new Error('hash event identity');document.getElementById('state').textContent='Hash event '+(++events)+' '+location.hash;});
-                document.getElementById('go').addEventListener('click',event=>{event.preventDefault();document.getElementById('count').textContent='Hash count '+(++count);location.assign('#done');});</script>'''
+                document.getElementById('go').addEventListener('click',event=>{event.preventDefault();document.getElementById('count').textContent='Hash count '+(++count);location.hash='done';});</script>'''
         elif path.startswith('/blocked/'):
             kind = path.rsplit('/', 1)[1]
             target = {'file': 'file:///etc/passwd', 'javascript': 'javascript:document.title="executed"',
@@ -152,6 +164,8 @@ try:
                 session.send(b'\r'); session.wait_loaded(base + '/first/landing'); session.wait_for('Request-time base verified')
                 visit('/base-blocked', 'Blocked base source')
                 session.send(b'\r'); session.wait_loaded(base + '/landing'); session.wait_for('Navigation landing')
+                visit('/state-history', 'State history retained document')
+                assert sum(path == '/state-history' for path, _ in server.requests) == 1
                 before = sum(path == '/hash' for path, _ in server.requests)
                 visit('/hash#start', 'Hash initial #start')
                 session.send(b'\r'); session.wait_for('Hash event 1 #done'); session.wait_for('Hash count 1')

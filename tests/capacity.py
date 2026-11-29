@@ -54,6 +54,13 @@ class Handler(BaseHTTPRequestHandler):
             '/loop': b'<script>while(true){}</script>',
             '/recovery': b'<script src="/small.js"></script>',
         }
+        if self.path in ('/large-document', '/oversize-document'):
+            size = 2_700_000 if self.path == '/large-document' else 4_000_001
+            body = (b'<script id="payload" type="application/json">"' + b'x' * size + b'"</script>'
+                    b'<p id="result">Large document static fallback</p><button id="go">Check payload</button>'
+                    b'<script>const check=()=>{if(document.getElementById("payload").text.length>2700000)'
+                    b'document.getElementById("result").textContent="Large document data retained";};'
+                    b'check();document.getElementById("go").onclick=()=>{check();document.title="Retained data verified";};</script>')
         body += paths.get(self.path, b'')
         if self.path.endswith('.js'):
             mime = 'application/javascript; charset=utf-8'
@@ -127,7 +134,7 @@ def saved_profile_mode(base):
             session.send(b's');session.wait_for('Resource preset: standard')
             session.send(b'\x1b[B'*7+b'\r');session.wait_for('Resource preset saved; reopen this profile to apply')
             settings=tomllib.loads(pathlib.Path(data,'config/metis/profiles/saved/config.toml').read_text())
-            assert settings['limits']['mode']=='expanded' and settings['limits']['javascript_memory_mb']==96,settings
+            assert settings['limits']['mode']=='expanded' and settings['limits']['javascript_memory_mb']==128,settings
             session.send(b'\x1b');session.wait_for('Safe recovery executed')
             session.send(b'q');assert session.wait_exit()==0
         finally:session.close()
@@ -161,7 +168,7 @@ def main():
     server.requests = []
     threading.Thread(target=server.serve_forever, daemon=True).start()
     base = f'http://127.0.0.1:{server.server_port}'
-    report = {'large_script_bytes': len(LARGE), 'expanded_resource_bytes': 24_000_000, 'modes': []}
+    report = {'large_script_bytes': len(LARGE), 'expanded_page_bytes': 4_000_000, 'expanded_resource_bytes': 24_000_000, 'modes': []}
     try:
         for mode in ['standard', 'expanded']:
             with tempfile.TemporaryDirectory(prefix='metis-capacity-') as data:
@@ -231,8 +238,16 @@ def main():
                         diagnostic(('Request timed out', 'Request failed'))
                         navigate('/wire-escaped', 'Unable to load page')
                         session.wait_for('serialized frame limit')
+                        started = time.monotonic()
                         navigate('/loop', 'Original capacity document')
+                        assert 3.5 <= time.monotonic() - started < 10, 'startup escaped its bounded allowance'
                         diagnostic('JavaScript failed')
+                    if mode == 'standard':
+                        navigate('/large-document', 'Document read failed (2000000 byte limit, standard mode)')
+                    else:
+                        navigate('/large-document', 'Large document data retained')
+                        session.send(b'\r'); session.wait_for('Retained data verified')
+                        navigate('/oversize-document', 'Document read failed (4000000 byte limit, expanded mode)')
                     navigate('/recovery', 'Safe recovery executed')
                     session.send(b'q')
                     assert session.wait_exit() == 0
@@ -247,7 +262,7 @@ def main():
                     session.close()
         saved_profile_mode(base)
         print(json.dumps(report, indent=2))
-        print('PASS: standard rejection, expanded 10.8 MB escaped script execution, aggregate/unknown-length/decoded/truncated/SRI/timeout limits, saved presets/session isolation and recovery')
+        print('PASS: standard rejection, expanded 2.7 MB HTML and 10.8 MB escaped script execution, aggregate/unknown-length/decoded/truncated/SRI/timeout limits, saved presets/session isolation and recovery')
     finally:
         server.shutdown()
         server.server_close()

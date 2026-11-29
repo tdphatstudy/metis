@@ -1,10 +1,27 @@
-(DOMException => {
+((DOMException, attribute) => {
   'use strict';
   const lower = text => text.replace(/[A-Z]/g, c => c.toLowerCase());
   const space = c => c !== undefined && /[\t\n\f\r ]/.test(c);
   const nameStart = c => c !== undefined && /[A-Za-z_\u0080-\uFFFF]/.test(c);
   const nameChar = c => nameStart(c) || (c !== undefined && /[0-9-]/.test(c));
   const words = text => text.split(/[\t\n\f\r ]+/).filter(Boolean);
+  const apply=Reflect.apply, indexOf=String.prototype.indexOf, charCodeAt=String.prototype.charCodeAt;
+  function wordBoundary(text,index) {
+    const code=apply(charCodeAt,text,[index]);
+    return code===32 || code===9 || code===10 || code===12 || code===13;
+  }
+  function hasWord(text,word) {
+    if(!text || !word)return false;
+    let start=0;
+    for(;;) {
+      start=apply(indexOf,text,[word,start]);
+      if(start<0)return false;
+      const end=start+word.length;
+      if((start===0 || wordBoundary(text,start-1)) &&
+         (end===text.length || wordBoundary(text,end)))return true;
+      start=end;
+    }
+  }
   const syntax = () => { throw new DOMException('Invalid selector', 'SyntaxError'); };
   const unsupported = feature => { throw new DOMException('Selector feature unsupported: ' + feature, 'NotSupportedError'); };
   const cache = new Map();
@@ -78,7 +95,7 @@
       this.i++; this.whitespace();
       if (this.source[this.i] === '|' || this.source[this.i] === '*') unsupported('attribute namespaces');
       const name = lower(this.identifier()); this.whitespace();
-      if (this.source[this.i] === ']') { this.i++; return {match: node => node.hasAttribute(name)}; }
+      if (this.source[this.i] === ']') { this.i++; return {match: node => attribute(node,name)!==null}; }
       let operator = this.source[this.i++];
       if (operator !== '=') {
         if (!['~','|','^','$','*'].includes(operator) || this.source[this.i++] !== '=') syntax();
@@ -97,12 +114,12 @@
       const fold = flag === 'i' || (flag === null && insensitive.has(name));
       if (fold) value = lower(value);
       return {match: node => {
-        let actual = node.getAttribute(name);
+        let actual = attribute(node,name);
         if (actual === null) return false;
         if (fold) actual = lower(actual);
         switch (operator) {
           case '=': return actual === value;
-          case '~=': return value !== '' && !/[\t\n\f\r ]/.test(value) && words(actual).includes(value);
+          case '~=': return !/[\t\n\f\r ]/.test(value) && hasWord(actual,value);
           case '|=': return actual === value || actual.startsWith(value + '-');
           case '^=': return value !== '' && actual.startsWith(value);
           case '$=': return value !== '' && actual.endsWith(value);
@@ -222,7 +239,8 @@
         this.comments(); const c = this.source[this.i];
         if (c === '#' || c === '.') {
           this.i++; const value = this.identifier();
-          tests.push({match: node => c === '#' ? node.id === value : words(node.className).includes(value)});
+          const validClass = !/[\t\n\f\r ]/.test(value);
+          tests.push({match: node => c === '#' ? attribute(node,'id') === value : validClass && hasWord(attribute(node,'class'),value)});
         } else if (c === '[') tests.push(this.attribute());
         else if (c === ':') tests.push(this.pseudo());
         else break;
@@ -254,6 +272,7 @@
     if (!node) return false;
     const part = complex.parts[index];
     if (node.nodeType !== 1 && !(node === scope && node.nodeType === 11 && part.tests.every(test => test.virtual))) return false;
+    if (complex.parts.length === 1) return part.tests.every(test => test.match(node, scope, state));
     let memo = state.memo.get(node);
     const key = complex.id * 1024 + index;
     if (memo?.has(key)) return memo.get(key);
@@ -294,5 +313,5 @@
       return node => matchList(node, list, scope, state);
     };
   }
-  return {compile, lower, words};
+  return {compile, hasWord, lower, words};
 })

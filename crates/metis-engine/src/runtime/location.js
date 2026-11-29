@@ -1,4 +1,4 @@
-((DOMException, Event, initialParts, readBase) => {
+((DOMException, Event, initialParts, readBase, setComponent) => {
   'use strict';
 
   // This bridge owns no URL parser or network permission. Only broker-committed
@@ -75,6 +75,9 @@
       if (base !== null && typeof base !== 'string') throw new TypeError('Invalid navigation base candidate');
       if (base !== null) base = usvString(base, true);
     }
+    queue(kind,target,base);
+  }
+  function queue(kind,target,base) {
     if (calls >= callLimit) throw new DOMException('Navigation call limit exceeded', 'QuotaExceededError');
     calls++;
     queued = freeze({kind, target, base});
@@ -94,8 +97,13 @@
     };
     if (key === 'href') descriptor.set = function(value) { receiver(this); enqueue('assign', value); };
     else if (key !== 'origin') descriptor.set = function(value) {
-      receiver(this); usvString(value);
-      throw new DOMException('Location component setters require URL parsing support', 'NotSupportedError');
+      receiver(this);
+      const input=usvString(value,true);
+      if (typeof setComponent !== 'function' || !['pathname','search','hash'].includes(key))
+        throw new DOMException('Unsupported Location component', 'NotSupportedError');
+      const target=setComponent(current.href,key,input);
+      if (key === 'hash' && (fragment(target) ?? '') === (fragment(current.href) ?? '')) return;
+      queue('assign', bounded(target), null);
     };
     Object.defineProperty(location, key, descriptor);
   }

@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
-pub const MAX_INPUT: usize = 2_000_000;
+pub const MAX_INPUT: usize = crate::limits::ResourceMode::Standard.page_bytes_ceiling();
 pub const MAX_OUTPUT: usize = 8_000_000;
 pub const MAX_NODES: usize = 50_000;
 pub const MAX_LINES: usize = 30_000;
@@ -82,6 +82,8 @@ pub struct Resource {
     pub script: bool,
     pub nonce: Option<String>,
     pub integrity: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub use_credentials: bool,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Link {
@@ -322,6 +324,21 @@ pub fn safe_text(s: &str) -> String {
         .collect()
 }
 
+fn skips_layout(element: ElementRef<'_>) -> bool {
+    matches!(
+        element.value().name(),
+        "head" | "script" | "style" | "template" | "iframe" | "noscript"
+    )
+}
+
+fn action_label_for(element: ElementRef<'_>) -> Option<&str> {
+    element
+        .value()
+        .attr("aria-label")
+        .filter(|label| !label.trim().is_empty())
+        .or_else(|| element.value().attr("title"))
+}
+
 struct Layout {
     page: Page,
     line: String,
@@ -330,15 +347,35 @@ struct Layout {
     left: usize,
     space: bool,
     visited: usize,
+    visible_glyphs: usize,
     painting: bool,
     sheet: std::rc::Rc<crate::css::Sheet>,
     style: TextStyle,
     policy: crate::csp::Policy,
 }
 impl Layout {
+    fn element_style(
+        &self,
+        element: ElementRef<'_>,
+        parent: &crate::css::Style,
+    ) -> crate::css::Style {
+        self.sheet.style_allowed(
+            element,
+            parent,
+            self.policy.inline(
+                element.value().attr("style").unwrap_or(""),
+                false,
+                true,
+                None,
+            ),
+        )
+    }
     fn push(&mut self, c: char) -> Result<()> {
         let start = self.line.len();
         self.line.push(c);
+        if !c.is_whitespace() {
+            self.visible_glyphs += 1;
+        }
         if self.style != TextStyle::default() {
             let end = self.line.len();
             let line = self.page.lines.len();
@@ -429,15 +466,22 @@ impl Layout {
         Ok(())
     }
     fn normal(&mut self, text: &str) -> Result<()> {
+        self.flow(text, false)
+    }
+    fn flow(&mut self, text: &str, preserve_lines: bool) -> Result<()> {
         // Tokenize without losing whitespace boundaries between DOM text nodes.
         let mut word = String::new();
         for c in text.chars() {
-            if c.is_whitespace() {
+            if matches!(c, ' ' | '\t' | '\n' | '\r' | '\x0c') {
                 if !word.is_empty() {
                     self.word(&word)?;
                     word.clear();
                 }
-                self.space = true;
+                if preserve_lines && c == '\n' {
+                    self.flush()?;
+                } else {
+                    self.space = true;
+                }
             } else if !c.is_control() {
                 word.push(c);
             }
@@ -500,7 +544,7 @@ impl Layout {
     ) -> Result<bool> {
         let element = ElementRef::wrap(node).expect("table element");
         let selector = Selector::parse("tr").expect("selector");
-        let rows: Vec<Vec<_>> = element
+        let rows: Vec<_> = element
             .select(&selector)
             .filter(|row| crate::html_tree::active(*row))
             .filter(|row| {
@@ -510,20 +554,35 @@ impl Layout {
                     .is_some_and(|t| t.id() == node.id())
             })
             .take(1025)
-            .map(|row| {
-                row.children()
+            .filter_map(|row| {
+                let group = row
+                    .parent()
+                    .and_then(ElementRef::wrap)
+                    .filter(|group| matches!(group.value().name(), "thead" | "tbody" | "tfoot"));
+                let inherited = group.map(|group| self.element_style(group, parent));
+                if inherited.as_ref().is_some_and(|style| style.hidden) {
+                    return None;
+                }
+                let style = self.element_style(row, inherited.as_ref().unwrap_or(parent));
+                if style.hidden {
+                    return None;
+                }
+                let cells: Vec<_> = row
+                    .children()
                     .filter_map(ElementRef::wrap)
                     .filter(|e| matches!(e.value().name(), "td" | "th"))
-                    .collect()
+                    .filter(|cell| !self.element_style(*cell, &style).hidden)
+                    .collect();
+                (!cells.is_empty()).then_some((cells, style))
             })
             .collect();
         if rows.is_empty() || rows.len() > 1024 {
             return Ok(false);
         }
-        let columns = rows.iter().map(Vec::len).max().unwrap_or(0);
+        let columns = rows.iter().map(|(cells, _)| cells.len()).max().unwrap_or(0);
         if columns == 0
             || columns > 16
-            || rows.iter().flatten().any(|e| {
+            || rows.iter().flat_map(|(cells, _)| cells).any(|e| {
                 ["colspan", "rowspan"]
                     .iter()
                     .any(|name| e.value().attr(name).is_some_and(|v| v != "1"))
@@ -545,12 +604,30 @@ impl Layout {
             .saturating_sub(left + separator.len() * (columns - 1))
             .max(columns * 3);
         let mut widths = vec![3usize; columns];
-        for row in &rows {
+        let actions = Selector::parse("a[href],button[data-metis-node-id]:not([disabled])")
+            .expect("selector");
+        let mut action_number = self.page.links.len();
+        for (row, _) in &rows {
             for (col, cell) in row.iter().enumerate() {
                 let text = crate::html_tree::text(*cell);
                 let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
                 let width = unicode_width::UnicodeWidthStr::width(text.as_str());
-                widths[col] = widths[col].max(width.clamp(3, 40));
+                let mut marker_width = 0usize;
+                for action in cell
+                    .select(&actions)
+                    .filter(|action| crate::html_tree::active(*action))
+                {
+                    if action
+                        .value()
+                        .attr("href")
+                        .is_some_and(|href| href.len() > 8192)
+                    {
+                        continue;
+                    }
+                    action_number += 1;
+                    marker_width += action_number.ilog10() as usize + 3;
+                }
+                widths[col] = widths[col].max((width + marker_width).clamp(3, 40));
                 // Replaced controls/images contribute intrinsic width even
                 // though their DOM text is empty (notably search forms).
                 for control in cell
@@ -574,20 +651,8 @@ impl Layout {
         }
         let requested: Vec<_> = (0..columns)
             .map(|col| {
-                rows.iter().filter_map(|row| row.get(col)).find_map(|cell| {
-                    self.sheet
-                        .style_allowed(
-                            *cell,
-                            parent,
-                            self.policy.inline(
-                                cell.value().attr("style").unwrap_or(""),
-                                false,
-                                true,
-                                None,
-                            ),
-                        )
-                        .width
-                })
+                rows.iter()
+                    .find_map(|(row, style)| self.element_style(*row.get(col)?, style).width)
             })
             .collect();
         if requested.iter().any(Option::is_some) {
@@ -615,18 +680,26 @@ impl Layout {
             };
             widths[index] -= 1;
         }
-        self.columns(rows, parent, depth, widths, separator, 0)?;
+        self.columns(
+            rows.iter().map(|(cells, style)| (cells.as_slice(), style)),
+            depth,
+            widths,
+            separator,
+            0,
+        )?;
         Ok(true)
     }
-    fn columns(
+    fn columns<'a, 'b, 'c>(
         &mut self,
-        rows: Vec<Vec<ElementRef<'_>>>,
-        parent: &crate::css::Style,
+        rows: impl IntoIterator<Item = (&'b [ElementRef<'a>], &'c crate::css::Style)>,
         depth: usize,
         mut widths: Vec<usize>,
         separator: &str,
         row_gap: usize,
-    ) -> Result<()> {
+    ) -> Result<()>
+    where
+        'a: 'b,
+    {
         struct Cell {
             lines: Vec<String>,
             runs: Vec<TextRun>,
@@ -642,9 +715,9 @@ impl Layout {
         let left = self.left;
         let limit = self.width;
         let mut rendered = Vec::new();
-        for row in rows {
+        for (row, parent) in rows {
             let mut cells = Vec::new();
-            for (column, cell) in row.into_iter().enumerate() {
+            for (column, cell) in row.iter().enumerate() {
                 let first_run = self.page.runs.len();
                 let first_link = self.page.links.len();
                 let first_image = self.page.images.len();
@@ -653,7 +726,7 @@ impl Layout {
                 let first_border = self.page.borders.len();
                 self.left = 0;
                 self.width = widths[column];
-                self.walk(*cell, depth, parent)?;
+                self.walk(**cell, depth, parent)?;
                 self.boundary()?;
                 let mut lines = self.page.lines.split_off(table_base);
                 if lines.is_empty() {
@@ -803,27 +876,32 @@ impl Layout {
         {
             return Ok(false);
         }
-        let children: Vec<_> = node
+        let mut children = Vec::new();
+        let mut positioned = Vec::new();
+        for child in node
             .children()
             .filter_map(ElementRef::wrap)
-            .filter(|child| {
-                !self
-                    .sheet
-                    .style_allowed(
-                        *child,
-                        style,
-                        self.policy.inline(
-                            child.value().attr("style").unwrap_or(""),
-                            false,
-                            true,
-                            None,
-                        ),
-                    )
-                    .hidden
-            })
-            .take(1025)
-            .collect();
-        if children.is_empty() || children.len() > 1024 {
+            .filter(|child| !skips_layout(*child))
+        {
+            let child_style = self.sheet.style_allowed(
+                child,
+                style,
+                self.policy
+                    .inline(child.value().attr("style").unwrap_or(""), false, true, None),
+            );
+            if child_style.hidden {
+                continue;
+            }
+            if children.len() + positioned.len() == 1024 {
+                return Ok(false);
+            }
+            if child_style.positioned_outside_flow {
+                positioned.push(child);
+            } else {
+                children.push(child);
+            }
+        }
+        if children.is_empty() {
             return Ok(false);
         }
         let mut tracks = style
@@ -872,8 +950,12 @@ impl Layout {
             };
             widths[index] -= 1;
         }
-        let rows = children.chunks(count).map(|row| row.to_vec()).collect();
-        self.columns(rows, style, depth, widths, &" ".repeat(gap), style.row_gap)?;
+        let rows = children.chunks(count).map(|row| (row, style));
+        self.columns(rows, depth, widths, &" ".repeat(gap), style.row_gap)?;
+        // Keep overlay actions reachable in the terminal without reserving a track.
+        for child in positioned {
+            self.walk(*child, depth, style)?;
+        }
         Ok(true)
     }
     fn walk(
@@ -895,27 +977,26 @@ impl Layout {
         let mut padding = [0usize; 4];
         let mut border_cells = [0usize; 4];
         let mut style = inherited.clone();
+        let mut action_label = None;
+        let mut terminal_icon_action = false;
         match node.value() {
             Node::Text(t) => {
                 self.set_paint(inherited);
-                if inherited.preserve {
-                    self.pre(t)?;
-                } else {
-                    self.normal(t)?;
+                match inherited.white_space {
+                    crate::css::WhiteSpace::Normal => self.normal(t)?,
+                    crate::css::WhiteSpace::Preserve => self.pre(t)?,
+                    crate::css::WhiteSpace::PreserveLines => self.flow(t, true)?,
                 }
                 return Ok(());
             }
             Node::Element(el) => {
                 let tag = el.name();
-                if matches!(
-                    tag,
-                    "head" | "script" | "style" | "template" | "iframe" | "noscript"
-                ) || el.attr("hidden").is_some()
-                {
+                let element = ElementRef::wrap(node).expect("element node");
+                if skips_layout(element) {
                     return Ok(());
                 }
                 style = self.sheet.style_allowed(
-                    ElementRef::wrap(node).expect("element node"),
+                    element,
                     inherited,
                     self.policy
                         .inline(el.attr("style").unwrap_or(""), false, true, None),
@@ -983,15 +1064,53 @@ impl Layout {
                     remaining -= margin_right;
                     padding[1] = padding[1].min(remaining.saturating_sub(1));
                     let content = remaining - padding[1];
-                    self.left = old_left + margin_left + border_cells[3] + padding[3];
-                    let mut width = style.width.map(|w| w.resolve(content)).unwrap_or(content);
+                    let horizontal_edges =
+                        border_cells[1] + border_cells[3] + padding[1] + padding[3];
+                    let resolve_width = |length: crate::css::Length| {
+                        let width = length.resolve(available);
+                        if style.border_box {
+                            width.saturating_sub(horizontal_edges)
+                        } else {
+                            width
+                        }
+                    };
+                    let mut width = style.width.map(resolve_width).unwrap_or(content);
                     if let Some(max) = style.max_width {
-                        width = width.min(max.resolve(content));
+                        width = width.min(resolve_width(max));
                     }
                     if let Some(min) = style.min_width {
-                        width = width.max(min.resolve(content));
+                        width = width.max(resolve_width(min));
                     }
-                    self.width = self.left + width.clamp(1, content);
+                    // An icon's CSS width can be smaller than the terminal's
+                    // numbered text action. Fit the fallback in the available track.
+                    let numbered_action = !style.invisible
+                        && match tag {
+                            "a" => el.attr("href").is_some_and(|href| href.len() <= 8192),
+                            "button" => {
+                                el.attr("disabled").is_none()
+                                    && el.attr("data-metis-node-id").is_some()
+                            }
+                            _ => false,
+                        };
+                    let label = numbered_action
+                        .then(|| action_label_for(element))
+                        .flatten()
+                        .filter(|_| crate::html_tree::text(element).trim().is_empty());
+                    if let Some(label) = label {
+                        terminal_icon_action = true;
+                        let label = safe_text(&label.chars().take(160).collect::<String>());
+                        let marker = format!("[{}] ", self.page.links.len() + 1);
+                        width = width.max(UnicodeWidthStr::width(label.as_str()) + marker.len());
+                    }
+                    let width = width.clamp(1, content);
+                    let spare = content - width;
+                    let auto_left = if style.auto_margin_left {
+                        spare / if style.auto_margin_right { 2 } else { 1 }
+                    } else {
+                        0
+                    };
+                    self.left = old_left + margin_left + auto_left + border_cells[3] + padding[3];
+                    self.width = self.left + width;
                     let box_column = self.left - padding[3] - border_cells[3];
                     let box_right = self.width + padding[1] + border_cells[1];
                     if !style.invisible && border_cells.iter().any(|width| *width > 0) {
@@ -1082,8 +1201,20 @@ impl Layout {
                         element
                             .children()
                             .filter_map(ElementRef::wrap)
-                            .filter(|child| child.value().name() == "source")
+                            .filter(|child| {
+                                child.value().name() == "source"
+                                    && self.sheet.matches_media(child.value().attr("media"))
+                                    && child.value().attr("type").is_none_or(|hint| {
+                                        let mime = hint.split(';').next().unwrap_or("").trim();
+                                        mime.is_empty()
+                                            || mime.get(..6).is_some_and(|prefix| {
+                                                prefix.eq_ignore_ascii_case("video/")
+                                            })
+                                            || mime.eq_ignore_ascii_case("application/ogg")
+                                    })
+                            })
                             .filter_map(|child| child.value().attr("src"))
+                            .filter(|source| source.len() <= 8192 && !source.trim().is_empty())
                             .take(4)
                             .collect()
                     };
@@ -1091,7 +1222,7 @@ impl Layout {
                         if style.invisible || self.page.videos.len() >= 32 {
                             break;
                         }
-                        if source.len() <= 8192 {
+                        if !source.trim().is_empty() && source.len() <= 8192 {
                             self.page.videos.push(Video {
                                 target: safe_text(source).replace(['\n', '\t'], ""),
                                 label: safe_text(
@@ -1171,6 +1302,8 @@ impl Layout {
                             download: None,
                         });
                         self.normal(&format!("[{}]", self.page.links.len()))?;
+                        action_label =
+                            action_label_for(element).map(|label| (label, self.visible_glyphs));
                     }
                 }
                 if tag == "a" && !style.invisible {
@@ -1190,6 +1323,8 @@ impl Layout {
                             }),
                         });
                         self.normal(&format!("[{}]", self.page.links.len()))?;
+                        action_label =
+                            action_label_for(element).map(|label| (label, self.visible_glyphs));
                     }
                 }
             }
@@ -1197,15 +1332,29 @@ impl Layout {
         }
         let table = ElementRef::wrap(node).is_some_and(|e| e.value().name() == "table");
         if !(table && self.table(node, &style, depth + 1)?
-            || !table && self.grid(node, &style, depth + 1)?)
+            || !table && !terminal_icon_action && self.grid(node, &style, depth + 1)?)
         {
             for child in node.children() {
                 self.walk(child, depth + 1, &style)?;
             }
         }
+        if let Some((label, _)) = action_label.filter(|(_, glyphs)| *glyphs == self.visible_glyphs)
+        {
+            let label = safe_text(&label.chars().take(160).collect::<String>());
+            if !label.trim().is_empty() {
+                self.set_paint(&style);
+                self.normal(" ")?;
+                self.normal(&label)?;
+            }
+        }
         if block {
             self.boundary()?;
-            if let Some(height) = style.height {
+            if let Some(mut height) = style.height {
+                if style.border_box {
+                    height = height.saturating_sub(
+                        padding[0] + padding[2] + border_cells[0] + border_cells[2],
+                    );
+                }
                 let used = self.page.lines.len().saturating_sub(content_start);
                 for _ in used..height {
                     self.flush()?;
@@ -1254,7 +1403,24 @@ pub fn render_with_policy(
     document_url: &str,
     headers: &[String],
 ) -> Result<Page> {
-    if html.len() > MAX_INPUT {
+    render_with_policy_in_mode(
+        html,
+        width,
+        resources,
+        document_url,
+        headers,
+        crate::limits::ResourceMode::Standard,
+    )
+}
+pub fn render_with_policy_in_mode(
+    html: &[u8],
+    width: usize,
+    resources: &std::collections::BTreeMap<String, String>,
+    document_url: &str,
+    headers: &[String],
+    mode: crate::limits::ResourceMode,
+) -> Result<Page> {
+    if html.len() > mode.page_bytes_ceiling() {
         bail!("HTML exceeds input limit");
     }
     let document = Html::parse_document(&String::from_utf8_lossy(html));
@@ -1320,7 +1486,8 @@ pub fn render_with_policy(
                         .is_ok_and(|u| policy.resource(&u, false, node.value().attr("nonce")))
                     {
                         if let Some(content) = resources.get(href).filter(|body| {
-                            sheet.matches_media(node.value().attr("media"))
+                            node.value().attr("disabled").is_none()
+                                && sheet.matches_media(node.value().attr("media"))
                                 && node
                                     .value()
                                     .attr("integrity")
@@ -1335,6 +1502,10 @@ pub fn render_with_policy(
                             script: false,
                             nonce: node.value().attr("nonce").map(str::to_owned),
                             integrity: node.value().attr("integrity").map(str::to_owned),
+                            use_credentials: node
+                                .value()
+                                .attr("crossorigin")
+                                .is_some_and(|value| value.eq_ignore_ascii_case("use-credentials")),
                         });
                     }
                 }
@@ -1347,6 +1518,7 @@ pub fn render_with_policy(
                             script: true,
                             nonce: node.value().attr("nonce").map(str::to_owned),
                             integrity: node.value().attr("integrity").map(str::to_owned),
+                            use_credentials: false,
                         });
                     }
                 }
@@ -1376,6 +1548,7 @@ pub fn render_with_policy(
         left: 0,
         space: false,
         visited: 0,
+        visible_glyphs: 0,
         painting: true,
         sheet: std::rc::Rc::new(sheet),
         style: TextStyle::default(),
@@ -1418,6 +1591,46 @@ mod tests {
         .unwrap();
         assert_eq!(hidden_pre.lines, vec!["     ", "  ", "after"]);
     }
+    #[test]
+    fn terminal_numbered_icon_label_can_use_more_cells_than_the_css_icon() {
+        let html = r#"
+          <header style="display:flex">
+            <div>UCTalent</div>
+            <div>
+              <button style="display:inline-flex;box-sizing:border-box;width:40px;height:40px;padding:12px"
+                      data-metis-node-id="1" aria-label="Menu tài khoản"><svg><path d="M0 0"/></svg></button>
+            </div>
+          </header>
+        "#;
+        let page = render(html.as_bytes(), 80).unwrap();
+        assert_eq!(page.links.len(), 1);
+        assert!(
+            page.lines[page.links[0].line].contains("[1] Menu tài khoản"),
+            "{}",
+            page.text()
+        );
+    }
+
+    #[test]
+    fn labelled_icon_actions_render_a_fallback_when_children_paint_no_text() {
+        let html = br#"
+            <a href="/settings" aria-label="Open settings"><svg><path d="M0 0"/></svg></a>
+            <button data-metis-node-id="1" title="Toggle menu"><span style="display:none">Hidden</span></button>
+            <a href="/help" aria-label="Alternative help label">Help</a>
+            <a href="/invisible" style="visibility:hidden" aria-label="Secret"></a>
+        "#;
+        let page = render(html, 100).unwrap();
+        let text = page.text();
+        assert!(text.contains("[1] Open settings"), "{text}");
+        assert!(text.contains("[2] Toggle menu"), "{text}");
+        assert!(text.contains("Help"), "{text}");
+        assert!(
+            !text.contains("Alternative help label") && !text.contains("Secret"),
+            "{text}"
+        );
+        assert_eq!(page.links.len(), 3);
+    }
+
     #[test]
     fn invisible_boxes_keep_geometry_without_links_media_or_paint() {
         let page=render(b"<div style='visibility:hidden;border:solid red;background:blue;padding:1ch'><a href='/secret'>secret</a><img src='/secret.png' alt='hidden'><video src='/secret.webm'>hidden</video><button data-metis-node-id='1'>hidden</button><div style='visibility:visible;color:lime;border:solid green'>visible</div></div><a href='/public'>public</a>",80).unwrap();
@@ -1558,6 +1771,21 @@ mod tests {
         }
     }
     #[test]
+    fn video_source_candidates_skip_incompatible_type_hints() {
+        let page = render(
+            b"<video><source src='/manifest' type='application/dash+xml'><source src='/audio' type='audio/ogg'><source src='/movie' type='Video/WebM; codecs=vp8'><source src='/ogg' type='application/ogg'><source src='/unknown'></video>",
+            80,
+        )
+        .unwrap();
+        assert_eq!(
+            page.videos
+                .iter()
+                .map(|video| video.target.as_str())
+                .collect::<Vec<_>>(),
+            ["/movie", "/ogg", "/unknown"]
+        );
+    }
+    #[test]
     fn block_backgrounds_cover_padding_and_layer_children_inside_margins() {
         let page=render("<div style='background:red;margin:1ch;padding:1ch 2ch;width:12ch'><div style='background:blue'>日本語</div></div>".as_bytes(),40).unwrap();
         page.validate().unwrap();
@@ -1579,6 +1807,58 @@ mod tests {
             "padding paints even without text"
         );
         assert!(page.lines[inner.line].contains("日本語"));
+    }
+    #[test]
+    fn block_auto_margins_align_the_outer_box_without_clipping_text() {
+        let html = b"<section style='max-width:14ch;margin:0 auto;background:red;padding:0 2ch'>Centered</section>
+            <section style='width:50%;margin-left:auto;background:blue'>Right</section>
+            <section style='width:70ch;margin:0 auto;background:green'>Full width</section>";
+        for viewport in [20, 40] {
+            let page = render(html, viewport).unwrap();
+            page.validate().unwrap();
+            let positions: Vec<_> = page
+                .backgrounds
+                .iter()
+                .map(|b| (b.column, b.width))
+                .collect();
+            assert_eq!(
+                positions,
+                [
+                    ((viewport - 18) / 2, 18),
+                    (viewport / 2, viewport / 2),
+                    (0, viewport)
+                ]
+            );
+            assert!(page.text().contains("Centered") && page.text().contains("Right"));
+        }
+    }
+    #[test]
+    fn block_box_sizing_resolves_percentages_before_padding_and_borders() {
+        let html = b"<style>
+            section { width:50%; height:6ch; padding:1ch 2ch; border:1ch solid red }
+            .border { box-sizing:border-box; box-sizing:invalid }
+            </style>
+            <section class=border>Border box</section>
+            <section>Content box</section>
+            <section class=border style='width:1ch;min-width:12ch'>Minimum</section>
+            <section class=border style='max-width:12ch'>Maximum</section>
+            <section class=border style='width:1ch'>A</section>";
+        for viewport in [40, 80] {
+            let page = render(html, viewport).unwrap();
+            page.validate().unwrap();
+            let sizes: Vec<_> = page.borders.iter().map(|b| (b.width, b.height)).collect();
+            assert_eq!(
+                sizes,
+                [
+                    (viewport / 2, 6),
+                    (viewport / 2 + 6, 10),
+                    (12, 6),
+                    (12, 6),
+                    (7, 6)
+                ]
+            );
+            assert!(page.text().contains("A"));
+        }
     }
     #[test]
     fn column_backgrounds_remap_and_hostile_rectangles_fail_validation() {
@@ -1673,6 +1953,120 @@ mod tests {
         narrow.validate().unwrap();
     }
     #[test]
+    fn positioned_actions_keep_links_without_reserving_flex_tracks() {
+        let page = render(
+            br#"<style>
+              .floating { position:relative; position:fixed; position:invalid }
+              .overlay { position:absolute }
+            </style>
+            <main style="display:flex">
+              <a class="floating" href="/assistant">Open assistant</a>
+              <div>Primary content keeps the full width</div>
+              <button class="overlay" data-metis-node-id="7">Close</button>
+            </main>"#,
+            40,
+        )
+        .unwrap();
+        assert_eq!(page.lines[0].trim(), "Primary content keeps the full width");
+        assert_eq!(page.links.len(), 2);
+        assert!(page.lines[page.links[0].line].contains("Open assistant"));
+        assert!(page.lines[page.links[1].line].contains("Close"));
+    }
+
+    #[test]
+    fn table_tracks_respect_row_group_visibility_and_inheritance() {
+        let page = render(
+            br#"<table>
+              <thead hidden><tr style="display:table-row"><td><a href="/group">Hidden group</a></td></tr></thead>
+              <tbody style="color:green">
+                <tr style="display:none"><td><a href="/row">Hidden row</a></td></tr>
+                <tr hidden style="display:table-row">
+                  <td><a href="/first">First</a></td>
+                  <td hidden><a href="/cell">Hidden cell</a></td>
+                  <td><a href="/second">Second</a></td>
+                </tr>
+                <tr style="visibility:hidden"><td><a href="/invisible">Invisible</a></td></tr>
+              </tbody>
+            </table>"#,
+            80,
+        ).unwrap();
+        assert_eq!(
+            page.links
+                .iter()
+                .map(|link| link.target.as_str())
+                .collect::<Vec<_>>(),
+            ["/first", "/second"]
+        );
+        let line = &page.lines[page.links[0].line];
+        assert_eq!(page.links[0].line, page.links[1].line);
+        assert_eq!(line.matches(" | ").count(), 1, "{line}");
+        assert!(line.ends_with("[2]Second"), "{line}");
+        assert!(page
+            .runs
+            .iter()
+            .any(|run| run.style.color.as_deref() == Some("green")));
+        assert!(!page.text().contains("Hidden"));
+    }
+
+    #[test]
+    fn author_display_can_reveal_an_html_hidden_element_in_flex() {
+        let html = br#"
+          <style>.shown { display: block } .off { display: none !important }</style>
+          <main style="display:flex">
+            <div hidden class="shown"><a href="/visible">Visible</a></div>
+            <div hidden class="off" style="display:block"><a href="/off">Off</a></div>
+            <div hidden="until-found" class="shown"><a href="/find">Find later</a></div>
+            <div hidden style="display:invalid"><a href="/invalid">Invalid</a></div>
+            <template style="display:block"><a href="/inert">Inert</a></template>
+            <div hidden style="display:block"><a href="/inline">Inline reveal</a></div>
+          </main>
+        "#;
+        let page = render(html, 80).unwrap();
+        assert_eq!(
+            page.links
+                .iter()
+                .map(|link| link.target.as_str())
+                .collect::<Vec<_>>(),
+            ["/visible", "/inline"]
+        );
+        let blocked = render_with_policy(
+            html,
+            80,
+            &Default::default(),
+            "https://fixture.invalid/",
+            &["style-src 'none'".into()],
+        )
+        .unwrap();
+        assert!(blocked.links.is_empty(), "{:?}", blocked.links);
+    }
+
+    #[test]
+    fn grid_and_flex_do_not_place_non_rendered_children_in_tracks() {
+        for display in ["grid;grid-template-columns:1fr 1fr", "flex"] {
+            let html = format!(
+                "<main style='display:{display}'><div>Left</div>
+                 <div hidden>Hidden</div><template>Template</template>
+                 <script type='application/json'>{{}}</script><div style='display:none'>CSS hidden</div>
+                 <div style='visibility:hidden'>Invisible</div><div>Next row</div></main>"
+            );
+            let page = render(html.as_bytes(), 48).unwrap();
+            let lines: Vec<_> = page
+                .lines
+                .iter()
+                .filter(|line| !line.trim().is_empty())
+                .collect();
+            if display == "flex" {
+                assert_eq!(lines.len(), 1, "{}", page.text());
+                assert_eq!(lines[0].find("Next row"), Some(32), "{}", page.text());
+            } else {
+                assert_eq!(lines.len(), 2, "{}", page.text());
+                assert_eq!(lines[0].trim(), "Left");
+                assert_eq!(lines[1].trim_end(), "Next row");
+            }
+            assert!(!page.text().contains("Hidden"));
+        }
+    }
+    #[test]
     fn flex_column_and_background_cascade_are_stable() {
         let html=b"<div style='display:flex;flex-direction:column;background:#123;background-color:white'><p>First</p><p>Second</p></div>";
         for _ in 0..20 {
@@ -1705,6 +2099,30 @@ mod tests {
         assert_eq!(p.links[0].target, "/next");
         assert_eq!(p.links[0].line, 1);
     }
+    #[test]
+    fn display_rejects_invalid_overrides_and_respects_multi_keyword_flow() {
+        let page = render(
+            b"<style>.hidden {display:none} .hidden {display:bogus} .restored {display:block   flow-root}</style><div class=hidden>Secret <a href='/secret'>Hidden link</a></div><span>Lead</span><span class='hidden restored'>Restored</span><div>Start<div style='display:inline flow'> middle</div> end</div>",
+            80,
+        )
+        .unwrap();
+        assert_eq!(page.lines, ["Lead", "Restored", "Start middle end"]);
+        assert!(page.links.is_empty());
+    }
+
+    #[test]
+    fn white_space_pre_line_preserves_breaks_without_collapsing_nonbreaking_spaces() {
+        let page = render(
+            b"<style>div{white-space:pre-line} div{white-space:invalid}</style><div>one&nbsp;&nbsp;two   three<span style='white-space:inherit'>\r\n\n four\t five</span><b style='white-space:initial'>\n six</b></div>",
+            80,
+        )
+        .unwrap();
+        assert_eq!(
+            page.lines,
+            ["one\u{a0}\u{a0}two three", "", "four five six"]
+        );
+    }
+
     #[test]
     fn stylesheet_controls_visibility_and_preformatted_flow() {
         let p = render(b"<style>.hide {display:none} #code {white-space: pre}</style><div class='hide'>secret</div><div id='code'>a  b</div><div>visible</div>",80).unwrap();

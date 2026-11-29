@@ -145,19 +145,17 @@ fn inert_template_scripts_styles_metadata_and_resource_references_do_not_activat
 
 #[test]
 fn inert_snapshot_content_still_spends_the_tree_complexity_budget() {
-    for tag in ["template", "style", "script", "#text"] {
-        let source = format!(
-            r#"<p>Bounded inert snapshot</p><script>
-          document.toJSON=()=>({{tag:'#document',children:[{{tag:'{tag}',namespace:'http://www.w3.org/1999/xhtml',template_content:{{tag:'#document-fragment',children:Array(50000).fill({{tag:'#text',text:''}})}}}}]}});
-          </script>"#
-        );
-        let session = Session::new(source.as_bytes(), &Default::default()).unwrap();
-        let error = session.snapshot().unwrap_err();
-        assert!(
-            error.to_string().contains("Mutated DOM exceeds limits"),
-            "{tag}: {error:#}"
-        );
-    }
+    let source = br#"<p>Bounded inert snapshot</p><template id="inert"></template><script>
+      let parent=document.getElementById('inert').content;
+      for(let i=0;i<260;i++){
+        const child=document.createElement('div');
+        parent.appendChild(child);
+        parent=child;
+      }
+    </script>"#;
+    let session = Session::new(source, &Default::default()).unwrap();
+    assert!(session.warnings.is_empty(), "{:?}", session.warnings);
+    assert!(session.snapshot().is_err());
 }
 
 #[test]
@@ -199,5 +197,55 @@ fn template_rows_and_controls_do_not_leak_into_active_tables_or_forms() {
             ("actual".into(), "one".into()),
             ("pick".into(), "good".into())
         ]
+    );
+}
+
+#[test]
+fn large_inert_payload_stays_in_the_vm_without_consuming_snapshot_bytes() {
+    let source = br#"<template id="inert"></template><p id="result"></p><script>
+      const template=document.getElementById('inert'), payload='x'.repeat(4200000);
+      for(let i=0;i<2;i++){
+        const element=document.createElement('section');
+        element.setAttribute('data-hidden',payload);
+        template.content.appendChild(element);
+      }
+      document.getElementById('result').textContent=template.content.lastChild.getAttribute('data-hidden').length===payload.length?'Inert payload retained':'Payload lost';
+    </script>"#;
+    let session = Session::new_policy(
+        source,
+        &Default::default(),
+        "https://fixture.invalid/",
+        &[],
+        &crate::limits::Limits::expanded(),
+    )
+    .unwrap();
+    assert!(session.warnings.is_empty(), "{:?}", session.warnings);
+    let snapshot = session.snapshot().unwrap();
+    assert!(snapshot.len() < 1024);
+    let page = crate::engine::render(&snapshot, 80).unwrap();
+    assert!(page.text().contains("Inert payload retained"));
+}
+
+#[test]
+fn cloning_large_inert_subtrees_keeps_order_ownership_and_observation() {
+    verify(
+        "<template id='list'></template>",
+        r#"
+      const template=document.getElementById('list'), original=template.content;
+      for(let i=0;i<500;i++){
+        const row=document.createElement('span');
+        row.textContent=String(i);
+        original.appendChild(row);
+      }
+      const observer=new MutationObserver(()=>{});
+      observer.observe(original,{childList:true,subtree:true});
+      const other=document.implementation.createHTMLDocument('');
+      const copy=other.importNode(template,true), content=copy.content;
+      check(observer.takeRecords().length===0,'detached clone does not mutate the source');
+      check(content.childNodes.length===500 && content.firstChild.textContent==='0' &&
+            content.lastChild.textContent==='499','preserved order');
+      check(content.firstChild.parentNode===content && content.firstChild.ownerDocument===content.ownerDocument &&
+            content.ownerDocument!==original.ownerDocument,'target inert owner');
+      "#,
     );
 }

@@ -136,3 +136,82 @@ fn global_location_installation_uses_document_url_and_retains_realm_after_commit
     session.tick(50).unwrap();
     assert_eq!(session.take_navigation().unwrap().unwrap().target, "/timer");
 }
+
+#[test]
+fn location_component_targets_use_the_committed_url_without_a_base_element() {
+    let mut session = Session::new_policy(
+        br#"<base href="/ignored/"><script>
+          location.hash='#start';
+          setTimeout(()=>{location.search='q=a b'},1);
+          setTimeout(()=>{location.pathname='with spaces'},2);
+          setTimeout(()=>{location.hash=''},3);
+        </script>"#,
+        &Default::default(),
+        "https://fixture.invalid/dir/page?before=1#start",
+        &[],
+        &Default::default(),
+    )
+    .unwrap();
+    assert!(session.warnings.is_empty(), "{:?}", session.warnings);
+    assert!(session.take_navigation().unwrap().is_none());
+    for (time, target) in [
+        (1, "https://fixture.invalid/dir/page?q=a%20b#start"),
+        (2, "https://fixture.invalid/with%20spaces?before=1#start"),
+        (3, "https://fixture.invalid/dir/page?before=1#"),
+    ] {
+        session.tick(time).unwrap();
+        let request = session.take_navigation().unwrap().unwrap();
+        assert_eq!(request.target, target);
+        assert_eq!(request.base, None);
+    }
+}
+
+#[test]
+fn state_history_clones_entries_and_traverses_asynchronously() {
+    let source = br#"<p id='out'>pending</p><script>
+      const check=(condition,message)=>{if(!condition)throw Error(message)};
+      const reject=(fn,name)=>{try{fn()}catch(e){check(e.name===name,e.name);return}throw Error('Missing '+name)};
+      check(history instanceof History && history.length===1 && history.state===null,'initial history');
+      const base=location.href, state={value:1};state.self=state;
+      history.replaceState(state,'');
+      state.value=99;
+      check(history.state.value===1 && history.state.self===history.state,'private cloned state');
+      history.pushState({value:2},'',base);
+      history.state.value=3;
+      reject(()=>history.pushState({bad:()=>{}},''),'DataCloneError');
+      reject(()=>history.pushState({},'','/different'),'NotSupportedError');
+      reject(()=>History.prototype.back.call({}),'TypeError');
+      reject(()=>new History(),'TypeError');
+      check(history.length===2 && history.state.value===3,'failure atomicity');
+      let visits=0;
+      onpopstate=event=>{
+        check(event.isTrusted && event instanceof PopStateEvent && event.state===history.state,'trusted traversal event');
+        if(++visits===1){
+          check(event.state.value===1 && location.href===base,'back restores state');
+          history.forward();
+        }else{
+          check(event.state.value===2,'forward restores original clone');
+          history.go(0);
+          document.getElementById('out').textContent='History traversal verified';
+        }
+      };
+      history.back();
+      check(history.state.value===3 && visits===0,'traversal is asynchronous');
+      </script>"#;
+    let mut session = Session::new(source, &Default::default()).unwrap();
+    assert!(session.warnings.is_empty(), "{:?}", session.warnings);
+    assert!(session.has_timers().unwrap());
+    session.tick(0).unwrap();
+    session.tick(1).unwrap();
+    assert!(crate::engine::render(&session.snapshot().unwrap(), 80)
+        .unwrap()
+        .text()
+        .contains("History traversal verified"));
+    assert!(session.warnings.is_empty(), "{:?}", session.warnings);
+    session.tick(2).unwrap();
+    assert_eq!(
+        session.take_navigation().unwrap().unwrap().kind,
+        crate::protocol::NavigationKind::Reload
+    );
+    assert!(!session.has_timers().unwrap());
+}

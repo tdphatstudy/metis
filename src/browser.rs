@@ -327,6 +327,7 @@ pub fn run<B: Backend<Error = std::io::Error>>(
                         Ok(crate::protocol::Reply {
                             id: 0,
                             navigation: None,
+                            script_http: None,
                             commits: broker.take_commits(),
                             page,
                             frame: image,
@@ -1939,6 +1940,7 @@ fn image_reply_none() -> crate::protocol::Reply {
     crate::protocol::Reply {
         id: 0,
         navigation: None,
+        script_http: None,
         commits: Vec::new(),
         page: None,
         frame: None,
@@ -1950,6 +1952,7 @@ fn image_reply(frame: metis_engine::media::Frame) -> crate::protocol::Reply {
     crate::protocol::Reply {
         id: 0,
         navigation: None,
+        script_http: None,
         commits: Vec::new(),
         page: None,
         frame: Some(frame),

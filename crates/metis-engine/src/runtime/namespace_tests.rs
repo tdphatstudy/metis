@@ -97,10 +97,17 @@ fn qualified_name_snapshot_preserves_prefix_and_rejects_markup_breakout() {
         ..Default::default()
     };
     let mut output = String::new();
-    to_html(&node, &mut output, 0, &mut 0).unwrap();
+    to_html(&node, &mut output, 0, &mut 0, crate::engine::MAX_INPUT).unwrap();
     assert_eq!(output, "<sample:Card></sample:Card>");
     node.prefix = Some("sample><script".into());
-    assert!(to_html(&node, &mut String::new(), 0, &mut 0).is_err());
+    assert!(to_html(
+        &node,
+        &mut String::new(),
+        0,
+        &mut 0,
+        crate::engine::MAX_INPUT
+    )
+    .is_err());
 }
 
 #[test]
@@ -165,4 +172,64 @@ fn foreign_style_and_html_style_moved_into_svg_cannot_create_markup() {
         assert!(page.links.is_empty());
         assert!(page.text().contains("Before"));
     }
+}
+
+#[test]
+fn snapshot_text_expansion_stops_at_the_output_budget() {
+    let mut output = String::new();
+    push_escaped(&mut output, "a<&\"日本語>", 64).unwrap();
+    assert_eq!(output, "a&lt;&amp;&quot;日本語&gt;");
+    let limit = output.len() + 5;
+    assert!(push_escaped(&mut output, "&&", limit).is_err());
+    assert_eq!(output.len(), limit);
+}
+
+#[test]
+fn expanded_html_snapshot_can_exceed_the_standard_document_ceiling() {
+    let source = format!("<div>{}</div>", "x".repeat(2_100_000));
+    let standard = Session::new(source.as_bytes(), &Default::default());
+    assert!(standard.is_err());
+    let expanded = Session::new_policy(
+        source.as_bytes(),
+        &Default::default(),
+        "https://fixture.invalid/",
+        &[],
+        &crate::limits::Limits::expanded(),
+    )
+    .unwrap();
+    let html = expanded.snapshot().unwrap();
+    assert!(html.len() > crate::engine::MAX_INPUT);
+    assert!(html.len() < 4_000_000);
+}
+
+#[test]
+fn namespaced_attributes_survive_parsing_and_cloning() {
+    verify(
+        "<svg id='image'><use id='icon' xlink:href='#one'></use></svg><a id='link'>Plain</a>",
+        r#"
+        const xlink='http://www.w3.org/1999/xlink', icon=document.getElementById('icon');
+        check(icon.getAttributeNS(xlink,'href')==='#one','parsed xlink');
+        check(icon.getAttributeNS(null,'href')===null,'namespace isolation');
+        icon.setAttributeNS(xlink,'xlink:href','#two');
+        check(icon.getAttribute('xlink:href')==='#two' && icon.cloneNode().getAttributeNS(xlink,'href')==='#two','write and clone');
+        icon.removeAttributeNS(xlink,'href');
+        check(!icon.hasAttributeNS(xlink,'href') && !icon.hasAttribute('xlink:href'),'remove live attribute');
+        icon.setAttributeNS(null,'data-Test','exact');
+        check(icon.getAttributeNS(null,'data-Test')==='exact','null namespace case');
+        reject(()=>icon.setAttributeNS(null,'xlink:href','#invalid'),'NamespaceError');
+        reject(()=>icon.setAttributeNS('urn:other','xml:lang','en'),'NamespaceError');
+        const link=document.getElementById('link');
+        link.setAttributeNS('urn:other','href','/namespace-only');
+        check(link.getAttributeNS('urn:other','href')==='/namespace-only','unprefixed namespaced attribute');
+        "#,
+    );
+    let (snapshot, warnings) = execute(
+        b"<a id='link'>Plain</a><script>document.getElementById('link').setAttributeNS('urn:other','href','/namespace-only')</script>",
+    )
+    .unwrap();
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert!(crate::engine::render(&snapshot, 80)
+        .unwrap()
+        .links
+        .is_empty());
 }

@@ -203,3 +203,76 @@ fn stylesheet_raw_text_survives_dom_roundtrip_without_markup_breakout() {
         .iter()
         .any(|r| r.style.color.as_deref() == Some("red")));
 }
+
+#[test]
+fn live_box_sizing_updates_terminal_geometry() {
+    let page = verify(
+        "<section id='box' style='width:20ch;padding:0 2ch;background:red'>Sized text</section>",
+        r#"
+        const style=document.getElementById('box').style;
+        style.boxSizing='border-box';
+        style.boxSizing='invalid';
+        check(style.getPropertyValue('box-sizing')==='border-box','box sizing reflected and invalid write ignored');
+        "#,
+    );
+    assert_eq!(page.backgrounds[0].width, 20);
+}
+
+#[test]
+fn computed_font_size_tracks_cascade_inline_edits_and_stylesheet_removal() {
+    verify(
+        "<style id='sheet'>html{font-size:20px} #target{font-size:1.5rem!important} .label{font-size:150%}</style><main id='target' style='font-size:41px'><span class='label'>Sizing</span></main>",
+        r#"
+        const root=document.documentElement,target=document.getElementById('target');
+        const label=target.querySelector('.label'), computed=getComputedStyle(target);
+        check(computed instanceof CSSStyleDeclaration && computed.fontSize==='30px','important sheet defeats inline');
+        check(computed.getPropertyValue('font-size')==='30px' && computed.item(0)==='font-size','declaration access');
+        check(getComputedStyle(label).fontSize==='45px','relative inheritance');
+        check(getComputedStyle(root).fontSize==='20px','root font size');
+        let blocked=false;
+        try{computed.fontSize='12px'}catch(e){blocked=e.name==='NoModificationAllowedError'}
+        check(blocked && target.style.fontSize==='41px','computed view is read-only');
+        target.style.setProperty('font-size','32px','important');
+        check(computed.fontSize==='32px','live inline edit');
+        target.style.removeProperty('font-size');
+        document.getElementById('sheet').remove();
+        check(computed.fontSize==='16px' && getComputedStyle(label).fontSize==='16px','removal updates live styles');
+        target.remove();
+        check(computed.fontSize==='' && computed.length===0,'disconnected element');
+        "#,
+    );
+}
+
+#[test]
+fn computed_style_uses_admitted_external_css_and_reacts_to_viewport() {
+    let html = br#"<html style='font-size:84px'><link rel='stylesheet' href='/dynamic.css'>
+        <style>html {font-size:71px}</style><p id='state'>pending</p>
+        <script nonce='app'>
+          const style=getComputedStyle(document.documentElement);
+          const update=()=>{document.getElementById('state').textContent='Computed font '+style.fontSize};
+          document.documentElement.style.fontSize='92px';
+          update();matchMedia('(min-width: 960px)').addEventListener('change',update);
+        </script>"#;
+    let resources = BTreeMap::from([(
+        "/dynamic.css".into(),
+        "html {font-size:18px} @media(min-width:960px){html{font-size:24px}}".into(),
+    )]);
+    let mut session = Session::new_policy_with_width(
+        html,
+        &resources,
+        "https://metis.invalid/",
+        &["script-src 'nonce-app'; style-src 'self'".into()],
+        &Default::default(),
+        80,
+    )
+    .unwrap();
+    let rendered = |session: &Session| {
+        crate::engine::render(&session.snapshot().unwrap(), 100)
+            .unwrap()
+            .text()
+    };
+    assert!(session.warnings.is_empty(), "{:?}", session.warnings);
+    assert!(rendered(&session).contains("Computed font 18px"));
+    session.set_viewport(120).unwrap();
+    assert!(rendered(&session).contains("Computed font 24px"));
+}

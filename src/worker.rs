@@ -76,6 +76,7 @@ impl Worker {
             request.validate_for_mode(self.mode)?;
         }
         let image_operation = matches!(&payload, Command::Image { .. });
+        let script_http_allowed = matches!(&payload, Command::Tick { .. });
         let mut recoverable = false;
         self.sequence += 1;
         let encoded = protocol::encode_request(
@@ -119,6 +120,13 @@ impl Worker {
             if !reply.commits.is_empty() {
                 bail!("Renderer forged broker navigation commits");
             }
+            if reply
+                .script_http
+                .as_ref()
+                .is_some_and(|request| !script_http_allowed || !(1..=64).contains(&request.id))
+            {
+                bail!("Invalid script HTTP request ID");
+            }
             if let Some(navigation) = &reply.navigation {
                 navigation.validate()?;
             }
@@ -157,6 +165,7 @@ struct Document {
     warnings: Vec<String>,
     started: Instant,
     last_html: Vec<u8>,
+    keep_last_html: bool,
     last_warnings: Vec<String>,
     last_pending: bool,
 }
@@ -165,13 +174,14 @@ impl Document {
         request.validate()?;
         let mut warnings = Vec::new();
         let vm = if request.javascript {
-            match runtime::Session::new_policy_with_width(
+            match runtime::Session::new_document(
                 request.html.as_bytes(),
                 &request.resources,
                 &request.base_url,
                 &request.csp,
                 &request.limits,
                 request.width,
+                request.navigation_timing,
             ) {
                 Ok(vm) => Some(vm),
                 Err(error) => {
@@ -193,23 +203,27 @@ impl Document {
             warnings,
             started: Instant::now(),
             last_html: Vec::new(),
+            keep_last_html: false,
             last_warnings: Vec::new(),
             last_pending: false,
         })
     }
     fn page(&mut self, width: usize, only_if_changed: bool) -> Result<Option<Page>> {
         let snapshot = self.vm.as_mut().map(|vm| {
-            vm.set_viewport(width)?;
+            vm.set_viewport(width).context("Viewport update failed")?;
             vm.snapshot()
         });
         let html = match snapshot {
             Some(Ok(html)) => html,
-            Some(Err(_)) => {
+            Some(Err(error)) => {
                 self.vm = None;
-                self.warnings
-                    .push("JavaScript DOM exceeded limits; showing original HTML".into());
+                // Display only the fixed stage label. The cause may contain page data.
+                self.warnings.push(format!(
+                    "JavaScript DOM exceeded limits; showing original HTML ({error})"
+                ));
                 self.request.html.as_bytes().to_vec()
             }
+            None if self.keep_last_html => self.last_html.clone(),
             None => self.request.html.as_bytes().to_vec(),
         };
         let mut warnings = self.warnings.clone();
@@ -222,23 +236,27 @@ impl Document {
             .map(|vm| vm.has_timers())
             .transpose()?
             .unwrap_or(false);
+        // Return a settled page even when unchanged so the client can stop
+        // polling without running another snapshot of this realm.
         if only_if_changed
+            && pending
             && html == self.last_html
             && warnings == self.last_warnings
             && pending == self.last_pending
         {
             return Ok(None);
         }
-        self.last_html = html.clone();
-        self.last_warnings = warnings.clone();
-        self.last_pending = pending;
-        let mut page = engine::render_with_policy(
+        let mut page = engine::render_with_policy_in_mode(
             &html,
             width,
             &self.request.resources,
             &self.request.base_url,
             &self.request.csp,
+            self.request.limits.mode,
         )?;
+        self.last_html = html;
+        self.last_warnings = warnings.clone();
+        self.last_pending = pending;
         page.warnings.extend(warnings);
         page.has_timers = pending;
         Ok(Some(page))
@@ -278,7 +296,12 @@ pub fn run(memory_mb: usize, mode: crate::limits::ResourceMode) -> Result<()> {
     let mut document: Option<Document> = None;
     while let Some(frame) = protocol::frame(&mut input, protocol::request_limit(mode))? {
         let envelope: Envelope = serde_json::from_slice(&frame)?;
+        // The envelope owns its decoded strings. Release the potentially
+        // large escaped frame before allocating a document or running code.
+        drop(frame);
         let mut output_frame = None;
+        let mut script_http = None;
+        let operation = operation_label(&envelope.payload);
         let result = (|| -> Result<(Option<Page>, bool)> {
             match envelope.payload {
                 Command::CommitLocation { parts, width } => {
@@ -304,6 +327,9 @@ pub fn run(memory_mb: usize, mode: crate::limits::ResourceMode) -> Result<()> {
                 Command::Render { request } => {
                     validate_worker_request(&request, mode, memory_mb)?;
                     let width = request.width;
+                    // A validated navigation replaces the old document. Do
+                    // not retain two script heaps during the bootstrap.
+                    drop(document.take());
                     document = Some(Document::new(request)?);
                     Ok((
                         document
@@ -349,20 +375,43 @@ pub fn run(memory_mb: usize, mode: crate::limits::ResourceMode) -> Result<()> {
                     }
                     Ok((doc.page(width, false)?, prevented))
                 }
+                Command::CompleteScriptHttp { result, width } => {
+                    let doc = document.as_mut().context("No active document")?;
+                    doc.vm
+                        .as_mut()
+                        .context("No active script realm")?
+                        .complete_script_http(&result)?;
+                    Ok((doc.page(width, false)?, false))
+                }
                 Command::Tick { width } => {
                     let doc = document.as_mut().context("No active document")?;
                     if let Some(vm) = &mut doc.vm {
-                        vm.tick(doc.started.elapsed().as_millis().min(u32::MAX as u128) as u32)?;
+                        let elapsed =
+                            doc.started.elapsed().as_millis().min(u32::MAX as u128) as u32;
+                        match vm
+                            .tick(elapsed)
+                            .and_then(|()| vm.take_script_http().context("resource handoff"))
+                        {
+                            Ok(request) => script_http = request,
+                            Err(stage) => {
+                                doc.vm = None;
+                                doc.keep_last_html = !doc.last_html.is_empty();
+                                let view = if doc.keep_last_html {
+                                    "last rendered page"
+                                } else {
+                                    "original HTML"
+                                };
+                                doc.warnings.push(format!(
+                                    "JavaScript background task failed or reached its limit; showing {view} ({stage})"
+                                ));
+                            }
+                        }
                     }
-                    let mut page = doc.page(width, true)?;
-                    // A final unchanged timer tick must still tell the UI to stop polling.
-                    if page.is_none()
-                        && doc
-                            .vm
-                            .as_ref()
-                            .is_some_and(|vm| !vm.has_timers().unwrap_or(false))
-                    {
-                        page = doc.page(width, false)?;
+                    let page = doc.page(width, true)?;
+                    // A snapshot failure can discard the realm during this
+                    // tick. Do not send a request it can no longer consume.
+                    if doc.vm.is_none() {
+                        script_http = None;
                     }
                     Ok((page, false))
                 }
@@ -402,20 +451,22 @@ pub fn run(memory_mb: usize, mode: crate::limits::ResourceMode) -> Result<()> {
             Ok((page, prevented)) => Reply {
                 id: envelope.id,
                 navigation,
+                script_http,
                 commits: Vec::new(),
                 page,
                 frame: output_frame,
                 prevented,
                 error: None,
             },
-            Err(_) => Reply {
+            Err(error) => Reply {
                 id: envelope.id,
                 navigation: None,
+                script_http: None,
                 commits: Vec::new(),
                 page: None,
                 frame: None,
                 prevented: true,
-                error: Some("Document operation failed or exceeded its limits".into()),
+                error: Some(failure_message(operation, &error)),
             },
         };
         let mut encoded = serde_json::to_vec(&reply)?;
@@ -429,9 +480,88 @@ pub fn run(memory_mb: usize, mode: crate::limits::ResourceMode) -> Result<()> {
     Ok(())
 }
 
+fn operation_label(command: &Command) -> &'static str {
+    match command {
+        Command::CompleteScriptHttp { .. } => "script resource",
+        Command::CommitLocation { .. } => "location commit",
+        Command::Image { .. } => "image",
+        Command::Render { .. } => "render",
+        Command::Event { .. } => "event",
+        Command::Fields { .. } => "form fields",
+        Command::Resize { .. } => "resize",
+        Command::Tick { .. } => "background tick",
+    }
+}
+
+/// Context messages that the worker itself authored. Page-controlled exception
+/// text never matches, so diagnostics cannot echo untrusted content.
+const SAFE_FAILURE_PREFIXES: &[&str] = &[
+    "JavaScript execution deadline exceeded",
+    "JavaScript runtime allocation failed",
+    "JavaScript context allocation failed",
+    "JavaScript DOM result too large",
+    "DOM ",
+    "Mutated ",
+    "HTML exceeds",
+    "HTML fragment parser bootstrap failed",
+    "URL parser bootstrap failed",
+    "Selector bootstrap failed",
+    "CSP lockdown failed",
+    "Initial ",
+    "Background heap recovery deadline",
+    "Promise rejection",
+    "diagnostic collection",
+    "resource handoff",
+    "runtime bridge",
+    "Invalid ",
+    "Extra snapshot nodes",
+    "Missing snapshot node",
+    "Location commit changes the document",
+    "No active ",
+];
+
+fn failure_message(operation: &str, error: &anyhow::Error) -> String {
+    let causes: Vec<String> = error
+        .chain()
+        .map(|cause| cause.to_string())
+        .filter(|text| {
+            text.len() <= 160 && SAFE_FAILURE_PREFIXES.iter().any(|p| text.starts_with(p))
+        })
+        .collect();
+    let detail = if causes.is_empty() {
+        "unclassified failure".to_string()
+    } else {
+        causes.join(" <- ")
+    };
+    format!("Document operation failed or exceeded its limits ({operation}: {detail})")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn failure_diagnostics_name_the_operation_and_hide_page_text() {
+        use anyhow::Context;
+        let error = Err::<(), _>(anyhow::anyhow!("secret page text <script>"))
+            .context("JavaScript execution deadline exceeded (script 37 evaluation)")
+            .context("DOM bootstrap failed")
+            .unwrap_err();
+        let message = failure_message("render", &error);
+        assert_eq!(
+            message,
+            "Document operation failed or exceeded its limits (render: DOM bootstrap failed <- JavaScript execution deadline exceeded (script 37 evaluation))"
+        );
+        let opaque = anyhow::anyhow!("page-controlled\u{1b}[31m text");
+        let message = failure_message("event", &opaque);
+        assert!(message.contains("event: unclassified failure"));
+        assert!(!message.contains("page-controlled"));
+    }
+    #[test]
+    fn failure_diagnostics_bound_context_length() {
+        let long = format!("DOM {}", "x".repeat(400));
+        let message = failure_message("tick", &anyhow::anyhow!(long));
+        assert!(message.contains("tick: unclassified failure"));
+    }
     #[test]
     fn serialized_document_cannot_raise_trusted_worker_capacity() {
         use crate::limits::{Limits, ResourceMode};
@@ -443,6 +573,7 @@ mod tests {
             resources: Default::default(),
             base_url: "https://fixture.invalid/".into(),
             csp: vec![],
+            navigation_timing: None,
             limits: Limits::expanded(),
         };
         let serialized = serde_json::to_vec(&request).unwrap();
@@ -461,6 +592,7 @@ mod tests {
             resources: Default::default(),
             base_url: "https://fixture.invalid/".into(),
             csp: vec![],
+            navigation_timing: None,
             limits: crate::limits::Limits {
                 javascript_timeout_ms: 10,
                 ..Default::default()
@@ -494,7 +626,7 @@ mod tests {
         ] {
             let request=RenderRequest {
                 version:1,html:format!("<p>Stable content</p><script>{script}</script>"),width:80,javascript:true,
-                resources:Default::default(),base_url:"https://fixture.invalid/".into(),csp:vec![],limits:Default::default(),
+                resources:Default::default(),base_url:"https://fixture.invalid/".into(),navigation_timing:None,csp:vec![],limits:Default::default(),
             };
             let mut document=Document::new(request).unwrap();
             let first=document.page(80,false).unwrap().unwrap();
@@ -502,7 +634,8 @@ mod tests {
             document.vm.as_mut().unwrap().tick(1).unwrap();
             let last=document.page(80,true).unwrap().expect("pending state change must reach broker");
             assert_eq!(first.lines,last.lines);assert!(!last.has_timers);
-            assert!(document.page(80,true).unwrap().is_none());
+            let settled = document.page(80, true).unwrap().expect("settled page stops polling");
+            assert!(!settled.has_timers);
         }
     }
 }
