@@ -1402,8 +1402,16 @@ impl Layout {
                         .inline(el.attr("style").unwrap_or(""), false, true, None),
                 );
                 self.set_paint(&style);
-                if matches!(tag, "html" | "body") {
+                if tag == "html" {
                     self.page.canvas = self.style.clone();
+                } else if tag == "body" {
+                    // The root's background paints the canvas; the body only
+                    // supplies one when the root has none (CSS 2.1 §14.2).
+                    let root_background = self.page.canvas.background.clone();
+                    self.page.canvas = self.style.clone();
+                    if root_background.is_some() {
+                        self.page.canvas.background = root_background;
+                    }
                 }
                 if style.hidden {
                     return Ok(());
@@ -2329,6 +2337,25 @@ mod tests {
             }
             assert_eq!(page.images[2].target, "/trailing.png");
         }
+    }
+    #[test]
+    fn root_background_paints_the_canvas_even_when_the_body_sets_none() {
+        // YouTube's dark theme: html[dark]{background-color:#0f0f0f!important}
+        let page = render(
+            b"<style>html[dark]{background-color:#0f0f0f!important}body{color:#fff}</style><html dark><body>Visible</body></html>",
+            40,
+        )
+        .unwrap();
+        assert_eq!(page.canvas.background.as_deref(), Some("#0f0f0f"));
+        assert_eq!(page.canvas.color.as_deref(), Some("#fff"));
+        let body_only = render(b"<style>body{background:#123456}</style><p>x</p>", 40).unwrap();
+        assert_eq!(body_only.canvas.background.as_deref(), Some("#123456"));
+        let both = render(
+            b"<style>html{background:#111}body{background:#222}</style><p>x</p>",
+            40,
+        )
+        .unwrap();
+        assert_eq!(both.canvas.background.as_deref(), Some("#111"));
     }
     #[test]
     fn responsive_columns_keep_unicode_links_and_canvas_colors() {

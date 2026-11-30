@@ -492,3 +492,45 @@ fn rejection_dispatch_heap_recovery_leaves_other_events_pending() {
     }
     assert!(session.warnings[0].contains("background heap pressure"));
 }
+
+#[test]
+fn idle_ticks_reuse_the_snapshot_and_every_kind_of_mutation_invalidates_it() {
+    let source = br#"<div id='box' class='a'>text</div><script>
+      const box = document.getElementById('box');
+      globalThis.steps = [
+        () => box.setAttribute('data-x', '1'),
+        () => box.removeAttribute('data-x'),
+        () => { box.className = 'b'; },
+        () => { box.firstChild.data = 'changed'; },
+        () => box.append(document.createElement('i')),
+        () => { box.innerHTML = '<b>inner</b>'; },
+        () => { box.style.color = 'red'; },
+        () => box.classList.add('c'),
+        () => { document.title = 'titled'; },
+        () => box.remove(),
+      ];
+      globalThis.step = n => steps[n]();
+    </script>"#;
+    let session = Session::new(source, &Default::default()).unwrap();
+    let first = session.snapshot().unwrap();
+    let after_first = session.serializations.get();
+    for _ in 0..5 {
+        assert_eq!(session.snapshot().unwrap(), first);
+    }
+    assert_eq!(
+        session.serializations.get(),
+        after_first,
+        "an unchanged document must not be serialized again"
+    );
+    let mut previous = first;
+    for n in 0..10 {
+        session.context.with(|ctx| {
+            if ctx.eval::<(), _>(format!("step({n})")).is_err() {
+                panic!("step {n}: {:?}", ctx.catch());
+            }
+        });
+        let next = session.snapshot().unwrap();
+        assert_ne!(next, previous, "mutation step {n} was not visible");
+        previous = next;
+    }
+}

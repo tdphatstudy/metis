@@ -1629,6 +1629,7 @@
     emitScriptError(error,message){return events.emitError(error,message);},
     takeErrors(){return stringify(events.takeErrors());},
     pending(){return timers.size>0 || mutations.pending() || locations.pending() || xhr.pending() || !!nextDynamicScript() || pendingMedia.size>0 || sessionHistory.pending() || scheduling.pending() || messaging.pending();},
+    domVersion:()=>treeVersion+styleVersion,
     serialize:serializeSnapshot
   };
 })()

@@ -373,6 +373,11 @@ pub struct Session {
     snapshot_limit: usize,
     gc_threshold: Option<usize>,
     background_heap_recovered: bool,
+    /// Serialized DOM and the tree/attribute/text version it was taken at, so
+    /// idle background ticks do not re-serialize an unchanged document.
+    snapshot_cache: RefCell<Option<(f64, Vec<u8>)>>,
+    #[cfg(test)]
+    serializations: Cell<usize>,
 }
 impl Session {
     #[cfg(test)]
@@ -852,6 +857,9 @@ impl Session {
             snapshot_limit: limits.mode.page_bytes_ceiling(),
             gc_threshold,
             background_heap_recovered: false,
+            snapshot_cache: RefCell::new(None),
+            #[cfg(test)]
+            serializations: Cell::new(0),
         })
     }
     fn drain_errors(bridge: &rquickjs::Object<'_>, warnings: &mut Vec<String>) -> Result<()> {
@@ -884,6 +892,14 @@ impl Session {
         let _test_vm = isolate_test_vm();
         self.reset_deadline();
         self.rearm_collection();
+        let version = self.dom_version().ok();
+        if let (Some(version), Some((cached, bytes))) = (version, &*self.snapshot_cache.borrow()) {
+            if version == *cached {
+                return Ok(bytes.clone());
+            }
+        }
+        #[cfg(test)]
+        self.serializations.set(self.serializations.get() + 1);
         let mut batch_size = 128;
         let rows = loop {
             let mut heap_pressure = false;
@@ -904,7 +920,21 @@ impl Session {
         if output.len() > self.snapshot_limit {
             bail!("Mutated HTML exceeds limit");
         }
-        Ok(output.into_bytes())
+        let bytes = output.into_bytes();
+        // Serializing may itself run page code (getters), so cache only when the
+        // version did not move while we were reading it.
+        *self.snapshot_cache.borrow_mut() = match (version, self.dom_version().ok()) {
+            (Some(before), Some(after)) if before == after => Some((after, bytes.clone())),
+            _ => None,
+        };
+        Ok(bytes)
+    }
+    fn dom_version(&self) -> Result<f64> {
+        self.context.with(|ctx| -> Result<_> {
+            let bridge = self.bridge.clone().restore(&ctx)?;
+            let version: rquickjs::Function = bridge.get("domVersion")?;
+            Ok(version.call::<_, f64>(())?)
+        })
     }
     fn snapshot_rows(
         &self,
