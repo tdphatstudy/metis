@@ -11,6 +11,7 @@ use std::{
 };
 
 mod computed_style;
+mod cpu_budget;
 mod fragment_parser;
 mod url_parser;
 
@@ -586,10 +587,11 @@ impl Session {
             (limits.mode == crate::limits::ResourceMode::Expanded).then_some(heap_limit * 2 / 3);
         runtime.set_max_stack_size(limits.mode.javascript_stack_bytes());
         let startup_budget = Duration::from_millis(limits.javascript_startup_timeout_ms());
-        let deadline = Rc::new(Cell::new(Instant::now() + startup_budget));
+        let deadline = Rc::new(Cell::new(Instant::now()));
+        cpu_budget::arm(&deadline, startup_budget);
         let interrupt = deadline.clone();
         let budget = Duration::from_millis(limits.javascript_timeout_ms);
-        runtime.set_interrupt_handler(Some(Box::new(move || Instant::now() > interrupt.get())));
+        runtime.set_interrupt_handler(Some(Box::new(move || cpu_budget::overdue(&interrupt))));
         let context =
             rquickjs::Context::full(&runtime).context("JavaScript context allocation failed")?;
         let bridge = context.with(|ctx| -> Result<_> {
@@ -736,7 +738,7 @@ impl Session {
                 let evaluation =
                     ctx.eval_with_options::<(), _>(source.into_owned().into_bytes(), options);
                 if let Err(failure) = evaluation {
-                    if Instant::now() <= deadline.get() {
+                    if !cpu_budget::overdue(&deadline) {
                         let (error, detail) = if matches!(failure, rquickjs::Error::Exception) {
                             let error = ctx.catch();
                             let detail = error
@@ -781,7 +783,7 @@ impl Session {
                         ctx.catch();
                     }
                 }
-                if Instant::now() > deadline.get() {
+                if cpu_budget::overdue(&deadline) {
                     bail!("JavaScript execution deadline exceeded (script {index} evaluation)");
                 }
                 // A completed classic script is a microtask checkpoint. Drain
@@ -793,7 +795,7 @@ impl Session {
                     }
                 }
                 script_state.set("index", 0)?;
-                if Instant::now() > deadline.get() {
+                if cpu_budget::overdue(&deadline) {
                     bail!("JavaScript execution deadline exceeded (script {index} microtasks)");
                 }
                 if script.external {
@@ -864,13 +866,13 @@ impl Session {
         Ok(())
     }
     fn ensure_budget(deadline: &Cell<Instant>) -> Result<()> {
-        if Instant::now() > deadline.get() {
+        if cpu_budget::overdue(deadline) {
             bail!("JavaScript execution deadline exceeded");
         }
         Ok(())
     }
     fn reset_deadline(&self) {
-        self.deadline.set(Instant::now() + self.budget);
+        cpu_budget::arm(&self.deadline, self.budget);
     }
     fn rearm_collection(&self) {
         if let Some(threshold) = self.gc_threshold {
@@ -987,7 +989,7 @@ impl Session {
             })
         };
         let result = submit(&mut heap_pressure);
-        if !heap_pressure || Instant::now() > self.deadline.get() {
+        if !heap_pressure || cpu_budget::overdue(&self.deadline) {
             return result;
         }
         self._runtime.run_gc();
@@ -1178,7 +1180,7 @@ impl Session {
         mut checkpoint: impl FnMut() -> Result<bool>,
     ) -> Result<()> {
         let check = |result: rquickjs::Result<()>, phase: &'static str| {
-            if Instant::now() > deadline.get() {
+            if cpu_budget::overdue(deadline) {
                 bail!("JavaScript execution deadline exceeded ({phase} callback deadline)");
             }
             result.context(phase)
@@ -1191,7 +1193,7 @@ impl Session {
                 break;
             }
             let ran = run.call::<_, bool>(());
-            if Instant::now() > deadline.get() {
+            if cpu_budget::overdue(deadline) {
                 bail!("JavaScript execution deadline exceeded (timer callback deadline)");
             }
             if !ran.context("timer")? {
