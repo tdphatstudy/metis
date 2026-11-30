@@ -607,3 +607,26 @@ fn mutation_node_lists_can_be_read_later_without_following_the_live_tree() {
         "#,
     );
 }
+
+#[test]
+fn detached_text_node_character_data_observer_delivers_in_a_microtask() {
+    // Web component polyfills schedule microtasks by flipping the text of a
+    // detached node observed with characterData.
+    verify(
+        "",
+        r#"
+        const node=document.createTextNode('');
+        let hits=0, order=[];
+        new MutationObserver(()=>{hits++;order.push('observer');}).observe(node,{characterData:true});
+        node.textContent=1;
+        node.textContent=2;
+        Promise.resolve().then(()=>order.push('promise'));
+        check(hits===0,'delivery must be asynchronous');
+        setTimeout(()=>{
+          check(hits===1,'one batched delivery, got '+hits);
+          check(order[0]==='observer','observer before later promise: '+order);
+          document.getElementById('mutation-result').textContent='Mutation behavior verified';
+        },0);
+        "#,
+    );
+}

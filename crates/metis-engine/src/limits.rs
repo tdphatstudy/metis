@@ -94,7 +94,7 @@ impl Limits {
             mode: ResourceMode::Expanded,
             page_bytes: ResourceMode::Expanded.page_bytes_ceiling(),
             resource_bytes: 24_000_000,
-            javascript_memory_mb: 128,
+            javascript_memory_mb: 192,
             javascript_timeout_ms: 2000,
             worker_memory_mb: 384,
             worker_timeout_ms: 10_000,
@@ -146,6 +146,10 @@ mod tests {
         expanded.validate().unwrap();
         assert_eq!(standard.page_bytes, 2_000_000);
         assert_eq!(expanded.page_bytes, 4_000_000);
+        // A real YouTube watch page needs more than 128 MiB of QuickJS heap once
+        // its Polymer data flows complete; the worker ceiling must still cover it twice.
+        assert_eq!(expanded.javascript_memory_mb, 192);
+        assert!(expanded.javascript_memory_mb * 2 <= expanded.worker_memory_mb);
         assert_eq!(expanded.resource_count, standard.resource_count);
         expanded.mode = ResourceMode::Standard;
         assert!(expanded.validate().is_err());

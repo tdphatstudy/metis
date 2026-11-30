@@ -134,7 +134,7 @@ def saved_profile_mode(base):
             session.send(b's');session.wait_for('Resource preset: standard')
             session.send(b'\x1b[B'*7+b'\r');session.wait_for('Resource preset saved; reopen this profile to apply')
             settings=tomllib.loads(pathlib.Path(data,'config/metis/profiles/saved/config.toml').read_text())
-            assert settings['limits']['mode']=='expanded' and settings['limits']['javascript_memory_mb']==128,settings
+            assert settings['limits']['mode']=='expanded' and settings['limits']['javascript_memory_mb']==192,settings
             session.send(b'\x1b');session.wait_for('Safe recovery executed')
             session.send(b'q');assert session.wait_exit()==0
         finally:session.close()

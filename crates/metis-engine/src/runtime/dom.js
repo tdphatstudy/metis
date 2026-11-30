@@ -449,6 +449,7 @@
     append(...values) {insertInternal(this,convertNodes(values,nodeDocument(this)),null);}
     prepend(...values) {insertInternal(this,convertNodes(values,nodeDocument(this)),this.firstChild);}
     get style() { return styles.getStyle(this); }
+    set style(value) { styles.getStyle(this).cssText = value; }
     toJSON() {
       const name=elementNames.get(this);
       return {node_id:ids.get(this),tag:this.tag,namespace:name?.namespaceURI ?? null,prefix:name?.prefix ?? null,text:name?'':this.text,attrs:this.attrs,children:childrenOf(this),template_content:this.tag==='template'?templates.get(this):undefined};
@@ -587,6 +588,44 @@
     get content(){const content=templates.get(this);if(!content)throw new TypeError('Illegal HTMLTemplateElement invocation');return content;}
   }
   Object.defineProperty(HTMLTemplateElement.prototype,Symbol.toStringTag,{value:'HTMLTemplateElement',configurable:true});
+  // Geometry: scripts get a layout-free answer. The terminal layout lives in the
+  // broker-side engine and is not reflected into JavaScript, so every element
+  // reports the same empty box as a node without a rendered box. Pages written
+  // for browsers treat that as "not measurable" instead of throwing.
+  const rectState=new PrivateWeakMap();
+  const rectNumber=value=>{const number=Number(value);return Number.isFinite(number)?number:0;};
+  const rectValues=rect=>{const state=rectState.get(rect);if(!state)throw new TypeError('Illegal DOMRect invocation');return state;};
+  class DOMRectReadOnly {
+    constructor(x=0,y=0,width=0,height=0){rectState.set(this,{x:rectNumber(x),y:rectNumber(y),width:rectNumber(width),height:rectNumber(height)});}
+    static fromRect(init={}){return new this(init?.x,init?.y,init?.width,init?.height);}
+    get x(){return rectValues(this).x;}
+    get y(){return rectValues(this).y;}
+    get width(){return rectValues(this).width;}
+    get height(){return rectValues(this).height;}
+    get top(){const rect=rectValues(this);return Math.min(rect.y,rect.y+rect.height);}
+    get left(){const rect=rectValues(this);return Math.min(rect.x,rect.x+rect.width);}
+    get right(){const rect=rectValues(this);return Math.max(rect.x,rect.x+rect.width);}
+    get bottom(){const rect=rectValues(this);return Math.max(rect.y,rect.y+rect.height);}
+    toJSON(){return {x:this.x,y:this.y,width:this.width,height:this.height,top:this.top,right:this.right,bottom:this.bottom,left:this.left};}
+  }
+  class DOMRect extends DOMRectReadOnly {
+    get x(){return rectValues(this).x;}set x(value){rectValues(this).x=rectNumber(value);}
+    get y(){return rectValues(this).y;}set y(value){rectValues(this).y=rectNumber(value);}
+    get width(){return rectValues(this).width;}set width(value){rectValues(this).width=rectNumber(value);}
+    get height(){return rectValues(this).height;}set height(value){rectValues(this).height=rectNumber(value);}
+  }
+  for(const Type of [DOMRectReadOnly,DOMRect])defineProperty(Type.prototype,Symbol.toStringTag,{value:Type.name,configurable:true});
+  const methodOf=(target,name,value)=>defineProperty(target,name,{value,writable:true,configurable:true});
+  methodOf(Element.prototype,'getBoundingClientRect',function getBoundingClientRect(){elementName(this);return new DOMRect();});
+  methodOf(Element.prototype,'getClientRects',function getClientRects(){elementName(this);return [];});
+  for(const name of ['scrollIntoView','scrollTo','scroll','scrollBy'])methodOf(Element.prototype,name,function(){elementName(this);});
+  for(const name of ['clientTop','clientLeft','clientWidth','clientHeight','scrollWidth','scrollHeight'])defineProperty(Element.prototype,name,{get(){elementName(this);return 0;},enumerable:true,configurable:true});
+  for(const name of ['scrollTop','scrollLeft'])defineProperty(Element.prototype,name,{get(){elementName(this);return 0;},set(value){elementName(this);},enumerable:true,configurable:true});
+  for(const name of ['offsetTop','offsetLeft','offsetWidth','offsetHeight'])defineProperty(HTMLElement.prototype,name,{get(){elementName(this);return 0;},enumerable:true,configurable:true});
+  defineProperty(HTMLElement.prototype,'offsetParent',{get(){elementName(this);return null;},enumerable:true,configurable:true});
+  globalThis.DOMRectReadOnly=DOMRectReadOnly;globalThis.DOMRect=DOMRect;
+  for(const name of ['scrollX','scrollY','pageXOffset','pageYOffset'])defineProperty(globalThis,name,{get:()=>0,enumerable:true,configurable:true});
+  for(const name of ['scrollTo','scroll','scrollBy'])methodOf(globalThis,name,function(){});
   const elementGetAttribute=Element.prototype.getAttribute,elementSetAttribute=Element.prototype.setAttribute,elementRemoveAttribute=Element.prototype.removeAttribute;
   const attributeLists=new PrivateWeakMap(), attributeListOwners=new PrivateWeakMap();
   const attributeRecords=new PrivateWeakMap(), attachedAttributes=new PrivateWeakMap();

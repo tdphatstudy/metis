@@ -272,3 +272,34 @@ fn media_capability_probe_returns_a_negative_result_without_throwing() {
         "#,
     );
 }
+
+#[test]
+fn geometry_apis_answer_with_an_empty_box_instead_of_throwing() {
+    // Polymer/YouTube measure elements while handling events; a missing
+    // getBoundingClientRect aborted their property effects.
+    verify(
+        "<div id='box'>text</div><svg id='vector'></svg>",
+        r#"
+        const box=document.getElementById('box');
+        const rect=box.getBoundingClientRect();
+        check(rect instanceof DOMRect && rect instanceof DOMRectReadOnly,'rect interface');
+        check(rect.top===0 && rect.left===0 && rect.right===0 && rect.bottom===0 && rect.width===0 && rect.height===0,'empty rect');
+        check(JSON.stringify(rect)==='{"x":0,"y":0,"width":0,"height":0,"top":0,"right":0,"bottom":0,"left":0}','rect json');
+        rect.width=-4; rect.x=10;
+        check(rect.left===6 && rect.right===10,'DOMRect normalizes negative sizes');
+        check(box.getBoundingClientRect()!==box.getBoundingClientRect() && box.getBoundingClientRect().width===0,'fresh rect per call');
+        check(Array.isArray(box.getClientRects()) && box.getClientRects().length===0,'no client rects');
+        check(box.offsetWidth===0 && box.offsetHeight===0 && box.offsetTop===0 && box.offsetLeft===0 && box.offsetParent===null,'offset box');
+        check(box.clientWidth===0 && box.clientHeight===0 && box.scrollWidth===0 && box.scrollHeight===0,'client and scroll size');
+        box.scrollTop=50; box.scrollLeft=5;
+        check(box.scrollTop===0 && box.scrollLeft===0,'scroll offsets stay zero');
+        box.scrollIntoView({block:'center'}); box.scrollTo(0,10); box.scrollBy(1,1);
+        check(document.getElementById('vector').getBoundingClientRect().height===0,'SVG elements measure too');
+        check(window.scrollX===0 && window.pageYOffset===0,'window offsets');
+        scrollTo(0,100); window.scrollBy(0,5);
+        check(new DOMRect(1,2,3,4).bottom===6 && DOMRectReadOnly.fromRect({x:1,width:2}).right===3,'rect constructors');
+        reject(()=>Element.prototype.getBoundingClientRect.call({}),'TypeError');
+        reject(()=>Object.getOwnPropertyDescriptor(Element.prototype,'clientWidth').get.call({}),'TypeError');
+        "#,
+    );
+}

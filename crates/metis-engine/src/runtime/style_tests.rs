@@ -276,3 +276,27 @@ fn computed_style_uses_admitted_external_css_and_reacts_to_viewport() {
     session.set_viewport(120).unwrap();
     assert!(rendered(&session).contains("Computed font 24px"));
 }
+
+#[test]
+fn assigning_a_string_to_style_forwards_to_css_text_even_in_strict_mode() {
+    // Polymer assigns `this.style = value` for style bindings; the property is
+    // [PutForwards=cssText] so the assignment must not throw "no setter".
+    let source = "<!doctype html><div id='box' style='color:red'>x</div><p id='out'>pending</p><script>\
+        'use strict';\
+        const box=document.getElementById('box');\
+        const style=box.style;\
+        box.style='width: 10px; height: 2px';\
+        if(box.style!==style)throw new Error('same CSSStyleDeclaration object');\
+        if(box.getAttribute('style')!=='width: 10px; height: 2px;')throw new Error('attribute '+box.getAttribute('style'));\
+        if(box.style.color!=='')throw new Error('old declarations are replaced');\
+        box.style=null;\
+        if(box.getAttribute('style')!=='')throw new Error('null clears: '+box.getAttribute('style'));\
+        document.getElementById('out').textContent='Style assignment verified';\
+        </script>";
+    let (html, warnings) = execute(source.as_bytes()).unwrap();
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert!(crate::engine::render(&html, 80)
+        .unwrap()
+        .text()
+        .contains("Style assignment verified"));
+}
