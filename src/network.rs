@@ -1479,6 +1479,15 @@ impl Broker {
         let resource_bytes = self.limits.resource_bytes;
         let limit_mode = self.limits.mode;
         let next_job = std::sync::atomic::AtomicUsize::new(0);
+        // Stylesheets are small and block first paint; start them before scripts so
+        // a multi-megabyte script cannot occupy every worker until the document
+        // deadline expires. Results are still consumed in document order below.
+        let dispatch = dispatch_order(
+            &jobs
+                .iter()
+                .map(|job| resources[job.0].script)
+                .collect::<Vec<_>>(),
+        );
         type Fetched = Option<(Result<String>, usize)>;
         let outputs: std::sync::Mutex<Vec<Fetched>> =
             std::sync::Mutex::new((0..jobs.len()).map(|_| None).collect());
@@ -1489,10 +1498,11 @@ impl Broker {
             let workers = (48_000_000 / resource_bytes.max(1)).clamp(1, 6);
             for _ in 0..jobs.len().min(workers) {
                 scope.spawn(|| loop {
-                    let index = next_job.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    let Some((resource_index, target, cross_origin)) = jobs.get(index) else {
+                    let slot = next_job.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let Some(&index) = dispatch.get(slot) else {
                         break;
                     };
+                    let (resource_index, target, cross_origin) = &jobs[index];
                     let resource = &resources[*resource_index];
                     let cross_origin = *cross_origin;
                     let mut consumed = 0;
@@ -1686,6 +1696,29 @@ impl Broker {
         page.url = final_url.into();
         page.validate()?;
         Ok(Outcome::Page(Box::new(page)))
+    }
+}
+
+/// Download start order for planned subresources: stylesheets before scripts,
+/// otherwise document order. `is_script[i]` describes job `i`.
+fn dispatch_order(is_script: &[bool]) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..is_script.len()).collect();
+    order.sort_by_key(|&job| is_script[job]);
+    order
+}
+
+#[cfg(test)]
+mod dispatch_tests {
+    use super::dispatch_order;
+
+    #[test]
+    fn stylesheets_start_downloading_before_scripts_in_document_order() {
+        assert_eq!(
+            dispatch_order(&[true, true, false, true, false]),
+            vec![2, 4, 0, 1, 3]
+        );
+        assert!(dispatch_order(&[]).is_empty());
+        assert_eq!(dispatch_order(&[true, true]), vec![0, 1]);
     }
 }
 
