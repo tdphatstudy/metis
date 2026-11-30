@@ -937,7 +937,10 @@ pub fn run<B: Backend<Error = std::io::Error>>(
                 depth
             };
             let mut canvas = Style::default();
-            if let Some(c) = color(&t.page.canvas.color).and_then(|c| page_depth.color(c)) {
+            let canvas_fg = color(&t.page.canvas.color).or_else(|| {
+                color(&t.page.canvas.background).map(readable_on)
+            });
+            if let Some(c) = canvas_fg.and_then(|c| page_depth.color(c)) {
                 canvas = canvas.fg(c);
             }
             if let Some(c) = color(&t.page.canvas.background).and_then(|c| page_depth.color(c)) {
@@ -2180,6 +2183,19 @@ fn resolve_form(tab: &Tab, action: &str) -> std::result::Result<url::Url, url::P
     };
     url::Url::parse(base).and_then(|u| u.join(action))
 }
+/// Text with no resolved color must stay legible on its own background
+/// instead of inheriting the terminal's default foreground (often white).
+fn readable_on(background: Color) -> Color {
+    let Color::Rgb(r, g, b) = background else {
+        return Color::Black;
+    };
+    let luma = 299 * r as u32 + 587 * g as u32 + 114 * b as u32;
+    if luma >= 128_000 {
+        Color::Rgb(0, 0, 0)
+    } else {
+        Color::Rgb(255, 255, 255)
+    }
+}
 fn color(value: &Option<String>) -> Option<Color> {
     let (r, g, b) = metis_engine::colors::rgb(value.as_deref()?)?;
     Some(Color::Rgb(r, g, b))
@@ -2204,7 +2220,9 @@ fn visible_lines(
                     spans.push(Span::raw(&text[offset..run.start]));
                 }
                 let mut style = Style::default();
-                if let Some(c) = color(&run.style.color).and_then(|c| depth.color(c)) {
+                let run_fg = color(&run.style.color)
+                    .or_else(|| color(&run.style.background).map(readable_on));
+                if let Some(c) = run_fg.and_then(|c| depth.color(c)) {
                     style = style.fg(c);
                 }
                 if let Some(c) = color(&run.style.background).and_then(|c| depth.color(c)) {
@@ -2242,6 +2260,22 @@ fn find(tab: &mut Tab, query: &str, next: bool, status: &mut String) {
 }
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn colorless_text_gets_a_readable_foreground_on_its_background() {
+        use ratatui::style::Color;
+        assert_eq!(
+            super::readable_on(Color::Rgb(255, 255, 255)),
+            Color::Rgb(0, 0, 0)
+        );
+        assert_eq!(
+            super::readable_on(Color::Rgb(15, 15, 15)),
+            Color::Rgb(255, 255, 255)
+        );
+        assert_eq!(
+            super::readable_on(Color::Rgb(255, 235, 59)),
+            Color::Rgb(0, 0, 0)
+        );
+    }
     use super::*;
     #[test]
     fn link_focus_scroll_preserves_visible_context_and_moves_only_past_viewport_edges() {
