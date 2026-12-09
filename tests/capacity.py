@@ -218,8 +218,12 @@ def main():
                         session.send(b'\r'); session.wait_for('Expanded click 3')
                         assert server.requests.count('/large.js') == 2, server.requests
                         session.send(b's'); session.wait_for('Settings')
-                        session.send(b'\x1b[B\x1b[B\r'); session.wait_for('Settings saved')
-                        config = tomllib.loads(pathlib.Path(data, 'config/metis/profiles/capacity/config.toml').read_text())
+                        # 'Settings saved' is a transient status line that a late page-load
+                        # status can overwrite, so wait for the persisted file itself.
+                        config_path = pathlib.Path(data, 'config/metis/profiles/capacity/config.toml')
+                        session.send(b'\x1b[B\x1b[B\r')
+                        session.wait_until(lambda: config_path.exists() and tomllib.loads(config_path.read_text()).get('limits', {}).get('resource_bytes') == 2_000_000, label='saved standard preset')
+                        config = tomllib.loads(config_path.read_text())
                         assert config['limits'].get('mode', 'standard') == 'standard' and config['limits']['resource_bytes'] == 2_000_000, config
                         session.send(b'\x1b'); session.wait_for('Expanded click 3')
                         navigate('/aggregate', 'Expanded large script executed')
