@@ -63,17 +63,34 @@ fn read_counted(
     limit: usize,
     consumed: &mut usize,
 ) -> Result<String> {
+    read_active(response, limit, consumed, None)
+}
+fn read_active(
+    response: reqwest::blocking::Response,
+    limit: usize,
+    consumed: &mut usize,
+    activity: Option<&Activity>,
+) -> Result<String> {
     let content_type = response
         .headers()
         .get("content-type")
         .and_then(|v| v.to_str().ok())
         .unwrap_or("");
     let encoding = resource_encoding(content_type);
-    let bytes = read_counted_bytes(response, limit, consumed)?;
+    let bytes = read_active_bytes(response, limit, consumed, activity)?;
     let (decoded, _, _) = encoding.decode(&bytes);
     *consumed = (*consumed).max(decoded.len().min(limit));
     if decoded.len() > limit {
         bail!("Decoded resource exceeds byte limit");
+    }
+    // A borrowed result means the bytes were already valid UTF-8: take them over
+    // instead of copying, so a large script is not held twice while it is read.
+    if matches!(decoded, std::borrow::Cow::Borrowed(_)) {
+        drop(decoded);
+        if let Ok(text) = String::from_utf8(bytes) {
+            return Ok(text);
+        }
+        bail!("Resource decoding failed");
     }
     Ok(decoded.into_owned())
 }
@@ -177,13 +194,89 @@ fn script_data_response(
         ..Default::default()
     })
 }
+/// Marks that a transfer is making progress; a transfer that stays silent for
+/// `STALL` is abandoned even though its own request ceiling is much longer.
+#[derive(Clone)]
+struct Activity {
+    base: std::time::Instant,
+    last: Arc<std::sync::atomic::AtomicU64>,
+}
+impl Activity {
+    fn new() -> Self {
+        Self {
+            base: std::time::Instant::now(),
+            last: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+        }
+    }
+    fn touch(&self) {
+        self.last.store(
+            self.base.elapsed().as_millis() as u64,
+            std::sync::atomic::Ordering::Relaxed,
+        );
+    }
+    fn idle(&self) -> std::time::Duration {
+        self.base
+            .elapsed()
+            .saturating_sub(std::time::Duration::from_millis(
+                self.last.load(std::sync::atomic::Ordering::Relaxed),
+            ))
+    }
+}
+const STALL: std::time::Duration = std::time::Duration::from_secs(10);
+/// Runs a blocking transfer step on its own thread and gives up when it goes
+/// silent. The blocking HTTP client has no per-read timeout, so the abandoned
+/// thread ends at the request's own ceiling instead of holding the document.
+fn guarded<T: Send + 'static>(
+    stall: std::time::Duration,
+    job: impl FnOnce(&Activity) -> T + Send + 'static,
+) -> Result<T> {
+    let activity = Activity::new();
+    let shared = activity.clone();
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = sender.send(job(&shared));
+    });
+    loop {
+        match receiver.recv_timeout(std::time::Duration::from_millis(100)) {
+            Ok(value) => return Ok(value),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                if activity.idle() > stall {
+                    bail!("Request timed out");
+                }
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => bail!("Request failed"),
+        }
+    }
+}
 fn read_counted_bytes(
     response: reqwest::blocking::Response,
     limit: usize,
     consumed: &mut usize,
 ) -> Result<Vec<u8>> {
+    read_active_bytes(response, limit, consumed, None)
+}
+fn read_active_bytes(
+    response: reqwest::blocking::Response,
+    limit: usize,
+    consumed: &mut usize,
+    activity: Option<&Activity>,
+) -> Result<Vec<u8>> {
     let mut bytes = Vec::new();
-    let result = response.take((limit + 1) as u64).read_to_end(&mut bytes);
+    let mut taken = response.take((limit + 1) as u64);
+    let result = match activity {
+        None => taken.read_to_end(&mut bytes).map(|_| ()),
+        Some(activity) => (|| {
+            let mut chunk = [0u8; 65536];
+            loop {
+                let n = taken.read(&mut chunk)?;
+                if n == 0 {
+                    return Ok(());
+                }
+                bytes.extend_from_slice(&chunk[..n]);
+                activity.touch();
+            }
+        })(),
+    };
     // Failed and truncated reads still spend the document's byte budget.
     *consumed = bytes.len().min(limit);
     result?;
@@ -1591,7 +1684,10 @@ impl Broker {
                             }
                             None => outgoing,
                         };
-                        let response = outgoing.timeout(remaining).send()?;
+                        let response = guarded(STALL, move |activity| {
+                            activity.touch();
+                            outgoing.timeout(remaining).send()
+                        })??;
                         if let (Some(entry), reqwest::StatusCode::NOT_MODIFIED) =
                             (&stale, response.status())
                         {
@@ -1653,7 +1749,13 @@ impl Broker {
                         // each may use the whole budget; the ordered pass below
                         // enforces the shared limit and keeps script priority.
                         let available = resource_bytes;
-                        let body = read_counted(response, available, &mut consumed)?;
+                        let (read, used) = guarded(STALL, move |activity| {
+                            let mut used = 0;
+                            let read = read_active(response, available, &mut used, Some(activity));
+                            (read, used)
+                        })?;
+                        consumed = used;
+                        let body = read?;
                         check_integrity(&body)?;
                         if let Some(meta) = store_meta {
                             resource_cache.store(&document_origin, cache_key, &meta, &body);
@@ -1785,10 +1887,9 @@ impl Broker {
 
 /// Download start order for planned subresources: stylesheets before scripts,
 /// otherwise document order. `is_script[i]` describes job `i`.
-/// Hard ceiling for one document's subresource downloads. The blocking HTTP
-/// client has no per-read timeout, so a stalled transfer is cut here rather
-/// than after a few seconds; slow-but-moving links get time to finish, and
-/// each finished resource is cached so the next load resumes from there.
+/// Hard ceiling for one document's subresource downloads. Stalls are cut much
+/// sooner by `guarded` (10 s without a byte); this only bounds links that keep
+/// trickling data, and each finished resource is cached so a retry resumes.
 const RESOURCE_CEILING: std::time::Duration = std::time::Duration::from_secs(120);
 fn dispatch_order(is_script: &[bool]) -> Vec<usize> {
     let mut order: Vec<usize> = (0..is_script.len()).collect();

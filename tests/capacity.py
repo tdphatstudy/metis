@@ -1,7 +1,9 @@
 """Experimental capacity through the real broker, sandbox and terminal.
 
-METIS_TEST_BINARY selects an immutable debug/release snapshot. RSS is measured
-across its process tree, with the same sampler as tests/memory.py; this does not
+METIS_TEST_BINARY selects an immutable debug/release snapshot. Memory is measured
+across its process tree as proportional set size (the VmRSS sampler of
+tests/memory.py double-counts a forked child's shared pages and made this gate
+flaky); this does not
 establish the standard-mode release memory contract for expanded mode.
 """
 import json
@@ -19,7 +21,7 @@ import os
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from process_memory import rss
+from process_memory import pss as rss
 from startup import BINARY, Session
 
 
