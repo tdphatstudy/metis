@@ -1357,6 +1357,9 @@ impl Layout {
         let mut children: Vec<ElementRef<'_>> = Vec::new();
         let mut child_styles: Vec<crate::css::Style> = Vec::new();
         let mut positioned = Vec::new();
+        // Overlays that come before the first in-flow child (a fixed header
+        // bar) keep their document position instead of falling to the end.
+        let mut leading = Vec::new();
         for child in node
             .children()
             .filter_map(ElementRef::wrap)
@@ -1371,11 +1374,15 @@ impl Layout {
             if child_style.hidden {
                 continue;
             }
-            if children.len() + positioned.len() == 1024 {
+            if children.len() + positioned.len() + leading.len() == 1024 {
                 return Ok(false);
             }
             if child_style.positioned_outside_flow {
-                positioned.push(child);
+                if children.is_empty() {
+                    leading.push(child);
+                } else {
+                    positioned.push(child);
+                }
             } else {
                 children.push(child);
                 child_styles.push(child_style);
@@ -1383,6 +1390,9 @@ impl Layout {
         }
         if children.is_empty() {
             return Ok(false);
+        }
+        for child in leading {
+            self.walk(*child, depth, style)?;
         }
         // `order` and `flex-direction: row-reverse` change visual order only.
         if child_styles.iter().any(|c| c.order != 0) || (style.flex && style.reverse) {
@@ -2563,7 +2573,13 @@ mod tests {
             40,
         )
         .unwrap();
-        assert_eq!(page.lines[0].trim(), "Primary content keeps the full width");
+        // A leading overlay keeps its document position (a fixed header bar);
+        // later overlays follow the content.
+        let text = page.text();
+        let at = |needle: &str| text.find(needle).unwrap();
+        assert!(at("Open assistant") < at("Primary content keeps the full width"));
+        assert!(at("Primary content keeps the full width") < at("Close"));
+        assert!(text.contains("Primary content keeps the full width"));
         assert_eq!(page.links.len(), 2);
         assert!(page.lines[page.links[0].line].contains("Open assistant"));
         assert!(page.lines[page.links[1].line].contains("Close"));
