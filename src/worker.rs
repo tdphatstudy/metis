@@ -304,19 +304,29 @@ fn wait_for_reply(
 ) -> Result<Result<Reply>> {
     let start = Instant::now();
     let cpu_start = process_cpu(pid);
+    let mut last = cpu_start;
     let mut deadline = start + wall;
     loop {
         match replies.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
             Ok(reply) => return Ok(reply),
             Err(mpsc::RecvTimeoutError::Disconnected) => bail!("Renderer closed IPC stream"),
             Err(mpsc::RecvTimeoutError::Timeout) => {
-                let used = process_cpu(pid)
+                // Extend only while the worker keeps making CPU progress (at
+                // least one clock tick since the last check) and has not used
+                // up its budget. A starved but working process still counts;
+                // an idle or stuck one does not.
+                let now = process_cpu(pid);
+                let progressed = match (now, last) {
+                    (Some(now), Some(last)) => {
+                        now.saturating_sub(last) >= Duration::from_millis(10)
+                    }
+                    _ => false,
+                };
+                let used = now
                     .zip(cpu_start)
                     .map(|(now, before)| now.saturating_sub(before));
-                // Extend only while the worker is demonstrably busy: it has used
-                // a quarter of the elapsed time as CPU and not yet its budget.
-                let busy =
-                    used.is_some_and(|used| used < cpu_budget && used * 4 >= start.elapsed());
+                last = now.or(last);
+                let busy = progressed && used.is_some_and(|used| used < cpu_budget);
                 if start.elapsed() >= wall * 3 || !busy {
                     bail!("Renderer response deadline exceeded");
                 }

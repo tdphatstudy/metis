@@ -77,9 +77,11 @@ pub fn overdue(deadline: &Cell<Instant>) -> bool {
 mod tests {
     use super::*;
 
+    /// Burns `duration` of this thread's own CPU time, however contended the
+    /// host is: wall-clock spinning under-counts when the thread is descheduled.
     fn spin(duration: Duration) {
-        let start = Instant::now();
-        while start.elapsed() < duration {
+        let start = thread_cpu_ns().expect("thread CPU clock");
+        while thread_cpu_ns().expect("thread CPU clock") - start < duration.as_nanos() as u64 {
             std::hint::black_box(0);
         }
     }

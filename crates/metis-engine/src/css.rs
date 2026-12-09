@@ -31,10 +31,60 @@ pub struct Style {
     pub flex_wrap: bool,
     pub justify: Justify,
     pub grid: bool,
+    pub align_items: Align,
+    pub align_self: Option<Align>,
+    /// `flex-direction: row-reverse`.
+    pub reverse: bool,
+    pub order: i32,
+    /// Columns this grid item spans; `0` is the default of one, `usize::MAX` is `1 / -1`.
+    pub grid_span: usize,
     pub positioned_outside_flow: bool,
     pub column_gap: usize,
     pub row_gap: usize,
     pub variables: std::sync::Arc<std::collections::BTreeMap<String, Option<String>>>,
+}
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Align {
+    #[default]
+    Stretch,
+    Start,
+    Center,
+    End,
+}
+fn align(value: &str) -> Option<Align> {
+    Some(match value {
+        "center" => Align::Center,
+        "flex-end" | "end" | "self-end" | "bottom" => Align::End,
+        "flex-start" | "start" | "self-start" | "baseline" | "first baseline" => Align::Start,
+        "stretch" | "normal" => Align::Stretch,
+        _ => return None,
+    })
+}
+/// `grid-column` forms that only widen an item: `span 2`, `1 / span 2`,
+/// `1 / -1`, `2 / 4`. Explicit start lines are not honored.
+fn grid_span(value: &str) -> Option<usize> {
+    let span = |text: &str| -> Option<usize> {
+        text.trim()
+            .strip_prefix("span")?
+            .trim()
+            .parse::<usize>()
+            .ok()
+            .map(|n| n.clamp(1, 64))
+    };
+    match value.split_once('/') {
+        None => span(value),
+        Some((start, end)) => {
+            let (start, end) = (start.trim(), end.trim());
+            if let Some(n) = span(end) {
+                Some(n)
+            } else if end == "-1" {
+                Some(usize::MAX)
+            } else {
+                let (a, b) = (start.parse::<i32>().ok()?, end.parse::<i32>().ok()?);
+                (b > a).then(|| ((b - a) as usize).clamp(1, 64))
+            }
+        }
+    }
 }
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Justify {
@@ -172,6 +222,8 @@ fn border_shorthand(value: &str) -> Option<[String; 3]> {
 pub enum Track {
     Fixed(Length),
     Fraction(usize),
+    /// `repeat(auto-fit | auto-fill, minmax(<min>, 1fr))`: as many equal tracks as fit.
+    Auto(Length),
 }
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Length {
@@ -319,8 +371,22 @@ fn tracks(value: &str) -> Option<Vec<Track>> {
         .and_then(|s| s.strip_suffix(')'))
     {
         let (count, track) = arguments.split_once(',')?;
+        if matches!(count.trim(), "auto-fit" | "auto-fill") {
+            let track = track.trim();
+            let minimum = match track
+                .strip_prefix("minmax(")
+                .and_then(|s| s.strip_suffix(')'))
+            {
+                Some(inner) => inner.split_once(',')?.0.trim(),
+                None => track,
+            };
+            return Some(vec![Track::Auto(length(minimum, false)?)]);
+        }
         let count = count.trim().parse::<usize>().ok()?.clamp(1, 16);
         let parsed = tracks(track)?;
+        if parsed.iter().any(|t| matches!(t, Track::Auto(_))) {
+            return None;
+        }
         return Some(parsed.into_iter().cycle().take(count).collect());
     }
     let mut result = Vec::new();
@@ -660,6 +726,12 @@ fn declarations(text: &str) -> Vec<(String, Value, bool)> {
                 | "background-color"
                 | "background"
                 | "grid-template-columns"
+                | "align-items"
+                | "align-self"
+                | "order"
+                | "grid-column"
+                | "grid-column-start"
+                | "grid-column-end"
                 | "flex-direction"
                 | "flex-flow"
                 | "flex"
@@ -879,8 +951,38 @@ impl Sheet {
                 "min-width" => style.min_width = length(&value, false),
                 "max-width" => style.max_width = length(&value, false),
                 "height" => style.height = spacing(&value, true),
-                "grid-template-columns" => style.columns = tracks(&value),
+                "grid-template-columns" => {
+                    // An unsupported value keeps the one-column default instead
+                    // of erasing it, so later grid layout stays deterministic.
+                    if let Some(parsed) = tracks(&value) {
+                        style.columns = Some(parsed);
+                    }
+                }
+                "align-items" => {
+                    if let Some(parsed) = align(&value) {
+                        style.align_items = parsed;
+                    }
+                }
+                "align-self" => {
+                    style.align_self = align(&value);
+                }
+                "order" => {
+                    if let Ok(n) = value.parse::<i32>() {
+                        style.order = n.clamp(-1000, 1000);
+                    }
+                }
+                "grid-column" => {
+                    if let Some(n) = grid_span(&value) {
+                        style.grid_span = n;
+                    }
+                }
+                "grid-column-start" | "grid-column-end" => {
+                    if let Some(n) = grid_span(&value) {
+                        style.grid_span = n;
+                    }
+                }
                 "flex-direction" if value.starts_with("column") => style.flex = false,
+                "flex-direction" => style.reverse = value == "row-reverse",
                 "flex" => {
                     if let Some((grow, shrink, basis)) = flex_shorthand(&value) {
                         style.flex_grow = grow;
@@ -916,6 +1018,7 @@ impl Sheet {
                 },
                 "flex-wrap" => style.flex_wrap = value.starts_with("wrap"),
                 "flex-flow" => {
+                    style.reverse = value.split_whitespace().any(|part| part == "row-reverse");
                     style.flex_wrap = value
                         .split_whitespace()
                         .any(|part| part.starts_with("wrap"));

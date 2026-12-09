@@ -324,6 +324,13 @@ pub fn safe_text(s: &str) -> String {
         .collect()
 }
 
+/// Per-item placement inside a laid-out row: `halign` overrides the cell's
+/// horizontal alignment (0 start, 1 centre, 2 end), `valign` is `align-items`.
+#[derive(Clone, Copy, Default)]
+struct Place {
+    halign: Option<u8>,
+    valign: crate::css::Align,
+}
 fn skips_layout(element: ElementRef<'_>) -> bool {
     matches!(
         element.value().name(),
@@ -726,6 +733,7 @@ impl Layout {
             widths,
             separator,
             0,
+            &[],
         )?;
         Ok(true)
     }
@@ -736,11 +744,13 @@ impl Layout {
         mut widths: Vec<usize>,
         separator: &str,
         row_gap: usize,
+        places: &[Place],
     ) -> Result<()>
     where
         'a: 'b,
     {
         struct Cell {
+            valign: crate::css::Align,
             lines: Vec<String>,
             runs: Vec<TextRun>,
             links: Vec<(usize, usize)>,
@@ -755,9 +765,12 @@ impl Layout {
         let left = self.left;
         let limit = self.width;
         let mut rendered = Vec::new();
+        let mut ordinal = 0;
         for (row, parent) in rows {
             let mut cells = Vec::new();
             for (column, cell) in row.iter().enumerate() {
+                let place = places.get(ordinal).copied().unwrap_or_default();
+                ordinal += 1;
                 let first_run = self.page.runs.len();
                 let first_link = self.page.links.len();
                 let first_image = self.page.images.len();
@@ -797,12 +810,13 @@ impl Layout {
                     widths[column] =
                         widths[column].max(unicode_width::UnicodeWidthStr::width(line.as_str()));
                 }
-                let align = match cell.value().attr("align") {
+                let align = place.halign.unwrap_or(match cell.value().attr("align") {
                     Some("center") => 1,
                     Some("right") => 2,
                     _ => 0,
-                };
+                });
                 cells.push(Cell {
+                    valign: place.valign,
                     lines,
                     runs,
                     links,
@@ -818,10 +832,42 @@ impl Layout {
         self.left = left;
         self.width = limit;
         self.style = TextStyle::default();
-        for row in rendered {
+        for mut row in rendered {
             let base =
                 self.page.lines.len() + usize::from(self.page.lines.len() > table_base) * row_gap;
             let height = row.iter().map(|c| c.lines.len()).max().unwrap_or(1);
+            // `align-items`/`align-self`: shorter items sit at the centre or end of
+            // the row. The default stretch (and start) keeps every cell on top.
+            for cell in &mut row {
+                let spare = height - cell.lines.len();
+                let shift = match cell.valign {
+                    crate::css::Align::Center => spare / 2,
+                    crate::css::Align::End => spare,
+                    _ => 0,
+                };
+                if shift == 0 {
+                    continue;
+                }
+                cell.lines
+                    .splice(0..0, std::iter::repeat_n(String::new(), shift));
+                for run in &mut cell.runs {
+                    run.line += shift;
+                }
+                for paint in &mut cell.backgrounds {
+                    paint.line += shift;
+                }
+                for border in &mut cell.borders {
+                    border.line += shift;
+                }
+                for entry in cell
+                    .links
+                    .iter_mut()
+                    .chain(&mut cell.images)
+                    .chain(&mut cell.videos)
+                {
+                    entry.1 += shift;
+                }
+            }
             for cell in &row {
                 for &(index, relative) in &cell.links {
                     self.page.links[index].line = base + relative;
@@ -1057,6 +1103,9 @@ impl Layout {
             max: usize,
             grow: f32,
             shrink: f32,
+            auto_left: bool,
+            auto_right: bool,
+            valign: crate::css::Align,
         }
         let available = self.width.saturating_sub(self.left).max(1);
         let gap = style.column_gap.min(available / 4);
@@ -1104,6 +1153,9 @@ impl Layout {
                 max,
                 grow: child_style.flex_grow,
                 shrink: child_style.flex_shrink.unwrap_or(1.0),
+                auto_left: child_style.auto_margin_left,
+                auto_right: child_style.auto_margin_right,
+                valign: child_style.align_self.unwrap_or(style.align_items),
             });
         }
         // Group into lines. Terminals cannot scroll horizontally, so a row that
@@ -1216,9 +1268,44 @@ impl Layout {
                     deficit -= 1;
                 }
             }
-            let leftover = available.saturating_sub(sizes.iter().sum::<usize>() + gaps);
+            let mut leftover = available.saturating_sub(sizes.iter().sum::<usize>() + gaps);
+            let mut places: Vec<Place> = line
+                .iter()
+                .map(|item| Place {
+                    halign: None,
+                    valign: item.valign,
+                })
+                .collect();
+            // Auto margins absorb free space before `justify-content` sees it.
+            let autos: usize = line
+                .iter()
+                .map(|item| usize::from(item.auto_left) + usize::from(item.auto_right))
+                .sum();
+            if autos > 0 && leftover > 0 {
+                let (share, mut extra) = (leftover / autos, leftover % autos);
+                for (index, item) in line.iter().enumerate() {
+                    let sides = usize::from(item.auto_left) + usize::from(item.auto_right);
+                    if sides == 0 {
+                        continue;
+                    }
+                    let bonus = extra.min(sides);
+                    extra -= bonus;
+                    sizes[index] += share * sides + bonus;
+                    places[index].halign = match (item.auto_left, item.auto_right) {
+                        (true, true) => Some(1),
+                        (true, false) => Some(2),
+                        _ => None,
+                    };
+                }
+                leftover = 0;
+            }
             use crate::css::Justify;
-            let (offset, separator) = match style.justify {
+            let justify = match (style.reverse, style.justify) {
+                (true, Justify::Start) => Justify::End,
+                (true, Justify::End) => Justify::Start,
+                (_, other) => other,
+            };
+            let (offset, separator) = match justify {
                 Justify::Center => (leftover / 2, gap),
                 Justify::End => (leftover, gap),
                 Justify::Between if count > 1 => (0, gap + leftover / (count - 1)),
@@ -1242,6 +1329,7 @@ impl Layout {
                 sizes,
                 &" ".repeat(separator),
                 0,
+                &places,
             );
             self.left = left;
             self.fill_items
@@ -1266,8 +1354,8 @@ impl Layout {
         {
             return Ok(false);
         }
-        let mut children = Vec::new();
-        let mut child_styles = Vec::new();
+        let mut children: Vec<ElementRef<'_>> = Vec::new();
+        let mut child_styles: Vec<crate::css::Style> = Vec::new();
         let mut positioned = Vec::new();
         for child in node
             .children()
@@ -1296,6 +1384,19 @@ impl Layout {
         if children.is_empty() {
             return Ok(false);
         }
+        // `order` and `flex-direction: row-reverse` change visual order only.
+        if child_styles.iter().any(|c| c.order != 0) || (style.flex && style.reverse) {
+            let mut permutation: Vec<usize> = (0..children.len()).collect();
+            permutation.sort_by_key(|&i| child_styles[i].order);
+            if style.flex && style.reverse {
+                permutation.reverse();
+            }
+            children = permutation.iter().map(|&i| children[i]).collect();
+            child_styles = permutation
+                .iter()
+                .map(|&i| child_styles[i].clone())
+                .collect();
+        }
         if style.flex && style.columns.is_none() {
             self.flex_row(&children, &child_styles, style, depth)?;
             // Keep overlay actions reachable in the terminal without reserving a track.
@@ -1309,6 +1410,13 @@ impl Layout {
             .clone()
             .unwrap_or_else(|| vec![Track::Fraction(1); children.len().min(16)]);
         let available = self.width.saturating_sub(self.left).max(1);
+        if let [Track::Auto(minimum)] = tracks[..] {
+            // auto-fit / auto-fill: as many equal columns as the minimum allows.
+            let gap = style.column_gap.min(available / 4);
+            let minimum = minimum.resolve(available).max(1);
+            let fit = (available + gap) / (minimum + gap);
+            tracks = vec![Track::Fraction(1); fit.clamp(1, children.len().min(16))];
+        }
         if available < tracks.len() * 8 + style.column_gap * tracks.len().saturating_sub(1) {
             tracks = vec![Track::Fraction(1)];
         }
@@ -1337,6 +1445,7 @@ impl Layout {
             .map(|t| match t {
                 Track::Fixed(n) => n.resolve(content).max(1),
                 Track::Fraction(n) => (remaining * n / fractions.max(1)).max(1),
+                Track::Auto(_) => 1,
             })
             .collect();
         while widths.iter().sum::<usize>() > content {
@@ -1350,8 +1459,60 @@ impl Layout {
             };
             widths[index] -= 1;
         }
-        let rows = children.chunks(count).map(|row| (row, style));
-        self.columns(rows, depth, widths, &" ".repeat(gap), style.row_gap)?;
+        let spans: Vec<usize> = child_styles
+            .iter()
+            .map(|c| c.grid_span.clamp(1, count))
+            .collect();
+        let places: Vec<Place> = child_styles
+            .iter()
+            .map(|c| Place {
+                halign: None,
+                valign: c.align_self.unwrap_or(style.align_items),
+            })
+            .collect();
+        let separator = " ".repeat(gap);
+        if spans.iter().all(|&n| n == 1) {
+            let rows = children.chunks(count).map(|row| (row, style));
+            self.columns(rows, depth, widths, &separator, style.row_gap, &places)?;
+        } else {
+            // Auto-placement with spans: an item that does not fit the rest of the
+            // row starts the next one, and a spanning item takes the merged width.
+            let mut ranges = Vec::new();
+            let (mut start, mut used) = (0, 0);
+            for (index, &span) in spans.iter().enumerate() {
+                if used > 0 && used + span > count {
+                    ranges.push(start..index);
+                    start = index;
+                    used = 0;
+                }
+                used += span;
+            }
+            ranges.push(start..children.len());
+            for (row_index, range) in ranges.into_iter().enumerate() {
+                let mut row_widths = Vec::new();
+                let mut column = 0;
+                for &span in &spans[range.clone()] {
+                    row_widths.push(
+                        widths[column..column + span].iter().sum::<usize>() + gap * (span - 1),
+                    );
+                    column += span;
+                }
+                if row_index > 0 {
+                    self.boundary()?;
+                    for _ in 0..style.row_gap {
+                        self.flush()?;
+                    }
+                }
+                self.columns(
+                    std::iter::once((&children[range.clone()], style)),
+                    depth,
+                    row_widths,
+                    &separator,
+                    0,
+                    &places[range],
+                )?;
+            }
+        }
         // Keep overlay actions reachable in the terminal without reserving a track.
         for child in positioned {
             self.walk(*child, depth, style)?;
@@ -2531,6 +2692,106 @@ mod tests {
         assert_eq!(end[0].find('L'), Some(38), "{end:?}");
         let center = flex_columns(&html("center"), 40);
         assert_eq!(center[0].find('L'), Some(19), "{center:?}");
+    }
+    #[test]
+    fn flex_row_reverse_flips_order_and_packing() {
+        let lines = flex_columns(
+            "<div style='display:flex;flex-direction:row-reverse'><span>A</span><span>B</span></div>",
+            20,
+        );
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].trim(), "BA");
+        assert!(
+            lines[0].starts_with(' ') && lines[0].len() >= 19,
+            "{:?}",
+            lines[0]
+        );
+        let order = flex_columns(
+            "<div style='display:flex'><span style='order:2'>C</span><span>A</span><span style='order:1'>B</span></div>",
+            20,
+        );
+        assert_eq!(order[0].trim(), "ABC");
+    }
+    #[test]
+    fn flex_align_items_places_short_items_in_the_row() {
+        let tall = "<div>x<br>y<br>z</div>";
+        let row = |align: &str, own: &str| {
+            let html = format!(
+                "<div style='display:flex;{align}'>{tall}<span style='{own}'>M</span></div>"
+            );
+            render(html.as_bytes(), 20)
+                .unwrap()
+                .lines
+                .iter()
+                .position(|line| line.contains('M'))
+                .unwrap()
+        };
+        assert_eq!(row("", ""), 0);
+        assert_eq!(row("align-items:center", ""), 1);
+        assert_eq!(row("align-items:flex-end", ""), 2);
+        assert_eq!(row("align-items:center", "align-self:flex-start"), 0);
+        assert_eq!(row("align-items:bogus", ""), 0);
+    }
+    #[test]
+    fn flex_auto_margins_absorb_free_space() {
+        let lines = flex_columns(
+            "<div style='display:flex'><span>Logo</span><span style='margin-left:auto'>Menu</span></div>",
+            30,
+        );
+        assert_eq!(lines.len(), 1);
+        assert!(lines[0].starts_with("Logo"), "{:?}", lines[0]);
+        assert!(lines[0].trim_end().ends_with("Menu"), "{:?}", lines[0]);
+        assert_eq!(lines[0].trim_end().chars().count(), 30);
+        let centered = flex_columns(
+            "<div style='display:flex'><span style='margin:0 auto'>Mid</span></div>",
+            21,
+        );
+        assert_eq!(centered[0].find("Mid"), Some(9), "{:?}", centered[0]);
+    }
+    #[test]
+    fn grid_auto_fit_columns_follow_the_available_width() {
+        let items: String = (1..=8).map(|n| format!("<div>i{n}</div>")).collect();
+        let grid = |width| {
+            flex_columns(
+                &format!(
+                    "<div style='display:grid;grid-template-columns:repeat(auto-fit,minmax(10ch,1fr))'>{items}</div>"
+                ),
+                width,
+            )
+        };
+        let wide = grid(40);
+        assert_eq!(wide.len(), 2, "{wide:?}");
+        assert!(wide[0].contains("i1") && wide[0].contains("i4") && !wide[0].contains("i5"));
+        let narrow = grid(22);
+        assert_eq!(narrow.len(), 4, "{narrow:?}");
+        assert!(narrow[0].contains("i1") && narrow[0].contains("i2") && !narrow[0].contains("i3"));
+        let tiny = grid(9);
+        assert_eq!(tiny.len(), 8, "{tiny:?}");
+    }
+    #[test]
+    fn grid_items_can_span_columns_and_auto_place_around_them() {
+        let lines = flex_columns(
+            "<div style='display:grid;grid-template-columns:1fr 1fr;gap:0'><div style='grid-column:1 / -1'>Header</div><div>L</div><div>R</div><div style='grid-column:span 2'>Footer</div></div>",
+            20,
+        );
+        assert_eq!(lines.len(), 3, "{lines:?}");
+        assert_eq!(lines[0].trim(), "Header");
+        assert!(lines[1].starts_with('L') && lines[1].trim_end().ends_with('R'));
+        assert_eq!(lines[2].trim(), "Footer");
+    }
+    #[test]
+    fn unsupported_grid_templates_keep_a_single_column() {
+        for template in [
+            "[full-start] 1fr [full-end]",
+            "subgrid",
+            "repeat(auto-fit, 1fr 2fr)",
+        ] {
+            let lines = flex_columns(
+                &format!("<div style='display:grid;grid-template-columns:{template}'><div>One</div><div>Two</div></div>"),
+                30,
+            );
+            assert_eq!(lines.len(), 2, "{template}: {lines:?}");
+        }
     }
     #[test]
     fn flex_rows_wrap_when_minimum_sizes_do_not_fit() {
