@@ -79,13 +79,13 @@
     query=domString(query);
     if(query.length>4096 || tracked.length>=256 || textUnits+query.length>131072)throw new DOMException('Media query count or text limit','QuotaExceededError');
     const evaluate=compile(query),object=create(MediaQueryList.prototype);events.register(object);
-    const record={object,media:query,evaluate,matches:evaluate(columns*8)};set(lists,object,record);append(tracked,record);textUnits+=query.length;return object;
+    const record={object,media:query,evaluate,matches:evaluate(columns*10)};set(lists,object,record);append(tracked,record);textUnits+=query.length;return object;
   }
   function update(value){
     if(value===columns)return false;columns=value;
     const batch=[];
     for(let index=0;index<tracked.length;index++){
-      const record=tracked[index],matches=record.evaluate(columns*8);
+      const record=tracked[index],matches=record.evaluate(columns*10);
       if(matches!==record.matches){record.matches=matches;append(batch,record);}
     }
     for(let index=0;index<batch.length;index++){
@@ -94,5 +94,5 @@
     }
     return true;
   }
-  return {matchMedia,MediaQueryList,MediaQueryListEvent,update,condition:compile,width:()=>columns*8};
+  return {matchMedia,MediaQueryList,MediaQueryListEvent,update,condition:compile,width:()=>columns*10};
 })

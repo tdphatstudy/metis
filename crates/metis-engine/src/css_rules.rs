@@ -23,6 +23,26 @@ impl<'i> AtRuleParser<'i> for Rules {
         name: CowRcStr<'i>,
         input: &mut Parser<'i>,
     ) -> Result<String, ParseError<()>> {
+        if name.eq_ignore_ascii_case("container") {
+            // A size container is approximated by the viewport, which is what
+            // the page-wide wrapper that sites query is in practice. The
+            // optional container name only selects which box to measure.
+            let text = source(input);
+            let text = text.trim();
+            let condition = text.find('(').map_or("", |at| &text[at..]);
+            let raw_name = &text[..text.len() - condition.len()];
+            let name = raw_name.trim();
+            // `style(...)` and `scroll-state(...)` are functions, not names.
+            let function = !raw_name.is_empty() && !raw_name.ends_with(char::is_whitespace);
+            if condition.is_empty()
+                || function
+                || name.eq_ignore_ascii_case("not")
+                || name.contains(' ')
+            {
+                return Err(ParseError::custom(()));
+            }
+            return Ok(condition.to_owned());
+        }
         if !name.eq_ignore_ascii_case("media") {
             return Err(ParseError::custom(()));
         }
@@ -154,6 +174,11 @@ pub fn declarations(text: &str) -> Vec<Declaration> {
         .filter_map(Result::ok)
         .collect()
 }
+/// CSS pixels a terminal column stands for when evaluating media queries and
+/// `innerWidth`. 10 makes a 90-column terminal a 900 px desktop viewport, so
+/// sites do not drop their navigation as soon as a window is not very wide.
+/// `runtime/media_queries.js` uses the same number.
+pub const VIEWPORT_PX_PER_COLUMN: f32 = 10.0;
 pub fn media(text: &str, columns: usize) -> bool {
     if text.trim().is_empty() {
         return true;
@@ -215,7 +240,7 @@ fn query<'i>(input: &mut Parser<'i>, columns: usize) -> Result<bool, ParseError<
             if !pixels.is_finite() || pixels < 0. {
                 return Err(ParseError::custom(()));
             }
-            let width = columns.clamp(10, 240) as f32 * 8.;
+            let width = columns.clamp(10, 240) as f32 * VIEWPORT_PX_PER_COLUMN;
             if name.eq_ignore_ascii_case("min-width") {
                 Ok(width >= pixels)
             } else if name.eq_ignore_ascii_case("max-width") {
@@ -247,7 +272,7 @@ mod tests {
             "print, (max-width:800px)",
             "(unknown: 1px), screen",
         ] {
-            assert!(media(text, 80), "{text}");
+            assert!(media(text, 64), "{text}");
         }
         for text in [
             "print",
@@ -257,7 +282,7 @@ mod tests {
             "not screen and (unknown:1px)",
             "(min-width:0px) or (max-width:900px)",
         ] {
-            assert!(!media(text, 80), "{text}");
+            assert!(!media(text, 64), "{text}");
         }
     }
     #[test]
@@ -276,5 +301,32 @@ mod tests {
         assert!(items[0].media);
         assert_eq!(items[1].prelude.trim(), "a[data-text='}']");
         assert_eq!(items[2].prelude.trim(), "b");
+    }
+}
+
+#[cfg(test)]
+mod viewport_scale_tests {
+    #[test]
+    fn container_queries_apply_by_viewport_width_and_ignore_unsupported_forms() {
+        let css = "@container app-header (min-width: 1200px){.nav{display:flex}}\n\
+                   @container (max-width: 500px){.narrow{color:red}}\n\
+                   @container style(--x: 1){.s{color:blue}}\n\
+                   @container not (min-width: 1px){.n{color:blue}}";
+        let rules = super::rules(css);
+        assert_eq!(rules.len(), 2);
+        assert!(rules.iter().all(|r| r.media));
+        assert!(super::media(&rules[0].prelude, 120));
+        assert!(!super::media(&rules[0].prelude, 119));
+        assert!(super::media(&rules[1].prelude, 50));
+        assert!(!super::media(&rules[1].prelude, 51));
+    }
+    #[test]
+    fn script_and_stylesheet_media_queries_share_one_pixel_scale() {
+        let script = include_str!("runtime/media_queries.js");
+        let scale = super::VIEWPORT_PX_PER_COLUMN as usize;
+        assert_eq!(script.matches(&format!("columns*{scale}")).count(), 3);
+        assert!(!script.contains("columns*8"));
+        assert!(super::media("(min-width: 900px)", 90));
+        assert!(!super::media("(min-width: 900px)", 89));
     }
 }

@@ -39,12 +39,12 @@ fn match_media_agrees_with_supported_stylesheet_queries_and_initial_viewport() {
         "SCREEN AND (WIDTH:80CH)",
         "screen /* comment */ and (min-width:640px)",
     ];
-    for width in [70, 80, 110] {
+    for width in [60, 80, 110] {
         let values: Vec<_> = queries
             .iter()
             .map(|query| (*query, crate::css_rules::media(query, width)))
             .collect();
-        let script=format!("check(innerWidth==={},'actual viewport width at script initialization');for(const [query,expected] of {}){{const list=matchMedia(query);check(list.matches===expected,'query '+query);check(list.media===query && list instanceof MediaQueryList && list instanceof EventTarget,'query identity');}}document.getElementById('result').textContent='Media matching verified';",width*8,serde_json::to_string(&values).unwrap());
+        let script=format!("check(innerWidth==={},'actual viewport width at script initialization');for(const [query,expected] of {}){{const list=matchMedia(query);check(list.matches===expected,'query '+query);check(list.media===query && list instanceof MediaQueryList && list instanceof EventTarget,'query identity');}}document.getElementById('result').textContent='Media matching verified';",width*10,serde_json::to_string(&values).unwrap());
         assert!(text(&session(&script, width)).contains("Media matching verified"));
     }
 }
@@ -57,15 +57,15 @@ fn viewport_changes_update_all_lists_then_deliver_trusted_events_and_microtasks(
       first.addListener(legacy);first.addEventListener('change',()=>trace.push('listener'));first.onchange=event=>{trace.push('handler');count++;Promise.resolve().then(()=>document.getElementById('result').textContent=(event.matches?'Wide ':'Compact ')+innerWidth+' events '+count+' '+trace.join(','));};
       check(!first.matches && second.matches,'initial narrow state');
     "#,
-        70,
+        60,
     );
     s.set_viewport(110).unwrap();
-    assert!(text(&s).contains("Wide 880 events 1 legacy,listener,handler"));
+    assert!(text(&s).contains("Wide 1100 events 1 legacy,listener,handler"));
     s.set_viewport(100).unwrap();
     assert!(text(&s).contains("events 1"));
-    s.set_viewport(70).unwrap();
-    assert!(text(&s).contains("Compact 560 events 2"));
-    s.set_viewport(70).unwrap();
+    s.set_viewport(60).unwrap();
+    assert!(text(&s).contains("Compact 600 events 2"));
+    s.set_viewport(60).unwrap();
     assert!(s.warnings.is_empty(), "{:?}", s.warnings);
 }
 #[test]
@@ -88,7 +88,7 @@ fn media_interfaces_validate_receivers_callbacks_and_resource_admission() {
 }
 #[test]
 fn media_change_callback_cannot_swallow_viewport_execution_deadline() {
-    let mut s=session("const list=matchMedia('(min-width:640px)');list.onchange=()=>{try{while(true){}}catch(error){}};",70);
+    let mut s=session("const list=matchMedia('(min-width:640px)');list.onchange=()=>{try{while(true){}}catch(error){}};",60);
     let error = s.set_viewport(110).unwrap_err();
     assert!(
         error

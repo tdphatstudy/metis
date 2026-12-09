@@ -1,4 +1,5 @@
 """Persistent subresource cache: reuse, revalidation, privacy, corruption and slow links."""
+import gzip
 import pathlib
 import tempfile
 import threading
@@ -12,12 +13,26 @@ SCRIPTS = {
     '/p.js': ('private, max-age=3600', '"p1"', 'Private script ran'),
     '/slow.js': (None, None, 'Slow script ran'),
 }
-PAGES = {'/a': '/app.js', '/b': '/app.js', '/r1': '/rv.js', '/r2': '/rv.js',
+PAGES = {'/gz': '/gz.js', '/bomb': '/bomb.js', '/a': '/app.js', '/b': '/app.js', '/r1': '/rv.js', '/r2': '/rv.js',
          '/p1': '/p.js', '/p2': '/p.js', '/c1': '/app.js', '/c2': '/app.js', '/s': '/slow.js'}
 
 
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
+        if self.path in ('/gz.js', '/bomb.js'):
+            self.server.requests.append((self.path, self.headers.get('Accept-Encoding')))
+            if self.path == '/gz.js':
+                raw = b'document.getElementById("result").textContent="Gzip script ran";'
+            else:
+                raw = b'/*' + b' ' * 30_000_000 + b'*/document.getElementById("result").textContent="BOMB RAN";'
+            body = gzip.compress(raw) if 'gzip' in (self.headers.get('Accept-Encoding') or '') else raw
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/javascript')
+            self.send_header('Content-Encoding', 'gzip' if body is not raw else 'identity')
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
         if self.path in PAGES:
             body = f'<h1 id=result>Original document</h1><script src="{PAGES[self.path]}"></script>'.encode()
             self.send_response(200)
@@ -109,9 +124,14 @@ with tempfile.TemporaryDirectory(prefix='metis-rcache-') as data:
         assert len(fetches('/app.js')) == 2, server.requests
         visit(s, '/c2', 'Cached script ran')
         assert len(fetches('/app.js')) == 2, server.requests
+        visit(s, '/gz', 'Gzip script ran')
+        assert 'gzip' in (fetches('/gz.js')[0][1] or ''), fetches('/gz.js')
+        visit(s, '/bomb', 'Original document')
+        assert 'BOMB RAN' not in s.screen_text()
+        s.send(b'\x1b[19~'); s.wait_for('byte limit'); s.send(b'\x1b'); s.wait_until(lambda: 'Page diagnostics' not in s.screen_text(), label='diagnostics closed')
         started = time.monotonic()
         visit(s, '/s', 'Slow script ran')
         assert time.monotonic() - started > 20, 'slow transfer finished too quickly to test'
     finally:
         s.close()
-print('PASS: cache reuse, revalidation (304), private not stored, corrupt entries refetch, slow transfers outlive the old deadline')
+print('PASS: gzip requested and decoded, decompression bombs rejected, cache reuse, revalidation (304), private not stored, corrupt entries refetch, slow transfers outlive the old deadline')
