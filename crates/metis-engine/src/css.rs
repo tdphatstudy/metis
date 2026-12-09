@@ -39,6 +39,10 @@ pub struct Style {
     /// Columns this grid item spans; `0` is the default of one, `usize::MAX` is `1 / -1`.
     pub grid_span: usize,
     pub positioned_outside_flow: bool,
+    /// `position: fixed` pinned to the top edge (a `top` offset and no `bottom`).
+    pub fixed: bool,
+    pub has_top: bool,
+    pub has_bottom: bool,
     pub column_gap: usize,
     pub row_gap: usize,
     pub variables: std::sync::Arc<std::collections::BTreeMap<String, Option<String>>>,
@@ -721,6 +725,8 @@ fn declarations(text: &str) -> Vec<(String, Value, bool)> {
             "display"
                 | "visibility"
                 | "position"
+                | "top"
+                | "bottom"
                 | "white-space"
                 | "color"
                 | "background-color"
@@ -822,6 +828,10 @@ impl Sheet {
     #[cfg(test)]
     pub fn style(&self, element: ElementRef<'_>, parent: &Style) -> Style {
         self.style_allowed(element, parent, true)
+    }
+    /// True when a rule or inline style could make an element top-fixed.
+    pub fn pins_to_top(style: &Style) -> bool {
+        style.fixed && style.has_top && !style.has_bottom && !style.hidden
     }
     pub fn style_allowed(
         &self,
@@ -943,7 +953,12 @@ impl Sheet {
                     style.border_box =
                         value == "border-box" || (value == "inherit" && parent.border_box);
                 }
+                "top" => style.has_top = !matches!(value.as_str(), "auto" | "unset" | "initial"),
+                "bottom" => {
+                    style.has_bottom = !matches!(value.as_str(), "auto" | "unset" | "initial")
+                }
                 "position" => {
+                    style.fixed = value == "fixed";
                     style.positioned_outside_flow = matches!(value.as_str(), "absolute" | "fixed")
                         || value == "inherit" && parent.positioned_outside_flow;
                 }

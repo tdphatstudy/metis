@@ -1,7 +1,7 @@
 //! Debug aid: run a saved page through the engine and write the DOM that
 //! scripts produced, plus the rendered text.
 //!
-//! `cargo run --example dump_dom -- page.html https://base/ resource-cache-dir out-prefix [columns]`
+//! `cargo run --example dump_dom -- page.html https://base/ resource-cache-dir out-prefix [columns] [raw]`
 //! Resources are read from Metis resource-cache entries (`*.rc`) in the
 //! directory, so a page browsed once can be replayed offline.
 use std::collections::BTreeMap;
@@ -32,6 +32,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         if lines.len() == 7 && lines[0] == "METIS-RC1" {
             resources.insert(lines[2].clone(), String::from_utf8_lossy(rest).into_owned());
         }
+    }
+    if args.get(6).is_some_and(|a| a == "raw") {
+        // The input is already a DOM snapshot: only lay it out.
+        let page =
+            metis_engine::engine::render_with_policy(&html, columns, &resources, &args[2], &[])?;
+        std::fs::write(format!("{}.txt", args[4]), page.text())?;
+        println!("{} resources, {} lines", resources.len(), page.lines.len());
+        return Ok(());
     }
     let session = metis_engine::runtime::Session::new_policy_with_width(
         &html,

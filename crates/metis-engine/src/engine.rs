@@ -362,6 +362,10 @@ struct Layout {
     /// Flex items whose cell width already resolved their own width, min-width
     /// and max-width; walking them must not apply those percentages again.
     fill_items: Vec<ego_tree::NodeId>,
+    /// Top-fixed bars (site headers) are laid out first, wherever the DOM
+    /// holds them; a real browser paints them over the top of the page.
+    hoisted: Vec<ego_tree::NodeId>,
+    hoisting: Option<ego_tree::NodeId>,
 }
 fn is_block_tag(tag: &str) -> bool {
     matches!(
@@ -1529,6 +1533,57 @@ impl Layout {
         }
         Ok(true)
     }
+    /// Lays out top-fixed elements ahead of the document and records them so
+    /// the main walk skips them.
+    fn hoist_top_fixed(&mut self, document: &Html, html: &[u8]) -> Result<()> {
+        if !String::from_utf8_lossy(html).contains("fixed") {
+            return Ok(());
+        }
+        let mut found: Vec<(ego_tree::NodeId, crate::css::Style, usize)> = Vec::new();
+        let mut stack = vec![(document.tree.root(), crate::css::Style::default(), 0usize)];
+        while let Some((node, parent, depth)) = stack.pop() {
+            let mut next = Vec::new();
+            for child in node.children() {
+                let Some(element) = ElementRef::wrap(child) else {
+                    continue;
+                };
+                if skips_layout(element) || depth > 64 {
+                    continue;
+                }
+                let style = self.sheet.style_allowed(
+                    element,
+                    &parent,
+                    self.policy.inline(
+                        element.value().attr("style").unwrap_or(""),
+                        false,
+                        true,
+                        None,
+                    ),
+                );
+                if style.hidden {
+                    continue;
+                }
+                if crate::css::Sheet::pins_to_top(&style) {
+                    if found.len() < 4 {
+                        found.push((child.id(), parent.clone(), depth));
+                    }
+                } else {
+                    next.push((child, style, depth + 1));
+                }
+            }
+            // Pop siblings in document order so hoisted bars keep it too.
+            stack.extend(next.into_iter().rev());
+        }
+        self.hoisted = found.iter().map(|(id, _, _)| *id).collect();
+        for (id, parent, depth) in found {
+            if let Some(node) = document.tree.get(id) {
+                self.hoisting = Some(id);
+                self.walk(node, depth, &parent)?;
+                self.hoisting = None;
+            }
+        }
+        Ok(())
+    }
     fn walk(
         &mut self,
         node: NodeRef<'_, Node>,
@@ -1564,6 +1619,9 @@ impl Layout {
                 let tag = el.name();
                 let element = ElementRef::wrap(node).expect("element node");
                 if skips_layout(element) {
+                    return Ok(());
+                }
+                if self.hoisted.contains(&node.id()) && self.hoisting != Some(node.id()) {
                     return Ok(());
                 }
                 style = self.sheet.style_allowed(
@@ -2140,7 +2198,10 @@ pub fn render_with_policy_in_mode(
         style: TextStyle::default(),
         policy,
         fill_items: Vec::new(),
+        hoisted: Vec::new(),
+        hoisting: None,
     };
+    layout.hoist_top_fixed(&document, html)?;
     layout.walk(document.tree.root(), 0, &crate::css::Style::default())?;
     layout.boundary()?;
     // An empty trailing link can still point to the current line.
@@ -2577,6 +2638,37 @@ mod tests {
                 "{parent}: {text:?}"
             );
         }
+    }
+    #[test]
+    fn top_fixed_bar_late_in_the_dom_is_laid_out_first_once() {
+        // YouTube-style: the player shell precedes the app shell that holds the
+        // fixed masthead; a browser paints that bar over the top of the page.
+        let html = "<style>\
+            x-mast{position:fixed;top:0;width:100%}\
+            .cookie{position:fixed;bottom:0}\
+            .plain{position:fixed}\
+            </style>\
+            <div id=player><p>PLAYER</p></div>\
+            <x-app><x-mast><a href='/'>HEADER</a></x-mast><p>GUIDE</p></x-app>\
+            <div class=cookie>COOKIE</div><div class=plain>PLAIN</div>";
+        let page = render(html.as_bytes(), 40).unwrap();
+        let text = page.text();
+        let at = |n: &str| text.find(n).unwrap_or_else(|| panic!("{n} in {text:?}"));
+        assert_eq!(text.matches("HEADER").count(), 1, "{text:?}");
+        assert!(at("HEADER") < at("PLAYER"), "{text:?}");
+        assert!(
+            at("PLAYER") < at("GUIDE") && at("GUIDE") < at("COOKIE"),
+            "{text:?}"
+        );
+        assert_eq!(page.links.len(), 1);
+        assert_eq!(page.links[0].line, 0);
+        // A bar that is not hoisted (hidden) is not rendered anywhere.
+        let hidden = render(
+            b"<style>x-mast{position:fixed;top:0}</style><p>BODY</p><x-mast hidden>HID</x-mast>",
+            40,
+        )
+        .unwrap();
+        assert!(!hidden.text().contains("HID"));
     }
     #[test]
     fn positioned_actions_keep_links_without_reserving_flex_tracks() {
