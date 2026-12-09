@@ -10,6 +10,7 @@ mod media_view;
 mod network;
 mod page_background;
 mod profiles;
+mod resource_cache;
 mod security;
 mod suggestions;
 mod terminal;

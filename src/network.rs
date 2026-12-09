@@ -272,6 +272,7 @@ pub struct Broker {
     commits: Vec<crate::protocol::NavigationCommit>,
     download: Option<reqwest::blocking::Response>,
     chains: std::collections::BTreeMap<u64, (usize, std::time::Instant)>,
+    resource_cache: crate::resource_cache::Cache,
 }
 pub enum Outcome {
     Page(Box<Page>),
@@ -320,6 +321,7 @@ impl Broker {
             commits: Vec::new(),
             download: None,
             chains: Default::default(),
+            resource_cache: crate::resource_cache::Cache::open(profile),
         })
     }
     pub fn select(&mut self, key: (u64, u64)) {
@@ -1390,7 +1392,7 @@ impl Broker {
         let allowed_origin = final_url.origin();
         let resource_client = http_client()
             .cookie_provider(self.cookies.clone())
-            .timeout(std::time::Duration::from_secs(10))
+            .connect_timeout(std::time::Duration::from_secs(10))
             .redirect(reqwest::redirect::Policy::custom(move |attempt| {
                 if attempt.previous().len() >= 5
                     || http_url(attempt.url()).is_err()
@@ -1469,13 +1471,14 @@ impl Broker {
         let anonymous_client = if jobs.iter().any(|job| job.2) {
             Some(
                 http_client()
+                    .connect_timeout(std::time::Duration::from_secs(10))
                     .redirect(reqwest::redirect::Policy::none())
                     .build()?,
             )
         } else {
             None
         };
-        let chain_start = self.chains.get(&self.key.0).map(|(_, start)| *start);
+        let resource_cache = &self.resource_cache;
         let resource_bytes = self.limits.resource_bytes;
         let limit_mode = self.limits.mode;
         let next_job = std::sync::atomic::AtomicUsize::new(0);
@@ -1507,18 +1510,62 @@ impl Broker {
                     let cross_origin = *cross_origin;
                     let mut consumed = 0;
                     let result = (|| -> Result<String> {
-                        let remaining = chain_start
-                            .map(|start| {
-                                std::time::Duration::from_secs(20).saturating_sub(start.elapsed())
-                            })
-                            .unwrap_or(std::time::Duration::from_secs(10))
-                            .min(std::time::Duration::from_secs(10))
-                            .min(
-                                std::time::Duration::from_secs(20).saturating_sub(start.elapsed()),
-                            );
+                        let remaining = RESOURCE_CEILING.saturating_sub(start.elapsed());
                         if remaining.is_zero() {
                             bail!("Document resource deadline exceeded");
                         }
+                        let now = crate::resource_cache::unix_now();
+                        let cache_key = target.as_str();
+                        let looked_up = resource_cache.lookup(&document_origin, cache_key, now);
+                        let check_mime = |mime: &str| -> Result<()> {
+                            if resource.script
+                                && !matches!(
+                                    mime,
+                                    "text/javascript"
+                                        | "application/javascript"
+                                        | "application/ecmascript"
+                                        | "text/ecmascript"
+                                )
+                            {
+                                bail!("Script MIME type blocked");
+                            }
+                            if !resource.script && mime != "text/css" {
+                                bail!("Stylesheet MIME type blocked");
+                            }
+                            Ok(())
+                        };
+                        let check_integrity = |body: &str| -> Result<()> {
+                            if resource
+                                .integrity
+                                .as_ref()
+                                .is_some_and(|s| !crate::csp::integrity_matches(s, body))
+                            {
+                                bail!("Resource integrity mismatch");
+                            }
+                            Ok(())
+                        };
+                        let from_cache = |entry: &crate::resource_cache::Entry,
+                                          consumed: &mut usize|
+                         -> Result<String> {
+                            check_mime(&entry.meta.mime)?;
+                            *consumed = entry.body.len().min(resource_bytes);
+                            if entry.body.len() > resource_bytes {
+                                bail!("Resource exceeds byte limit");
+                            }
+                            check_integrity(&entry.body)?;
+                            Ok(entry.body.clone())
+                        };
+                        let stale = match looked_up {
+                            crate::resource_cache::Lookup::Fresh(entry) => {
+                                if let Ok(body) = from_cache(&entry, &mut consumed) {
+                                    return Ok(body);
+                                }
+                                consumed = 0;
+                                None
+                            }
+                            crate::resource_cache::Lookup::Stale(entry) => Some(entry),
+                            crate::resource_cache::Lookup::Miss => None,
+                        };
                         let expected_origin = target.origin();
                         let outgoing = if cross_origin {
                             anonymous_client
@@ -1529,7 +1576,50 @@ impl Broker {
                         } else {
                             resource_client.get(target.clone())
                         };
-                        let response = outgoing.timeout(remaining).send()?.error_for_status()?;
+                        let outgoing = match &stale {
+                            Some(entry) => {
+                                let mut outgoing = outgoing;
+                                if let Some(etag) = &entry.meta.etag {
+                                    outgoing =
+                                        outgoing.header(reqwest::header::IF_NONE_MATCH, etag);
+                                }
+                                if let Some(modified) = &entry.meta.last_modified {
+                                    outgoing = outgoing
+                                        .header(reqwest::header::IF_MODIFIED_SINCE, modified);
+                                }
+                                outgoing
+                            }
+                            None => outgoing,
+                        };
+                        let response = outgoing.timeout(remaining).send()?;
+                        if let (Some(entry), reqwest::StatusCode::NOT_MODIFIED) =
+                            (&stale, response.status())
+                        {
+                            if response.url().origin() == expected_origin {
+                                let mut meta = crate::resource_cache::policy(
+                                    response.headers(),
+                                    crate::resource_cache::unix_now(),
+                                )
+                                .unwrap_or_else(|| entry.meta.clone());
+                                meta.mime = entry.meta.mime.clone();
+                                meta.etag = meta.etag.or_else(|| entry.meta.etag.clone());
+                                meta.last_modified = meta
+                                    .last_modified
+                                    .or_else(|| entry.meta.last_modified.clone());
+                                if let Ok(body) = from_cache(entry, &mut consumed) {
+                                    resource_cache.refresh(
+                                        &document_origin,
+                                        cache_key,
+                                        &meta,
+                                        &body,
+                                    );
+                                    return Ok(body);
+                                }
+                                consumed = 0;
+                            }
+                            bail!("Resource revalidation failed");
+                        }
+                        let response = response.error_for_status()?;
                         if response.url().origin() != expected_origin {
                             bail!("Cross-origin resource redirect blocked");
                         }
@@ -1550,31 +1640,23 @@ impl Broker {
                             .next()
                             .unwrap_or("")
                             .trim();
-                        if resource.script
-                            && !matches!(
-                                mime,
-                                "text/javascript"
-                                    | "application/javascript"
-                                    | "application/ecmascript"
-                                    | "text/ecmascript"
-                            )
-                        {
-                            bail!("Script MIME type blocked");
-                        }
-                        if !resource.script && mime != "text/css" {
-                            bail!("Stylesheet MIME type blocked");
-                        }
+                        check_mime(mime)?;
+                        let store_meta = (response.status() == reqwest::StatusCode::OK)
+                            .then(|| {
+                                crate::resource_cache::policy(
+                                    response.headers(),
+                                    crate::resource_cache::unix_now(),
+                                )
+                            })
+                            .flatten();
                         // Concurrent downloads cannot know the final shared total, so
                         // each may use the whole budget; the ordered pass below
                         // enforces the shared limit and keeps script priority.
                         let available = resource_bytes;
                         let body = read_counted(response, available, &mut consumed)?;
-                        if resource
-                            .integrity
-                            .as_ref()
-                            .is_some_and(|s| !crate::csp::integrity_matches(s, &body))
-                        {
-                            bail!("Resource integrity mismatch");
+                        check_integrity(&body)?;
+                        if let Some(meta) = store_meta {
+                            resource_cache.store(&document_origin, cache_key, &meta, &body);
                         }
                         Ok(body)
                     })();
@@ -1591,7 +1673,9 @@ impl Broker {
                 }
                 Step::Fetch(index) => index,
             };
-            if start.elapsed() > std::time::Duration::from_secs(20) || total >= resource_bytes {
+            if start.elapsed() > RESOURCE_CEILING + std::time::Duration::from_secs(5)
+                || total >= resource_bytes
+            {
                 warnings.push("Resource budget reached".into());
                 break;
             }
@@ -1701,6 +1785,11 @@ impl Broker {
 
 /// Download start order for planned subresources: stylesheets before scripts,
 /// otherwise document order. `is_script[i]` describes job `i`.
+/// Hard ceiling for one document's subresource downloads. The blocking HTTP
+/// client has no per-read timeout, so a stalled transfer is cut here rather
+/// than after a few seconds; slow-but-moving links get time to finish, and
+/// each finished resource is cached so the next load resumes from there.
+const RESOURCE_CEILING: std::time::Duration = std::time::Duration::from_secs(120);
 fn dispatch_order(is_script: &[bool]) -> Vec<usize> {
     let mut order: Vec<usize> = (0..is_script.len()).collect();
     order.sort_by_key(|&job| is_script[job]);

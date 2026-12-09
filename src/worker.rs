@@ -101,10 +101,7 @@ impl Worker {
             self.input = Some(input);
             result?;
             let remaining = self.timeout.saturating_sub(start.elapsed());
-            let reply = self
-                .replies
-                .recv_timeout(remaining)
-                .context("Renderer response deadline exceeded")??;
+            let reply = wait_for_reply(&self.replies, self.child.id(), remaining, self.timeout)??;
             if reply.id != self.sequence {
                 bail!("Renderer reply sequence mismatch");
             }
@@ -273,13 +270,68 @@ fn validate_worker_request(
     }
     Ok(())
 }
+/// Lifetime CPU ceiling of one renderer process. Per-request deadlines are the
+/// runaway guard; this only stops a page that keeps timers or animations alive
+/// for a very long time, which used to kill an idle YouTube tab after ~3 minutes.
+const LIFETIME_CPU_SECONDS: u64 = 600;
+/// CPU time a process has consumed, read by the broker from procfs. `None`
+/// when unreadable, in which case callers must keep the wall-clock deadline.
+fn process_cpu(pid: u32) -> Option<Duration> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    // Fields after the parenthesised command name; utime and stime are 14 and 15.
+    let rest = stat.rsplit_once(')')?.1;
+    let mut fields = rest.split_whitespace();
+    let utime: u64 = fields.nth(11)?.parse().ok()?;
+    let stime: u64 = fields.next()?.parse().ok()?;
+    // SAFETY: sysconf has no preconditions.
+    let ticks = unsafe { libc::sysconf(libc::_SC_CLK_TCK) };
+    if ticks <= 0 {
+        return None;
+    }
+    Some(Duration::from_secs_f64(
+        (utime + stime) as f64 / ticks as f64,
+    ))
+}
+/// Waits for a reply. Past the wall deadline, a worker that is still burning
+/// CPU it has not used up (a loaded host slows wall time, not work) gets
+/// 100 ms extensions, never beyond three times the deadline; a worker that
+/// uses no CPU, or whose CPU cannot be read, fails at the wall deadline.
+fn wait_for_reply(
+    replies: &mpsc::Receiver<Result<Reply>>,
+    pid: u32,
+    wall: Duration,
+    cpu_budget: Duration,
+) -> Result<Result<Reply>> {
+    let start = Instant::now();
+    let cpu_start = process_cpu(pid);
+    let mut deadline = start + wall;
+    loop {
+        match replies.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+            Ok(reply) => return Ok(reply),
+            Err(mpsc::RecvTimeoutError::Disconnected) => bail!("Renderer closed IPC stream"),
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                let used = process_cpu(pid)
+                    .zip(cpu_start)
+                    .map(|(now, before)| now.saturating_sub(before));
+                // Extend only while the worker is demonstrably busy: it has used
+                // a quarter of the elapsed time as CPU and not yet its budget.
+                let busy =
+                    used.is_some_and(|used| used < cpu_budget && used * 4 >= start.elapsed());
+                if start.elapsed() >= wall * 3 || !busy {
+                    bail!("Renderer response deadline exceeded");
+                }
+                deadline = Instant::now() + Duration::from_millis(100);
+            }
+        }
+    }
+}
 pub fn run(memory_mb: usize, mode: crate::limits::ResourceMode) -> Result<()> {
     if !(64..=mode.worker_memory_ceiling()).contains(&memory_mb) {
         bail!("Invalid worker memory limit");
     }
     for (resource, limit) in [
         (libc::RLIMIT_AS, memory_mb as u64 * 1024 * 1024),
-        (libc::RLIMIT_CPU, 60),
+        (libc::RLIMIT_CPU, LIFETIME_CPU_SECONDS),
     ] {
         let bound = libc::rlimit {
             rlim_cur: limit,
@@ -539,6 +591,106 @@ fn failure_message(operation: &str, error: &anyhow::Error) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn reply() -> Reply {
+        serde_json::from_str(r#"{"id":1,"prevented":false}"#).expect("minimal reply")
+    }
+    /// Kills the child even when an assertion panics, so a failing test cannot
+    /// leave a spinning process holding the harness' pipes open.
+    struct Reaped(std::process::Child);
+    impl Reaped {
+        fn id(&self) -> u32 {
+            self.0.id()
+        }
+    }
+    impl Drop for Reaped {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    fn spinner() -> Reaped {
+        Reaped(
+            std::process::Command::new("sh")
+                .args(["-c", "while :; do :; done"])
+                .spawn()
+                .expect("spawn busy child"),
+        )
+    }
+    fn sleeper() -> Reaped {
+        Reaped(
+            std::process::Command::new("sleep")
+                .arg("30")
+                .spawn()
+                .expect("spawn idle child"),
+        )
+    }
+    #[test]
+    fn an_idle_worker_fails_at_the_wall_deadline() {
+        let child = sleeper();
+        let (_keep, replies) = mpsc::sync_channel::<Result<Reply>>(1);
+        let start = Instant::now();
+        let error = wait_for_reply(
+            &replies,
+            child.id(),
+            Duration::from_millis(300),
+            Duration::from_secs(5),
+        )
+        .err()
+        .expect("deadline");
+        assert!(error.to_string().contains("deadline exceeded"));
+        assert!(start.elapsed() < Duration::from_millis(900));
+    }
+    #[test]
+    fn a_busy_worker_gets_extensions_but_never_beyond_three_times_the_deadline() {
+        let child = spinner();
+        let (_keep, replies) = mpsc::sync_channel::<Result<Reply>>(1);
+        let start = Instant::now();
+        let error = wait_for_reply(
+            &replies,
+            child.id(),
+            Duration::from_millis(300),
+            Duration::from_secs(60),
+        )
+        .err()
+        .expect("ceiling");
+        assert!(error.to_string().contains("deadline exceeded"));
+        let took = start.elapsed();
+        assert!(
+            took >= Duration::from_millis(850) && took < Duration::from_millis(2500),
+            "{took:?}"
+        );
+    }
+    #[test]
+    fn a_busy_worker_replying_after_the_wall_deadline_still_succeeds() {
+        let child = spinner();
+        let (send, replies) = mpsc::sync_channel::<Result<Reply>>(1);
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(600));
+            let _ = send.send(Ok(reply()));
+        });
+        let got = wait_for_reply(
+            &replies,
+            child.id(),
+            Duration::from_millis(300),
+            Duration::from_secs(60),
+        )
+        .expect("extended");
+        assert_eq!(got.expect("reply").id, 1);
+    }
+    #[test]
+    fn an_unreadable_cpu_clock_fails_closed_at_the_wall_deadline() {
+        let (_keep, replies) = mpsc::sync_channel::<Result<Reply>>(1);
+        let start = Instant::now();
+        // PID 0 has no /proc entry, so no extension may be granted.
+        assert!(wait_for_reply(
+            &replies,
+            0,
+            Duration::from_millis(300),
+            Duration::from_secs(5)
+        )
+        .is_err());
+        assert!(start.elapsed() < Duration::from_millis(900));
+    }
     #[test]
     fn failure_diagnostics_name_the_operation_and_hide_page_text() {
         use anyhow::Context;
