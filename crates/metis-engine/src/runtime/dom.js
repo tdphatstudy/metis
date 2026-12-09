@@ -1455,6 +1455,23 @@
   globalThis.requestAnimationFrame=scheduling.requestAnimationFrame;
   globalThis.cancelAnimationFrame=scheduling.cancelAnimationFrame;
   globalThis.queueMicrotask=scheduling.queueMicrotask;
+  {
+    // Idle callbacks run from a short timer; the page is never idle for long
+    // in a terminal, so each deadline is a fixed 10 ms slice.
+    const idle=new PrivateMap(),idleLimit=100;let idleId=0;
+    const deadline=timeout=>Object.freeze({didTimeout:timeout,timeRemaining:()=>timeout?0:10});
+    defineProperty(globalThis,'requestIdleCallback',{value:function requestIdleCallback(callback,options){
+      if(typeof callback!=='function')throw new TypeError('Idle callback must be a function');
+      if(idle.size>=idleLimit)throw new RangeError('Idle callback limit');
+      const timeout=options!==undefined&&options!==null&&Number(options.timeout)>0?Number(options.timeout):0;
+      const handle=++idleId;
+      const timer=setTimeout(()=>{idle.delete(handle);callback(deadline(false));},Math.min(timeout>0?1:1,timeout||1));
+      idle.set(handle,timer);return handle;
+    },writable:true,enumerable:true,configurable:true});
+    defineProperty(globalThis,'cancelIdleCallback',{value:function cancelIdleCallback(handle){
+      const timer=idle.get(handle);if(timer!==undefined){idle.delete(handle);clearTimeout(timer);}
+    },writable:true,enumerable:true,configurable:true});
+  }
   function interactive(){
     const state=documentData(document);
     if(state.readyState!=='loading')return;

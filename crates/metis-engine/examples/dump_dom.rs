@@ -41,21 +41,35 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         println!("{} resources, {} lines", resources.len(), page.lines.len());
         return Ok(());
     }
-    let mut session = metis_engine::runtime::Session::new_policy_with_width(
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)?
+        .as_millis() as u64;
+    let mut session = metis_engine::runtime::Session::new_document(
         &html,
         &resources,
         &args[2],
         &[],
-        &Default::default(),
+        &metis_engine::limits::Limits::expanded(),
         columns,
+        Some(metis_engine::protocol::NavigationTiming {
+            time_origin_ms: now.saturating_sub(500),
+            response_start_ms: 100,
+            response_end_ms: 200,
+            script_start_ms: 300,
+        }),
     )?;
     for warning in &session.warnings {
         eprintln!("warning: {warning}");
     }
     // Let timers run, and answer script network requests as a failed fetch
     // (or from the resource directory) while logging what the page asked for.
-    for _ in 0..args.get(7).map_or(0, |n| n.parse().unwrap_or(0)) {
-        session.tick(1000)?;
+    for step in 1..=args.get(7).map_or(0, |n| n.parse().unwrap_or(0u32)) {
+        // The worker passes the time since the document started.
+        let started = std::time::Instant::now();
+        session.tick(step * 100)?;
+        if std::env::var_os("DUMP_TIMES").is_some() && started.elapsed().as_millis() > 150 {
+            eprintln!("tick {step}: {} ms", started.elapsed().as_millis());
+        }
         while let Some(request) = session.take_script_http()? {
             let known = resources.get(&request.target);
             eprintln!(
@@ -77,11 +91,38 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 result.status = 200;
                 result.status_text = "OK".into();
                 result.text = text.clone();
+            } else if std::env::var_os("DUMP_EMPTY_OK").is_some() {
+                // Answer unknown requests with an empty success to see whether
+                // the page was only waiting on a reply.
+                result.status = 200;
+                result.status_text = "OK".into();
+                result.url = if request.target.starts_with("//") {
+                    format!("https:{}", request.target)
+                } else {
+                    request.target.clone()
+                };
             }
             session.complete_script_http(&result)?;
         }
     }
+    eprintln!("timers pending after run: {}", session.has_timers()?);
+    for warning in &session.warnings {
+        eprintln!("late warning: {warning}");
+    }
+    let snap_started = std::time::Instant::now();
     let dom = session.snapshot()?;
+    eprintln!(
+        "snapshot: {} ms, {} bytes",
+        snap_started.elapsed().as_millis(),
+        dom.len()
+    );
+    let layout_started = std::time::Instant::now();
+    let laid = metis_engine::engine::render_with_policy(&dom, columns, &resources, &args[2], &[])?;
+    eprintln!(
+        "layout: {} ms, {} lines",
+        layout_started.elapsed().as_millis(),
+        laid.lines.len()
+    );
     std::fs::write(format!("{}.dom.html", args[4]), &dom)?;
     let page = metis_engine::engine::render_with_policy(&dom, columns, &resources, &args[2], &[])?;
     std::fs::write(format!("{}.txt", args[4]), page.text())?;
