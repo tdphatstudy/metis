@@ -517,7 +517,7 @@ impl Broker {
         &mut self,
         request: crate::protocol::ScriptHttpRequest,
     ) -> crate::protocol::ScriptHttpResult {
-        use crate::protocol::{ScriptHttpResult, SCRIPT_HTTP_RESPONSE_LIMIT};
+        use crate::protocol::{ScriptHttpResult, SCRIPT_HTTP_RESPONSE_LIMIT, SCRIPT_LOAD_LIMIT};
         use reqwest::header::{HeaderName, HeaderValue};
         let mut consumed = 0;
         let id = request.id;
@@ -547,7 +547,9 @@ impl Broker {
                     .limits
                     .resource_bytes
                     .saturating_sub(initial + cached.dynamic_script_bytes);
-                remaining = remaining.min(available);
+                // Script chunks are bounded by the document's script budget
+                // rather than the smaller fetch/XHR allowance.
+                remaining = available;
             }
             if remaining == 0 {
                 bail!("Script HTTP response budget exceeded");
@@ -777,7 +779,11 @@ impl Broker {
                     headers.insert(name.to_owned(), value.to_owned());
                 }
             }
-            let limit = remaining.min(SCRIPT_HTTP_RESPONSE_LIMIT);
+            let limit = remaining.min(if loading_script {
+                SCRIPT_LOAD_LIMIT
+            } else {
+                SCRIPT_HTTP_RESPONSE_LIMIT
+            });
             let (text, bytes_base64) = if request.binary {
                 use base64::Engine as _;
                 let bytes = read_counted_bytes(response, limit, &mut consumed)?;

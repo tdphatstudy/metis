@@ -370,6 +370,9 @@ pub struct Session {
     deadline: Rc<Cell<Instant>>,
     pub warnings: Vec<String>,
     budget: Duration,
+    /// Allowance for evaluating a large script chunk, the same as the first
+    /// scripts of a document get.
+    startup_budget: Duration,
     snapshot_limit: usize,
     gc_threshold: Option<usize>,
     background_heap_recovered: bool,
@@ -854,6 +857,7 @@ impl Session {
             deadline,
             warnings,
             budget,
+            startup_budget,
             snapshot_limit: limits.mode.page_bytes_ceiling(),
             gc_threshold,
             background_heap_recovered: false,
@@ -1033,7 +1037,13 @@ impl Session {
         result: &crate::protocol::ScriptHttpResult,
     ) -> Result<()> {
         result.validate()?;
-        self.reset_deadline();
+        // Compiling and running an application-sized chunk (several MiB of
+        // minified code) cannot fit the per-callback allowance.
+        if result.text.len() > 256 * 1024 {
+            cpu_budget::arm(&self.deadline, self.startup_budget.max(self.budget));
+        } else {
+            self.reset_deadline();
+        }
         self.rearm_collection();
         self.context.with(|ctx| -> Result<()> {
             let bridge = self.bridge.clone().restore(&ctx)?;

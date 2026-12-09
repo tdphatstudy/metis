@@ -583,7 +583,7 @@ try:
             session.wait_for('Interval completed')
             assert server.prevented_requests==0
             import fcntl, termios, struct, signal
-            fcntl.ioctl(session.master,termios.TIOCSWINSZ,struct.pack('HHHH',30,80,0,0))
+            fcntl.ioctl(session.master,termios.TIOCSWINSZ,struct.pack('HHHH',30,70,0,0))
             session.process.send_signal(signal.SIGWINCH)
             session.send(b'\t\rg')
             session.wait_for('Clicks 3')

@@ -176,6 +176,10 @@ impl RenderRequest {
 
 pub const SCRIPT_HTTP_BODY_LIMIT: usize = 65536;
 pub const SCRIPT_HTTP_RESPONSE_LIMIT: usize = 1_048_576;
+/// A dynamically inserted `<script src>` may be a large application chunk
+/// (YouTube's is over 10 MiB); it is still bounded by the document's script
+/// budget, and fetch/XHR bodies keep the smaller limit.
+pub const SCRIPT_LOAD_LIMIT: usize = 16 * 1_048_576;
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ScriptLoad {
@@ -324,7 +328,7 @@ impl ScriptHttpResult {
                     || value.len() > 2048
                     || matches!(name.as_str(), "set-cookie" | "set-cookie2")
             })
-            || self.text.len() > SCRIPT_HTTP_RESPONSE_LIMIT
+            || self.text.len() > SCRIPT_LOAD_LIMIT
             || self.bytes_base64.as_ref().is_some_and(|bytes| {
                 let unpadded = bytes.trim_end_matches('=');
                 let padding = bytes.len() - unpadded.len();
@@ -649,6 +653,22 @@ mod tests {
             assert!(response.validate().is_err());
         }
         response.bytes_base64 = Some("A".repeat(SCRIPT_HTTP_RESPONSE_LIMIT.div_ceil(3) * 4));
+        assert!(response.validate().is_err());
+    }
+
+    #[test]
+    fn script_responses_may_exceed_the_fetch_limit_up_to_the_script_load_limit() {
+        let mut response = ScriptHttpResult {
+            id: 1,
+            status: 200,
+            url: "https://example.test/chunk.js".into(),
+            text: "x".repeat(SCRIPT_HTTP_RESPONSE_LIMIT + 1),
+            ..Default::default()
+        };
+        assert!(response.validate().is_ok());
+        response.text = "x".repeat(SCRIPT_LOAD_LIMIT);
+        assert!(response.validate().is_ok());
+        response.text.push('x');
         assert!(response.validate().is_err());
     }
 

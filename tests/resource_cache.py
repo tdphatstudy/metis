@@ -33,6 +33,26 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(body)
             return
+        if self.path in ('/dyn', '/dynhuge'):
+            src = '/big.js' if self.path == '/dyn' else '/huge.js'
+            body = (f'<h1 id=result>Original document</h1><script>var s=document.createElement("script");'
+                    f's.src="{src}";document.head.appendChild(s);</script>').encode()
+            self.send_response(200)
+            self.send_header('Content-Type', 'text/html')
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        if self.path in ('/big.js', '/huge.js'):
+            size = 1_500_000 if self.path == '/big.js' else 2_500_000
+            name = 'Big dynamic script ran' if self.path == '/big.js' else 'HUGE RAN'
+            body = b'/*' + b' ' * size + b'*/document.getElementById("result").textContent="' + name.encode() + b'";'
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/javascript')
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
         if self.path in PAGES:
             body = f'<h1 id=result>Original document</h1><script src="{PAGES[self.path]}"></script>'.encode()
             self.send_response(200)
@@ -124,6 +144,9 @@ with tempfile.TemporaryDirectory(prefix='metis-rcache-') as data:
         assert len(fetches('/app.js')) == 2, server.requests
         visit(s, '/c2', 'Cached script ran')
         assert len(fetches('/app.js')) == 2, server.requests
+        visit(s, '/dyn', 'Big dynamic script ran')
+        visit(s, '/dynhuge', 'Original document')
+        assert 'HUGE RAN' not in s.screen_text()
         visit(s, '/gz', 'Gzip script ran')
         assert 'gzip' in (fetches('/gz.js')[0][1] or ''), fetches('/gz.js')
         visit(s, '/bomb', 'Original document')
@@ -134,4 +157,4 @@ with tempfile.TemporaryDirectory(prefix='metis-rcache-') as data:
         assert time.monotonic() - started > 20, 'slow transfer finished too quickly to test'
     finally:
         s.close()
-print('PASS: gzip requested and decoded, decompression bombs rejected, cache reuse, revalidation (304), private not stored, corrupt entries refetch, slow transfers outlive the old deadline')
+print('PASS: dynamic scripts above 1 MiB load within the budget, gzip requested and decoded, decompression bombs rejected, cache reuse, revalidation (304), private not stored, corrupt entries refetch, slow transfers outlive the old deadline')
