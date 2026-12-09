@@ -2559,6 +2559,26 @@ mod tests {
         narrow.validate().unwrap();
     }
     #[test]
+    fn fixed_header_before_content_stays_first_in_every_container_kind() {
+        for parent in [
+            "<div>",
+            "<x-app>",
+            "<x-app style='display:block'>",
+            "<div style='display:flex'>",
+            "<div style='display:grid'>",
+        ] {
+            let html = format!(
+                "<style>x-mast{{position:fixed;top:0;width:100%}}</style>{parent}<x-mast>HEADER</x-mast><x-page><p>CONTENT</p></x-page></body>"
+            );
+            let page = render(html.as_bytes(), 40).unwrap();
+            let text = page.text();
+            assert!(
+                text.find("HEADER").unwrap() < text.find("CONTENT").unwrap(),
+                "{parent}: {text:?}"
+            );
+        }
+    }
+    #[test]
     fn positioned_actions_keep_links_without_reserving_flex_tracks() {
         let page = render(
             br#"<style>
