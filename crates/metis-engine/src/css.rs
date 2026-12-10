@@ -338,6 +338,10 @@ fn spacing(value: &str, vertical: bool) -> Option<usize> {
         _ => None,
     }
 }
+#[cfg(test)]
+pub fn flex_grow_for_test(value: &str) -> Option<f32> {
+    flex_shorthand(value).map(|(grow, _, _)| grow)
+}
 /// `flex` shorthand: returns (grow, shrink, basis) with `None` for `auto`.
 fn flex_shorthand(value: &str) -> Option<(f32, f32, Option<Length>)> {
     match value.trim() {
@@ -357,7 +361,9 @@ fn flex_shorthand(value: &str) -> Option<(f32, f32, Option<Length>)> {
             .filter(|n| n.is_finite() && *n >= 0.0)
             .map(|n| n.min(1000.0))
     };
-    let mut grow = 0.0;
+    // Omitted `flex-grow` and `flex-shrink` default to 1 in the shorthand, so a
+    // lone `flex: 300px` is `1 1 300px`.
+    let mut grow = 1.0;
     let mut shrink = 1.0;
     // A bare number sets grow and leaves a zero basis, as in `flex: 1`.
     let mut basis = Some(Length::Cells(0));
@@ -468,6 +474,24 @@ struct RuleIndex {
 }
 /// The part of a selector's rightmost compound every matching element must
 /// carry: `(kind, name)` with kind `#`, `.` or `t`; `None` when there is none.
+/// A static page is never focused, active or hovered, so negations of those
+/// states are always true and can be dropped; frameworks use them everywhere
+/// (`.sr-only:not(:focus):not(:active)`) and the selector parser rejects the
+/// pseudo-classes themselves.
+fn static_selector(selector: &str) -> String {
+    let mut text = selector.to_owned();
+    for state in [
+        ":focus-within",
+        ":focus-visible",
+        ":focus",
+        ":active",
+        ":hover",
+        ":visited",
+    ] {
+        text = text.replace(&format!(":not({state})"), "");
+    }
+    text
+}
 fn rule_key(selector: &str) -> Option<(char, String)> {
     let mut start = 0;
     let (mut round, mut square) = (0usize, 0usize);
@@ -902,6 +926,7 @@ impl Sheet {
                 if self.rules.len() >= MAX_RULES {
                     return;
                 }
+                let selector = static_selector(&selector);
                 if let Ok(parsed) = Selector::parse(selector.trim()) {
                     let at = self.rules.len();
                     match rule_key(selector.trim()) {
@@ -1016,6 +1041,7 @@ impl Sheet {
         // screen readers. Cells cannot clip, so a 1px width would stack the label one
         // character per line; lay such text out normally instead.
         let mut values = values;
+        let mut visually_hidden_duplicate = false;
         let tiny = |name: &str| {
             values.get(name).is_some_and(|v| {
                 let v = v.trim();
@@ -1031,6 +1057,27 @@ impl Sheet {
         {
             values.remove("width");
             values.remove("height");
+            // Beside other text in the same parent it is a spoken duplicate
+            // ("Fork 16.7k (16.7k)"), which a sighted terminal reader does not need.
+            let own = crate::html_tree::text(element).trim().len();
+            visually_hidden_duplicate =
+                element
+                    .parent()
+                    .and_then(ElementRef::wrap)
+                    .is_some_and(|p| {
+                        matches!(
+                            p.value().name(),
+                            "a" | "button"
+                                | "span"
+                                | "label"
+                                | "li"
+                                | "p"
+                                | "em"
+                                | "strong"
+                                | "b"
+                                | "i"
+                        ) && crate::html_tree::text(p).trim().len() > own
+                    });
         }
         // `height: 0` with clipping overflow is the collapsed-dropdown idiom: nothing
         // inside can be seen. A padding-box ratio hack has non-zero padding instead.
@@ -1306,7 +1353,47 @@ impl Sheet {
         }
         // An absolutely positioned box that is not visible (a closed dropdown) takes
         // no space in flow, so there is nothing to reserve rows for.
-        if collapsed || (style.positioned_outside_flow && style.invisible) {
+        // A flex wrapper holding only a short label inside a link or button (the
+        // `<a><span class=content>Label</span></a>` pattern) would otherwise push the
+        // numbered marker onto a line of its own; lay it out inline instead.
+        if (style.flex || style.grid)
+            && !style.hidden
+            && std::iter::once(element)
+                .chain(element.ancestors().filter_map(ElementRef::wrap))
+                .any(|a| matches!(a.value().name(), "a" | "button"))
+            && crate::html_tree::text(element).trim().len() <= 80
+            && !element.descendants().filter_map(ElementRef::wrap).any(|e| {
+                matches!(
+                    e.value().name(),
+                    "div"
+                        | "p"
+                        | "ul"
+                        | "ol"
+                        | "li"
+                        | "table"
+                        | "section"
+                        | "article"
+                        | "form"
+                        | "nav"
+                        | "header"
+                        | "footer"
+                        | "h1"
+                        | "h2"
+                        | "h3"
+                        | "h4"
+                        | "h5"
+                        | "h6"
+                )
+            })
+        {
+            style.flex = false;
+            style.grid = false;
+            style.block = Some(false);
+        }
+        if collapsed
+            || visually_hidden_duplicate
+            || (style.positioned_outside_flow && style.invisible)
+        {
             style.hidden = true;
         }
         style

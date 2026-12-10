@@ -1146,6 +1146,20 @@ impl Layout {
             min = min.max(box_adjust(n));
             max = max.max(min);
         }
+        if matches!(tag, "img" | "video") {
+            // The alt text is painted in cells whatever the CSS pixel size says.
+            let longest = element
+                .value()
+                .attr("alt")
+                .unwrap_or("[image]")
+                .split_whitespace()
+                .map(word_width)
+                .max()
+                .unwrap_or(0)
+                .min(12);
+            min = min.max(longest);
+            max = max.max(min);
+        }
         if matches!(tag, "a" | "button") && crate::html_tree::text(element).trim().is_empty() {
             // Icon-only actions paint their aria-label or title after a marker.
             if let Some(label) = action_label_for(element) {
@@ -1197,8 +1211,11 @@ impl Layout {
                 Some(length) => outer(length),
                 None => intrinsic_max,
             };
+            // `min-width: 0` lets a browser squeeze an item to nothing while its pixel
+            // sizes still fit; cells are far coarser, so keep the longest word whole.
             let mut min = match child_style.min_width {
-                Some(length) => outer(length),
+                Some(length) if length.resolve(available) > 0 => outer(length),
+                Some(_) => intrinsic_min.min(basis.max(1)) + extras,
                 None if child_style.width.is_some() => intrinsic_min.min(basis),
                 None => intrinsic_min,
             };
@@ -1214,6 +1231,11 @@ impl Layout {
             } else {
                 basis
             };
+            // An image paints its alt text in cells; a 24px avatar must not wrap the
+            // label one character per line.
+            if matches!(child.value().name(), "img" | "video") {
+                min = min.max(intrinsic_min);
+            }
             min = min.min(max).min(available);
             items.push(Item {
                 basis: basis.clamp(min.max(1), max.max(1)).min(available.max(1)),
@@ -1809,6 +1831,18 @@ impl Layout {
                         let label = safe_text(&label.chars().take(160).collect::<String>());
                         let marker = format!("[{}] ", self.page.links.len() + 1);
                         width = width.max(UnicodeWidthStr::width(label.as_str()) + marker.len());
+                    }
+                    // An image paints its alt text, so a 24px avatar still needs the
+                    // longest alt word (up to twelve cells) to avoid one letter per line.
+                    if matches!(tag, "img" | "video") {
+                        let longest = el
+                            .attr("alt")
+                            .unwrap_or("[image]")
+                            .split_whitespace()
+                            .map(UnicodeWidthStr::width)
+                            .max()
+                            .unwrap_or(0);
+                        width = width.max(longest.min(12));
                     }
                     let width = width.clamp(1, content);
                     let spare = content - width;
@@ -2827,6 +2861,45 @@ mod tests {
         let points = text.lines().find(|l| l.contains("155 points")).unwrap();
         // The empty `colspan=2` spacer keeps the points under the title column.
         assert_eq!(points.find("155"), line.find("[2]"), "{text}");
+    }
+    #[test]
+    fn flex_length_shorthand_grows_alt_text_stays_whole_and_hidden_duplicates_go() {
+        let html = "<style>.row{display:flex;flex-wrap:wrap;column-gap:16px}.title{flex:300px;min-width:0}\
+            .av{width:24px;height:24px;flex-shrink:0}\
+            .vh:not(:focus):not(:active){position:absolute;width:1px;height:1px;overflow:hidden}</style>\
+            <div class=row><div class=title><div style='display:flex'>\
+            <img class=av alt='rust-lang' src='https://a.example/x.png' width=24 height=24>\
+            <span>Public</span></div></div>\
+            <div><a href='/f'>Fork <span class=vh>(16.7k)</span></a>\
+            <a href='/s'><span class=vh>Sign in</span></a></div></div>";
+        let text = render(html.as_bytes(), 100).unwrap().text();
+        assert!(
+            text.contains("rust-lang"),
+            "alt text must not wrap per letter: {text}"
+        );
+        assert!(
+            !text.contains("(16.7k)"),
+            "duplicate spoken text is dropped: {text}"
+        );
+        assert!(
+            text.contains("Sign in"),
+            "a lone visually hidden label stays: {text}"
+        );
+        assert_eq!(crate::css::flex_grow_for_test("300px"), Some(1.0));
+    }
+    #[test]
+    fn flex_buttons_keep_their_marker_on_the_label_line() {
+        let html = "<style>.b{display:inline-flex;padding:4px 12px}.c{display:flex}</style>\
+            <a class=b href='/a'><span class=c><span>Notifications</span></span></a> \
+            <a class=b href='/s'><span class=c>Sponsor</span></a>";
+        let text = render(html.as_bytes(), 80).unwrap().text();
+        assert!(text.contains("[1]Notifications"), "{text}");
+        assert!(text.contains("[2]Sponsor"), "{text}");
+        assert_eq!(
+            text.lines().filter(|l| !l.trim().is_empty()).count(),
+            1,
+            "{text}"
+        );
     }
     #[test]
     fn top_fixed_bar_late_in_the_dom_is_laid_out_first_once() {
