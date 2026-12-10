@@ -244,6 +244,23 @@ fn is_decorative_copy(element: ElementRef<'_>) -> bool {
         .is_some_and(|previous| signature(previous) == own)
 }
 
+/// An `aria-hidden` thumbnail link next to a normal link with the same `href` (a video card's
+/// picture link beside its title link). The twin is the one a keyboard or screen reader reaches.
+fn has_visible_twin(element: ElementRef<'_>) -> bool {
+    let Some(href) = element.value().attr("href") else {
+        return false;
+    };
+    element
+        .next_siblings()
+        .chain(element.prev_siblings())
+        .filter_map(ElementRef::wrap)
+        .any(|sibling| {
+            sibling.value().name() == "a"
+                && sibling.value().attr("href") == Some(href)
+                && sibling.value().attr("aria-hidden") != Some("true")
+        })
+}
+
 /// A positioned box parked outside the screen: an off-canvas drawer (`transform: translateX(100%)`)
 /// or a skip-link style hide (`left: -9999px`). Scripts slide these in; a terminal has no screen
 /// edge to slide them over, so printing them would put a hidden menu in the middle of the page.
@@ -1145,7 +1162,7 @@ impl Sheet {
         if element.value().name() == "a"
             && element.value().attr("aria-hidden") == Some("true")
             && element.value().attr("tabindex") == Some("-1")
-            && element.children().next().is_none()
+            && (element.children().next().is_none() || has_visible_twin(element))
         {
             style.hidden = true;
         }

@@ -348,6 +348,54 @@ fn action_label_for(element: ElementRef<'_>) -> Option<&str> {
         .or_else(|| element.value().attr("title"))
 }
 
+/// A readable stand-in for a link that paints no text at all (a bare thumbnail or icon): the last
+/// path segment of its address, or its host, so the numbered action says where it goes.
+fn href_label(target: &str) -> Option<String> {
+    let target = target.trim();
+    if target.is_empty()
+        || target.starts_with('#')
+        || target.to_ascii_lowercase().starts_with("javascript:")
+    {
+        return None;
+    }
+    let rest = target.split_once("://").map_or(target, |(_, rest)| rest);
+    let (host, path) = match target.contains("://") {
+        true => rest.split_once('/').unwrap_or((rest, "")),
+        false => ("", rest),
+    };
+    let path = path.split(['?', '#']).next().unwrap_or("");
+    let segment = path.rsplit('/').find(|part| !part.is_empty());
+    let text = match segment {
+        Some(part) => part.rsplit_once('.').map_or(part, |(stem, ext)| {
+            if ext.len() <= 5 && !stem.is_empty() {
+                stem
+            } else {
+                part
+            }
+        }),
+        None => host.trim_start_matches("www."),
+    };
+    let text: String = text
+        .chars()
+        .map(|c| if matches!(c, '-' | '_' | '+') { ' ' } else { c })
+        .filter(|c| !c.is_control())
+        .take(40)
+        .collect();
+    let text = text.trim();
+    (text.chars().any(char::is_alphanumeric)).then(|| text.to_owned())
+}
+
+#[inline(never)]
+fn painted_label(label: &str, node: NodeRef<'_, Node>) -> String {
+    if label.is_empty() {
+        return ElementRef::wrap(node)
+            .and_then(|e| e.value().attr("href"))
+            .and_then(href_label)
+            .unwrap_or_default();
+    }
+    label.chars().take(160).collect()
+}
+
 struct Layout {
     page: Page,
     line: String,
@@ -2366,8 +2414,14 @@ impl Layout {
                             }),
                         });
                         self.normal(&format!("[{}]", self.page.links.len()))?;
-                        action_label =
-                            action_label_for(element).map(|label| (label, self.visible_glyphs));
+                        // An empty label marks "fall back to the address" when nothing else names it.
+                        action_label = action_label_for(element)
+                            .or_else(|| {
+                                (!style.positioned_outside_flow
+                                    && el.attr("aria-hidden") != Some("true"))
+                                .then_some("")
+                            })
+                            .map(|label| (label, self.visible_glyphs));
                     }
                 }
             }
@@ -2383,7 +2437,7 @@ impl Layout {
         }
         if let Some((label, _)) = action_label.filter(|(_, glyphs)| *glyphs == self.visible_glyphs)
         {
-            let label = safe_text(&label.chars().take(160).collect::<String>());
+            let label = safe_text(&painted_label(label, node));
             if !label.trim().is_empty() {
                 self.set_paint(&style);
                 self.normal(" ")?;
@@ -2627,7 +2681,19 @@ pub fn render_with_policy_in_mode(
     {
         layout.flush()?;
     }
-    join_stranded_markers(&mut layout.page);
+    // A cosmetic pass must never be able to invalidate a page: keep the result only if it validates.
+    if layout
+        .page
+        .lines
+        .iter()
+        .any(|line| line.trim_start().starts_with('[') || line.contains('•'))
+    {
+        let mut joined = layout.page.clone();
+        join_stranded_markers(&mut joined);
+        if joined.validate().is_ok() {
+            layout.page = joined;
+        }
+    }
     compact_blank_runs(&mut layout.page);
     drop_invisible_text_colors(&mut layout.page);
     layout.page.validate()?;
@@ -2771,44 +2837,71 @@ fn join_stranded_markers(page: &mut Page) {
                 .any(|b| (b.line..b.line + b.height.max(1)).contains(&line))
     };
     for row in 0..count.saturating_sub(1) {
-        if !marker(&page.lines[row]) || page.lines[row + 1].trim().is_empty() {
+        if !marker(&page.lines[row]) {
+            continue;
+        }
+        // The label may start a few empty rows down (a card whose first block is an icon).
+        let pinned = |page: &Page, line: usize| {
+            page.links.iter().any(|l| l.line == line)
+                || page.images.iter().any(|i| i.line == line)
+                || page.runs.iter().any(|r| r.line == line)
+                || column_bound(page, line)
+        };
+        let mut target = row + 1;
+        while target < count.min(row + 9)
+            && page.lines[target].trim().is_empty()
+            && !pinned(page, target)
+        {
+            target += 1;
+        }
+        if target >= count || page.lines[target].trim().is_empty() {
             continue;
         }
         if page.links.iter().filter(|l| l.line == row).count() != 1
-            || page.images.iter().any(|i| i.line == row + 1)
+            || page.images.iter().any(|i| i.line == target)
             || column_bound(page, row)
-            || column_bound(page, row + 1)
+            || column_bound(page, target)
         {
             continue;
         }
+        let row_next = target;
         let head = page.lines[row].trim().to_owned();
-        let next = page.lines[row + 1].clone();
+        let next = page.lines[row_next].clone();
         let lead = next.len() - next.trim_start().len();
         let tail = next.trim_start();
-        page.lines[row + 1] = format!("{head} {tail}");
+        page.lines[row_next] = format!("{head} {tail}");
         // The label moved right of where the marker used to leave it; keep its colours aligned.
-        let new_lead = head.chars().count() + 1;
-        for run in page.runs.iter_mut().filter(|r| r.line == row + 1) {
-            let chars_before = next.chars().take(lead).count();
-            if run.start >= chars_before {
-                run.start = run.start - chars_before + new_lead;
-                run.end = run.end - chars_before + new_lead;
+        let new_lead = head.len() + 1; // style runs are byte offsets
+        let chars_before = lead;
+        let remap = |column: usize| {
+            if column >= chars_before {
+                column - chars_before + new_lead
+            } else {
+                column.min(new_lead)
             }
+        };
+        for run in page.runs.iter_mut().filter(|r| r.line == row_next) {
+            // The marker now owns the columns before the label.
+            run.start = remap(run.start).max(new_lead);
+            run.end = remap(run.end);
         }
         let head_lead = page.lines[row].chars().take_while(|c| *c == ' ').count();
         for run in page.runs.iter_mut().filter(|r| r.line == row) {
             run.start = run.start.saturating_sub(head_lead);
-            run.end = run.end.saturating_sub(head_lead);
-            run.line = row + 1;
+            run.end = run.end.saturating_sub(head_lead).min(head.len());
+            run.line = row_next;
         }
         for image in page.images.iter_mut().filter(|i| i.line == row) {
-            image.line = row + 1;
+            image.line = row_next;
         }
         for link in page.links.iter_mut().filter(|l| l.line == row) {
-            link.line = row + 1;
+            link.line = row_next;
         }
         keep[row] = false;
     }
+    // A run that only covered the indentation the marker now occupies collapses to nothing.
+    page.runs.retain(|run| run.start < run.end);
+    page.runs.sort_by_key(|run| (run.line, run.start));
     drop_rows(page, &keep);
 }
 fn drop_rows(page: &mut Page, keep: &[bool]) {
@@ -3646,6 +3739,26 @@ mod tests {
         assert!(page.lines[row].contains("[1]"), "{text}");
         assert!(!text.contains('•'), "a flex li has no bullet: {text}");
         assert!(page.links.iter().all(|l| l.line == row), "{text}");
+    }
+
+    #[test]
+    fn an_aria_hidden_thumbnail_link_beside_its_title_link_is_not_printed_twice() {
+        let html = b"<div><a href=/v aria-hidden=true tabindex=-1><img src=a.jpg alt=''><span>React Conf</span></a><a href=/v><h3>Keynote</h3></a></div><a href=/o aria-hidden=true tabindex=-1><span>Solo</span></a>";
+        let page = render(html, 60).unwrap();
+        let text = page.text();
+        assert!(text.contains("Keynote") && text.contains("Solo"), "{text}");
+        assert!(!text.contains("React Conf"), "{text}");
+        assert_eq!(page.links.len(), 2, "{text}");
+    }
+
+    #[test]
+    fn a_link_that_paints_no_text_is_labelled_from_its_address() {
+        let html = b"<a href='/payments/online-checkout.html'><img src=a.png alt=''></a><a href='https://www.example.org/'><svg></svg></a><a href='#top'><svg></svg></a><a href='/x' aria-label='Named'><svg></svg></a>";
+        let text = render(html, 80).unwrap().text();
+        assert!(text.contains("online checkout"), "{text}");
+        assert!(text.contains("example.org"), "{text}");
+        assert!(text.contains("Named"), "{text}");
+        assert!(!text.contains("top"), "{text}");
     }
 
     #[test]
