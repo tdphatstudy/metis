@@ -1397,6 +1397,21 @@ impl Sheet {
             style.grid = false;
             style.block = Some(false);
         }
+        // A link laid out as a grid (title and blurb placed by grid-column) reads as
+        // stacked blocks in a terminal, and then its marker can lead the first block.
+        if style.grid
+            && !style.flex
+            && !style.hidden
+            && matches!(element.value().name(), "a" | "button")
+        {
+            style.grid = false;
+            style.block = Some(true);
+        }
+        // Vector graphics draw nothing in a terminal. A `display:block` reset on every
+        // svg (a common CSS base) must not split the line holding its link marker.
+        if element.value().name() == "svg" {
+            style.block = Some(false);
+        }
         // An element with nothing to show (an ad slot, a lazy-load placeholder, a
         // spacer div) keeps at most one row of its CSS padding, margin and height:
         // modern pages are full of them and each would otherwise be a screenful of

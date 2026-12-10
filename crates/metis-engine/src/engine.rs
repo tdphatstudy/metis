@@ -353,6 +353,10 @@ struct Layout {
     line: String,
     cells: usize,
     width: usize,
+    /// The terminal width: the most any table may spread to when its container is narrower.
+    page_width: usize,
+    /// Cells (table, flex, grid) currently being laid out: boxes inside one must stay in it.
+    nested: usize,
     left: usize,
     space: bool,
     visited: usize,
@@ -755,6 +759,25 @@ impl Layout {
                 }
             }
         }
+        // A table whose columns cannot fit the container it sits in (a centred
+        // 600px column) spreads left and right up to the terminal instead of
+        // chopping every word to three cells.
+        let (mut left, mut limit, mut available) = (left, limit, available);
+        let need: usize = ideal.iter().map(|w| (*w).min(40)).sum();
+        if self.nested == 0 && need > available && (left > 0 || limit < self.page_width) {
+            let wanted = need.min(
+                self.page_width
+                    .saturating_sub(separator.len() * (columns - 1)),
+            );
+            limit = self.page_width;
+            left = left.min(limit.saturating_sub(wanted + separator.len() * (columns - 1)));
+            available = limit
+                .saturating_sub(left + separator.len() * (columns - 1))
+                .max(columns * 3);
+        }
+        let saved = (self.left, self.width);
+        self.left = left;
+        self.width = limit;
         let requested: Vec<_> = (0..columns)
             .map(|col| {
                 rows.iter()
@@ -810,14 +833,16 @@ impl Layout {
             };
             widths[index] -= 1;
         }
-        self.columns(
+        let result = self.columns(
             rows.iter().map(|(cells, style)| (cells.as_slice(), style)),
             depth,
             widths,
             separator,
             0,
             &[],
-        )?;
+        );
+        (self.left, self.width) = saved;
+        result?;
         Ok(true)
     }
     fn columns<'a, 'b, 'c>(
@@ -862,7 +887,10 @@ impl Layout {
                 let first_border = self.page.borders.len();
                 self.left = 0;
                 self.width = widths[column];
-                self.walk(**cell, depth, parent)?;
+                self.nested += 1;
+                let walked = self.walk(**cell, depth, parent);
+                self.nested -= 1;
+                walked?;
                 self.boundary()?;
                 let mut lines = self.page.lines.split_off(table_base);
                 if lines.is_empty() {
@@ -2445,6 +2473,8 @@ pub fn render_with_policy_in_mode(
         line: String::new(),
         cells: 0,
         width: width.clamp(10, 240),
+        page_width: width.clamp(10, 240),
+        nested: 0,
         left: 0,
         space: false,
         visited: 0,
@@ -2475,8 +2505,101 @@ pub fn render_with_policy_in_mode(
     {
         layout.flush()?;
     }
+    compact_blank_runs(&mut layout.page);
     layout.page.validate()?;
     Ok(layout.page)
+}
+/// Longest run of empty rows kept as is; taller gaps are tall boxes, ad slots and
+/// spacers whose height means nothing in a terminal.
+const BLANK_RUN_LIMIT: usize = 6;
+/// Rows kept from a longer run.
+const BLANK_RUN_KEEP: usize = 3;
+/// Shortens long runs of empty rows. A row that anything points at (link, image,
+/// video, style run, background or border) is never removed, so every position
+/// the page records stays attached to what it was.
+fn compact_blank_runs(page: &mut Page) {
+    let count = page.lines.len();
+    let mut pinned = vec![false; count + 1];
+    let mut pin = |line: usize| {
+        if let Some(slot) = pinned.get_mut(line) {
+            *slot = true;
+        }
+    };
+    for link in &page.links {
+        pin(link.line);
+    }
+    for image in &page.images {
+        pin(image.line);
+    }
+    for video in &page.videos {
+        pin(video.line);
+    }
+    for run in &page.runs {
+        pin(run.line);
+    }
+    for paint in &page.backgrounds {
+        (paint.line..paint.line + paint.height.max(1)).for_each(&mut pin);
+    }
+    for border in &page.borders {
+        (border.line..border.line + border.height.max(1)).for_each(&mut pin);
+    }
+    let mut keep = vec![true; count];
+    let mut start = 0;
+    while start < count {
+        if !page.lines[start].trim().is_empty() || pinned[start] {
+            start += 1;
+            continue;
+        }
+        let mut end = start;
+        while end < count && page.lines[end].trim().is_empty() && !pinned[end] {
+            end += 1;
+        }
+        if end - start > BLANK_RUN_LIMIT {
+            for slot in &mut keep[start + BLANK_RUN_KEEP..end] {
+                *slot = false;
+            }
+        }
+        start = end;
+    }
+    if keep.iter().all(|k| *k) {
+        return;
+    }
+    // kept_before[i]: how many rows before row i survive.
+    let mut kept_before = Vec::with_capacity(count + 1);
+    let mut total = 0;
+    for &k in &keep {
+        kept_before.push(total);
+        total += usize::from(k);
+    }
+    kept_before.push(total);
+    let at = |line: usize| kept_before[line.min(count)];
+    let mut index = 0;
+    page.lines.retain(|_| {
+        index += 1;
+        keep[index - 1]
+    });
+    for link in &mut page.links {
+        link.line = at(link.line);
+    }
+    for image in &mut page.images {
+        image.line = at(image.line);
+    }
+    for video in &mut page.videos {
+        video.line = at(video.line);
+    }
+    for run in &mut page.runs {
+        run.line = at(run.line);
+    }
+    for paint in &mut page.backgrounds {
+        let end = at(paint.line + paint.height);
+        paint.line = at(paint.line);
+        paint.height = end - paint.line;
+    }
+    for border in &mut page.borders {
+        let end = at(border.line + border.height);
+        border.line = at(border.line);
+        border.height = end - border.line;
+    }
 }
 #[cfg(test)]
 mod tests {
@@ -3090,6 +3213,22 @@ mod tests {
             text.contains("[5]63"),
             "marker and score stay together: {text}"
         );
+    }
+    #[test]
+    fn long_empty_gaps_shrink_but_links_and_paint_keep_their_rows() {
+        let html = "<p>top</p><div style='height:900px'></div><div style='height:900px'></div>\
+            <p>middle <a href='/m'>link</a></p><div style='height:900px'></div>\
+            <div style='height:900px'></div><div style='height:900px'></div><p>end</p>";
+        let page = render(html.as_bytes(), 60).unwrap();
+        let text = page.text();
+        let longest = text.split('\n').fold((0, 0), |(best, run), line| {
+            let run = if line.trim().is_empty() { run + 1 } else { 0 };
+            (best.max(run), run)
+        });
+        assert!(longest.0 <= BLANK_RUN_LIMIT, "gaps stay short: {text:?}");
+        let link_line = page.links[0].line;
+        assert!(page.lines[link_line].contains("link"), "{text:?}");
+        page.validate().unwrap();
     }
     #[test]
     fn top_fixed_bar_late_in_the_dom_is_laid_out_first_once() {

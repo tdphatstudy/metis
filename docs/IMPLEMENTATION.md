@@ -338,3 +338,15 @@ The host and VM peaks are below the 250,000,000-byte budget. These are measured 
 Source: [tdphatstudy/metis](https://github.com/tdphatstudy/metis). Binary/source archives, build metadata and SHA-256 checksums are distributed through [v0.1.0-alpha.1](https://github.com/tdphatstudy/metis/releases/tag/v0.1.0-alpha.1). The release page is authoritative for publication state; the included checksums identify the downloadable files.
 
 Run the serial-console benchmark separately from local compilation and other CPU-intensive tests. QEMU TCG consumes host CPU and can hit the unchanged 500 ms script wall deadline under contention; that falls back to readable HTML as specified. The passing console report used an isolated local benchmark run with the original fixtures and limits. The measured RAM bound and JavaScript/timer assertions were retained.
+
+## Render-quality corpus
+
+`tests/render_quality.py` renders 31 real pages (fetched once into
+`~/.cache/metis-render-corpus`, never committed) offline with the engine and
+compares blank-row share, longest blank run, one-letter-per-line columns, orphan
+link markers, repeated rows, over-wide rows and word count with
+`tests/render_quality_baseline.json`. Layout changes in `metis-engine` must keep it
+passing; refresh the baseline with `run --update` only after reading the output.
+It is static HTML and CSS: pages that draw their content with JavaScript (YouTube,
+the GitHub file list) are not covered, and the metrics catch symptoms, not whether
+text sits in the right place. This is supporting evidence, not v0.1 acceptance evidence.
