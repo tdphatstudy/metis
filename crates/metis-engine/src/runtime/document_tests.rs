@@ -999,3 +999,43 @@ fn document_scripts_images_forms_and_embeds_list_the_current_elements() {
     "#,
     );
 }
+
+#[test]
+fn web_storage_is_per_document_memory_with_quota_and_property_access() {
+    verify(
+        "",
+        r#"
+      check(localStorage!==sessionStorage && localStorage===window.localStorage,'two stable stores');
+      check(localStorage.length===0 && localStorage.getItem('a')===null && localStorage.key(0)===null,'starts empty');
+      localStorage.setItem('a',1);localStorage.b='two';
+      check(localStorage.getItem('a')==='1' && localStorage.b==='two' && localStorage.length===2,'set and property access');
+      check(localStorage.key(0)==='a' && localStorage.key(1)==='b' && localStorage.key(2)===null,'insertion order');
+      check(Object.keys(localStorage).join()==='a,b' && 'a' in localStorage && !('zzz' in localStorage),'enumeration');
+      delete localStorage.a;
+      check(localStorage.getItem('a')===null && localStorage.length===1,'delete');
+      localStorage.length;
+      check(sessionStorage.length===0,'stores are independent');
+      localStorage.clear();
+      check(localStorage.length===0,'clear');
+      reject(()=>{for(let n=0;n<2000;n++)localStorage.setItem('k'+n,'v');},'QuotaExceededError');
+      localStorage.clear();
+      reject(()=>localStorage.setItem('big','x'.repeat(1048577)),'QuotaExceededError');
+      reject(()=>new Storage(),'TypeError');
+      reject(()=>Storage.prototype.getItem.call({},'a'),'TypeError');
+      check(String(localStorage)==='[object Storage]','tag');
+    "#,
+    );
+}
+
+#[test]
+fn document_cookie_is_always_empty_and_ignores_writes() {
+    verify(
+        "",
+        r#"
+      check(document.cookie==='' && typeof document.cookie.match==='function','reads as an empty string');
+      document.cookie='session=secret; path=/';
+      check(document.cookie==='' && !/session/.test(document.cookie),'writes are ignored');
+      check(document.cookie.match(/(?:^|; )pref=([^;]+)/)===null,'cookie parsing idiom');
+    "#,
+    );
+}
