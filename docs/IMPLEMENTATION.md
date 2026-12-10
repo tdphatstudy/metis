@@ -463,3 +463,12 @@ Constraints found in the code that make this a protocol change, not a worker-onl
 Not started because it touches the protocol, the broker's request caps and the worker together, needs new security tests,
 and nothing in the 40-site corpus benefits yet: YouTube additionally needs Custom Elements and Shadow DOM, which the earlier
 experiments showed regress it on their own.
+
+## YouTube masthead search box built more than once (still open)
+
+A `MutationObserver` probe on the offline watch-page replay shows `yt-searchbox` entering the document several times from
+YouTube's own code: added into `ytd-masthead`, then `ytd-app` removed and re-added with the same subtree, then added into a
+`div`. All three component renders happen inside one `requestAnimationFrame` callback, with two `textContent = ''` clears
+before the second and third. Each re-attach of an already connected subtree runs the component's render again, which
+matches the duplicated wrapper. What is not known is whether a real browser performs the same DOM operations; the next step
+is to replay the page in a reference browser and compare the mutation sequence, which needs a real browser session.
