@@ -247,7 +247,11 @@ def main():
                             # Downloads run concurrently, so small.js may be requested; the ordered
                             # budget pass must still reject it, which the unchanged original document
                             # (small.js would replace it) verifies above.
-                            assert server.requests[before] == path, server.requests[before:]
+                            # Late sub-resources of the previous page may still arrive first, so
+                            # require the page itself before its own script instead of index zero.
+                            fresh = server.requests[before:]
+                            assert path in fresh, fresh
+                            assert path + '.js' not in fresh[:fresh.index(path)], fresh
                         timeout_start = time.monotonic()
                         navigate('/timeout', 'Safe recovery executed')
                         assert 9 <= time.monotonic() - timeout_start < 20, 'resource request escaped its configured timeout'
