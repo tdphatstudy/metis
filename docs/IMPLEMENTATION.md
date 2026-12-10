@@ -441,3 +441,25 @@ Re-test with module graphs available: re-applying the Custom Elements layer on t
 only `youtube@js` (435 -> 29 words, 2 -> 0 colours) and no other corpus page, so it was reverted again. Nothing in the
 40-site corpus measurably benefits from `customElements` yet; YouTube's modern path needs lazily loaded modules (not
 preloaded) in addition to Custom Elements and Shadow DOM.
+
+## Lazy module loading: verified findings and plan (not implemented)
+
+Verified with a throw-away test against the embedded QuickJS:
+- `Module::declare` resolves static imports at declare time. When the loader errors on a missing specifier the declare
+  fails and nothing is registered for the entry; modules the loader already declared stay registered, so a retry only
+  re-declares the entry and finds earlier dependencies without calling the loader again.
+- A retry loop therefore works: record the specifier the loader missed, fetch it, re-declare the entry. A deep graph costs
+  one broker round trip per level of missing imports; a lexical scan of `import ... from "x"` / `import("x")` literals can
+  prefetch siblings in parallel and is only a hint, because the retry loop keeps correctness.
+
+Constraints found in the code that make this a protocol change, not a worker-only change:
+- `script_http` request ids are 1..=64 per document (`xhr.reserveRequest`, `ScriptHttpRequest::validate`,
+  `ScriptHttpResult::validate`, `src/worker.rs`, and `script_http_requests >= 64` in `src/network.rs`), shared with
+  XHR/fetch, dynamic scripts and media probes. A real module graph needs its own id range and per-document budget
+  (a `module` flag on `ScriptLoad`, ids above 64, and a separate cap in the broker), plus CORS-mode fetching so a
+  cross-origin module needs `Access-Control-Allow-Origin`.
+- Entry modules would run after the first load round trip, so they execute after `DOMContentLoaded` instead of before it.
+
+Not started because it touches the protocol, the broker's request caps and the worker together, needs new security tests,
+and nothing in the 40-site corpus benefits yet: YouTube additionally needs Custom Elements and Shadow DOM, which the earlier
+experiments showed regress it on their own.
