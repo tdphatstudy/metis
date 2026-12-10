@@ -525,7 +525,7 @@ impl Layout {
             })
     }
     fn boundary(&mut self) -> Result<()> {
-        if !self.line.is_empty() && !self.marker_only_line() {
+        if !self.line.is_empty() {
             self.flush()?;
         }
         self.space = false;
@@ -1041,7 +1041,7 @@ impl Layout {
         if skips_layout(element) {
             return (0, 0, false);
         }
-        if *budget == 0 || depth > 24 {
+        if *budget == 0 || depth > 64 {
             return (1, 16, false);
         }
         *budget -= 1;
@@ -1929,8 +1929,18 @@ impl Layout {
                     matches!(tag, "td" | "th") && style.borders.iter().any(|side| side.cells() > 0);
                 block = style.block.unwrap_or(block);
                 if block {
-                    self.boundary()?;
-                    self.blank(style.margin[0])?;
+                    // A block that opens right after a bare link marker (`<a><div>Label`)
+                    // continues that row instead of starting a new one.
+                    let joins_marker = self.marker_only_line() && style.borders[0].cells() == 0;
+                    if joins_marker {
+                        // Its top gutter would push the marker away from the label.
+                        style.margin[0] = 0;
+                        style.padding[0] = 0;
+                        self.space = false;
+                    } else {
+                        self.boundary()?;
+                        self.blank(style.margin[0])?;
+                    }
                     let available = old_width.saturating_sub(old_left).max(1);
                     border_cells = std::array::from_fn(|side| style.borders[side].cells());
                     border_cells[3] = border_cells[3].min(available.saturating_sub(1));
@@ -3218,7 +3228,7 @@ mod tests {
     fn flex_items_size_by_content_grow_and_basis_not_equal_tracks() {
         // `flex: 1` takes the rest; the fixed 20px (3 cell) sidebar does not.
         let lines = flex_columns(
-            "<div style='display:flex'><div style='flex:1'>Main</div><div style='flex:0 0 160px'>Side</div></div>",
+            "<div style='display:flex'><div style='flex:1'>Main</div><div style='flex:0 0 200px'>Side</div></div>",
             60,
         );
         assert_eq!(lines.len(), 1);

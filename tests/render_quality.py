@@ -39,6 +39,24 @@ SITES = {
     "gnu": "https://www.gnu.org/",
     "archlinux": "https://archlinux.org/",
     "stackexchange": "https://unix.stackexchange.com/questions",
+    "npm": "https://www.npmjs.com/package/react",
+    "mozilla": "https://www.mozilla.org/en-US/",
+    "kernel": "https://www.kernel.org/",
+    "debian": "https://www.debian.org/",
+    "bbcnews": "https://www.bbc.com/news",
+    "nytimes": "https://www.nytimes.com/",
+    "guardian": "https://www.theguardian.com/international",
+    "tuoitre": "https://tuoitre.vn/",
+    "dantri": "https://dantri.com.vn/",
+    "w3c": "https://www.w3.org/",
+    "ycombinator": "https://www.ycombinator.com/",
+    "sqlite": "https://www.sqlite.org/index.html",
+    "golang": "https://go.dev/",
+    "nodejs": "https://nodejs.org/en",
+    "reactdev": "https://react.dev/",
+    "tailwind": "https://tailwindcss.com/",
+    "bootstrap": "https://getbootstrap.com/",
+    "stripe": "https://stripe.com/",
 }
 UA = "Mozilla/5.0 Metis/0.1"
 
@@ -120,6 +138,16 @@ def score(text, layout_ms):
     # A numbered marker alone on its row, or a list bullet alone on its row, with
     # the label on a later row.
     orphan = sum(1 for l in lines if re.fullmatch(r"\s*(\[\d+\]|•)\s*", l))
+    # The same long row repeated many times: a template or hidden menu printed
+    # over and over rather than once.
+    seen = {}
+    for l in lines:
+        t = l.strip()
+        if len(t) > 12:
+            seen[t] = seen.get(t, 0) + 1
+    dup = sum(c - 2 for c in seen.values() if c > 2)
+    # Rows wider than the terminal: horizontal overflow a terminal cannot scroll.
+    wide = sum(1 for l in lines if len(l) > COLUMNS + 40)
     words = len(re.findall(r"\w+", text))
     return {
         "rows": len(lines),
@@ -127,6 +155,8 @@ def score(text, layout_ms):
         "max_blank_run": best,
         "sliver_rows": sliver,
         "orphan_markers": orphan,
+        "dup_rows": dup,
+        "wide_rows": wide,
         "words": words,
         "rows_per_100_words": round(100 * len(lines) / max(words, 1)),
         "layout_ms": layout_ms,
@@ -134,7 +164,7 @@ def score(text, layout_ms):
 
 
 # Lower is better for these; a site fails if one grows past baseline by the slack.
-LOWER_IS_BETTER = {"blank_pct": 3, "max_blank_run": 1, "sliver_rows": 0, "orphan_markers": 2, "rows_per_100_words": 8}
+LOWER_IS_BETTER = {"blank_pct": 3, "max_blank_run": 1, "sliver_rows": 0, "orphan_markers": 2, "rows_per_100_words": 8, "dup_rows": 4, "wide_rows": 2}
 # Higher is better: dropping words means content went missing.
 HIGHER_IS_BETTER = {"words": 0.05}
 
@@ -152,20 +182,20 @@ def run(update):
         results[name] = score(text, extra)
     baseline = json.loads(BASELINE.read_text()) if BASELINE.exists() else {}
     failed = []
-    print(f"{'site':14} {'rows':>6} {'blank%':>7} {'run':>4} {'sliver':>6} {'orphan':>6} {'words':>6} {'r/100w':>6} {'ms':>5}")
+    print(f"{'site':14} {'rows':>6} {'blank%':>7} {'run':>4} {'sliver':>6} {'orphan':>6} {'dup':>4} {'wide':>4} {'words':>6} {'r/100w':>6} {'ms':>5}")
     for name, s in results.items():
         if s is None:
             failed.append(f"{name}: render failed")
             continue
-        print(f"{name:14} {s['rows']:6} {s['blank_pct']:7} {s['max_blank_run']:4} {s['sliver_rows']:6} {s['orphan_markers']:6} {s['words']:6} {s['rows_per_100_words']:6} {s['layout_ms']:5}")
+        print(f"{name:14} {s['rows']:6} {s['blank_pct']:7} {s['max_blank_run']:4} {s['sliver_rows']:6} {s['orphan_markers']:6} {s['dup_rows']:4} {s['wide_rows']:4} {s['words']:6} {s['rows_per_100_words']:6} {s['layout_ms']:5}")
         b = baseline.get(name)
         if not b or update:
             continue
         for key, slack in LOWER_IS_BETTER.items():
-            if s[key] > b[key] + slack:
+            if key in b and s[key] > b[key] + slack:
                 failed.append(f"{name}: {key} {b[key]} -> {s[key]}")
         for key, frac in HIGHER_IS_BETTER.items():
-            if s[key] < b[key] * (1 - frac):
+            if key in b and s[key] < b[key] * (1 - frac):
                 failed.append(f"{name}: {key} {b[key]} -> {s[key]}")
     if update:
         BASELINE.write_text(json.dumps({k: v for k, v in results.items() if v}, indent=1, sort_keys=True) + "\n")

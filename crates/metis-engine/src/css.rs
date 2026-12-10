@@ -281,7 +281,7 @@ fn length(value: &str, vertical: bool) -> Option<Length> {
         return Some(Length::Percent((n.round() as usize).min(1000)));
     }
     for (suffix, scale) in [
-        ("px", if vertical { 16.0 } else { 8.0 }),
+        ("px", if vertical { 16.0 } else { 10.0 }),
         ("rem", 1.0),
         ("em", 1.0),
         ("ch", 1.0),
@@ -1392,29 +1392,6 @@ impl Sheet {
                 .chain(element.ancestors().filter_map(ElementRef::wrap))
                 .any(|a| matches!(a.value().name(), "a" | "button"))
             && crate::html_tree::text(element).trim().len() <= 80
-            && !element.descendants().filter_map(ElementRef::wrap).any(|e| {
-                matches!(
-                    e.value().name(),
-                    "div"
-                        | "p"
-                        | "ul"
-                        | "ol"
-                        | "li"
-                        | "table"
-                        | "section"
-                        | "article"
-                        | "form"
-                        | "nav"
-                        | "header"
-                        | "footer"
-                        | "h1"
-                        | "h2"
-                        | "h3"
-                        | "h4"
-                        | "h5"
-                        | "h6"
-                )
-            })
         {
             style.flex = false;
             style.grid = false;
