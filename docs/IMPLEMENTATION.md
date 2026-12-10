@@ -398,3 +398,24 @@ YouTube loads its `...base_module_set...es5` bundle, while with it the page asks
 which most likely means the modern path loads its application through ES module scripts (`type=module` or `import()`),
 which the runtime does not execute (this inference was not verified against YouTube's loader). Custom Elements, Shadow DOM and ES module scripts therefore have to arrive together for modern sites;
 `customElements`, `attachShadow`, `ElementInternals` and `<script type=module>` remain unsupported.
+
+## ES module scripts: design notes (not implemented)
+
+Status: `<script type=module>` is skipped with the warning "JavaScript modules are unsupported". Modern sites
+(YouTube's Custom Elements path, many framework apps) depend on it, so it blocks further render fidelity work.
+
+Findings from reading the code:
+- Dynamic classic scripts already use a worker -> broker request/response bridge (`take_script_http` /
+  `complete_script_http` in `crates/metis-engine/src/runtime/mod.rs`; broker side `script_http` in `src/network.rs`).
+  The broker enforces CSP, SRI, nonce, size and byte budgets there. A module graph loader should reuse this bridge
+  rather than add a second network path, so the worker still never performs I/O.
+- rquickjs module loaders are synchronous, so the graph cannot be fetched lazily from inside `import`. The loader has
+  to be fed a pre-fetched graph: declare the entry module, read its import specifiers, request each through the
+  bridge, declare it, and repeat until the graph is closed, then evaluate in dependency order.
+- Open design points before coding: module specifier resolution against the base URL and import maps; per-module
+  CSP/SRI/nonce/CORS (module requests are CORS-mode and credentialed per spec); dynamic `import()` after the graph is
+  closed; top-level await; `import.meta.url`; cycle handling; a total graph size and depth budget enforced in the
+  broker; and failure modes (404, wrong MIME, cross-origin without CORS, oversized, cyclic, syntax error) each
+  needing a behaviour test.
+- Custom Elements and Shadow DOM should land in the same change set, since the earlier experiments showed they only
+  help once the module path exists.
