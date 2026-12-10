@@ -6,6 +6,7 @@ global/protocol integration. The default mode requires actual end-to-end support
 import argparse
 import json
 import pathlib
+import time
 import re
 import sqlite3
 import tempfile
@@ -189,8 +190,14 @@ try:
                 visit('/attachment-source', 'Attachment source')
                 session.send(b'\r'); session.wait_for('Downloads ·'); session.wait_for('Completed')
                 database = pathlib.Path(data, 'metis/nav/browser.sqlite')
-                with sqlite3.connect(database) as connection:
-                    saved = connection.execute('SELECT path FROM downloads ORDER BY id DESC LIMIT 1').fetchone()[0]
+                saved = ''
+                for _ in range(100):
+                    with sqlite3.connect(database) as connection:
+                        row = connection.execute('SELECT path FROM downloads ORDER BY id DESC LIMIT 1').fetchone()
+                    saved = row[0] if row else ''
+                    if saved and pathlib.Path(saved).is_file():
+                        break
+                    time.sleep(0.1)
                 assert pathlib.Path(saved).read_bytes() == DATA
                 session.send(b'\x1b'); session.wait_for('Attachment count 1')
                 session.send(b'\r'); session.wait_for('Downloads ·'); session.wait_for('Completed')
