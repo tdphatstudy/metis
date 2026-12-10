@@ -1195,10 +1195,7 @@ impl Layout {
         }
         if matches!(tag, "img" | "video") {
             // The alt text is painted in cells whatever the CSS pixel size says.
-            let longest = element
-                .value()
-                .attr("alt")
-                .unwrap_or("[image]")
+            let longest = image_label(element.value(), &style)
                 .split_whitespace()
                 .map(word_width)
                 .max()
@@ -1239,10 +1236,7 @@ impl Layout {
         // An image paints its alt text, so a 24px avatar still needs the longest alt
         // word (up to twelve cells) to avoid one letter per line.
         if matches!(element.value().name(), "img" | "video") {
-            let longest = element
-                .value()
-                .attr("alt")
-                .unwrap_or("[image]")
+            let longest = image_label(element.value(), style)
                 .split_whitespace()
                 .map(UnicodeWidthStr::width)
                 .max()
@@ -2186,7 +2180,7 @@ impl Layout {
                             });
                         }
                     }
-                    self.normal(el.attr("alt").unwrap_or("[image]"))?;
+                    self.normal(image_label(el, &style))?;
                 }
                 if tag == "input" && el.attr("type") != Some("hidden") {
                     let kind = el.attr("type").unwrap_or("text");
@@ -2510,6 +2504,20 @@ pub fn render_with_policy_in_mode(
     layout.page.validate()?;
     Ok(layout.page)
 }
+/// What an image paints in a terminal: its alt text, or a placeholder. A small image with no alt
+/// text (a logo, spacer or tracking pixel) gets one cell instead of "[image]", which would otherwise
+/// widen it into a bordered box several times its own size.
+fn image_label<'a>(element: &'a scraper::node::Element, style: &crate::css::Style) -> &'a str {
+    if let Some(alt) = element.attr("alt") {
+        return alt;
+    }
+    if matches!(style.width, Some(crate::css::Length::Cells(n)) if n <= 4) {
+        "▪"
+    } else {
+        "[image]"
+    }
+}
+
 /// Text drawn over an image or gradient (hero banners, photo cards) keeps its designed colour, but
 /// a terminal shows no image behind it, so light text lands on the light page and vanishes. Where
 /// the colour has almost no contrast against the backdrop the terminal will really show, drop it
@@ -3259,6 +3267,17 @@ mod tests {
         assert_eq!(colour_of("On dark"), Some(Some("#f6f7f9".to_string())));
         assert_eq!(colour_of("Normal"), Some(Some("#555".to_string())));
         assert_eq!(colour_of("Muddy"), Some(None));
+    }
+
+    #[test]
+    fn small_images_without_alt_text_take_one_cell_not_a_bordered_placeholder() {
+        let html = b"<p><img src=logo.svg width=18 height=18> Brand</p><p><img src=photo.jpg> Photo</p><p><img src=x.png width=18 alt='Avatar of Sam'> Sam</p>";
+        let page = render(html, 40).unwrap();
+        let text = page.text();
+        assert!(text.contains("\u{25aa} Brand"), "{text}");
+        assert!(text.contains("[image] Photo"), "{text}");
+        assert!(text.contains("Avatar"), "{text}");
+        assert_eq!(page.images.len(), 3);
     }
 
     #[test]
