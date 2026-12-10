@@ -75,7 +75,7 @@ SITES = {
 }
 JS_TICKS = 40
 JS_ROUNDS = 3
-MAX_SCRIPT = 3_000_000
+MAX_SCRIPT = 16 * 1024 * 1024  # the broker admits dynamic scripts up to 16 MiB
 UA = "Mozilla/5.0 Metis/0.1"
 
 
@@ -199,7 +199,7 @@ def fetch_js(only=None):
                 if target in have:
                     continue
                 have.add(target)
-                absolute = "https:" + target if target.startswith("//") else target
+                absolute = urllib.parse.urljoin(url, target)
                 if not absolute.startswith("http"):
                     continue
                 body = curl(absolute)

@@ -577,6 +577,37 @@ impl Layout {
         self.space = false;
         Ok(())
     }
+    /// An anchor with nothing to show (no text, no element, no title or label) that points where the
+    /// link just before it already did: a magnify or overlay icon painted by CSS next to its own
+    /// thumbnail. Numbering it would strand a bare `[n]` row, and the earlier link reaches the same page.
+    #[inline(never)]
+    fn repeats_previous_link(&self, node: NodeRef<'_, Node>) -> bool {
+        let Some(previous) = self.page.links.last() else {
+            return false;
+        };
+        let href = ElementRef::wrap(node)
+            .and_then(|e| e.value().attr("href"))
+            .unwrap_or_default();
+        if href.is_empty()
+            || previous.click_only
+            || previous.form.is_some()
+            || previous.target != safe_text(href).replace(['\n', '\t'], "")
+            || self.page.lines.len().saturating_sub(previous.line) > 3
+        {
+            return false;
+        }
+        let named = ElementRef::wrap(node).is_some_and(|e| {
+            ["title", "aria-label", "alt"]
+                .iter()
+                .any(|name| e.value().attr(name).is_some_and(|v| !v.trim().is_empty()))
+        });
+        !named
+            && node.children().all(|child| match child.value() {
+                Node::Text(text) => text.trim().is_empty(),
+                Node::Comment(_) => true,
+                _ => false,
+            })
+    }
     /// True when the row so far holds only numbered link markers, as when a link's
     /// first child is a block: the label should join the marker, not follow it.
     fn marker_only_line(&self) -> bool {
@@ -2408,7 +2439,7 @@ impl Layout {
                             action_label_for(element).map(|label| (label, self.visible_glyphs));
                     }
                 }
-                if tag == "a" && !style.invisible {
+                if tag == "a" && !style.invisible && !self.repeats_previous_link(node) {
                     if let Some(target) = el.attr("href").filter(|s| s.len() <= 8192) {
                         self.page.links.push(Link {
                             target: safe_text(target).replace(['\n', '\t'], ""),
@@ -2990,6 +3021,30 @@ fn drop_rows(page: &mut Page, keep: &[bool]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn an_empty_icon_anchor_repeating_the_previous_link_gets_no_marker_of_its_own() {
+        let html = "<figure><a href=\"/file\" title=\"Play video\"><span></span></a>\
+            <a href=\"/file\"></a><figcaption>caption text</figcaption></figure>";
+        let page = render(html.as_bytes(), 80).unwrap();
+        assert_eq!(page.links.len(), 1, "{:?}", page.text());
+        assert!(!page.text().contains("[2]"), "{}", page.text());
+        // A different destination, a name, or content keeps its own marker.
+        for other in [
+            "<a href=\"/a\">go</a><a href=\"/b\"></a>",
+            "<a href=\"/a\">go</a><a href=\"/a\" title=\"Enlarge\"></a>",
+            "<a href=\"/a\">go</a><a href=\"/a\">again</a>",
+            "<a href=\"/a\">go</a><a href=\"/a\"><img src=\"/i.png\" alt=\"pic\"></a>",
+        ] {
+            let page = render(other.as_bytes(), 80).unwrap();
+            assert_eq!(page.links.len(), 2, "{other}: {:?}", page.text());
+        }
+        // Far away on the page the empty link is not a duplicate of the earlier one.
+        let far = format!(
+            "<a href=\"/a\">go</a>{}<a href=\"/a\"></a>",
+            "<p>filler line</p>".repeat(8)
+        );
+        assert_eq!(render(far.as_bytes(), 80).unwrap().links.len(), 2);
+    }
     #[test]
     fn module_preload_hints_never_crowd_out_stylesheets_and_scripts() {
         let mut html = String::new();

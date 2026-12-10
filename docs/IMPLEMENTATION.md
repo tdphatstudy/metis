@@ -481,3 +481,20 @@ delivered sources are prefetched as a hint only. Tests: unit tests in `runtime/m
 404, fan-out cap, id ranges) and `tests/modules.py` through the real broker (lazy graph, CORS refused and allowed, CSP, bare
 specifier, per-document cap). Still open: import maps, `import.meta`, top-level `await` ordering, running waiting modules
 before `DOMContentLoaded`, and a corpus page that visibly benefits (only `apple@js` changed, by one row).
+
+Update (JS compatibility sweep): the corpus harness had two defects that hid real behaviour. Dynamic requests written as paths
+(`/_next/static/...`) were never fetched because only absolute URLs were accepted, and scripts over 3 MB were skipped although the
+broker admits dynamic scripts up to 16 MiB. Both are fixed and every page's JS was fetched again, so several baselines moved
+(for example `tuoitre@js` renders 2155 words instead of 795). Warnings across the 40 pages were then grouped to find shared gaps
+instead of per-site fixes: `document.scripts/images/forms/embeds`, in-memory `localStorage`/`sessionStorage`, an always-empty
+`document.cookie`, `NodeList`/`HTMLCollection`, `screen`, `IntersectionObserver` (everything reports visible once),
+`ResizeObserver`, same-origin `history.pushState/replaceState` and `Node.isEqualNode/isSameNode`. The last one mattered most:
+without `isEqualNode` every Next.js page that manages `<head>` through `next/head` hydrated into its error page and blanked
+the server-rendered content (react.dev: 331 rows to 0 once `history` stopped aborting the bootstrap). Still unimplemented and
+deliberately so: `crypto.getRandomValues/randomUUID` (a non-cryptographic fallback would mislead pages that rely on it, and native
+bindings are not allowed), `location` changes from `history` (the committed URL moves only through the broker), Custom Elements
+and Shadow DOM. Remaining corpus warnings are mostly page scripts that the broker could not fetch (`Util`, `jQuery`), the bare
+`react` import on GitHub (needs an import map) and a few site-specific `not a function` errors.
+Note for maintainers: `walk` in `engine.rs` is close to the test thread's stack budget (a small new local in its frame overflowed
+`snapshot_preserves_deep_live_documents_within_dom_budget`), so keep new per-node checks in `#[inline(never)]` helpers.
+

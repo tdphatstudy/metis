@@ -1074,3 +1074,35 @@ fn intersection_observer_reports_every_target_visible_once_and_asynchronously() 
         "{text}"
     );
 }
+
+#[test]
+fn nodes_compare_by_value_with_isequalnode_and_by_identity_with_issamenode() {
+    verify(
+        r#"<div id="a" class="x" data-k="1"><p>text<!--note--></p><span>two</span></div>
+           <div id="b" data-k="1" class="x"><p>text<!--note--></p><span>two</span></div>"#,
+        r#"
+      const a=document.getElementById('a'),b=document.getElementById('b');
+      check(a.isSameNode(a) && !a.isSameNode(b) && !a.isSameNode(null),'isSameNode');
+      check(!a.isEqualNode(b),'ids differ');
+      const left=a.cloneNode(true),right=a.cloneNode(true);
+      check(left.isEqualNode(right) && left.isEqualNode(a) && a.isEqualNode(a),'deep clones are equal');
+      right.setAttribute('data-k','2');
+      check(!left.isEqualNode(right),'attribute value differs');
+      right.setAttribute('data-k','1');right.setAttribute('extra','');
+      check(!left.isEqualNode(right),'attribute count differs');
+      right.removeAttribute('extra');
+      check(left.isEqualNode(right),'back to equal');
+      right.querySelector('span').textContent='three';
+      check(!left.isEqualNode(right),'descendant text differs');
+      right.querySelector('span').textContent='two';
+      right.appendChild(document.createElement('i'));
+      check(!left.isEqualNode(right),'child count differs');
+      const ordered=document.createElement('div');ordered.setAttribute('class','x');ordered.setAttribute('id','o');
+      const flipped=document.createElement('div');flipped.setAttribute('id','o');flipped.setAttribute('class','x');
+      check(ordered.isEqualNode(flipped),'attribute order is irrelevant');
+      check(document.createTextNode('t').isEqualNode(document.createTextNode('t')) && !document.createTextNode('t').isEqualNode(document.createComment('t')),'type and data');
+      check(!a.isEqualNode(null) && !a.isEqualNode(undefined),'null is never equal');
+      reject(()=>a.isEqualNode({}),'TypeError');
+    "#,
+    );
+}

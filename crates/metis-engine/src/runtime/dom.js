@@ -402,6 +402,8 @@
     set nodeValue(value) {nodeCheck(this);if([3,4,7,8].includes(this.nodeType))this.text=value==null?'':domString(value);}
     cloneNode(deep=false){nodeCheck(this);return clone(this,owners.get(this),!!deep);}
     getRootNode() { let node=this;while(parentOf(node))node=parentOf(node);return node; }
+    isSameNode(other){nodeCheck(this);if(other!=null && !(other instanceof Node))throw new TypeError('Expected Node');return other===this;}
+    isEqualNode(other){nodeCheck(this);if(other==null)return false;if(!(other instanceof Node))throw new TypeError('Expected Node');return equalNodes(this,other);}
     hasChildNodes() { return childrenOf(this).length>0; }
     contains(other) { if(other==null)return false;if(!(other instanceof Node))throw new TypeError('Expected Node');for(let p=other;p;p=parentOf(p))if(p===this)return true;return false; }
     get textContent() { return [3,4,7,8].includes(this.nodeType)?this.text:[9,10].includes(this.nodeType)?null:childrenOf(this).filter(n=>n.nodeType===1 || n.nodeType===3 || n.nodeType===4).map(n=>n.textContent).join(''); }
@@ -1056,6 +1058,42 @@
       parents.set(copy,target);
     }
   }
+  // DOM "equals": same type, same name/namespace/attributes (order independent) or data, and equal children in order.
+  // Iterative with a bounded stack so deep trees cannot exhaust the native one.
+  function equalNodes(first,second){
+    nodeCheck(second);
+    const pending=[first,second];
+    let budget=100000;
+    while(pending.length){
+      const right=pending.pop(),left=pending.pop();
+      if(--budget<0)return false;
+      if(left===right)continue;
+      const type=left.nodeType;
+      if(type!==right.nodeType)return false;
+      if(type===10){
+        if(left.text!==right.text || (left.attrs.publicId||'')!==(right.attrs.publicId||'') || (left.attrs.systemId||'')!==(right.attrs.systemId||''))return false;
+      }else if(type===1){
+        const a=elementNames.get(left),b=elementNames.get(right);
+        if(a.namespaceURI!==b.namespaceURI || a.prefix!==b.prefix || a.localName!==b.localName)return false;
+        const names=attributeNames(left.attrs);
+        if(names.length!==attributeNames(right.attrs).length)return false;
+        const leftSpaces=attributeNamespaces.get(left),rightSpaces=attributeNamespaces.get(right);
+        for(const name of names){
+          if(!ownProperty(right.attrs,name) || right.attrs[name]!==left.attrs[name])return false;
+          if((leftSpaces?.[name]?.[0]??null)!==(rightSpaces?.[name]?.[0]??null))return false;
+        }
+      }else if(type===7){
+        if(left.target!==right.target || left.text!==right.text)return false;
+      }else if(type===3 || type===4 || type===8){
+        if(left.text!==right.text)return false;
+      }
+      const a=childrenOf(left),b=childrenOf(right);
+      if(a.length!==b.length)return false;
+      if(pending.length+2*a.length>200000)return false;
+      for(let at=a.length-1;at>=0;at--){pending.push(a[at],b[at]);}
+    }
+    return true;
+  }
   function clone(node,owner,deep,depth=0){
     if(depth>256)throw new RangeError('DOM clone depth limit');
     let copy;
@@ -1414,6 +1452,7 @@
   const sessionHistory=historyFactory(DOMException,Event,globalThis,{
     clone:cloneMessage,dispatch:events.dispatchTrusted,location:locations.location,
     reload:()=>locations.location.reload(),string:domString,
+    origin:value=>{try{return new URLInterface(value,locations.location.href).origin;}catch{return null;}},
   });
   globalThis.Range=ranges.Range;
   globalThis.History=sessionHistory.History;

@@ -1,7 +1,7 @@
 ((DOMException, Event, window, adapters) => {
   'use strict';
   const create = Object.create, define = Object.defineProperty, apply = Reflect.apply;
-  const {clone, dispatch, location, reload, string} = adapters;
+  const {clone, dispatch, location, origin, reload, string} = adapters;
   const MAX_ENTRIES = 32, MAX_TRAVERSALS = 32, MAX_BYTES = 1048576;
   const entries = [{value:null,bytes:0}], tasks = [];
   let position = 0, current = null, bytes = 0;
@@ -25,8 +25,13 @@
     if (value !== history) throw new TypeError('Illegal History invocation');
   }
   function update(state,url,replace) {
-    if (url !== undefined && url !== null && string(url) !== location.href) {
-      throw new DOMException('History URL changes are unsupported', 'NotSupportedError');
+    // The committed document URL only moves when the broker commits a navigation, so a same-origin URL is
+    // accepted and recorded with the entry but location stays where it is. Anything else is refused as in
+    // browsers: an address that does not parse, or one for another origin, is a SecurityError.
+    if (url !== undefined && url !== null) {
+      const target = origin(string(url));
+      if (target === null || target !== location.origin)
+        throw new DOMException('History URL must be a same-origin address', 'SecurityError');
     }
     const stored = clone(state);
     let nextBytes = bytes + stored.bytes;

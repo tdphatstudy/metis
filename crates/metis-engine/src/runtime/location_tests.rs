@@ -179,7 +179,8 @@ fn state_history_clones_entries_and_traverses_asynchronously() {
       history.pushState({value:2},'',base);
       history.state.value=3;
       reject(()=>history.pushState({bad:()=>{}},''),'DataCloneError');
-      reject(()=>history.pushState({},'','/different'),'NotSupportedError');
+      reject(()=>history.pushState({},'','https://other.invalid/'),'SecurityError');
+      reject(()=>history.replaceState({},'','http://['),'SecurityError');
       reject(()=>History.prototype.back.call({}),'TypeError');
       reject(()=>new History(),'TypeError');
       check(history.length===2 && history.state.value===3,'failure atomicity');
@@ -214,4 +215,23 @@ fn state_history_clones_entries_and_traverses_asynchronously() {
         crate::protocol::NavigationKind::Reload
     );
     assert!(!session.has_timers().unwrap());
+}
+
+#[test]
+fn history_accepts_same_origin_urls_without_moving_the_committed_location() {
+    let source = br#"<p id='out'>pending</p><script>
+      const base=location.href;
+      history.pushState({page:1},'','/app/route?x=1#top');
+      history.replaceState({page:2},'','/other');
+      history.pushState({page:3},'',base);
+      history.pushState({page:4},'');
+      history.pushState({page:5},'',null);
+      document.getElementById('out').textContent='RESULT '+history.length+' '+history.state.page+' '+(location.href===base);
+      </script>"#;
+    let session = Session::new(source, &Default::default()).unwrap();
+    assert!(session.warnings.is_empty(), "{:?}", session.warnings);
+    let text = crate::engine::render(&session.snapshot().unwrap(), 80)
+        .unwrap()
+        .text();
+    assert!(text.contains("RESULT 5 5 true"), "{text}");
 }
