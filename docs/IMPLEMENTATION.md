@@ -382,3 +382,15 @@ The metrics catch symptoms, not whether text sits in the right place. This is su
   columns). Padding, margins and gaps keep one column per em.
 - Icon-font ligature text (`arrow_drop_down`), `aria-hidden` copies of the preceding sibling and
   image links repeating a neighbouring text link are not printed twice.
+
+## Custom Elements experiment (supporting evidence, not acceptance)
+
+A spec-shaped Custom Elements v1 layer (autonomous elements: `define`, `get`, `whenDefined`, `upgrade`,
+constructor/upgrade semantics, connected/disconnected/attributeChanged callbacks, `HTMLElement` as a
+valid base constructor) was implemented in `dom.js` and behaved correctly in an isolated fixture. It was
+reverted because it made the offline YouTube watch replay (render corpus `youtube@js`, 25 cached scripts)
+worse: with `window.customElements` present YouTube skips its own Custom Elements polyfill and then expects
+native Shadow DOM, so the replay fell from 95 rendered lines to 26 with no title or description. With no
+`customElements` the page runs its polyfill path and renders its content (this path also renders a duplicated
+masthead search form, which is still open). Custom Elements should be revisited together with Shadow DOM, not
+before it; `customElements`, `attachShadow` and `ElementInternals` remain unsupported.
