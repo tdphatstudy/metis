@@ -89,7 +89,7 @@ try:
                     s.send(b'v');s.wait_for('Videos in this page');s.send(b'\x1b[B'*3+b'\r');s.wait_for('Loading video');s.send(b'\x1b');s.wait_for('Videos in this page');drain(s,1);assert 'Video preview ·'not in s.screen_text()
                     s.send(b'\x1b');s.wait_for('Count 2');s.send(b'\r');s.wait_for('Count 3')
                     for path in ['/blocked','/dynamic-policy','/sandbox']:
-                        enter(s,base,path);s.wait_loaded(base+path);before=len(server.requests);s.send(b'v');s.wait_for('Videos in this page');s.send(b'\r');s.wait_for('Video preview failed: Video blocked by document policy');assert len(server.requests)==before;s.send(b'\x1b');s.wait_for('Count 0')
+                        start=len(server.requests);enter(s,base,path);s.wait_loaded(base+path);s.wait_until(lambda:any(p==path for p,_ in server.requests[start:]),30,path);before=len(server.requests);s.send(b'v');s.wait_for('Videos in this page');s.send(b'\r');s.wait_for('Video preview failed: Video blocked by document policy');assert len(server.requests)==before;s.send(b'\x1b');s.wait_for('Count 0')
                     enter(s,base,'/redirect-policy');s.wait_for('Redirect video fixture');before=len(server.requests);s.send(b'v');s.wait_for('Videos in this page');s.send(b'\r');s.wait_for('Video preview failed:');assert [p for p,_ in server.requests[before:]]==['/redirect-video'];s.send(b'\x1b');s.wait_for('Redirect video fixture')
                     enter(s,base,'/long.webm');s.wait_for('Frame 1/180',timeout=20);s.send(b' ');s.wait_for('Paused');s.send(b'\x1b[C'*6);s.wait_for('Ended');s.wait_for('30.0/30.0s')
                     for path in ['/bad','/manifest','/huge','/unknown-huge']:
