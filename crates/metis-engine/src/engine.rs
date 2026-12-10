@@ -630,20 +630,52 @@ impl Layout {
         if rows.is_empty() || rows.len() > 1024 {
             return Ok(false);
         }
-        let columns = rows.iter().map(|(cells, _)| cells.len()).max().unwrap_or(0);
-        if columns == 0
-            || columns > 16
-            || rows.iter().flat_map(|(cells, _)| cells).any(|e| {
-                ["colspan", "rowspan"]
-                    .iter()
-                    .any(|name| e.value().attr(name).is_some_and(|v| v != "1"))
+        // A spacer cell with `colspan` is empty by construction; it can stand in as
+        // that many empty columns. Spanning real content is not representable.
+        let empty = |cell: &ElementRef<'_>| {
+            crate::html_tree::text(*cell).trim().is_empty()
+                && !cell.descendants().filter_map(ElementRef::wrap).any(|e| {
+                    matches!(
+                        e.value().name(),
+                        "a" | "img" | "input" | "button" | "select" | "textarea" | "video"
+                    )
+                })
+        };
+        let span = |cell: &ElementRef<'_>| {
+            cell.value()
+                .attr("colspan")
+                .and_then(|v| v.trim().parse::<usize>().ok())
+                .filter(|n| (2..=16).contains(n))
+        };
+        if rows.iter().flat_map(|(cells, _)| cells).any(|e| {
+            e.value().attr("rowspan").is_some_and(|v| v != "1")
+                || e.value()
+                    .attr("colspan")
+                    .is_some_and(|v| v != "1" && !(span(e).is_some() && empty(e)))
+        }) {
+            return Ok(false);
+        }
+        let rows: Vec<_> = rows
+            .into_iter()
+            .map(|(cells, style)| {
+                let cells: Vec<_> = cells
+                    .into_iter()
+                    .flat_map(|cell| {
+                        let repeat = span(&cell).filter(|_| empty(&cell)).unwrap_or(1);
+                        std::iter::repeat_n(cell, repeat)
+                    })
+                    .collect();
+                (cells, style)
             })
-        {
+            .collect();
+        let columns = rows.iter().map(|(cells, _)| cells.len()).max().unwrap_or(0);
+        if columns == 0 || columns > 16 {
             return Ok(false);
         }
         let left = self.left;
         let limit = self.width;
         let presentation = element.value().attr("role") == Some("presentation")
+            || element.value().attr("border") == Some("0")
             || (element.value().attr("cellspacing") == Some("0")
                 && element.value().attr("cellpadding") == Some("0")
                 && element
@@ -655,6 +687,10 @@ impl Layout {
             .saturating_sub(left + separator.len() * (columns - 1))
             .max(columns * 3);
         let mut widths = vec![3usize; columns];
+        // Unclamped content width per column, to hand out spare room afterwards,
+        // and the narrowest an image placeholder can be drawn.
+        let mut ideal = vec![3usize; columns];
+        let mut image_min = vec![0usize; columns];
         let actions = Selector::parse("a[href],button[data-metis-node-id]:not([disabled])")
             .expect("selector");
         let mut action_number = self.page.links.len();
@@ -679,6 +715,7 @@ impl Layout {
                     marker_width += action_number.ilog10() as usize + 3;
                 }
                 widths[col] = widths[col].max((width + marker_width).clamp(3, 40));
+                ideal[col] = ideal[col].max(width + marker_width);
                 // Replaced controls/images contribute intrinsic width even
                 // though their DOM text is empty (notably search forms).
                 for control in cell
@@ -697,6 +734,9 @@ impl Layout {
                         24
                     };
                     widths[col] = widths[col].max(preferred.clamp(3, 40));
+                    if control.value().name() == "img" {
+                        image_min[col] = image_min[col].max(preferred.clamp(3, 8));
+                    }
                 }
             }
         }
@@ -720,11 +760,35 @@ impl Layout {
                     .max(3);
             }
         }
+        if requested.iter().all(Option::is_none) {
+            // Columns capped at 40 cells would leave a wide terminal mostly empty
+            // beside a long title column: share the spare room among the columns
+            // whose text still wants more.
+            let mut spare = available.saturating_sub(widths.iter().sum::<usize>());
+            while spare > 0 {
+                let wanting: Vec<usize> = (0..columns).filter(|&c| widths[c] < ideal[c]).collect();
+                if wanting.is_empty() {
+                    break;
+                }
+                let share = (spare / wanting.len()).max(1);
+                for col in wanting {
+                    let give = share.min(ideal[col] - widths[col]).min(spare);
+                    widths[col] += give;
+                    spare -= give;
+                    if spare == 0 {
+                        break;
+                    }
+                }
+            }
+        }
+        for (width, minimum) in widths.iter_mut().zip(&image_min) {
+            *width = (*width).max(*minimum);
+        }
         while widths.iter().sum::<usize>() > available {
             let Some((index, _)) = widths
                 .iter()
                 .enumerate()
-                .filter(|(_, w)| **w > 3)
+                .filter(|(c, w)| **w > 3 && **w > image_min[*c])
                 .max_by_key(|(_, w)| **w)
             else {
                 break;
@@ -2747,6 +2811,22 @@ mod tests {
             ratio - top <= 3,
             "no blank rows for the closed dropdown: {text}"
         );
+    }
+    #[test]
+    fn layout_tables_give_long_titles_the_spare_width_and_accept_empty_spacer_spans() {
+        let html = "<table border=0><tr><td align=right>1.</td><td><a href='/v'>vote</a></td>\
+            <td><a href='/x'>A very long story title that runs well past the old forty cell column cap by a lot of words</a></td></tr>\
+            <tr><td colspan=2></td><td>155 points by someone</td></tr></table>";
+        let text = render(html.as_bytes(), 110).unwrap().text();
+        let line = text.lines().find(|l| l.contains("A very long")).unwrap();
+        assert!(
+            line.contains("well past the old forty"),
+            "title must not wrap at 40 cells: {text}"
+        );
+        assert!(!line.contains(" | "), "border=0 is a layout table: {text}");
+        let points = text.lines().find(|l| l.contains("155 points")).unwrap();
+        // The empty `colspan=2` spacer keeps the points under the title column.
+        assert_eq!(points.find("155"), line.find("[2]"), "{text}");
     }
     #[test]
     fn top_fixed_bar_late_in_the_dom_is_laid_out_first_once() {
