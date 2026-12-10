@@ -120,7 +120,7 @@ impl Worker {
             if reply
                 .script_http
                 .as_ref()
-                .is_some_and(|request| !script_http_allowed || !(1..=64).contains(&request.id))
+                .is_some_and(|request| !script_http_allowed || !request.id_valid())
             {
                 bail!("Invalid script HTTP request ID");
             }

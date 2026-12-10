@@ -180,15 +180,24 @@ pub const SCRIPT_HTTP_RESPONSE_LIMIT: usize = 1_048_576;
 /// (YouTube's is over 10 MiB); it is still bounded by the document's script
 /// budget, and fetch/XHR bodies keep the smaller limit.
 pub const SCRIPT_LOAD_LIMIT: usize = 16 * 1_048_576;
-#[derive(Serialize, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ScriptLoad {
     pub nonce: Option<String>,
     pub integrity: Option<String>,
     #[serde(default)]
     pub allow_embedding: bool,
+    /// An ES module (or one of its imports). Module loads use their own request ids and
+    /// per-document cap, so a module graph cannot starve XHR and fetch, or the reverse.
+    #[serde(default)]
+    pub module: bool,
 }
-#[derive(Serialize, Deserialize)]
+/// Request ids 1..=SCRIPT_HTTP_IDS belong to XHR, fetch, dynamic scripts and media probes.
+pub const SCRIPT_HTTP_IDS: u32 = 64;
+/// Ids above that, up to this value, belong to module loads.
+pub const MODULE_HTTP_LAST_ID: u32 = SCRIPT_HTTP_IDS + MODULE_LOADS_PER_DOCUMENT as u32;
+pub const MODULE_LOADS_PER_DOCUMENT: usize = 128;
+#[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ScriptHttpRequest {
     pub id: u32,
@@ -226,8 +235,18 @@ fn script_http_url_valid(value: &str, allow_data: bool) -> bool {
 }
 
 impl ScriptHttpRequest {
+    /// Module loads must use the module id range and every other request the original one.
+    pub fn id_valid(&self) -> bool {
+        if self.script.as_ref().is_some_and(|script| script.module) {
+            (SCRIPT_HTTP_IDS + 1..=MODULE_HTTP_LAST_ID).contains(&self.id)
+        } else {
+            (1..=SCRIPT_HTTP_IDS).contains(&self.id)
+        }
+    }
     pub fn validate(&self) -> anyhow::Result<()> {
-        if !(1..=64).contains(&self.id)
+        let module = self.script.as_ref().is_some_and(|script| script.module);
+        if !self.id_valid()
+            || (module && (self.method != "GET" || self.body.is_some() || !self.allow_cors))
             || !matches!(self.method.as_str(), "GET" | "HEAD" | "POST")
             || !script_http_url_valid(&self.target, self.method == "GET" && self.script.is_none())
             || (self.media_probe
@@ -318,7 +337,7 @@ pub struct ScriptHttpResult {
 }
 impl ScriptHttpResult {
     pub fn validate(&self) -> anyhow::Result<()> {
-        if !(1..=64).contains(&self.id)
+        if !(1..=MODULE_HTTP_LAST_ID).contains(&self.id)
             || (self.status != 0 && !(100..=599).contains(&self.status))
             || self.status_text.len() > 128
             || !script_http_url_valid(&self.url, true)

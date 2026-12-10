@@ -13,6 +13,7 @@ use std::{
 mod computed_style;
 mod cpu_budget;
 mod fragment_parser;
+mod modules;
 mod url_parser;
 
 const MAX_CLASSIC_SCRIPTS: usize = 100;
@@ -21,12 +22,12 @@ type BuildContext = (
     usize,
     Option<crate::protocol::NavigationTiming>,
     Option<(String, url::Url)>,
-    HashMap<String, String>,
+    Rc<modules::Shared>,
 );
 
 /// Resolves `import` specifiers against the importing module's address. Bare specifiers need an
 /// import map, which Metis does not implement, so they fail instead of guessing.
-struct ModuleResolver(Rc<Cell<bool>>);
+struct ModuleResolver(Rc<modules::Shared>);
 
 impl rquickjs::loader::Resolver for ModuleResolver {
     fn resolve<'js>(
@@ -38,7 +39,7 @@ impl rquickjs::loader::Resolver for ModuleResolver {
     ) -> rquickjs::Result<String> {
         // Until the page's scripts start, only the embedded parser's own modules exist and
         // they import each other by plain name, exactly as with no loader installed.
-        if !self.0.get() {
+        if !self.0.armed.get() {
             if !name.starts_with('.') {
                 return Ok(name.to_owned());
             }
@@ -71,8 +72,10 @@ impl rquickjs::loader::Resolver for ModuleResolver {
     }
 }
 
-/// The document's prefetched scripts keyed by absolute address; nothing else is loadable.
-struct ModuleSet(HashMap<String, String>, Rc<Cell<bool>>);
+/// Serves modules from the document's prefetched scripts and from what the broker delivered.
+/// An address it does not have is recorded as missing so the session can ask the broker for it;
+/// the loader itself never reaches the network.
+struct ModuleSet(Rc<modules::Shared>);
 
 impl rquickjs::loader::Loader for ModuleSet {
     fn load<'js>(
@@ -81,12 +84,16 @@ impl rquickjs::loader::Loader for ModuleSet {
         name: &str,
         _attributes: Option<rquickjs::loader::ImportAttributes<'js>>,
     ) -> rquickjs::Result<rquickjs::Module<'js, rquickjs::module::Declared>> {
-        let source = self
-            .0
-            .get(name)
-            .filter(|_| self.1.get())
-            .ok_or_else(|| rquickjs::Error::new_loading(name))?;
-        rquickjs::Module::declare(ctx.clone(), name, source.as_bytes().to_vec())
+        if self.0.armed.get() {
+            let source = self.0.sources.borrow().get(name).cloned();
+            if let Some(source) = source {
+                return rquickjs::Module::declare(ctx.clone(), name, source.into_bytes());
+            }
+            if !self.0.failed.borrow().contains(name) {
+                self.0.missing.borrow_mut().push(name.to_owned());
+            }
+        }
+        Err(rquickjs::Error::new_loading(name))
     }
 }
 
@@ -450,6 +457,8 @@ pub struct Session {
     snapshot_limit: usize,
     gc_threshold: Option<usize>,
     background_heap_recovered: bool,
+    /// Module graph: sources, misses and the broker requests still to make.
+    graph: modules::Graph,
     /// Serialized DOM and the tree/attribute/text version it was taken at, so
     /// idle background ticks do not re-serialize an unchanged document.
     snapshot_cache: RefCell<Option<(f64, Vec<u8>)>>,
@@ -605,7 +614,7 @@ impl Session {
         }
         scripts.sort_by_key(|script| script.deferred);
         // Prefetched scripts and `modulepreload` hints are the only modules `import` can reach.
-        let mut modules = HashMap::new();
+        let modules = Rc::new(modules::Shared::default());
         let sources =
             Selector::parse("script[src], link[rel~=modulepreload]").expect("static selector");
         for node in document
@@ -629,6 +638,8 @@ impl Session {
                     .is_none_or(|s| crate::csp::integrity_matches(s, body))
             }) {
                 modules
+                    .sources
+                    .borrow_mut()
                     .entry(url.to_string())
                     .or_insert_with(|| body.clone());
             }
@@ -714,11 +725,8 @@ impl Session {
         let gc_threshold =
             (limits.mode == crate::limits::ResourceMode::Expanded).then_some(heap_limit * 2 / 3);
         runtime.set_max_stack_size(limits.mode.javascript_stack_bytes());
-        let modules_armed = Rc::new(Cell::new(false));
-        runtime.set_loader(
-            ModuleResolver(modules_armed.clone()),
-            ModuleSet(modules, modules_armed.clone()),
-        );
+        runtime.set_loader(ModuleResolver(modules.clone()), ModuleSet(modules.clone()));
+        let mut graph = modules::Graph::new(modules.clone());
         let startup_budget = Duration::from_millis(limits.javascript_startup_timeout_ms());
         let deadline = Rc::new(Cell::new(Instant::now()));
         cpu_budget::arm(&deadline, startup_budget);
@@ -845,7 +853,7 @@ impl Session {
                 Self::ensure_budget(&deadline)
             };
             // The embedded parser modules above were declared before the page's graph was reachable.
-            modules_armed.set(true);
+            modules.armed.set(true);
             let interactive: rquickjs::Function = bridge.get("interactive")?;
             let mut is_interactive = false;
             for script in scripts {
@@ -871,11 +879,30 @@ impl Session {
                 options.filename = Some(format!("metis-script-{index}"));
                 script_state.set("index", script.slot)?;
                 let evaluation = if let Some(name) = script.module.as_deref() {
-                    // The loader only serves the document's prefetched scripts, so an
-                    // `import` outside that set fails closed instead of reaching the network.
-                    rquickjs::Module::declare(ctx.clone(), name, source.into_owned().into_bytes())
-                        .and_then(|module| module.eval())
-                        .map(|_| ())
+                    // The loader serves prefetched scripts and what the broker delivers; a
+                    // missing import defers this module until the broker answers for it.
+                    let source = source.into_owned();
+                    modules.missing.borrow_mut().clear();
+                    let outcome =
+                        rquickjs::Module::declare(ctx.clone(), name, source.as_bytes().to_vec())
+                            .and_then(|module| module.eval())
+                            .map(|_| ());
+                    let miss = modules.missing.borrow_mut().pop();
+                    match (outcome, miss) {
+                        (Err(_), Some(needs)) => {
+                            ctx.catch();
+                            graph.hint(name, &source);
+                            graph.want(needs.clone());
+                            graph.waiting.push(modules::Waiting {
+                                name: name.to_owned(),
+                                source,
+                                label: index,
+                                needs,
+                            });
+                            Ok(())
+                        }
+                        (outcome, _) => outcome,
+                    }
                 } else {
                     ctx.eval_with_options::<(), _>(source.into_owned().into_bytes(), options)
                 };
@@ -996,6 +1023,7 @@ impl Session {
             gc_threshold,
             background_heap_recovered: false,
             snapshot_cache: RefCell::new(None),
+            graph,
             #[cfg(test)]
             serializations: Cell::new(0),
         })
@@ -1133,7 +1161,17 @@ impl Session {
                 .and_then(|error| error.message())
                 .is_some_and(|message| message == "out of memory")
     }
-    pub fn take_script_http(&self) -> Result<Option<crate::protocol::ScriptHttpRequest>> {
+    pub fn take_script_http(&mut self) -> Result<Option<crate::protocol::ScriptHttpRequest>> {
+        match self.take_page_script_http()? {
+            Some(request) => Ok(Some(request)),
+            // Module loads wait behind everything the page itself asked for.
+            None => {
+                self.run_ready_waiting()?;
+                Ok(self.graph.next_request())
+            }
+        }
+    }
+    fn take_page_script_http(&self) -> Result<Option<crate::protocol::ScriptHttpRequest>> {
         self.reset_deadline();
         let mut heap_pressure = false;
         let submit = |heap_pressure: &mut bool| {
@@ -1166,11 +1204,100 @@ impl Session {
         // its serialization, so retrying cannot silently skip that request.
         submit(&mut heap_pressure)
     }
+    /// A module the broker delivered or refused: store it, then run every entry that was
+    /// waiting for it, which may in turn miss the next import and wait again.
+    fn complete_module(
+        &mut self,
+        address: String,
+        result: &crate::protocol::ScriptHttpResult,
+    ) -> Result<()> {
+        if (200..=299).contains(&result.status) && !result.text.is_empty() {
+            self.graph.hint(&address, &result.text);
+            self.graph
+                .shared
+                .sources
+                .borrow_mut()
+                .insert(address, result.text.clone());
+        } else {
+            self.graph.shared.failed.borrow_mut().insert(address);
+        }
+        self.run_ready_waiting()
+    }
+    /// Declare again every waiting entry whose missing import has arrived or been refused.
+    fn run_ready_waiting(&mut self) -> Result<()> {
+        if !self
+            .graph
+            .waiting
+            .iter()
+            .any(|entry| self.graph.ready(entry))
+        {
+            return Ok(());
+        }
+        // Declaring and running an application-sized module is the same work as its script chunk.
+        cpu_budget::arm(&self.deadline, self.startup_budget.max(self.budget));
+        self.rearm_collection();
+        let (ready, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut self.graph.waiting)
+            .into_iter()
+            .partition(|entry| self.graph.ready(entry));
+        self.graph.waiting = rest;
+        let deadline = self.deadline.clone();
+        let shared = self.graph.shared.clone();
+        for entry in ready {
+            shared.missing.borrow_mut().clear();
+            let graph = &mut self.graph;
+            let warnings = &mut self.warnings;
+            self.context.with(|ctx| -> Result<()> {
+                let outcome = rquickjs::Module::declare(
+                    ctx.clone(),
+                    entry.name.as_str(),
+                    entry.source.as_bytes().to_vec(),
+                )
+                .and_then(|module| module.eval())
+                .map(|_| ());
+                if outcome.is_err() {
+                    let error = ctx.catch();
+                    if cpu_budget::overdue(&deadline) {
+                        bail!("JavaScript execution deadline exceeded (module evaluation)");
+                    }
+                    let miss = shared.missing.borrow_mut().pop();
+                    if let Some(needs) = miss {
+                        graph.want(needs.clone());
+                        graph.waiting.push(modules::Waiting { needs, ..entry });
+                    } else {
+                        let detail = error
+                            .as_exception()
+                            .and_then(|e| e.message())
+                            .or_else(|| error.as_string().and_then(|value| value.to_string().ok()))
+                            .unwrap_or_else(|| "threw a value without an error message".into());
+                        let detail: String = crate::engine::safe_text(&detail)
+                            .replace(['\n', '\t'], " ")
+                            .chars()
+                            .take(180)
+                            .collect();
+                        if warnings.len() < 100 {
+                            warnings.push(format!("Script {}: {detail}", entry.label));
+                        }
+                    }
+                }
+                for _ in 0..100 {
+                    if !ctx.execute_pending_job() {
+                        break;
+                    }
+                }
+                Ok(())
+            })?;
+            Self::ensure_budget(&self.deadline)?;
+        }
+        Ok(())
+    }
     pub fn complete_script_http(
         &mut self,
         result: &crate::protocol::ScriptHttpResult,
     ) -> Result<()> {
         result.validate()?;
+        if let Some(address) = self.graph.finish(result.id) {
+            return self.complete_module(address, result);
+        }
         // Compiling and running an application-sized chunk (several MiB of
         // minified code) cannot fit the per-callback allowance.
         if result.text.len() > 256 * 1024 {
@@ -1306,7 +1433,7 @@ impl Session {
         self.context.with(|ctx| -> Result<_> {
             let bridge = self.bridge.clone().restore(&ctx)?;
             let pending: rquickjs::Function = bridge.get("pending")?;
-            Ok(jobs || pending.call::<_, bool>(())?)
+            Ok(jobs || self.graph.busy() || pending.call::<_, bool>(())?)
         })
     }
     pub fn set_viewport(&mut self, columns: usize) -> Result<()> {
@@ -1796,6 +1923,43 @@ mod tests {
             "delayed"
         );
     }
+    /// Runs a page the way the worker does, answering module requests from `lazy` and refusing
+    /// everything else with a 404. Returns the final HTML, the warnings and every request seen.
+    fn execute_with_broker(
+        html: &[u8],
+        resources: &BTreeMap<String, String>,
+        lazy: &BTreeMap<String, String>,
+    ) -> (String, Vec<String>, Vec<crate::protocol::ScriptHttpRequest>) {
+        let mut session = Session::new(html, resources).unwrap();
+        let mut seen = Vec::new();
+        for step in 0..60u32 {
+            session.tick(step * 100).unwrap();
+            while let Some(request) = session.take_script_http().unwrap() {
+                request.validate().unwrap();
+                let mut result = crate::protocol::ScriptHttpResult {
+                    id: request.id,
+                    url: request.target.clone(),
+                    ..Default::default()
+                };
+                match lazy.get(&request.target) {
+                    Some(text) => {
+                        result.status = 200;
+                        result.status_text = "OK".into();
+                        result.text = text.clone();
+                    }
+                    None => {
+                        result.status = 404;
+                        result.status_text = "Not Found".into();
+                    }
+                }
+                seen.push(request);
+                session.complete_script_http(&result).unwrap();
+            }
+        }
+        let html = String::from_utf8(session.snapshot().unwrap()).unwrap();
+        (html, session.warnings.clone(), seen)
+    }
+
     #[test]
     fn import_free_module_scripts_run_deferred_in_strict_mode_and_importing_ones_fail_closed() {
         let html = br#"
@@ -1821,8 +1985,11 @@ mod tests {
                 "import {y} from './dep.js'; order.push('imports:'+y);".into(),
             ),
         ]);
-        let (html, warnings) = execute_resources(html, &resources).unwrap();
-        let html = String::from_utf8(html).unwrap();
+        let (html, warnings, requested) = execute_with_broker(html, &resources, &BTreeMap::new());
+        assert!(
+            requested.iter().any(|r| r.target.ends_with("/dep.js")),
+            "the missing import should be requested through the broker: {requested:?}"
+        );
         assert!(
             html.contains("classic:loading inline:interactive:undefined ext:1"),
             "{html} {warnings:?}"
@@ -1888,8 +2055,8 @@ mod tests {
                 resources.insert("a.js".into(), body.into());
                 resources.insert("b.js".into(), "import './a.js'; export const b=2;".into());
             }
-            let (out, warnings) = execute_resources(html.as_bytes(), &resources).unwrap();
-            let out = String::from_utf8(out).unwrap();
+            let (out, warnings, requested) =
+                execute_with_broker(html.as_bytes(), &resources, &BTreeMap::new());
             // The cyclic case is legal and runs; every other import must not run the module body.
             if resource.is_some() {
                 assert!(out.contains("ran=true"), "{import}: {out} {warnings:?}");
@@ -1897,6 +2064,17 @@ mod tests {
                 assert!(out.contains("ran=false"), "{import}: {out} {warnings:?}");
                 assert!(!warnings.is_empty(), "{import}: {warnings:?}");
             }
+            // Only a well-formed http(s) address is ever asked of the broker.
+            let wants_network = import.contains("./missing.js");
+            assert_eq!(
+                !requested.is_empty(),
+                wants_network,
+                "{import}: {requested:?}"
+            );
+            assert!(
+                requested.iter().all(|r| r.target.starts_with("https://")),
+                "{requested:?}"
+            );
         }
     }
 
@@ -1921,6 +2099,94 @@ mod tests {
         let (out, warnings) = execute_resources(html, &resources).unwrap();
         let out = String::from_utf8(out).unwrap();
         assert!(out.contains("ran=false"), "{out} {warnings:?}");
+    }
+
+    #[test]
+    fn modules_load_unpreloaded_imports_through_the_broker_and_run_once_they_all_arrive() {
+        let html = br#"
+            <base href="https://example.test/app/">
+            <p id="r">waiting</p>
+            <script type="module">
+                import {a} from './lib/a.js';
+                import {c} from './lib/c.js';
+                document.getElementById('r').textContent='graph:'+a+c;
+            </script>
+        "#;
+        let lazy = BTreeMap::from([
+            (
+                "https://example.test/app/lib/a.js".into(),
+                "import {b} from './b.js'; export const a='a'+b;".into(),
+            ),
+            (
+                "https://example.test/app/lib/b.js".into(),
+                "export const b='b';".into(),
+            ),
+            (
+                "https://example.test/app/lib/c.js".into(),
+                "export const c='c';".into(),
+            ),
+        ]);
+        let (out, warnings, requested) = execute_with_broker(html, &BTreeMap::new(), &lazy);
+        assert!(out.contains("graph:abc"), "{out} {warnings:?}");
+        let mut targets: Vec<_> = requested.iter().map(|r| r.target.as_str()).collect();
+        targets.sort_unstable();
+        targets.dedup();
+        assert_eq!(
+            targets.len(),
+            requested.len(),
+            "each module is requested once: {requested:?}"
+        );
+        assert_eq!(targets.len(), 3, "{requested:?}");
+        for request in &requested {
+            let load = request.script.as_ref().unwrap();
+            assert!(
+                load.module && request.allow_cors && request.method == "GET",
+                "{request:?}"
+            );
+            assert!(request.id > crate::protocol::SCRIPT_HTTP_IDS, "{request:?}");
+        }
+    }
+
+    #[test]
+    fn a_failed_or_refused_module_load_runs_nothing_and_is_reported() {
+        let html = br#"
+            <base href="https://example.test/">
+            <p id="r">untouched</p>
+            <script type="module">
+                import './ok.js'; import './gone.js';
+                document.getElementById('r').textContent='ran';
+            </script>
+        "#;
+        let lazy = BTreeMap::from([(
+            "https://example.test/ok.js".into(),
+            "export default 1;".into(),
+        )]);
+        let (out, warnings, _) = execute_with_broker(html, &BTreeMap::new(), &lazy);
+        assert!(out.contains("untouched") && !out.contains(">ran<"), "{out}");
+        assert!(
+            warnings.iter().any(|w| w.contains("Error loading module")),
+            "{warnings:?}"
+        );
+    }
+
+    #[test]
+    fn a_runaway_import_fan_out_is_capped_by_the_per_document_module_budget() {
+        let mut body = String::new();
+        for n in 0..400 {
+            body.push_str(&format!("import './m{n}.js';"));
+        }
+        let html =
+            format!(r#"<base href="https://example.test/"><script type="module">{body}</script>"#);
+        let (_, _, requested) =
+            execute_with_broker(html.as_bytes(), &BTreeMap::new(), &BTreeMap::new());
+        assert!(
+            requested.len() <= crate::protocol::MODULE_LOADS_PER_DOCUMENT,
+            "{} module requests",
+            requested.len()
+        );
+        assert!(requested
+            .iter()
+            .all(|r| r.id <= crate::protocol::MODULE_HTTP_LAST_ID));
     }
 
     #[test]

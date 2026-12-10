@@ -331,6 +331,7 @@ struct Cached {
     url: String,
     warnings: Vec<String>,
     script_http_requests: usize,
+    module_requests: usize,
     script_http_bytes: usize,
     dynamic_script_bytes: usize,
     script_realm: u64,
@@ -528,10 +529,19 @@ impl Broker {
                 .cache
                 .get_mut(&self.key)
                 .context("No active script document")?;
-            if !cached.request.javascript || cached.script_http_requests >= 64 {
+            let module_load = request.script.as_ref().is_some_and(|script| script.module);
+            if !cached.request.javascript
+                || (module_load
+                    && cached.module_requests >= crate::protocol::MODULE_LOADS_PER_DOCUMENT)
+                || (!module_load && cached.script_http_requests >= 64)
+            {
                 bail!("Script HTTP request limit");
             }
-            cached.script_http_requests += 1;
+            if module_load {
+                cached.module_requests += 1;
+            } else {
+                cached.script_http_requests += 1;
+            }
             request.validate()?;
             let mut remaining =
                 (16 * SCRIPT_HTTP_RESPONSE_LIMIT).saturating_sub(cached.script_http_bytes);
@@ -1905,6 +1915,7 @@ impl Broker {
                 url: final_url.to_string(),
                 warnings: warnings.clone(),
                 script_http_requests: 0,
+                module_requests: 0,
                 script_http_bytes: 0,
                 dynamic_script_bytes: 0,
                 script_realm: 0,
@@ -2081,6 +2092,7 @@ mod navigation_tests {
             url: "https://document.invalid/dir/page?old=1#start".into(),
             warnings: vec![],
             script_http_requests: 0,
+            module_requests: 0,
             script_http_bytes: 0,
             dynamic_script_bytes: 0,
             script_realm: 0,

@@ -472,3 +472,12 @@ YouTube's own code: added into `ytd-masthead`, then `ytd-app` removed and re-add
 before the second and third. Each re-attach of an already connected subtree runs the component's render again, which
 matches the duplicated wrapper. What is not known is whether a real browser performs the same DOM operations; the next step
 is to replay the page in a reference browser and compare the mutation sequence, which needs a real browser session.
+
+Update: lazy module loading is now implemented as described above. `ScriptLoad` gained a `module` flag; module loads use ids
+65..=192 (`ScriptHttpRequest::id_valid`) and a separate per-document cap of 128 in the broker (`module_requests`), so a module
+graph cannot starve XHR/fetch or the reverse. The loader records the address it missed, the session requests it through the
+existing bridge after the page's own requests, stores the source and declares the waiting entry again. Literal specifiers in
+delivered sources are prefetched as a hint only. Tests: unit tests in `runtime/mod.rs` and `runtime/modules.rs` (graph,
+404, fan-out cap, id ranges) and `tests/modules.py` through the real broker (lazy graph, CORS refused and allowed, CSP, bare
+specifier, per-document cap). Still open: import maps, `import.meta`, top-level `await` ordering, running waiting modules
+before `DOMContentLoaded`, and a corpus page that visibly benefits (only `apple@js` changed, by one row).

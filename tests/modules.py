@@ -1,34 +1,58 @@
-"""ES modules: a preloaded graph runs; imports outside it fail closed without any request."""
+"""ES modules through the real broker: lazy loading, CORS, CSP, bare specifiers and the per-document cap."""
 import tempfile
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from startup import Session
 
-PAGES = {
-    '/ok': '<link rel=modulepreload href="/lib/dep.js"><link rel=modulepreload href="/lib/leaf.js"><p id=r>WAITING_ONE</p>'
-           '<script type=module>import {dep} from "/lib/dep.js";'
-           'document.getElementById("r").textContent="GRAPH_"+dep;</script>',
-    '/closed': '<p id=r>WAITING_TWO</p>'
-               '<script type=module>import "/lib/secret.js";'
-               'document.getElementById("r").textContent="LEAKED_TWO";</script>'
-               '<script>document.addEventListener("DOMContentLoaded",()=>{'
-               'document.title="after";});</script><p>VISIBLE_TWO</p>',
-}
+other = None
+requested = []
+other_requested = []
+
+
+def page(body, csp=None):
+    return (body, csp)
+
+
+def pages(other_base):
+    return {
+        # Nothing is preloaded: dep.js and leaf.js are found and fetched on demand.
+        '/lazy': page('<p id=r>WAITING_LAZY</p><script type=module>import {dep} from "/lib/dep.js";'
+                      'document.getElementById("r").textContent="GRAPH_"+dep;</script>'),
+        '/cors-no': page('<p id=r>WAITING_NO</p><script type=module>import "' + other_base + '/nocors.js";'
+                         'document.getElementById("r").textContent="LEAKED_NO";</script><p>VISIBLE_NO</p>'),
+        '/cors-yes': page('<p id=r>WAITING_YES</p><script type=module>import {v} from "' + other_base + '/cors.js";'
+                          'document.getElementById("r").textContent="CROSS_"+v;</script>'),
+        '/csp': page('<p id=r>WAITING_CSP</p><script type=module>import "/lib/blocked.js";'
+                     'document.getElementById("r").textContent="LEAKED_CSP";</script><p>VISIBLE_CSP</p>',
+                     "script-src 'unsafe-inline'"),
+        '/bare': page('<p id=r>WAITING_BARE</p><script type=module>import "react";'
+                      'document.getElementById("r").textContent="LEAKED_BARE";</script><p>VISIBLE_BARE</p>'),
+        '/fanout': page('<p>FANOUT_PAGE</p><script type=module>' +
+                        ''.join(f'import "/gen/{n}.js";' for n in range(300)) + '</script>'),
+    }
+
+
 SCRIPTS = {
     '/lib/dep.js': 'import {leaf} from "./leaf.js"; export const dep="OK"+leaf;',
     '/lib/leaf.js': 'export const leaf="_LEAF";',
-    '/lib/secret.js': 'export default 1;',
+    '/lib/blocked.js': 'export default 1;',
 }
-requested = []
 
 
 class Handler(BaseHTTPRequestHandler):
+    PAGES = {}
+    IS_OTHER = False
+
     def do_GET(self):
-        requested.append(self.path)
-        if self.path in PAGES:
-            body, kind = PAGES[self.path].encode(), 'text/html; charset=utf-8'
-        elif self.path in SCRIPTS:
-            body, kind = SCRIPTS[self.path].encode(), 'text/javascript'
+        (other_requested if self.IS_OTHER else requested).append(self.path)
+        csp = None
+        if self.path in self.PAGES:
+            (body, csp), kind = self.PAGES[self.path], 'text/html; charset=utf-8'
+            body = body.encode()
+        elif self.IS_OTHER and self.path in ('/nocors.js', '/cors.js'):
+            body, kind = (b'export default 1;' if self.path == '/nocors.js' else b'export const v="OK";'), 'text/javascript'
+        elif not self.IS_OTHER and (self.path in SCRIPTS or self.path.startswith('/gen/')):
+            body, kind = SCRIPTS.get(self.path, b'export default 1;'.decode()).encode(), 'text/javascript'
         else:
             self.send_response(404)
             self.end_headers()
@@ -36,6 +60,10 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header('Content-Type', kind)
         self.send_header('Content-Length', str(len(body)))
+        if csp:
+            self.send_header('Content-Security-Policy', csp)
+        if self.IS_OTHER and self.path == '/cors.js':
+            self.send_header('Access-Control-Allow-Origin', self.headers.get('Origin', '*'))
         self.end_headers()
         self.wfile.write(body)
 
@@ -43,9 +71,25 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
 
-server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
-threading.Thread(target=server.serve_forever, daemon=True).start()
-base = f'http://127.0.0.1:{server.server_port}'
+class Other(Handler):
+    IS_OTHER = True
+
+
+main = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+second = ThreadingHTTPServer(('127.0.0.1', 0), Other)
+for srv in (main, second):
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+base = f'http://127.0.0.1:{main.server_port}'
+other_base = f'http://127.0.0.1:{second.server_port}'
+Handler.PAGES = pages(other_base)
+Other.PAGES = {}
+
+
+def visit(s, path, wait):
+    s.send(('\x0c' + base + path + '\r').encode())
+    s.wait_loaded(base + path, 60)
+    s.wait_for(wait, 60)
+
 
 with tempfile.TemporaryDirectory(prefix='metis-modules-') as data:
     s = Session(data)
@@ -53,15 +97,30 @@ with tempfile.TemporaryDirectory(prefix='metis-modules-') as data:
         s.wait_for('Create profile')
         s.send(b'mod\r')
         s.wait_for('Welcome to Metis')
-        s.send(('\x0c' + base + '/ok\r').encode())
-        s.wait_loaded(base + '/ok', 60)
-        s.wait_for('GRAPH_OK_LEAF', 60)
-        s.send(('\x0c' + base + '/closed\r').encode())
-        s.wait_loaded(base + '/closed', 60)
-        s.wait_for('VISIBLE_TWO', 60)
-        text = s.screen_text()
-        assert 'LEAKED_TWO' not in text, 'a module ran although its import was never preloaded'
-        assert '/lib/secret.js' not in requested, 'an unpreloaded import reached the network'
+        # Lazy graph: nothing preloaded, both modules are fetched on demand through the broker.
+        visit(s, '/lazy', 'GRAPH_OK_LEAF')
+        assert '/lib/dep.js' in requested and '/lib/leaf.js' in requested, requested
+        # A cross-origin module needs Access-Control-Allow-Origin; without it nothing runs.
+        visit(s, '/cors-no', 'VISIBLE_NO')
+        assert 'LEAKED_NO' not in s.screen_text(), 'a cross-origin module without CORS ran'
+        visit(s, '/cors-yes', 'CROSS_OK')
+        # The page CSP applies to module graphs: the blocked import is never requested.
+        before = list(requested)
+        visit(s, '/csp', 'VISIBLE_CSP')
+        assert 'LEAKED_CSP' not in s.screen_text()
+        assert '/lib/blocked.js' not in requested[len(before):], 'CSP did not stop a module request'
+        # Bare specifiers need an import map, which does not exist: no request, no run.
+        before = list(requested)
+        visit(s, '/bare', 'VISIBLE_BARE')
+        assert 'LEAKED_BARE' not in s.screen_text()
+        assert not [p for p in requested[len(before):] if p != '/bare'], requested[len(before):]
+        # Import fan-out is bounded by the per-document module budget.
+        before = len(requested)
+        visit(s, '/fanout', 'FANOUT_PAGE')
+        import time
+        time.sleep(8)
+        count = len([p for p in requested[before:] if p.startswith('/gen/')])
+        assert 0 < count <= 128, f'{count} module requests for one document'
     finally:
         s.close()
-print('PASS: preloaded module graph is the only importable set; unpreloaded imports fail closed with no request')
+print('PASS: lazy module graph, CORS, CSP, bare specifiers and the per-document module cap through the real broker')

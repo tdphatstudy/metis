@@ -931,7 +931,7 @@ fn script_http_handoff_retries_without_skipping_or_repeating_a_request() {
       fetch('/first').catch(()=>{});
       fetch('/second').catch(()=>{});
     </script>"#;
-    let session = Session::new(source, &Default::default()).unwrap();
+    let mut session = Session::new(source, &Default::default()).unwrap();
     session.context.with(|ctx| {
         let bridge = session.bridge.clone().restore(&ctx).unwrap();
         let original: rquickjs::Function = bridge.get("takeScriptHttp").unwrap();
