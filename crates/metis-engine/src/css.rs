@@ -41,6 +41,8 @@ pub struct Style {
     /// Columns this grid item spans; `0` is the default of one, `usize::MAX` is `1 / -1`.
     pub grid_span: usize,
     pub positioned_outside_flow: bool,
+    /// `float`: 0 none, 1 left, 2 right. Runs of floats are laid out as a row.
+    pub float_side: u8,
     /// `position: fixed` pinned to the top edge (a `top` offset and no `bottom`).
     pub fixed: bool,
     pub has_top: bool,
@@ -320,21 +322,41 @@ fn calc(expression: &str, vertical: bool) -> Option<Length> {
     }
     (terms > 0).then_some(Length::Mixed { percent, cells })
 }
+/// Most blank rows one margin, padding or height may add. Past a few rows a
+/// terminal page is just scrolling through nothing.
+const VERTICAL_SPACING_CAP: usize = 3;
 fn spacing(value: &str, vertical: bool) -> Option<usize> {
+    spacing_capped(value, vertical, VERTICAL_SPACING_CAP)
+}
+/// Like `spacing` with an explicit row cap: a box height may be taller than a gutter.
+fn spacing_capped(value: &str, vertical: bool, cap: usize) -> Option<usize> {
     // A terminal row is two to three times a pixel line, so rounding up would
     // inflate every 16px gutter to two blank rows; round to the nearest row.
     if vertical {
+        let trimmed = value.trim();
+        if let Some(em) = trimmed
+            .strip_suffix("rem")
+            .or_else(|| trimmed.strip_suffix("em"))
+        {
+            let n = em
+                .trim()
+                .parse::<f32>()
+                .ok()
+                .filter(|n| n.is_finite() && *n >= 0.0)?;
+            // One em is one row of text; a half-em gap is not worth a blank row.
+            return Some(((n * 0.7).round() as usize).min(cap));
+        }
         if let Some(px) = value.trim().strip_suffix("px") {
             let n = px
                 .trim()
                 .parse::<f32>()
                 .ok()
                 .filter(|n| n.is_finite() && *n >= 0.0)?;
-            return Some(((n / 24.0).round() as usize).min(8));
+            return Some(((n / 24.0).round() as usize).min(cap));
         }
     }
     match length(value, vertical)? {
-        Length::Cells(n) => Some(n.min(if vertical { 8 } else { 120 })),
+        Length::Cells(n) => Some(n.min(if vertical { cap } else { 120 })),
         _ => None,
     }
 }
@@ -838,6 +860,7 @@ fn declarations(text: &str) -> Vec<(String, Value, bool)> {
                 | "list-style-type"
                 | "overflow"
                 | "overflow-y"
+                | "float"
                 | "color"
                 | "background-color"
                 | "background"
@@ -1147,6 +1170,13 @@ impl Sheet {
                     "inherit" | "unset" => style.invisible = parent.invisible,
                     _ => {}
                 },
+                "float" => {
+                    style.float_side = match value.as_str() {
+                        "left" | "inline-start" => 1,
+                        "right" | "inline-end" => 2,
+                        _ => 0,
+                    };
+                }
                 "list-style" | "list-style-type" => {
                     let words = value.split_ascii_whitespace().collect::<Vec<_>>();
                     if words.contains(&"none") {
@@ -1185,7 +1215,7 @@ impl Sheet {
                 "width" => style.width = length(&value, false),
                 "min-width" => style.min_width = length(&value, false),
                 "max-width" => style.max_width = length(&value, false),
-                "height" => style.height = spacing(&value, true),
+                "height" => style.height = spacing_capped(&value, true, 8),
                 "grid-template-columns" => {
                     // An unsupported value keeps the one-column default instead
                     // of erasing it, so later grid layout stays deterministic.
@@ -1390,6 +1420,61 @@ impl Sheet {
             style.grid = false;
             style.block = Some(false);
         }
+        // An element with nothing to show (an ad slot, a lazy-load placeholder, a
+        // spacer div) keeps at most one row of its CSS padding, margin and height:
+        // modern pages are full of them and each would otherwise be a screenful of
+        // blank rows.
+        let vertical = style.padding[0]
+            + style.padding[2]
+            + style.margin[0]
+            + style.margin[2]
+            + style.height.unwrap_or(0);
+        if vertical > 1
+            && !style.hidden
+            && crate::html_tree::text(element).trim().is_empty()
+            && !element.descendants().filter_map(ElementRef::wrap).any(|e| {
+                matches!(
+                    e.value().name(),
+                    "a" | "img"
+                        | "svg"
+                        | "video"
+                        | "canvas"
+                        | "iframe"
+                        | "input"
+                        | "button"
+                        | "select"
+                        | "textarea"
+                        | "hr"
+                        | "br"
+                        | "picture"
+                        | "table"
+                        | "audio"
+                )
+            })
+            && !matches!(
+                element.value().name(),
+                "img"
+                    | "svg"
+                    | "video"
+                    | "canvas"
+                    | "iframe"
+                    | "input"
+                    | "button"
+                    | "select"
+                    | "textarea"
+                    | "hr"
+                    | "br"
+                    | "picture"
+                    | "table"
+                    | "audio"
+            )
+        {
+            style.padding[0] = 0;
+            style.padding[2] = 0;
+            style.margin[0] = style.margin[0].min(1);
+            style.margin[2] = 0;
+            style.height = style.height.map(|h| h.min(1));
+        }
         if collapsed
             || visually_hidden_duplicate
             || (style.positioned_outside_flow && style.invisible)
@@ -1463,7 +1548,7 @@ mod tests {
     use scraper::Html;
     #[test]
     fn custom_properties_inherit_computed_values_and_expand_shorthands_in_order() {
-        let html=Html::parse_document("<div id=parent><p id=child style='--Tone:blue; padding:var(--Spacing);padding-left:5ch; margin-left:7ch;margin:var(--missing);color:var(--Alias);width:var(--n)px'></p></div>");
+        let html=Html::parse_document("<div id=parent><p id=child style='--Tone:blue; padding:var(--Spacing);padding-left:5ch; margin-left:7ch;margin:var(--missing);color:var(--Alias);width:var(--n)px'>text</p></div>");
         let mut sheet = Sheet::default();
         sheet.add("#parent{--Tone:RED;--Alias:var(--Tone);--Spacing:1ch 2ch;--n:20} #child{--Tone:green!important} ");
         let parent = sheet.style(

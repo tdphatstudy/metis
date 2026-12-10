@@ -1,0 +1,152 @@
+{
+ "archlinux": {
+  "blank_pct": 25,
+  "layout_ms": 8,
+  "max_blank_run": 3,
+  "orphan_markers": 0,
+  "rows": 234,
+  "rows_per_100_words": 22,
+  "sliver_rows": 0,
+  "words": 1070
+ },
+ "docsrs": {
+  "blank_pct": 16,
+  "layout_ms": 18,
+  "max_blank_run": 2,
+  "orphan_markers": 0,
+  "rows": 96,
+  "rows_per_100_words": 14,
+  "sliver_rows": 0,
+  "words": 682
+ },
+ "example": {
+  "blank_pct": 12,
+  "layout_ms": 0,
+  "max_blank_run": 1,
+  "orphan_markers": 0,
+  "rows": 8,
+  "rows_per_100_words": 32,
+  "sliver_rows": 0,
+  "words": 25
+ },
+ "github": {
+  "blank_pct": 43,
+  "layout_ms": 325,
+  "max_blank_run": 3,
+  "orphan_markers": 12,
+  "rows": 291,
+  "rows_per_100_words": 43,
+  "sliver_rows": 0,
+  "words": 674
+ },
+ "gnu": {
+  "blank_pct": 15,
+  "layout_ms": 11,
+  "max_blank_run": 5,
+  "orphan_markers": 1,
+  "rows": 230,
+  "rows_per_100_words": 19,
+  "sliver_rows": 0,
+  "words": 1203
+ },
+ "hackernews": {
+  "blank_pct": 5,
+  "layout_ms": 6,
+  "max_blank_run": 2,
+  "orphan_markers": 0,
+  "rows": 88,
+  "rows_per_100_words": 10,
+  "sliver_rows": 0,
+  "words": 866
+ },
+ "lobsters": {
+  "blank_pct": 2,
+  "layout_ms": 14,
+  "max_blank_run": 1,
+  "orphan_markers": 0,
+  "rows": 184,
+  "rows_per_100_words": 21,
+  "sliver_rows": 0,
+  "words": 883
+ },
+ "mdn": {
+  "blank_pct": 6,
+  "layout_ms": 97,
+  "max_blank_run": 4,
+  "orphan_markers": 0,
+  "rows": 1880,
+  "rows_per_100_words": 30,
+  "sliver_rows": 0,
+  "words": 6272
+ },
+ "oldreddit": {
+  "blank_pct": 38,
+  "layout_ms": 9,
+  "max_blank_run": 1,
+  "orphan_markers": 0,
+  "rows": 8,
+  "rows_per_100_words": 26,
+  "sliver_rows": 0,
+  "words": 31
+ },
+ "python": {
+  "blank_pct": 24,
+  "layout_ms": 60,
+  "max_blank_run": 4,
+  "orphan_markers": 5,
+  "rows": 224,
+  "rows_per_100_words": 26,
+  "sliver_rows": 0,
+  "words": 846
+ },
+ "rustlang": {
+  "blank_pct": 35,
+  "layout_ms": 11,
+  "max_blank_run": 5,
+  "orphan_markers": 0,
+  "rows": 125,
+  "rows_per_100_words": 21,
+  "sliver_rows": 0,
+  "words": 601
+ },
+ "stackexchange": {
+  "blank_pct": 100,
+  "layout_ms": 0,
+  "max_blank_run": 3,
+  "orphan_markers": 0,
+  "rows": 3,
+  "rows_per_100_words": 300,
+  "sliver_rows": 0,
+  "words": 0
+ },
+ "vnexpress": {
+  "blank_pct": 32,
+  "layout_ms": 35,
+  "max_blank_run": 19,
+  "orphan_markers": 1,
+  "rows": 269,
+  "rows_per_100_words": 21,
+  "sliver_rows": 0,
+  "words": 1257
+ },
+ "wikinews": {
+  "blank_pct": 9,
+  "layout_ms": 67,
+  "max_blank_run": 5,
+  "orphan_markers": 2,
+  "rows": 579,
+  "rows_per_100_words": 33,
+  "sliver_rows": 0,
+  "words": 1737
+ },
+ "wikipedia": {
+  "blank_pct": 18,
+  "layout_ms": 283,
+  "max_blank_run": 5,
+  "orphan_markers": 1,
+  "rows": 2036,
+  "rows_per_100_words": 14,
+  "sliver_rows": 3,
+  "words": 14643
+ }
+}

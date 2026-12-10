@@ -331,6 +331,8 @@ struct Place {
     halign: Option<u8>,
     valign: crate::css::Align,
 }
+/// Words up to this many cells are never split by a narrow CSS width.
+const WORD_FLOOR: usize = 12;
 fn skips_layout(element: ElementRef<'_>) -> bool {
     matches!(
         element.value().name(),
@@ -509,8 +511,21 @@ impl Layout {
         self.space = false;
         Ok(())
     }
+    /// True when the row so far holds only numbered link markers, as when a link's
+    /// first child is a block: the label should join the marker, not follow it.
+    fn marker_only_line(&self) -> bool {
+        let line = self.line.trim();
+        !line.is_empty()
+            && line.split_whitespace().all(|token| {
+                token == "•"
+                    || token
+                        .strip_prefix('[')
+                        .and_then(|t| t.strip_suffix(']'))
+                        .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+            })
+    }
     fn boundary(&mut self) -> Result<()> {
-        if !self.line.is_empty() {
+        if !self.line.is_empty() && !self.marker_only_line() {
             self.flush()?;
         }
         self.space = false;
@@ -1124,8 +1139,10 @@ impl Layout {
         };
         if matches!(tag, "a" | "button") {
             // Numbered terminal actions add a `[n] ` marker.
-            max += 4;
-            min = min.max(5);
+            // The marker is glued to the first word: "[16]41" cannot be split.
+            let marker = (self.page.links.len() + 1).ilog10() as usize + 3;
+            max += marker;
+            min = (min + marker).max(5);
         }
         let box_adjust = |n: usize| {
             if style.border_box {
@@ -1135,7 +1152,9 @@ impl Layout {
             }
         };
         if let Some(Length::Cells(n)) = style.width {
-            min = box_adjust(n);
+            // The CSS width wins, except that it never chops a word shorter than
+            // WORD_FLOOR: the content's own minimum keeps it whole.
+            min = box_adjust(n).max(min.min(WORD_FLOOR));
             max = min;
         }
         if let Some(Length::Cells(n)) = style.max_width {
@@ -1170,6 +1189,70 @@ impl Layout {
             }
         }
         (min + outer_edges, max + outer_edges, block)
+    }
+    /// Widens a narrow explicit block width so no word (or image alt text) is chopped.
+    /// Kept out of `walk` so deep documents do not pay for it in stack per level.
+    #[inline(never)]
+    fn word_floor(
+        &self,
+        element: ElementRef<'_>,
+        style: &crate::css::Style,
+        depth: usize,
+        width: usize,
+    ) -> usize {
+        let mut width = width;
+        if style.width.is_some()
+            && style.max_width.is_none()
+            && style.min_width.is_none()
+            && width < WORD_FLOOR
+        {
+            width = width.max(self.longest_word(element, style, depth).min(WORD_FLOOR));
+        }
+        // An image paints its alt text, so a 24px avatar still needs the longest alt
+        // word (up to twelve cells) to avoid one letter per line.
+        if matches!(element.value().name(), "img" | "video") {
+            let longest = element
+                .value()
+                .attr("alt")
+                .unwrap_or("[image]")
+                .split_whitespace()
+                .map(UnicodeWidthStr::width)
+                .max()
+                .unwrap_or(0);
+            width = width.max(longest.min(WORD_FLOOR));
+        }
+        width
+    }
+    /// The longest unbreakable word under `element`, ignoring the element's own CSS
+    /// width (which is what a narrow explicit width would otherwise cut it down to).
+    fn longest_word(
+        &self,
+        element: ElementRef<'_>,
+        style: &crate::css::Style,
+        depth: usize,
+    ) -> usize {
+        let mut longest = 0;
+        let mut budget = 400;
+        for child in element.children() {
+            match child.value() {
+                Node::Text(text) => {
+                    longest = longest.max(
+                        text.split_whitespace()
+                            .map(UnicodeWidthStr::width)
+                            .max()
+                            .unwrap_or(0),
+                    );
+                }
+                Node::Element(_) => {
+                    if let Some(child) = ElementRef::wrap(child) {
+                        longest =
+                            longest.max(self.intrinsic(child, style, depth + 1, &mut budget).0);
+                    }
+                }
+                _ => {}
+            }
+        }
+        longest
     }
     /// A real flex row: basis, grow, shrink, wrap and justify-content.
     fn flex_row(
@@ -1216,7 +1299,9 @@ impl Layout {
             let mut min = match child_style.min_width {
                 Some(length) if length.resolve(available) > 0 => outer(length),
                 Some(_) => intrinsic_min.min(basis.max(1)) + extras,
-                None if child_style.width.is_some() => intrinsic_min.min(basis),
+                // An explicit width never chops a word: keep the longest one whole,
+                // up to a dozen cells, whatever the CSS pixel size says.
+                None if child_style.width.is_some() => intrinsic_min.min(basis.max(WORD_FLOOR)),
                 None => intrinsic_min,
             };
             let max = child_style.max_width.map_or(usize::MAX, outer);
@@ -1428,6 +1513,80 @@ impl Layout {
         }
         Ok(())
     }
+    /// Consecutive `float` siblings (navigation lists, card rows, image strips)
+    /// sit side by side and wrap like a flex row; everything else flows as usual.
+    /// Mixed text and floats (a picture inside a paragraph) is left to inline flow.
+    fn float_runs(
+        &mut self,
+        node: NodeRef<'_, Node>,
+        style: &crate::css::Style,
+        depth: usize,
+    ) -> Result<bool> {
+        if node
+            .children()
+            .any(|child| matches!(child.value(), Node::Text(text) if !text.trim().is_empty()))
+        {
+            return Ok(false);
+        }
+        let mut kids: Vec<(ElementRef<'_>, crate::css::Style)> = Vec::new();
+        for child in node
+            .children()
+            .filter_map(ElementRef::wrap)
+            .filter(|child| !skips_layout(*child))
+        {
+            let child_style = self.sheet.style_allowed(
+                child,
+                style,
+                self.policy
+                    .inline(child.value().attr("style").unwrap_or(""), false, true, None),
+            );
+            if child_style.hidden {
+                continue;
+            }
+            if kids.len() == 1024 {
+                return Ok(false);
+            }
+            kids.push((child, child_style));
+        }
+        let floated = |s: &crate::css::Style| s.float_side != 0 && !s.positioned_outside_flow;
+        let has_run = kids
+            .windows(2)
+            .any(|pair| floated(&pair[0].1) && floated(&pair[1].1));
+        if !has_run {
+            return Ok(false);
+        }
+        let mut index = 0;
+        while index < kids.len() {
+            if !floated(&kids[index].1) {
+                self.walk(*kids[index].0, depth, style)?;
+                index += 1;
+                continue;
+            }
+            let end = (index..kids.len())
+                .find(|&i| !floated(&kids[i].1))
+                .unwrap_or(kids.len());
+            let run = &kids[index..end];
+            if run.len() == 1 {
+                self.walk(*run[0].0, depth, style)?;
+            } else {
+                let elements: Vec<_> = run.iter().map(|(e, _)| *e).collect();
+                let styles: Vec<_> = run.iter().map(|(_, s)| s.clone()).collect();
+                let mut row = style.clone();
+                row.flex = true;
+                row.flex_wrap = true;
+                row.column_gap = 0;
+                row.align_items = crate::css::Align::Start;
+                row.justify = if run.iter().all(|(_, s)| s.float_side == 2) {
+                    crate::css::Justify::End
+                } else {
+                    crate::css::Justify::Start
+                };
+                self.flex_row(&elements, &styles, &row, depth)?;
+            }
+            index = end;
+        }
+        Ok(true)
+    }
     fn grid(
         &mut self,
         node: NodeRef<'_, Node>,
@@ -1436,7 +1595,7 @@ impl Layout {
     ) -> Result<bool> {
         use crate::css::Track;
         if !style.flex && !style.grid {
-            return Ok(false);
+            return self.float_runs(node, style, depth);
         }
         if node
             .children()
@@ -1832,18 +1991,7 @@ impl Layout {
                         let marker = format!("[{}] ", self.page.links.len() + 1);
                         width = width.max(UnicodeWidthStr::width(label.as_str()) + marker.len());
                     }
-                    // An image paints its alt text, so a 24px avatar still needs the
-                    // longest alt word (up to twelve cells) to avoid one letter per line.
-                    if matches!(tag, "img" | "video") {
-                        let longest = el
-                            .attr("alt")
-                            .unwrap_or("[image]")
-                            .split_whitespace()
-                            .map(UnicodeWidthStr::width)
-                            .max()
-                            .unwrap_or(0);
-                        width = width.max(longest.min(12));
-                    }
+                    width = self.word_floor(element, &style, depth, width);
                     let width = width.clamp(1, content);
                     let spare = content - width;
                     let auto_left = if style.auto_margin_left {
@@ -2899,6 +3047,38 @@ mod tests {
             text.lines().filter(|l| !l.trim().is_empty()).count(),
             1,
             "{text}"
+        );
+    }
+    #[test]
+    fn floated_siblings_form_a_row_and_empty_boxes_and_markers_stay_compact() {
+        let html = "<style>.f{float:left;width:33%}.slot{padding:48px 0;margin:2em 0}\
+            .w{width:24px}.vote{float:left;width:30px}</style>\
+            <ul><li class=f><a href='/a'>Alpha</a></li><li class=f><a href='/b'>Beta</a></li>\
+            <li class=f><a href='/c'>Gamma</a></li></ul>\
+            <p>Before</p><div class=slot></div><div class=slot><div class=slot></div></div><p>After</p>\
+            <a href='/m'><div>Block label</div></a>\
+            <div class=w>Lobsters wide word</div>\
+            <div class=vote><a href='/v'>63</a></div>";
+        let text = render(html.as_bytes(), 90).unwrap().text();
+        let row = text.lines().find(|l| l.contains("Alpha")).unwrap();
+        assert!(
+            row.contains("Beta") && row.contains("Gamma"),
+            "floats share a row: {text}"
+        );
+        let before = text.lines().position(|l| l.contains("Before")).unwrap();
+        let after = text.lines().position(|l| l.contains("After")).unwrap();
+        assert!(after - before <= 4, "empty slots must stay compact: {text}");
+        assert!(
+            text.contains("[4]Block label"),
+            "marker joins its block label: {text}"
+        );
+        assert!(
+            text.contains("Lobsters"),
+            "a narrow width must not chop words: {text}"
+        );
+        assert!(
+            text.contains("[5]63"),
+            "marker and score stay together: {text}"
         );
     }
     #[test]
