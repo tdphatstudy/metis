@@ -1165,6 +1165,11 @@
     get hidden(){return documentData(this).view===null;}
     // HTML documents expose every element through one stable live collection. Pages compare values with it, so it must never be undefined.
     get all(){const state=documentData(this);return state.html?(state.all??=makeAllCollection(this)):undefined;}
+    // Same snapshot semantics as getElementsByTagName here; pages iterate them (Array.from(document.scripts)).
+    get scripts(){const state=documentData(this);return state.html?elementsByTag(this,'script'):undefined;}
+    get images(){const state=documentData(this);return state.html?elementsByTag(this,'img'):undefined;}
+    get forms(){const state=documentData(this);return state.html?elementsByTag(this,'form'):undefined;}
+    get embeds(){const state=documentData(this);return state.html?elementsByTag(this,'embed'):undefined;}
     get currentScript(){documentData(this);return this===document ? runningDynamicScript??initialScripts.get(scriptState.index)??null : null;}
     get implementation(){return documentData(this).implementation;}
     get URL(){return documentData(this).url;}

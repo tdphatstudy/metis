@@ -981,3 +981,21 @@ fn toggle_attribute_preserves_values_and_queues_only_real_changes() {
     "#,
     );
 }
+
+#[test]
+fn document_scripts_images_forms_and_embeds_list_the_current_elements() {
+    verify(
+        r#"<script id="first">1</script><img id="logo" src="/a.png"><form id="f"></form><embed id="e">"#,
+        r#"
+      check(Array.from(document.scripts).some(node=>node.id==='first'),'Array.from(document.scripts)');
+      check(document.scripts.length===document.getElementsByTagName('script').length,'matches getElementsByTagName');
+      check(document.images[0].id==='logo' && document.forms.length===1 && document.embeds.length===1,'members');
+      const before=document.scripts.length;
+      const added=document.createElement('script');added.id='late';document.body.appendChild(added);
+      check(document.scripts.length===before+1 && Array.from(document.scripts).includes(added),'sees new elements');
+      added.remove();
+      check(document.scripts.length===before,'sees removal');
+      check(document.implementation.createHTMLDocument('x').scripts.length===0,'fresh document');
+    "#,
+    );
+}
