@@ -203,26 +203,45 @@ fn border_width(value: &str, vertical: bool) -> Option<usize> {
         },
     }
 }
-/// An `aria-hidden` element repeating the text of the sibling just before it: a decorative copy
-/// (blend-mode overlays, shadow text, carousel clones) that would print the same words twice.
+/// Carousel clones and `aria-hidden` copies of the sibling just before them: elements that exist
+/// only so a slider can loop or a heading can be overlaid, and would print the same words twice.
 fn is_decorative_copy(element: ElementRef<'_>) -> bool {
+    let cloned = element.value().attr("class").is_some_and(|class| {
+        class.split_whitespace().any(|token| {
+            matches!(
+                token,
+                "cloned" | "slick-cloned" | "swiper-slide-duplicate" | "carousel-clone"
+            )
+        })
+    });
+    if cloned {
+        return true;
+    }
     if element.value().attr("aria-hidden") != Some("true") {
         return false;
     }
-    let normalise = |e: ElementRef<'_>| {
-        crate::html_tree::text(e)
+    // Words and image descriptions, in order: what the element would show.
+    let signature = |e: ElementRef<'_>| {
+        let mut parts = vec![crate::html_tree::text(e)];
+        for node in e.descendants().take(400) {
+            if let Some(alt) = ElementRef::wrap(node).and_then(|d| d.value().attr("alt")) {
+                parts.push(alt.to_string());
+            }
+        }
+        parts
+            .join(" ")
             .split_whitespace()
             .collect::<Vec<_>>()
             .join(" ")
     };
-    let own = normalise(element);
+    let own = signature(element);
     if own.chars().count() < 12 {
         return false;
     }
     element
         .prev_siblings()
         .find_map(ElementRef::wrap)
-        .is_some_and(|previous| normalise(previous) == own)
+        .is_some_and(|previous| signature(previous) == own)
 }
 
 /// Whether the first family of a `font-family` list is an icon font.
@@ -1065,6 +1084,29 @@ impl Sheet {
         let mut style = self.style_unfiltered(element, parent, inline_allowed);
         if !style.hidden && is_decorative_copy(element) {
             style.hidden = true;
+        }
+        // An empty anchor that is both `aria-hidden` and `tabindex=-1` is a card-sized click target
+        // that duplicates a real link in the card; nothing in a terminal needs it.
+        if element.value().name() == "a"
+            && element.value().attr("aria-hidden") == Some("true")
+            && element.value().attr("tabindex") == Some("-1")
+            && element.children().next().is_none()
+        {
+            style.hidden = true;
+        }
+        // A "stretched link" (an empty absolutely positioned anchor covering a card) has no box in
+        // a terminal; as a block it would leave its marker alone on a row above the card.
+        if element.value().name() == "a"
+            && style.positioned_outside_flow
+            && style.block != Some(false)
+            && !element.descendants().any(|d| {
+                d.value()
+                    .as_element()
+                    .is_some_and(|e| matches!(e.name(), "img" | "svg" | "video"))
+                    || d.value().as_text().is_some_and(|t| !t.trim().is_empty())
+            })
+        {
+            style.block = Some(false);
         }
         style
     }

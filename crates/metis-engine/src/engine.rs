@@ -1224,23 +1224,28 @@ impl Layout {
     #[inline(never)]
     fn image_text<'a>(
         &self,
-        node: ego_tree::NodeRef<'_, Node>,
         el: &'a scraper::node::Element,
         style: &crate::css::Style,
-    ) -> &'a str {
+    ) -> std::borrow::Cow<'a, str> {
         let label = image_label(el, style);
         let repeats_link = el.attr("alt").is_some()
-            && node
-                .ancestors()
-                .any(|a| a.value().as_element().is_some_and(|e| e.name() == "a"))
             && self
                 .link_texts
                 .contains(&label.split_whitespace().collect::<Vec<_>>().join(" "));
         if repeats_link {
-            "▪"
-        } else {
-            label
+            return "▪".into();
         }
+        // A long description (photo captions, accessibility prose) would fill the screen; the
+        // image preview shows it whole.
+        const LABEL_LIMIT: usize = 80;
+        if label.chars().count() > LABEL_LIMIT {
+            let end = label
+                .char_indices()
+                .nth(LABEL_LIMIT - 1)
+                .map_or(label.len(), |(i, _)| i);
+            return format!("{}…", label[..end].trim_end()).into();
+        }
+        label.into()
     }
     /// Kept out of `walk` so deep documents do not pay for it in stack per level.
     #[inline(never)]
@@ -2096,10 +2101,16 @@ impl Layout {
                         }
                     };
                     let fill = self.fill_items.contains(&node.id());
+                    // `width:0` on a box with content (a slider script that measured 0 and wrote
+                    // `width:0px`) is auto here: a browser lets the text overflow, a terminal cannot.
                     let mut width = if fill {
                         content
                     } else {
-                        style.width.map(resolve_width).unwrap_or(content)
+                        style
+                            .width
+                            .filter(|w| w.resolve(available) > 0)
+                            .map(resolve_width)
+                            .unwrap_or(content)
                     };
                     if !fill {
                         if let Some(max) = style.max_width {
@@ -2287,7 +2298,7 @@ impl Layout {
                             });
                         }
                     }
-                    self.normal(self.image_text(node, el, &style))?;
+                    self.normal(&self.image_text(el, &style))?;
                 }
                 if tag == "input" && el.attr("type") != Some("hidden") {
                     let kind = el.attr("type").unwrap_or("text");
@@ -3478,6 +3489,49 @@ mod tests {
         );
         assert!(lines[1].find("SIDEBAR") < lines[1].find("MAIN"), "{text}");
         assert!(lines[2].contains("FOOTER"), "{text}");
+    }
+
+    #[test]
+    fn long_alt_text_is_shortened_and_carousel_clones_are_not_repeated() {
+        let long = "word ".repeat(40);
+        let html = format!("<img src=a.jpg alt='{long}'><div><img src=l.png alt='NVIDIA Logo'> <img src=m.png alt='Barclays Logo'></div><div aria-hidden=true><img src=l.png alt='NVIDIA Logo'> <img src=m.png alt='Barclays Logo'></div><ul><li>Real</li><li class='slick-cloned'>Clone only</li></ul>");
+        let text = render(html.as_bytes(), 120).unwrap().text();
+        assert!(text.contains('…') && !text.contains(&long), "{text}");
+        assert_eq!(text.matches("NVIDIA Logo").count(), 1, "{text}");
+        assert!(
+            text.contains("Real") && !text.contains("Clone only"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn empty_aria_hidden_card_links_and_stretched_links_do_not_strand_markers() {
+        let html = b"<style>.s{position:absolute;inset:0}</style><div><a aria-hidden=true tabindex=-1 href=/card></a><h2>Card title</h2></div><div><a class=s href=/stretched></a><p>Stretched card</p></div>";
+        let page = render(html, 60).unwrap();
+        let text = page.text();
+        assert!(
+            !text.contains("[1]") || text.contains("[1]Stretched") || text.contains("[1]Card"),
+            "{text}"
+        );
+        assert!(
+            !page.lines.iter().any(|l| l
+                .trim()
+                .chars()
+                .all(|c| c == '[' || c == ']' || c.is_ascii_digit())
+                && !l.trim().is_empty()),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn text_inside_a_zero_width_parent_overflows_instead_of_breaking_into_letters() {
+        let html = b"<div style='width:0px'><div><p>Generated more than seventy billion dollars</p></div></div>";
+        let text = render(html, 60).unwrap().text();
+        assert!(text.contains("Generated"), "{text}");
+        assert!(
+            text.lines().filter(|l| l.trim().len() == 1).count() == 0,
+            "{text}"
+        );
     }
 
     #[test]

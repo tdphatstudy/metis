@@ -62,6 +62,15 @@ SITES = {
     "stripe": "https://stripe.com/",
     "youtube": "https://www.youtube.com/watch?v=e8Pe6ppHzyQ",
     "algolia": "https://hn.algolia.com/",
+    "apple": "https://www.apple.com/",
+    "w3schools": "https://www.w3schools.com/",
+    "gitlab": "https://about.gitlab.com/",
+    "pythondocs": "https://docs.python.org/3/tutorial/index.html",
+    "nasa": "https://www.nasa.gov/",
+    "imdb": "https://www.imdb.com/",
+    "theverge": "https://www.theverge.com/",
+    "microsoft": "https://www.microsoft.com/",
+    "amazon": "https://www.amazon.com/",
     "devto": "https://dev.to/",
 }
 JS_TICKS = 40
