@@ -39,11 +39,11 @@ try:
             session.send(f'\x0chttp://127.0.0.1:{server.server_port}/japanese\r'.encode());session.wait_for('日本語')
             def resize(width):
                 fcntl.ioctl(session.master,termios.TIOCSWINSZ,struct.pack('HHHH',30,width,0,0));os.kill(session.process.pid,signal.SIGWINCH)
-            resize(70)
+            resize(60)
             session.send(f'\x0chttp://127.0.0.1:{server.server_port}/responsive\r'.encode());session.wait_for('Compact layout');session.wait_for('JS compact viewport');assert 'Wide layout'not in session.screen_text()
             session.send(b'\r');session.wait_for('Counter 1');resize(110);session.wait_for('Wide layout');session.wait_for('JS wide viewport');assert 'Compact layout'not in session.screen_text()
             assert b'38;2;0;0;255'in session.screen_bytes,'wide-only cached stylesheet was not applied'
-            session.send(b'\r');session.wait_for('Counter 2');session.wait_until(lambda:b'38;2;0;255;0'in session.screen_bytes,label='JS custom property changes visible color');resize(70);session.wait_for('Compact layout');session.wait_for('JS compact viewport');resize(110);session.wait_for('Wide layout');session.wait_for('JS wide viewport')
+            session.send(b'\r');session.wait_for('Counter 2');session.wait_until(lambda:b'38;2;0;255;0'in session.screen_bytes,label='JS custom property changes visible color');resize(60);session.wait_for('Compact layout');session.wait_for('JS compact viewport');resize(110);session.wait_for('Wide layout');session.wait_for('JS wide viewport')
             assert server.stylesheet_requests==1,'resize fetched stylesheet again'
             session.send(f'\x0chttp://127.0.0.1:{server.server_port}/cards\r'.encode());session.wait_for('Block backgrounds');session.wait_for('Dark card');session.wait_for('Light card')
             assert b'48;2;32;48;64'in session.screen_bytes and b'48;2;220;230;240'in session.screen_bytes,'card background colors missing'

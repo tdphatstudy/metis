@@ -14,7 +14,7 @@ Supported: headings, paragraphs, lists, links, code/pre, block/inline flow, imag
 
 CSS supports type/class/id/descendant selectors through the selector library, cascade and specificity for the documented basic selectors, inheritance, display/visibility, whitespace, colors, font weight, margins/padding and bounded width/min-width/max-width/height. Flex/grid, animation, complex positioning and full CSS sizing semantics fall back to readable flow.
 
-Terminal units: `ch`, `em` and `rem` map to character cells; horizontal pixels map at 8 px/cell and vertical pixels at 16 px/line. Spacing and heights are bounded. Negative spacing and percentage spacing are unsupported. This is terminal layout rather than pixel fidelity.
+Terminal units: `ch` maps to one character cell; horizontal pixels map at 10 px/cell (the viewport width, media queries and `innerWidth` use the same 10 px/cell) and vertical pixels at 16 px/line. `em` and `rem` are one cell for spacing (padding, margins, gaps) and 1.6 cells (a 16 px em) for widths, `max-width` and grid tracks; in media queries an `em`/`rem` is 16 px and a `ch` is 10 px. (Earlier builds used 8 px/cell; this was changed on purpose so that the same width in `px`, `em` and the viewport agree.) Spacing and heights are bounded. Negative spacing and percentage spacing are unsupported. This is terminal layout rather than pixel fidelity.
 
 HTML and scripts are decoded as UTF-8 with replacement for invalid sequences. Other text MIME types are shown as literal preformatted text, never executed as HTML. Download attachments are not opened.
 

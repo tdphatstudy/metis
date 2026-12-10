@@ -367,12 +367,14 @@ fn query<'i>(input: &mut Parser<'i>, columns: usize) -> Result<bool, ParseError<
             }
             let pixels = match p.next()?.clone() {
                 Token::Dimension { value, unit, .. } if unit.eq_ignore_ascii_case("px") => value,
+                // A media-query em is the browser's initial 16px; a `ch` is one terminal column.
                 Token::Dimension { value, unit, .. }
-                    if ["em", "rem", "ch"]
-                        .iter()
-                        .any(|u| unit.eq_ignore_ascii_case(u)) =>
+                    if ["em", "rem"].iter().any(|u| unit.eq_ignore_ascii_case(u)) =>
                 {
-                    value * 8.
+                    value * 16.
+                }
+                Token::Dimension { value, unit, .. } if unit.eq_ignore_ascii_case("ch") => {
+                    value * VIEWPORT_PX_PER_COLUMN
                 }
                 Token::Number { value: 0., .. } => 0.,
                 _ => return Err(ParseError::custom(())),
@@ -408,7 +410,7 @@ mod tests {
             "all",
             "not print",
             "screen and (min-width: 640px)",
-            "(width:80ch)",
+            "(width:64ch)",
             "print, (max-width:800px)",
             "(unknown: 1px), screen",
         ] {
@@ -418,7 +420,7 @@ mod tests {
             "print",
             "not screen",
             "(min-width:641px)",
-            "(max-width:79ch)",
+            "(max-width:63ch)",
             "not screen and (unknown:1px)",
             "(min-width:0px) or (max-width:900px)",
         ] {

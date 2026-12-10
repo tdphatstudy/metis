@@ -19,7 +19,7 @@
     const number=/^([+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)(px|ch|em|rem)?$/.exec(value);
     if(!number)return null;
     let pixels=+number[1];if(!Number.isFinite(pixels) || pixels<0 || !number[2] && pixels!==0)return null;
-    if(number[2] && number[2]!=='px')pixels*=8;
+    if(number[2]==='em' || number[2]==='rem')pixels*=16;else if(number[2]==='ch')pixels*=10;
     return name==='min-width'?width>=pixels:name==='max-width'?width<=pixels:Math.abs(width-pixels)<0.01;
   }
   function compile(source){
