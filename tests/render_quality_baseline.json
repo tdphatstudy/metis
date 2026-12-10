@@ -1,8 +1,44 @@
 {
+ "algolia": {
+  "blank_pct": 100,
+  "dup_rows": 0,
+  "layout_ms": 2,
+  "max_blank_run": 1,
+  "orphan_markers": 0,
+  "rows": 1,
+  "rows_per_100_words": 100,
+  "sliver_rows": 0,
+  "wide_rows": 0,
+  "words": 0
+ },
+ "algolia@js": {
+  "blank_pct": 100,
+  "dup_rows": 0,
+  "layout_ms": 3,
+  "max_blank_run": 1,
+  "orphan_markers": 0,
+  "rows": 1,
+  "rows_per_100_words": 100,
+  "sliver_rows": 0,
+  "wide_rows": 0,
+  "words": 0
+ },
  "archlinux": {
   "blank_pct": 24,
   "dup_rows": 0,
-  "layout_ms": 11,
+  "layout_ms": 7,
+  "max_blank_run": 3,
+  "orphan_markers": 0,
+  "rows": 242,
+  "rows_per_100_words": 23,
+  "sliver_rows": 0,
+  "wide_rows": 0,
+  "words": 1074
+ },
+ "archlinux@js": {
+  "blank_pct": 24,
+  "dup_rows": 0,
+  "layout_ms": 9,
   "max_blank_run": 3,
   "orphan_markers": 0,
   "rows": 242,
@@ -12,6 +48,18 @@
   "words": 1074
  },
  "bootstrap": {
+  "blank_pct": 12,
+  "dup_rows": 0,
+  "layout_ms": 45,
+  "max_blank_run": 1,
+  "orphan_markers": 1,
+  "rows": 33,
+  "rows_per_100_words": 16,
+  "sliver_rows": 0,
+  "wide_rows": 0,
+  "words": 206
+ },
+ "bootstrap@js": {
   "blank_pct": 12,
   "dup_rows": 0,
   "layout_ms": 39,
@@ -26,7 +74,19 @@
  "dantri": {
   "blank_pct": 13,
   "dup_rows": 0,
-  "layout_ms": 1245,
+  "layout_ms": 1345,
+  "max_blank_run": 6,
+  "orphan_markers": 2,
+  "rows": 950,
+  "rows_per_100_words": 14,
+  "sliver_rows": 0,
+  "wide_rows": 0,
+  "words": 6616
+ },
+ "dantri@js": {
+  "blank_pct": 13,
+  "dup_rows": 0,
+  "layout_ms": 0,
   "max_blank_run": 6,
   "orphan_markers": 2,
   "rows": 950,
@@ -36,21 +96,57 @@
   "words": 6616
  },
  "debian": {
-  "blank_pct": 34,
+  "blank_pct": 33,
   "dup_rows": 0,
-  "layout_ms": 3,
+  "layout_ms": 4,
   "max_blank_run": 5,
   "orphan_markers": 1,
-  "rows": 108,
-  "rows_per_100_words": 29,
+  "rows": 111,
+  "rows_per_100_words": 30,
   "sliver_rows": 0,
   "wide_rows": 0,
   "words": 372
  },
+ "debian@js": {
+  "blank_pct": 34,
+  "dup_rows": 0,
+  "layout_ms": 4,
+  "max_blank_run": 5,
+  "orphan_markers": 2,
+  "rows": 110,
+  "rows_per_100_words": 30,
+  "sliver_rows": 0,
+  "wide_rows": 0,
+  "words": 372
+ },
+ "devto": {
+  "blank_pct": 0,
+  "dup_rows": 4,
+  "layout_ms": 1070,
+  "max_blank_run": 0,
+  "orphan_markers": 0,
+  "rows": 193,
+  "rows_per_100_words": 11,
+  "sliver_rows": 0,
+  "wide_rows": 0,
+  "words": 1805
+ },
+ "devto@js": {
+  "blank_pct": 0,
+  "dup_rows": 4,
+  "layout_ms": 1042,
+  "max_blank_run": 0,
+  "orphan_markers": 0,
+  "rows": 212,
+  "rows_per_100_words": 11,
+  "sliver_rows": 0,
+  "wide_rows": 0,
+  "words": 1906
+ },
  "docsrs": {
   "blank_pct": 16,
   "dup_rows": 0,
-  "layout_ms": 18,
+  "layout_ms": 17,
   "max_blank_run": 2,
   "orphan_markers": 0,
   "rows": 96,
@@ -59,7 +155,31 @@
   "wide_rows": 0,
   "words": 682
  },
+ "docsrs@js": {
+  "blank_pct": 16,
+  "dup_rows": 0,
+  "layout_ms": 19,
+  "max_blank_run": 2,
+  "orphan_markers": 0,
+  "rows": 96,
+  "rows_per_100_words": 14,
+  "sliver_rows": 0,
+  "wide_rows": 0,
+  "words": 685
+ },
  "example": {
+  "blank_pct": 12,
+  "dup_rows": 0,
+  "layout_ms": 0,
+  "max_blank_run": 1,
+  "orphan_markers": 0,
+  "rows": 8,
+  "rows_per_100_words": 32,
+  "sliver_rows": 0,
+  "wide_rows": 0,
+  "words": 25
+ },
+ "example@js": {
   "blank_pct": 12,
   "dup_rows": 0,
   "layout_ms": 0,
@@ -74,7 +194,19 @@
  "github": {
   "blank_pct": 50,
   "dup_rows": 0,
-  "layout_ms": 560,
+  "layout_ms": 569,
+  "max_blank_run": 3,
+  "orphan_markers": 0,
+  "rows": 275,
+  "rows_per_100_words": 42,
+  "sliver_rows": 0,
+  "wide_rows": 0,
+  "words": 659
+ },
+ "github@js": {
+  "blank_pct": 50,
+  "dup_rows": 0,
+  "layout_ms": 650,
   "max_blank_run": 3,
   "orphan_markers": 0,
   "rows": 275,
@@ -86,7 +218,19 @@
  "gnu": {
   "blank_pct": 15,
   "dup_rows": 0,
-  "layout_ms": 16,
+  "layout_ms": 14,
+  "max_blank_run": 5,
+  "orphan_markers": 1,
+  "rows": 230,
+  "rows_per_100_words": 19,
+  "sliver_rows": 0,
+  "wide_rows": 0,
+  "words": 1203
+ },
+ "gnu@js": {
+  "blank_pct": 15,
+  "dup_rows": 0,
+  "layout_ms": 19,
   "max_blank_run": 5,
   "orphan_markers": 1,
   "rows": 230,
@@ -98,7 +242,7 @@
  "golang": {
   "blank_pct": 30,
   "dup_rows": 3,
-  "layout_ms": 21,
+  "layout_ms": 36,
   "max_blank_run": 7,
   "orphan_markers": 9,
   "rows": 362,
@@ -107,10 +251,34 @@
   "wide_rows": 0,
   "words": 1247
  },
+ "golang@js": {
+  "blank_pct": 29,
+  "dup_rows": 3,
+  "layout_ms": 22,
+  "max_blank_run": 7,
+  "orphan_markers": 9,
+  "rows": 359,
+  "rows_per_100_words": 29,
+  "sliver_rows": 0,
+  "wide_rows": 0,
+  "words": 1247
+ },
  "hackernews": {
   "blank_pct": 5,
   "dup_rows": 0,
-  "layout_ms": 5,
+  "layout_ms": 4,
+  "max_blank_run": 2,
+  "orphan_markers": 0,
+  "rows": 85,
+  "rows_per_100_words": 10,
+  "sliver_rows": 0,
+  "wide_rows": 0,
+  "words": 866
+ },
+ "hackernews@js": {
+  "blank_pct": 5,
+  "dup_rows": 0,
+  "layout_ms": 7,
   "max_blank_run": 2,
   "orphan_markers": 0,
   "rows": 85,
@@ -131,10 +299,34 @@
   "wide_rows": 0,
   "words": 334
  },
+ "kernel@js": {
+  "blank_pct": 31,
+  "dup_rows": 8,
+  "layout_ms": 2,
+  "max_blank_run": 4,
+  "orphan_markers": 0,
+  "rows": 98,
+  "rows_per_100_words": 29,
+  "sliver_rows": 0,
+  "wide_rows": 0,
+  "words": 334
+ },
  "lobsters": {
   "blank_pct": 2,
   "dup_rows": 0,
-  "layout_ms": 14,
+  "layout_ms": 23,
+  "max_blank_run": 1,
+  "orphan_markers": 0,
+  "rows": 180,
+  "rows_per_100_words": 20,
+  "sliver_rows": 0,
+  "wide_rows": 0,
+  "words": 883
+ },
+ "lobsters@js": {
+  "blank_pct": 2,
+  "dup_rows": 0,
+  "layout_ms": 15,
   "max_blank_run": 1,
   "orphan_markers": 0,
   "rows": 180,
@@ -146,7 +338,19 @@
  "mdn": {
   "blank_pct": 6,
   "dup_rows": 0,
-  "layout_ms": 97,
+  "layout_ms": 109,
+  "max_blank_run": 4,
+  "orphan_markers": 0,
+  "rows": 1880,
+  "rows_per_100_words": 30,
+  "sliver_rows": 0,
+  "wide_rows": 0,
+  "words": 6272
+ },
+ "mdn@js": {
+  "blank_pct": 6,
+  "dup_rows": 0,
+  "layout_ms": 122,
   "max_blank_run": 4,
   "orphan_markers": 0,
   "rows": 1880,
@@ -158,7 +362,7 @@
  "mozilla": {
   "blank_pct": 40,
   "dup_rows": 0,
-  "layout_ms": 32,
+  "layout_ms": 24,
   "max_blank_run": 8,
   "orphan_markers": 6,
   "rows": 415,
@@ -167,10 +371,34 @@
   "wide_rows": 0,
   "words": 1434
  },
+ "mozilla@js": {
+  "blank_pct": 48,
+  "dup_rows": 0,
+  "layout_ms": 20,
+  "max_blank_run": 7,
+  "orphan_markers": 6,
+  "rows": 331,
+  "rows_per_100_words": 33,
+  "sliver_rows": 0,
+  "wide_rows": 0,
+  "words": 992
+ },
  "nodejs": {
   "blank_pct": 0,
   "dup_rows": 0,
-  "layout_ms": 75,
+  "layout_ms": 109,
+  "max_blank_run": 0,
+  "orphan_markers": 0,
+  "rows": 38,
+  "rows_per_100_words": 11,
+  "sliver_rows": 0,
+  "wide_rows": 0,
+  "words": 337
+ },
+ "nodejs@js": {
+  "blank_pct": 0,
+  "dup_rows": 0,
+  "layout_ms": 76,
   "max_blank_run": 0,
   "orphan_markers": 0,
   "rows": 38,
@@ -180,6 +408,18 @@
   "words": 337
  },
  "npm": {
+  "blank_pct": 100,
+  "dup_rows": 0,
+  "layout_ms": 0,
+  "max_blank_run": 3,
+  "orphan_markers": 0,
+  "rows": 3,
+  "rows_per_100_words": 300,
+  "sliver_rows": 0,
+  "wide_rows": 0,
+  "words": 0
+ },
+ "npm@js": {
   "blank_pct": 100,
   "dup_rows": 0,
   "layout_ms": 0,
@@ -203,6 +443,18 @@
   "wide_rows": 0,
   "words": 8
  },
+ "nytimes@js": {
+  "blank_pct": 100,
+  "dup_rows": 0,
+  "layout_ms": 0,
+  "max_blank_run": 1,
+  "orphan_markers": 0,
+  "rows": 1,
+  "rows_per_100_words": 100,
+  "sliver_rows": 0,
+  "wide_rows": 0,
+  "words": 0
+ },
  "oldreddit": {
   "blank_pct": 38,
   "dup_rows": 0,
@@ -215,10 +467,22 @@
   "wide_rows": 0,
   "words": 31
  },
+ "oldreddit@js": {
+  "blank_pct": 38,
+  "dup_rows": 0,
+  "layout_ms": 7,
+  "max_blank_run": 1,
+  "orphan_markers": 0,
+  "rows": 8,
+  "rows_per_100_words": 26,
+  "sliver_rows": 0,
+  "wide_rows": 0,
+  "words": 31
+ },
  "python": {
   "blank_pct": 24,
   "dup_rows": 0,
-  "layout_ms": 83,
+  "layout_ms": 52,
   "max_blank_run": 4,
   "orphan_markers": 5,
   "rows": 224,
@@ -227,10 +491,34 @@
   "wide_rows": 0,
   "words": 846
  },
+ "python@js": {
+  "blank_pct": 30,
+  "dup_rows": 0,
+  "layout_ms": 51,
+  "max_blank_run": 4,
+  "orphan_markers": 10,
+  "rows": 249,
+  "rows_per_100_words": 33,
+  "sliver_rows": 0,
+  "wide_rows": 0,
+  "words": 765
+ },
  "reactdev": {
   "blank_pct": 32,
   "dup_rows": 0,
-  "layout_ms": 765,
+  "layout_ms": 793,
+  "max_blank_run": 6,
+  "orphan_markers": 1,
+  "rows": 471,
+  "rows_per_100_words": 31,
+  "sliver_rows": 0,
+  "wide_rows": 0,
+  "words": 1521
+ },
+ "reactdev@js": {
+  "blank_pct": 32,
+  "dup_rows": 0,
+  "layout_ms": 802,
   "max_blank_run": 6,
   "orphan_markers": 1,
   "rows": 471,
@@ -251,7 +539,31 @@
   "wide_rows": 0,
   "words": 601
  },
+ "rustlang@js": {
+  "blank_pct": 35,
+  "dup_rows": 0,
+  "layout_ms": 9,
+  "max_blank_run": 5,
+  "orphan_markers": 0,
+  "rows": 125,
+  "rows_per_100_words": 21,
+  "sliver_rows": 0,
+  "wide_rows": 0,
+  "words": 601
+ },
  "sqlite": {
+  "blank_pct": 12,
+  "dup_rows": 0,
+  "layout_ms": 1,
+  "max_blank_run": 2,
+  "orphan_markers": 0,
+  "rows": 49,
+  "rows_per_100_words": 21,
+  "sliver_rows": 0,
+  "wide_rows": 0,
+  "words": 233
+ },
+ "sqlite@js": {
   "blank_pct": 12,
   "dup_rows": 0,
   "layout_ms": 1,
@@ -275,10 +587,22 @@
   "wide_rows": 0,
   "words": 0
  },
+ "stackexchange@js": {
+  "blank_pct": 100,
+  "dup_rows": 0,
+  "layout_ms": 0,
+  "max_blank_run": 3,
+  "orphan_markers": 0,
+  "rows": 3,
+  "rows_per_100_words": 300,
+  "sliver_rows": 0,
+  "wide_rows": 0,
+  "words": 0
+ },
  "stripe": {
   "blank_pct": 18,
   "dup_rows": 0,
-  "layout_ms": 105,
+  "layout_ms": 102,
   "max_blank_run": 32,
   "orphan_markers": 10,
   "rows": 333,
@@ -287,10 +611,34 @@
   "wide_rows": 0,
   "words": 2002
  },
+ "stripe@js": {
+  "blank_pct": 18,
+  "dup_rows": 0,
+  "layout_ms": 164,
+  "max_blank_run": 32,
+  "orphan_markers": 9,
+  "rows": 328,
+  "rows_per_100_words": 16,
+  "sliver_rows": 0,
+  "wide_rows": 0,
+  "words": 2002
+ },
  "tailwind": {
   "blank_pct": 21,
   "dup_rows": 5,
-  "layout_ms": 865,
+  "layout_ms": 831,
+  "max_blank_run": 11,
+  "orphan_markers": 1,
+  "rows": 302,
+  "rows_per_100_words": 27,
+  "sliver_rows": 0,
+  "wide_rows": 0,
+  "words": 1135
+ },
+ "tailwind@js": {
+  "blank_pct": 21,
+  "dup_rows": 5,
+  "layout_ms": 983,
   "max_blank_run": 11,
   "orphan_markers": 1,
   "rows": 302,
@@ -302,7 +650,7 @@
  "tuoitre": {
   "blank_pct": 10,
   "dup_rows": 0,
-  "layout_ms": 35,
+  "layout_ms": 39,
   "max_blank_run": 5,
   "orphan_markers": 3,
   "rows": 261,
@@ -311,10 +659,34 @@
   "wide_rows": 0,
   "words": 928
  },
+ "tuoitre@js": {
+  "blank_pct": 10,
+  "dup_rows": 0,
+  "layout_ms": 41,
+  "max_blank_run": 3,
+  "orphan_markers": 3,
+  "rows": 262,
+  "rows_per_100_words": 28,
+  "sliver_rows": 0,
+  "wide_rows": 0,
+  "words": 945
+ },
  "vnexpress": {
   "blank_pct": 25,
   "dup_rows": 0,
-  "layout_ms": 34,
+  "layout_ms": 35,
+  "max_blank_run": 7,
+  "orphan_markers": 0,
+  "rows": 283,
+  "rows_per_100_words": 23,
+  "sliver_rows": 0,
+  "wide_rows": 0,
+  "words": 1257
+ },
+ "vnexpress@js": {
+  "blank_pct": 25,
+  "dup_rows": 0,
+  "layout_ms": 45,
   "max_blank_run": 7,
   "orphan_markers": 0,
   "rows": 283,
@@ -335,13 +707,37 @@
   "wide_rows": 0,
   "words": 0
  },
+ "w3c@js": {
+  "blank_pct": 100,
+  "dup_rows": 0,
+  "layout_ms": 0,
+  "max_blank_run": 3,
+  "orphan_markers": 0,
+  "rows": 3,
+  "rows_per_100_words": 300,
+  "sliver_rows": 0,
+  "wide_rows": 0,
+  "words": 0
+ },
  "wikinews": {
   "blank_pct": 10,
   "dup_rows": 7,
-  "layout_ms": 30,
+  "layout_ms": 52,
   "max_blank_run": 5,
   "orphan_markers": 1,
-  "rows": 577,
+  "rows": 576,
+  "rows_per_100_words": 33,
+  "sliver_rows": 0,
+  "wide_rows": 0,
+  "words": 1737
+ },
+ "wikinews@js": {
+  "blank_pct": 10,
+  "dup_rows": 7,
+  "layout_ms": 29,
+  "max_blank_run": 5,
+  "orphan_markers": 1,
+  "rows": 578,
   "rows_per_100_words": 33,
   "sliver_rows": 0,
   "wide_rows": 0,
@@ -350,10 +746,22 @@
  "wikipedia": {
   "blank_pct": 18,
   "dup_rows": 4,
-  "layout_ms": 253,
+  "layout_ms": 256,
   "max_blank_run": 5,
   "orphan_markers": 1,
-  "rows": 2044,
+  "rows": 2043,
+  "rows_per_100_words": 14,
+  "sliver_rows": 3,
+  "wide_rows": 0,
+  "words": 14650
+ },
+ "wikipedia@js": {
+  "blank_pct": 18,
+  "dup_rows": 4,
+  "layout_ms": 372,
+  "max_blank_run": 5,
+  "orphan_markers": 1,
+  "rows": 2043,
   "rows_per_100_words": 14,
   "sliver_rows": 3,
   "wide_rows": 0,
@@ -362,7 +770,7 @@
  "ycombinator": {
   "blank_pct": 22,
   "dup_rows": 1,
-  "layout_ms": 415,
+  "layout_ms": 336,
   "max_blank_run": 3,
   "orphan_markers": 20,
   "rows": 276,
@@ -370,5 +778,41 @@
   "sliver_rows": 0,
   "wide_rows": 0,
   "words": 1395
+ },
+ "ycombinator@js": {
+  "blank_pct": 22,
+  "dup_rows": 1,
+  "layout_ms": 316,
+  "max_blank_run": 3,
+  "orphan_markers": 20,
+  "rows": 276,
+  "rows_per_100_words": 20,
+  "sliver_rows": 0,
+  "wide_rows": 0,
+  "words": 1395
+ },
+ "youtube": {
+  "blank_pct": 100,
+  "dup_rows": 0,
+  "layout_ms": 190,
+  "max_blank_run": 8,
+  "orphan_markers": 0,
+  "rows": 8,
+  "rows_per_100_words": 800,
+  "sliver_rows": 0,
+  "wide_rows": 0,
+  "words": 0
+ },
+ "youtube@js": {
+  "blank_pct": 100,
+  "dup_rows": 0,
+  "layout_ms": 216,
+  "max_blank_run": 8,
+  "orphan_markers": 0,
+  "rows": 8,
+  "rows_per_100_words": 800,
+  "sliver_rows": 0,
+  "wide_rows": 0,
+  "words": 0
  }
 }

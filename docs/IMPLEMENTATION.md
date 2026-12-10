@@ -347,6 +347,8 @@ compares blank-row share, longest blank run, one-letter-per-line columns, orphan
 link markers, repeated rows, over-wide rows and word count with
 `tests/render_quality_baseline.json`. Layout changes in `metis-engine` must keep it
 passing; refresh the baseline with `run --update` only after reading the output.
-It is static HTML and CSS: pages that draw their content with JavaScript (YouTube,
-the GitHub file list) are not covered, and the metrics catch symptoms, not whether
-text sits in the right place. This is supporting evidence, not v0.1 acceptance evidence.
+`run` scores static HTML and CSS. `fetch-js` also downloads each page's scripts and
+the requests they make while running, and `run --js` scores the DOM after the
+engine's own QuickJS ran them (baseline keys `SITE@js`). Pages that need live data
+(YouTube, Algolia) still render empty offline, so their JS baselines prove little.
+The metrics catch symptoms, not whether text sits in the right place. This is supporting evidence, not v0.1 acceptance evidence.

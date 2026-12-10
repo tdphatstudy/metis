@@ -683,3 +683,20 @@ fn programmatic_focus_moves_through_the_active_document_and_dispatches_events() 
         .text()
         .contains("Focus behavior verified"));
 }
+
+#[test]
+fn a_terminal_reports_no_touch_support_but_still_accepts_touch_listeners() {
+    // Feature detection (`'ontouchstart' in window`, as Modernizr does) must see a
+    // desktop without touch, or sites switch to their always-expanded touch menus.
+    verify(
+        "<p id='host'>text</p>",
+        r#"
+        const host=document.getElementById('host');
+        check(!('ontouchstart' in window),'no window.ontouchstart');
+        check(!('ontouchstart' in document.documentElement) && !('ontouchmove' in host),'no element touch handlers');
+        let hits=0;host.addEventListener('touchstart',()=>hits++);host.dispatchEvent(new Event('touchstart'));
+        check(hits===1,'touch listeners still run');
+        document.getElementById('event-result').textContent='Event behavior verified';
+        "#,
+    );
+}

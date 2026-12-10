@@ -1253,7 +1253,7 @@
     Object.defineProperty(Node,name,{value,enumerable:true});
     Object.defineProperty(Node.prototype,name,{value,enumerable:true});
   }
-  const handlerTypes='click dblclick submit input change keydown keyup keypress focus blur focusin focusout load error DOMContentLoaded mouseover mouseout mousemove mousedown mouseup wheel touchstart touchmove resize scroll hashchange popstate animationstart animationend animationiteration animationcancel transitionrun transitionstart transitionend transitioncancel'.split(' ');
+  const handlerTypes='click dblclick submit input change keydown keyup keypress focus blur focusin focusout load error DOMContentLoaded mouseover mouseout mousemove mousedown mouseup wheel resize scroll hashchange popstate animationstart animationend animationiteration animationcancel transitionrun transitionstart transitionend transitioncancel'.split(' ');
   events.defineHandlers(Node.prototype,handlerTypes);
   events.defineHandlers(Document.prototype,['visibilitychange']);
   const fragments=htmlFragmentFactory(htmlParser,DOMException,{

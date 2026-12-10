@@ -2,13 +2,16 @@
 """Layout-quality corpus: fetch real pages once, render them offline, score the result.
 
 Per-site fixes drift: a rule that repairs one site breaks another. This script
-renders a fixed corpus of real pages (HTML + stylesheets, no JavaScript) with the
-engine's dump_dom example and measures generic symptoms of a bad terminal layout,
+renders a fixed corpus of real pages (HTML + stylesheets; with --js also the
+scripts they load, run in the engine's QuickJS runtime) with the engine's dump_dom example and measures generic symptoms of a bad terminal layout,
 so a change is judged on all sites at once.
 
-  tests/render_quality.py fetch            download the corpus (network, once)
-  tests/render_quality.py run [--update]   score it; fail if a site regressed
-  tests/render_quality.py show SITE        print one site's rendering
+  tests/render_quality.py fetch [SITE]         download the corpus (network, once)
+  tests/render_quality.py fetch-js [SITE]      also download the scripts and the requests they make
+  tests/render_quality.py run [--js] [--update] score it; fail if a site regressed
+  tests/render_quality.py show [--js] SITE     print one site's rendering
+
+--js scores the DOM after the page's own JavaScript ran (baseline keys "SITE@js").
 
 The corpus lives outside the repository (METIS_RENDER_CORPUS, default
 ~/.cache/metis-render-corpus); only the scores in render_quality_baseline.json
@@ -57,7 +60,13 @@ SITES = {
     "tailwind": "https://tailwindcss.com/",
     "bootstrap": "https://getbootstrap.com/",
     "stripe": "https://stripe.com/",
+    "youtube": "https://www.youtube.com/watch?v=e8Pe6ppHzyQ",
+    "algolia": "https://hn.algolia.com/",
+    "devto": "https://dev.to/",
 }
+JS_TICKS = 40
+JS_ROUNDS = 3
+MAX_SCRIPT = 3_000_000
 UA = "Mozilla/5.0 Metis/0.1"
 
 
@@ -99,13 +108,70 @@ def fetch(only=None):
         print(f"fetched {name}: {len(text)} bytes html, {n} stylesheets")
 
 
-def render(name):
+def put(cache, n, url, raw, mime, body):
+    header = f"METIS-RC1\n{url}\n{raw}\n{mime}\n\n\n1828416301\n{len(body)}\n".encode()
+    (cache / f"{n}.rc").write_bytes(header + body)
+
+
+def fetch_js(only=None):
+    """Static scripts first, then whatever the page asks for while it runs."""
+    for name in SITES:
+        if only and name != only:
+            continue
+        site = CORPUS / name
+        if not (site / "page.html").exists() or (site / "cache_js").exists():
+            continue
+        url = (site / "url.txt").read_text()
+        text = (site / "page.html").read_text()
+        cache = site / "cache_js"
+        cache.mkdir()
+        for f in (site / "cache").glob("*.rc"):
+            (cache / f.name).write_bytes(f.read_bytes())
+        n = 1000
+        have = set()
+        for m in re.finditer(r"<script\b[^>]*\bsrc=[\"']([^\"']+)", text):
+            raw = m.group(1).replace("&amp;", "&")
+            if raw in have or raw.startswith("data:"):
+                continue
+            body = curl(urllib.parse.urljoin(url, raw))
+            if body and len(body) <= MAX_SCRIPT:
+                put(cache, n, url, raw, "text/javascript", body)
+                have.add(raw)
+                n += 1
+        for _ in range(JS_ROUNDS):
+            r = subprocess.run(
+                [str(DUMP), str(site / "page.html"), url, str(cache), str(site / "out_js"), str(COLUMNS), "-", str(JS_TICKS)],
+                capture_output=True, text=True, timeout=240,
+            )
+            wanted = [m.group(1) for m in re.finditer(r"http \w+ (\S+) -> unavailable", r.stdout + r.stderr)]
+            fresh = 0
+            for target in dict.fromkeys(wanted):
+                if target in have:
+                    continue
+                have.add(target)
+                absolute = "https:" + target if target.startswith("//") else target
+                if not absolute.startswith("http"):
+                    continue
+                body = curl(absolute)
+                if body and len(body) <= MAX_SCRIPT:
+                    put(cache, n, url, target, "application/octet-stream", body)
+                    n += 1
+                    fresh += 1
+            if not fresh:
+                break
+        print(f"fetched {name} js: {len(have)} scripts/requests")
+
+
+def render(name, js=False):
     site = CORPUS / name
     url = (site / "url.txt").read_text()
-    out = site / "out"
+    out = site / ("out_js" if js else "out")
+    cache = site / ("cache_js" if js else "cache")
+    if js and not cache.exists():
+        return None, "no js cache (run fetch-js)"
     r = subprocess.run(
-        [str(DUMP), str(site / "page.html"), url, str(site / "cache"), str(out), str(COLUMNS), "-", "1"],
-        capture_output=True, text=True, timeout=120,
+        [str(DUMP), str(site / "page.html"), url, str(cache), str(out), str(COLUMNS), "-", str(JS_TICKS if js else 1)],
+        capture_output=True, text=True, timeout=240 if js else 120,
     )
     txt = Path(f"{out}.txt")
     if not txt.exists():
@@ -169,17 +235,20 @@ LOWER_IS_BETTER = {"blank_pct": 3, "max_blank_run": 1, "sliver_rows": 0, "orphan
 HIGHER_IS_BETTER = {"words": 0.05}
 
 
-def run(update):
+def run(update, js=False):
     results = {}
+    suffix = "@js" if js else ""
     for name in SITES:
         if not (CORPUS / name / "page.html").exists():
             continue
-        text, extra = render(name)
+        if js and not (CORPUS / name / "cache_js").exists():
+            continue
+        text, extra = render(name, js)
         if text is None:
             print(f"{name}: render failed {extra}")
-            results[name] = None
+            results[name + suffix] = None
             continue
-        results[name] = score(text, extra)
+        results[name + suffix] = score(text, extra)
     baseline = json.loads(BASELINE.read_text()) if BASELINE.exists() else {}
     failed = []
     print(f"{'site':14} {'rows':>6} {'blank%':>7} {'run':>4} {'sliver':>6} {'orphan':>6} {'dup':>4} {'wide':>4} {'words':>6} {'r/100w':>6} {'ms':>5}")
@@ -198,7 +267,9 @@ def run(update):
             if key in b and s[key] < b[key] * (1 - frac):
                 failed.append(f"{name}: {key} {b[key]} -> {s[key]}")
     if update:
-        BASELINE.write_text(json.dumps({k: v for k, v in results.items() if v}, indent=1, sort_keys=True) + "\n")
+        merged = {k: v for k, v in baseline.items() if k.endswith("@js") != js}
+        merged.update({k: v for k, v in results.items() if v})
+        BASELINE.write_text(json.dumps(merged, indent=1, sort_keys=True) + "\n")
         print("baseline updated")
         return 0
     if failed:
@@ -212,8 +283,11 @@ if __name__ == "__main__":
     cmd = sys.argv[1] if len(sys.argv) > 1 else "run"
     if cmd == "fetch":
         fetch(sys.argv[2] if len(sys.argv) > 2 else None)
+    elif cmd == "fetch-js":
+        fetch_js(sys.argv[2] if len(sys.argv) > 2 else None)
     elif cmd == "show":
-        text, _ = render(sys.argv[2])
+        args = [a for a in sys.argv[2:] if not a.startswith("--")]
+        text, _ = render(args[0], "--js" in sys.argv)
         print(text)
     else:
-        sys.exit(run("--update" in sys.argv))
+        sys.exit(run("--update" in sys.argv, "--js" in sys.argv))
