@@ -576,6 +576,9 @@ impl Broker {
                 );
             }
             http_url(&target)?;
+            if crate::blocklist::blocked(&target) {
+                bail!("Tracker request blocked");
+            }
             let origin = document.origin();
             let target_origin = target.origin();
             let cross_origin = target_origin != origin;

@@ -1,4 +1,5 @@
 use metis_engine::{csp, engine, limits, protocol, runtime};
+mod blocklist;
 mod browser;
 mod chrome;
 mod config;

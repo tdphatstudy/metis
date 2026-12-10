@@ -469,6 +469,9 @@ pub fn run(memory_mb: usize, mode: crate::limits::ResourceMode) -> Result<()> {
                         .as_mut()
                         .context("No active script realm")?
                         .complete_script_http(&result)?;
+                    // A completed request rarely changes what is on screen; let
+                    // the throttled path decide instead of laying out the whole
+                    // document after every one of them.
                     Ok((doc.page(width, false)?, false))
                 }
                 Command::Tick { width } => {
