@@ -27,6 +27,15 @@ def pages(other_base):
                      "script-src 'unsafe-inline'"),
         '/bare': page('<p id=r>WAITING_BARE</p><script type=module>import "react";'
                       'document.getElementById("r").textContent="LEAKED_BARE";</script><p>VISIBLE_BARE</p>'),
+        # Bare specifiers resolve through the page's import map, exact and prefix keys alike.
+        '/map': page('<script type="importmap">{"imports":{"mapped":"/lib/dep.js","pre/":"/lib/"}}</script>'
+                     '<p id=r>WAITING_MAP</p><script type=module>import {dep} from "mapped";'
+                     'import {leaf} from "pre/leaf.js";'
+                     'document.getElementById("r").textContent="MAP_"+dep+leaf;</script>'),
+        # A mapped cross-origin target is still a CORS-mode request: without the header nothing runs.
+        '/map-cross': page('<script type="importmap">{"imports":{"far":"' + other_base + '/nocors.js"}}</script>'
+                           '<p id=r>WAITING_MAPX</p><script type=module>import "far";'
+                           'document.getElementById("r").textContent="LEAKED_MAPX";</script><p>VISIBLE_MAPX</p>'),
         '/fanout': page('<p>FANOUT_PAGE</p><script type=module>' +
                         ''.join(f'import "/gen/{n}.js";' for n in range(300)) + '</script>'),
     }
@@ -114,6 +123,9 @@ with tempfile.TemporaryDirectory(prefix='metis-modules-') as data:
         visit(s, '/bare', 'VISIBLE_BARE')
         assert 'LEAKED_BARE' not in s.screen_text()
         assert not [p for p in requested[len(before):] if p != '/bare'], requested[len(before):]
+        visit(s, '/map', 'MAP_OK_LEAF_LEAF')
+        visit(s, '/map-cross', 'VISIBLE_MAPX')
+        assert 'LEAKED_MAPX' not in s.screen_text(), 'a mapped cross-origin module without CORS ran'
         # Import fan-out is bounded by the per-document module budget.
         before = len(requested)
         visit(s, '/fanout', 'FANOUT_PAGE')
@@ -123,4 +135,4 @@ with tempfile.TemporaryDirectory(prefix='metis-modules-') as data:
         assert 0 < count <= 128, f'{count} module requests for one document'
     finally:
         s.close()
-print('PASS: lazy module graph, CORS, CSP, bare specifiers and the per-document module cap through the real broker')
+print('PASS: lazy module graph, import maps, CORS, CSP, bare specifiers and the per-document module cap through the real broker')

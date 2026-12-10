@@ -479,7 +479,7 @@ graph cannot starve XHR/fetch or the reverse. The loader records the address it 
 existing bridge after the page's own requests, stores the source and declares the waiting entry again. Literal specifiers in
 delivered sources are prefetched as a hint only. Tests: unit tests in `runtime/mod.rs` and `runtime/modules.rs` (graph,
 404, fan-out cap, id ranges) and `tests/modules.py` through the real broker (lazy graph, CORS refused and allowed, CSP, bare
-specifier, per-document cap). Still open: import maps, `import.meta`, top-level `await` ordering, running waiting modules
+specifier, per-document cap). Still open: import map `scopes`, `import.meta`, top-level `await` ordering, running waiting modules
 before `DOMContentLoaded`, and a corpus page that visibly benefits (only `apple@js` changed, by one row).
 
 Update (JS compatibility sweep): the corpus harness had two defects that hid real behaviour. Dynamic requests written as paths
@@ -497,4 +497,11 @@ and Shadow DOM. Remaining corpus warnings are mostly page scripts that the broke
 `react` import on GitHub (needs an import map) and a few site-specific `not a function` errors.
 Note for maintainers: `walk` in `engine.rs` is close to the test thread's stack budget (a small new local in its frame overflowed
 `snapshot_preserves_deep_live_documents_within_dom_budget`), so keep new per-node checks in `#[inline(never)]` helpers.
+
+Update (import maps): bare module specifiers now resolve through the page's inline import map (`modules::ImportMap`, shared by the
+loader and the prefetch hint through `Shared::resolve`). On the GitHub repository page this lets the React apps load through the
+broker and the Folders and files table, branch/tag bar and Go to file appear, where they never did before; the page's word count in
+the corpus fell from 656 to 484 because the server-rendered placeholders those apps replace are gone. Unmapped bare specifiers,
+invalid or oversize maps, non-http(s) targets and CSP-blocked maps all fail closed (unit tests in `runtime/modules.rs` and
+`runtime/mod.rs`).
 

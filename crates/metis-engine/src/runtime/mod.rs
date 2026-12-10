@@ -25,8 +25,8 @@ type BuildContext = (
     Rc<modules::Shared>,
 );
 
-/// Resolves `import` specifiers against the importing module's address. Bare specifiers need an
-/// import map, which Metis does not implement, so they fail instead of guessing.
+/// Resolves `import` specifiers against the importing module's address. A bare specifier is only
+/// resolved through the page's import map, and fails instead of guessing when it has no entry.
 struct ModuleResolver(Rc<modules::Shared>);
 
 impl rquickjs::loader::Resolver for ModuleResolver {
@@ -56,18 +56,8 @@ impl rquickjs::loader::Resolver for ModuleResolver {
             }
             return Ok(parts.join("/"));
         }
-        let relative = name.starts_with("./") || name.starts_with("../") || name.starts_with('/');
-        let resolved = if relative {
-            url::Url::parse(base).and_then(|base| base.join(name)).ok()
-        } else {
-            url::Url::parse(name).ok()
-        };
-        resolved
-            .filter(|url| matches!(url.scheme(), "http" | "https"))
-            .map(|mut url| {
-                url.set_fragment(None);
-                url.to_string()
-            })
+        self.0
+            .resolve(base, name)
             .ok_or_else(|| rquickjs::Error::new_resolving(base, name))
     }
 }
@@ -529,6 +519,22 @@ impl Session {
         let mut warnings = Vec::new();
         let (mut executable, mut unavailable) = (0, 0);
         let mut inline_modules = 0usize;
+        let modules = Rc::new(modules::Shared::default());
+        // The first inline import map, under the same CSP rule as any other inline script.
+        if let Some(node) = document
+            .select(&Selector::parse("script[type=importmap]").expect("static selector"))
+            .find(|node| crate::html_tree::active(*node) && node.value().attr("src").is_none())
+        {
+            let source = node.text().collect::<String>();
+            if !policy.inline(&source, true, false, node.value().attr("nonce")) {
+                warnings.push("Import map blocked by CSP".into());
+            } else {
+                match modules::ImportMap::parse(&source, resource_base) {
+                    Ok(map) => *modules.map.borrow_mut() = map,
+                    Err(message) => warnings.push(message),
+                }
+            }
+        }
         let has_nomodule = document
             .select(&Selector::parse("script[nomodule]").expect("static selector"))
             .any(|node| crate::html_tree::active(node));
@@ -614,7 +620,6 @@ impl Session {
         }
         scripts.sort_by_key(|script| script.deferred);
         // Prefetched scripts and `modulepreload` hints are the only modules `import` can reach.
-        let modules = Rc::new(modules::Shared::default());
         let sources =
             Selector::parse("script[src], link[rel~=modulepreload]").expect("static selector");
         for node in document
@@ -2201,6 +2206,108 @@ mod tests {
         assert!(!html.contains(">ran<"), "{html}");
         assert!(
             warnings.iter().any(|w| w.contains("blocked by CSP")),
+            "{warnings:?}"
+        );
+    }
+
+    #[test]
+    fn import_maps_let_bare_specifiers_load_through_the_broker() {
+        let html = br#"
+            <base href="https://example.test/app/">
+            <script type="importmap">{"imports":{"lib":"/vendor/lib.js","util/":"/vendor/util/"}}</script>
+            <p id="r">waiting</p>
+            <script type="module">
+                import {lib} from 'lib';
+                import {tool} from 'util/tool.js';
+                document.getElementById('r').textContent='mapped:'+lib+tool;
+            </script>
+        "#;
+        let lazy = BTreeMap::from([
+            (
+                "https://example.test/vendor/lib.js".into(),
+                "import {dep} from './dep.js'; export const lib='L'+dep;".into(),
+            ),
+            (
+                "https://example.test/vendor/dep.js".into(),
+                "export const dep='D';".into(),
+            ),
+            (
+                "https://example.test/vendor/util/tool.js".into(),
+                "export const tool='T';".into(),
+            ),
+        ]);
+        let (out, warnings, requested) = execute_with_broker(html, &BTreeMap::new(), &lazy);
+        assert!(out.contains("mapped:LDT"), "{out} {warnings:?}");
+        assert!(requested
+            .iter()
+            .all(|r| r.target.starts_with("https://example.test/vendor/")));
+    }
+
+    #[test]
+    fn unmapped_bare_specifiers_and_bad_import_maps_still_fail_closed() {
+        let unmapped = br#"
+            <script type="importmap">{"imports":{"known":"/vendor/known.js"}}</script>
+            <p id="r">waiting</p>
+            <script type="module">import 'other'; document.getElementById('r').textContent='LEAKED';</script>
+        "#;
+        let (out, _, requested) = execute_with_broker(unmapped, &BTreeMap::new(), &BTreeMap::new());
+        assert!(
+            !out.contains("LEAKED") && requested.is_empty(),
+            "{out} {requested:?}"
+        );
+
+        let invalid = br#"
+            <script type="importmap">{"imports": nope}</script>
+            <p id="r">waiting</p>
+            <script type="module">import 'known'; document.getElementById('r').textContent='LEAKED';</script>
+        "#;
+        let (out, warnings, requested) =
+            execute_with_broker(invalid, &BTreeMap::new(), &BTreeMap::new());
+        assert!(
+            !out.contains("LEAKED") && requested.is_empty(),
+            "{out} {requested:?}"
+        );
+        assert!(
+            warnings
+                .iter()
+                .any(|w| w.contains("Import map is not valid JSON")),
+            "{warnings:?}"
+        );
+
+        // A map may only point at http(s): a file target is dropped, so the import fails closed.
+        let file = br#"
+            <script type="importmap">{"imports":{"known":"file:///etc/passwd"}}</script>
+            <p id="r">waiting</p>
+            <script type="module">import 'known'; document.getElementById('r').textContent='LEAKED';</script>
+        "#;
+        let (out, _, requested) = execute_with_broker(file, &BTreeMap::new(), &BTreeMap::new());
+        assert!(
+            !out.contains("LEAKED") && requested.is_empty(),
+            "{out} {requested:?}"
+        );
+    }
+
+    #[test]
+    fn an_import_map_obeys_the_page_script_csp() {
+        let open = br#"
+            <script type="importmap">{"imports":{"known":"/vendor/known.js"}}</script>
+            <p id="r">waiting</p>
+        "#;
+        let (_, warnings) = execute_resources(open, &BTreeMap::new()).unwrap();
+        assert!(
+            !warnings.iter().any(|w| w.contains("Import map")),
+            "{warnings:?}"
+        );
+        let blocked = br#"
+            <meta http-equiv="Content-Security-Policy" content="script-src 'self'">
+            <script type="importmap">{"imports":{"known":"/vendor/known.js"}}</script>
+            <p id="r">waiting</p>
+        "#;
+        let (_, warnings) = execute_resources(blocked, &BTreeMap::new()).unwrap();
+        assert!(
+            warnings
+                .iter()
+                .any(|w| w.contains("Import map blocked by CSP")),
             "{warnings:?}"
         );
     }
