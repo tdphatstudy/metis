@@ -352,3 +352,19 @@ the requests they make while running, and `run --js` scores the DOM after the
 engine's own QuickJS ran them (baseline keys `SITE@js`). Pages that need live data
 (YouTube, Algolia) still render empty offline, so their JS baselines prove little.
 The metrics catch symptoms, not whether text sits in the right place. This is supporting evidence, not v0.1 acceptance evidence.
+
+### Colour, `@import` and custom-property evidence (supporting only)
+
+- The corpus harness now also reports distinct text colours and "unreadable runs" (text whose
+  contrast against its backdrop is under 1.5). `tests/render_quality.py reinline` splices
+  same-origin `@import` bodies into cached sheets, the way the broker does.
+- `tests/css_import.py` covers the broker's `@import` inlining: nested, `@media`-conditional,
+  404, wrong MIME and cross-origin imports. It does not cover `supports()`/`layer()` imports or
+  cross-origin imports with CORS, which the broker deliberately skips.
+- Colour functions `oklch`, `oklab`, `lab`, `lch`, `hwb`, `color()`, `color-mix()` and
+  `light-dark()` are parsed (wide-gamut and every mix space are approximated in sRGB; relative
+  colour syntax `from` is not supported).
+- Custom properties: the per-element limit rose from 128 to 1024. Tailwind v4 declares several
+  hundred on `:root`, and the old limit silently dropped every variable on the element.
+- Blank-row share rose on Tailwind, Stripe and DEV once their variables resolved, because real
+  spacing now applies. Those baselines were updated deliberately, not hidden.

@@ -4,6 +4,7 @@ mod browser;
 mod chrome;
 mod config;
 mod cookies;
+mod css_import;
 mod downloads;
 mod forms;
 mod input;

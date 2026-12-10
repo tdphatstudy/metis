@@ -2,7 +2,7 @@
 use cssparser::{ParseError, Parser, ToCss, Token};
 use std::collections::{BTreeMap, BTreeSet};
 pub type Computed = BTreeMap<String, Option<String>>;
-const MAX_PROPERTIES: usize = 128;
+const MAX_PROPERTIES: usize = 1024;
 const MAX_VALUE: usize = 4096;
 const MAX_DEPTH: usize = 16;
 type Error = ParseError<()>;
@@ -286,7 +286,7 @@ mod tests {
         }
         let vars = compute(&Computed::new(), &own);
         assert_eq!(vars.get("--a19"), Some(&None));
-        for i in 0..129 {
+        for i in 0..1025 {
             own.insert(format!("--p{i}"), "red".into());
         }
         assert!(compute(&Computed::new(), &own).is_empty());

@@ -38,6 +38,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let page =
             metis_engine::engine::render_with_policy(&html, columns, &resources, &args[2], &[])?;
         std::fs::write(format!("{}.txt", args[4]), page.text())?;
+        colour_report(&page);
         println!("{} resources, {} lines", resources.len(), page.lines.len());
         return Ok(());
     }
@@ -126,6 +127,68 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     std::fs::write(format!("{}.dom.html", args[4]), &dom)?;
     let page = metis_engine::engine::render_with_policy(&dom, columns, &resources, &args[2], &[])?;
     std::fs::write(format!("{}.txt", args[4]), page.text())?;
+    colour_report(&page);
     println!("{} resources, {} lines", resources.len(), page.lines.len());
     Ok(())
+}
+
+/// Colour statistics for the render-quality corpus: how many distinct text colours the page
+/// kept, and how many visible text runs have almost no contrast against their background.
+fn colour_report(page: &metis_engine::engine::Page) {
+    let canvas = page
+        .canvas
+        .background
+        .as_deref()
+        .and_then(metis_engine::colors::rgb)
+        .unwrap_or((255, 255, 255));
+    let mut distinct = std::collections::HashSet::new();
+    let (mut coloured, mut unreadable) = (0, 0);
+    for run in &page.runs {
+        let Some(line) = page.lines.get(run.line) else {
+            continue;
+        };
+        let visible = line
+            .chars()
+            .skip(run.start)
+            .take(run.end.saturating_sub(run.start));
+        if visible.filter(|c| !c.is_whitespace()).count() == 0 {
+            continue;
+        }
+        let Some(fg) = run
+            .style
+            .color
+            .as_deref()
+            .and_then(metis_engine::colors::rgb)
+        else {
+            continue;
+        };
+        coloured += 1;
+        distinct.insert(fg);
+        let bg = run
+            .style
+            .background
+            .as_deref()
+            .and_then(metis_engine::colors::rgb)
+            .unwrap_or(canvas);
+        if metis_engine::colors::contrast(fg, bg) < 1.5 {
+            unreadable += 1;
+            if std::env::var_os("METIS_COLOR_DEBUG").is_some() {
+                let text: String = line
+                    .chars()
+                    .skip(run.start)
+                    .take(run.end - run.start)
+                    .collect();
+                eprintln!(
+                    "unreadable: fg={:?} bg={:?} text={:?}",
+                    run.style.color,
+                    run.style.background,
+                    text.trim()
+                );
+            }
+        }
+    }
+    eprintln!(
+        "colors: {} distinct, {coloured} coloured runs, {unreadable} unreadable runs",
+        distinct.len()
+    );
 }

@@ -619,16 +619,7 @@ impl Value {
                 };
                 Some(sides[*side].into())
             }
-            Self::Background(_) => {
-                if crate::colors::rgb(&value).is_some() {
-                    Some(value)
-                } else {
-                    value
-                        .split_whitespace()
-                        .find(|s| crate::colors::rgb(s).is_some())
-                        .map(str::to_owned)
-                }
-            }
+            Self::Background(_) => crate::colors::first_color(&value),
             Self::Side(_, side) => {
                 let words: Vec<_> = value.split_whitespace().collect();
                 let sides = match words.as_slice() {
@@ -1351,18 +1342,15 @@ impl Sheet {
                         }
                     }
                 }
-                "color" if crate::colors::rgb(&value).is_some() => style.color = Some(value),
+                "color" if crate::colors::rgb(&value).is_some() => {
+                    style.color = Some(crate::colors::compact(&value))
+                }
                 "background-color" if crate::colors::rgb(&value).is_some() => {
-                    style.background = Some(value)
+                    style.background = Some(crate::colors::compact(&value))
                 }
                 "background" => {
-                    if crate::colors::rgb(&value).is_some() {
-                        style.background = Some(value);
-                    } else if let Some(color) = value
-                        .split_whitespace()
-                        .find(|s| crate::colors::rgb(s).is_some())
-                    {
-                        style.background = Some(color.into());
+                    if let Some(color) = crate::colors::first_color(&value) {
+                        style.background = Some(color);
                     }
                 }
                 _ => {}

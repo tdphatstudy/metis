@@ -102,10 +102,49 @@ def fetch(only=None):
             css = curl(urllib.parse.urljoin(url, raw))
             if not css:
                 continue
+            css = inline_imports(css.decode("utf8", "replace"), urllib.parse.urljoin(url, raw)).encode()
             header = f"METIS-RC1\n{url}\n{raw}\ntext/css\n\n\n1828416301\n{len(css)}\n".encode()
             (site / "cache" / f"{n}.rc").write_bytes(header + css)
             n += 1
         print(f"fetched {name}: {len(text)} bytes html, {n} stylesheets")
+
+
+IMPORT = re.compile(r"@import\s+(?:url\(\s*(?:\"([^\"]*)\"|'([^']*)'|([^)\s]*))\s*\)|\"([^\"]*)\"|'([^']*)')\s*([^;{}]*);", re.I)
+
+
+def inline_imports(css, base, depth=0):
+    """Mirrors the broker (src/css_import.rs): same-origin @import bodies are spliced in, wrapped in @media."""
+    if depth > 3 or "@import" not in css.lower():
+        return css
+
+    def splice(m):
+        target = next(g for g in m.groups()[:5] if g)
+        url = urllib.parse.urljoin(base, target)
+        if urllib.parse.urlparse(url).netloc != urllib.parse.urlparse(base).netloc:
+            return ""
+        body = curl(url).decode("utf8", "replace").lstrip("\ufeff")
+        body = inline_imports(body, url, depth + 1)
+        condition = re.sub(r"(?i)\b(layer(\([^)]*\))?|supports\([^)]*\))\s*", "", m.group(6)).strip()
+        return f"\n@media {condition}{{{body}}}\n" if condition else f"\n{body}\n"
+
+    return IMPORT.sub(splice, css)
+
+
+def reinline():
+    """Resolves @import in already-fetched stylesheets (static and js caches)."""
+    for rc in sorted(CORPUS.glob("*/cache*/*.rc")):
+        data = rc.read_bytes()
+        parts = data.split(b"\n", 8)
+        if len(parts) < 9 or parts[0] != b"METIS-RC1" or parts[3] != b"text/css":
+            continue
+        css = parts[8].decode("utf8", "replace")
+        if "@import" not in css.lower():
+            continue
+        base = urllib.parse.urljoin(parts[1].decode(), parts[2].decode())
+        merged = inline_imports(css, base).encode()
+        parts[7] = str(len(merged)).encode()
+        rc.write_bytes(b"\n".join(parts[:8]) + b"\n" + merged)
+        print(f"inlined imports in {rc.relative_to(CORPUS)}: {len(css)} -> {len(merged)} bytes")
 
 
 def put(cache, n, url, raw, mime, body):
@@ -177,10 +216,12 @@ def render(name, js=False):
     if not txt.exists():
         return None, r.stderr[-300:]
     layout = re.search(r"layout: (\d+) ms", r.stdout + r.stderr)
-    return txt.read_text(), int(layout.group(1)) if layout else 0
+    col = re.search(r"colors: (\d+) distinct, (\d+) coloured runs, (\d+) unreadable runs", r.stdout + r.stderr)
+    return txt.read_text(), (int(layout.group(1)) if layout else 0, tuple(map(int, col.groups())) if col else (0, 0, 0))
 
 
-def score(text, layout_ms):
+def score(text, timing):
+    layout_ms, (distinct, coloured, unreadable) = timing
     lines = text.split("\n")
     n = max(len(lines), 1)
     blank = [not l.strip() for l in lines]
@@ -226,13 +267,15 @@ def score(text, layout_ms):
         "words": words,
         "rows_per_100_words": round(100 * len(lines) / max(words, 1)),
         "layout_ms": layout_ms,
+        "colors": distinct,
+        "unreadable_runs": unreadable,
     }
 
 
 # Lower is better for these; a site fails if one grows past baseline by the slack.
-LOWER_IS_BETTER = {"blank_pct": 3, "max_blank_run": 1, "sliver_rows": 0, "orphan_markers": 2, "rows_per_100_words": 8, "dup_rows": 4, "wide_rows": 2}
+LOWER_IS_BETTER = {"unreadable_runs": 3, "blank_pct": 3, "max_blank_run": 1, "sliver_rows": 0, "orphan_markers": 2, "rows_per_100_words": 8, "dup_rows": 4, "wide_rows": 2}
 # Higher is better: dropping words means content went missing.
-HIGHER_IS_BETTER = {"words": 0.05}
+HIGHER_IS_BETTER = {"words": 0.05, "colors": 0.3}
 
 
 def run(update, js=False):
@@ -256,7 +299,7 @@ def run(update, js=False):
         if s is None:
             failed.append(f"{name}: render failed")
             continue
-        print(f"{name:14} {s['rows']:6} {s['blank_pct']:7} {s['max_blank_run']:4} {s['sliver_rows']:6} {s['orphan_markers']:6} {s['dup_rows']:4} {s['wide_rows']:4} {s['words']:6} {s['rows_per_100_words']:6} {s['layout_ms']:5}")
+        print(f"{name:14} {s['rows']:6} {s['blank_pct']:7} {s['max_blank_run']:4} {s['sliver_rows']:6} {s['orphan_markers']:6} {s['dup_rows']:4} {s['wide_rows']:4} {s['words']:6} {s['rows_per_100_words']:6} {s['layout_ms']:5} {s['colors']:4} {s['unreadable_runs']:4}")
         b = baseline.get(name)
         if not b or update:
             continue
@@ -283,6 +326,8 @@ if __name__ == "__main__":
     cmd = sys.argv[1] if len(sys.argv) > 1 else "run"
     if cmd == "fetch":
         fetch(sys.argv[2] if len(sys.argv) > 2 else None)
+    elif cmd == "reinline":
+        reinline()
     elif cmd == "fetch-js":
         fetch_js(sys.argv[2] if len(sys.argv) > 2 else None)
     elif cmd == "show":

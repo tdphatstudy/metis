@@ -1842,6 +1842,33 @@ impl Broker {
                 }
             }
         }
+        {
+            let mut budget = resource_bytes.saturating_sub(total);
+            let sheets: Vec<(String, url::Url)> = page
+                .resources
+                .iter()
+                .filter(|r| !r.script && request.resources.contains_key(&r.target))
+                .filter_map(|r| Some((r.target.clone(), resource_base.join(&r.target).ok()?)))
+                .collect();
+            let mut fetcher = ImportFetcher {
+                client: &resource_client,
+                policy: &policy,
+                cache: &self.resource_cache,
+                partition: &document_origin,
+                origin: final_url.origin(),
+                started: start,
+                budget: &mut budget,
+                fetched: 0,
+                warnings: &mut warnings,
+            };
+            for (target, base) in sheets {
+                if let Some(css) = request.resources.get(&target) {
+                    if let Some(expanded) = fetcher.expand(css, &base, 0) {
+                        request.resources.insert(target, expanded);
+                    }
+                }
+            }
+        }
         request.javascript = javascript && is_html;
         let mut worker = crate::worker::Worker::spawn(&request.limits)?;
         if let Some(time_origin_ms) = time_origin_ms.filter(|_| {
@@ -1891,6 +1918,119 @@ impl Broker {
         page.url = final_url.into();
         page.validate()?;
         Ok(Outcome::Page(Box::new(page)))
+    }
+}
+
+/// Downloads `@import`ed stylesheets and splices them into their importer (see `css_import`).
+/// Same-origin only; every import is bounded by depth, count, bytes and the document deadline.
+struct ImportFetcher<'a> {
+    client: &'a reqwest::blocking::Client,
+    policy: &'a crate::csp::Policy,
+    cache: &'a crate::resource_cache::Cache,
+    partition: &'a str,
+    origin: url::Origin,
+    started: std::time::Instant,
+    budget: &'a mut usize,
+    fetched: usize,
+    warnings: &'a mut Vec<String>,
+}
+impl ImportFetcher<'_> {
+    const MAX_DEPTH: usize = 4;
+    const MAX_IMPORTS: usize = 32;
+
+    /// Returns the sheet with its imports resolved, or `None` when it has none.
+    fn expand(&mut self, css: &str, base: &url::Url, depth: usize) -> Option<String> {
+        let imports = crate::css_import::find(css);
+        if imports.is_empty() {
+            return None;
+        }
+        let mut bodies = std::collections::HashMap::new();
+        for import in &imports {
+            if bodies.contains_key(&import.target) {
+                continue;
+            }
+            if depth >= Self::MAX_DEPTH || self.fetched >= Self::MAX_IMPORTS {
+                break;
+            }
+            let Ok(target) = base.join(&import.target) else {
+                continue;
+            };
+            let Some(body) = self.fetch(&target) else {
+                continue;
+            };
+            let body = self.expand(&body, &target, depth + 1).unwrap_or(body);
+            bodies.insert(import.target.clone(), body);
+        }
+        Some(crate::css_import::inline(css, &imports, &bodies))
+    }
+
+    fn fetch(&mut self, target: &url::Url) -> Option<String> {
+        if target.origin() != self.origin || http_url(target).is_err() {
+            self.warnings
+                .push("Cross-origin stylesheet blocked".to_string());
+            return None;
+        }
+        if !self.policy.resource_integrity(target, false, None, None) {
+            self.warnings.push("Resource blocked by CSP".to_string());
+            return None;
+        }
+        self.fetched += 1;
+        let remaining = RESOURCE_CEILING.saturating_sub(self.started.elapsed());
+        if remaining.is_zero() || *self.budget == 0 {
+            return None;
+        }
+        let now = crate::resource_cache::unix_now();
+        if let crate::resource_cache::Lookup::Fresh(entry) =
+            self.cache.lookup(self.partition, target.as_str(), now)
+        {
+            if entry.meta.mime == "text/css" && entry.body.len() <= *self.budget {
+                *self.budget -= entry.body.len();
+                return Some(entry.body);
+            }
+        }
+        let request = self.client.get(target.clone());
+        let limit = *self.budget;
+        let fetched = guarded(STALL, move |activity| -> Result<_> {
+            activity.touch();
+            let response = request.timeout(remaining).send()?.error_for_status()?;
+            let mime = response
+                .headers()
+                .get("content-type")
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("")
+                .split(';')
+                .next()
+                .unwrap_or("")
+                .trim()
+                .to_ascii_lowercase();
+            let meta = crate::resource_cache::policy(
+                response.headers(),
+                crate::resource_cache::unix_now(),
+            );
+            let mut used = 0;
+            let body = read_active(response, limit, &mut used, Some(activity))?;
+            Ok((mime, meta, body, used))
+        })
+        .ok()?;
+        let (mime, meta, body, used) = match fetched {
+            Ok(value) => value,
+            Err(_) => {
+                self.warnings
+                    .push("Subresource unavailable (stylesheet): @import failed".to_string());
+                return None;
+            }
+        };
+        *self.budget = self.budget.saturating_sub(used);
+        if mime != "text/css" {
+            self.warnings
+                .push("Subresource unavailable (stylesheet): @import type blocked".to_string());
+            return None;
+        }
+        if let Some(meta) = meta {
+            self.cache
+                .store(self.partition, target.as_str(), &meta, &body);
+        }
+        Some(body)
     }
 }
 

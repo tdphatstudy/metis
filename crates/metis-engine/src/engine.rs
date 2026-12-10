@@ -2506,8 +2506,39 @@ pub fn render_with_policy_in_mode(
         layout.flush()?;
     }
     compact_blank_runs(&mut layout.page);
+    drop_invisible_text_colors(&mut layout.page);
     layout.page.validate()?;
     Ok(layout.page)
+}
+/// Text drawn over an image or gradient (hero banners, photo cards) keeps its designed colour, but
+/// a terminal shows no image behind it, so light text lands on the light page and vanishes. Where
+/// the colour has almost no contrast against the backdrop the terminal will really show, drop it
+/// so the presentation layer picks a readable one.
+fn drop_invisible_text_colors(page: &mut Page) {
+    // Over the bare page only invisible text is dropped (an author may pick a pale colour on
+    // purpose); over an explicit backdrop, which is often an image placeholder, a stricter bar.
+    const ON_PAGE: f32 = 1.2;
+    const ON_BACKDROP: f32 = 2.0;
+    let canvas = page
+        .canvas
+        .background
+        .as_deref()
+        .and_then(crate::colors::rgb)
+        .unwrap_or((255, 255, 255));
+    for run in &mut page.runs {
+        let Some(fg) = run.style.color.as_deref().and_then(crate::colors::rgb) else {
+            continue;
+        };
+        let backdrop = run.style.background.as_deref().and_then(crate::colors::rgb);
+        let minimum = if backdrop.is_some() {
+            ON_BACKDROP
+        } else {
+            ON_PAGE
+        };
+        if crate::colors::contrast(fg, backdrop.unwrap_or(canvas)) < minimum {
+            run.style.color = None;
+        }
+    }
 }
 /// Longest run of empty rows kept as is; taller gaps are tall boxes, ad slots and
 /// spacers whose height means nothing in a terminal.
@@ -3214,6 +3245,22 @@ mod tests {
             "marker and score stay together: {text}"
         );
     }
+    #[test]
+    fn text_with_no_contrast_against_its_backdrop_loses_its_colour() {
+        let html = b"<style>body{background:#fff}.hero{color:#f6f7f9}.dark{background:#111;color:#f6f7f9}</style><p class=hero>Over a photo</p><p class=dark>On dark</p><p style='background:#78766f;color:#404ed3'>Muddy</p><p style='color:#555'>Normal</p>";
+        let page = render(html, 40).unwrap();
+        let colour_of = |needle: &str| {
+            page.runs
+                .iter()
+                .find(|r| page.lines[r.line][r.start..r.end].contains(needle))
+                .map(|r| r.style.color.clone())
+        };
+        assert_eq!(colour_of("Over a photo"), Some(None));
+        assert_eq!(colour_of("On dark"), Some(Some("#f6f7f9".to_string())));
+        assert_eq!(colour_of("Normal"), Some(Some("#555".to_string())));
+        assert_eq!(colour_of("Muddy"), Some(None));
+    }
+
     #[test]
     fn long_empty_gaps_shrink_but_links_and_paint_keep_their_rows() {
         let html = "<p>top</p><div style='height:900px'></div><div style='height:900px'></div>\
