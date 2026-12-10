@@ -330,7 +330,7 @@ fn spacing(value: &str, vertical: bool) -> Option<usize> {
                 .parse::<f32>()
                 .ok()
                 .filter(|n| n.is_finite() && *n >= 0.0)?;
-            return Some(((n / 16.0).round() as usize).min(8));
+            return Some(((n / 24.0).round() as usize).min(8));
         }
     }
     match length(value, vertical)? {
@@ -447,6 +447,8 @@ fn tracks(value: &str) -> Option<Vec<Track>> {
 }
 #[derive(Clone)]
 struct Rule {
+    /// Declared inside `@layer`; loses to unlayered rules of any specificity.
+    layered: bool,
     selector: Selector,
     specificity: u32,
     declarations: Vec<(String, Value, bool)>,
@@ -810,6 +812,8 @@ fn declarations(text: &str) -> Vec<(String, Value, bool)> {
                 | "white-space"
                 | "list-style"
                 | "list-style-type"
+                | "overflow"
+                | "overflow-y"
                 | "color"
                 | "background-color"
                 | "background"
@@ -881,16 +885,16 @@ impl Sheet {
         text.is_none_or(|text| crate::css_rules::media(text, self.columns))
     }
     pub fn add(&mut self, text: &str) {
-        self.add_nested(text, 0);
+        self.add_nested(text, 0, false);
     }
-    fn add_nested(&mut self, text: &str, depth: usize) {
+    fn add_nested(&mut self, text: &str, depth: usize, layered: bool) {
         if text.len() > MAX_SHEET_BYTES || depth >= 16 {
             return;
         }
         for rule in crate::css_rules::rules(text) {
             if rule.media {
                 if self.matches_media(Some(&rule.prelude)) {
-                    self.add_nested(&rule.body, depth + 1);
+                    self.add_nested(&rule.body, depth + 1, layered || rule.layer);
                 }
                 continue;
             }
@@ -907,6 +911,7 @@ impl Sheet {
                         None => self.index.other.push(at),
                     }
                     self.rules.push(Rule {
+                        layered,
                         selector: parsed,
                         specificity: specificity(&selector),
                         declarations: declarations(&rule.body),
@@ -932,7 +937,11 @@ impl Sheet {
         let hidden = element.value().attr("hidden");
         let until_found = hidden.is_some_and(|value| value.eq_ignore_ascii_case("until-found"));
         let mut style = Style {
-            hidden: hidden.is_some(),
+            // UA rules: `[popover]:not(:popover-open)` and a closed `<dialog>` are
+            // display:none until an author rule or script says otherwise.
+            hidden: hidden.is_some()
+                || element.value().attr("popover").is_some()
+                || (element.value().name() == "dialog" && element.value().attr("open").is_none()),
             color: parent.color.clone(),
             invisible: parent.invisible,
             no_marker: parent.no_marker,
@@ -949,10 +958,15 @@ impl Sheet {
             background: parent.background.clone(),
             ..Style::default()
         };
-        let mut values = HashMap::<String, ((bool, u32, usize, usize), Value)>::new();
-        let mut apply = |declarations: &[(String, Value, bool)], specificity: u32, order: usize| {
+        let mut values = HashMap::<String, ((bool, u8, u32, usize, usize), Value)>::new();
+        let mut apply = |declarations: &[(String, Value, bool)],
+                         specificity: u32,
+                         order: usize,
+                         layered: bool| {
             for (index, (name, value, important)) in declarations.iter().enumerate() {
-                let rank = (*important, specificity, order, index);
+                // Normal declarations: unlayered beats layered. !important reverses it.
+                let layer_rank = u8::from(layered == *important);
+                let rank = (*important, layer_rank, specificity, order, index);
                 if values.get(name).is_none_or(|(old, _)| rank >= *old) {
                     values.insert(name.clone(), (rank, value.clone()));
                 }
@@ -977,11 +991,11 @@ impl Sheet {
         for order in candidates {
             let rule = &self.rules[order];
             if rule.selector.matches(&element) {
-                apply(&rule.declarations, rule.specificity, order);
+                apply(&rule.declarations, rule.specificity, order, rule.layered);
             }
         }
         if let Some(inline) = element.value().attr("style").filter(|_| inline_allowed) {
-            apply(&declarations(inline), 1 << 24, self.rules.len());
+            apply(&declarations(inline), 1 << 24, self.rules.len(), false);
         }
         let own = values
             .iter()
@@ -1018,6 +1032,29 @@ impl Sheet {
             values.remove("width");
             values.remove("height");
         }
+        // `height: 0` with clipping overflow is the collapsed-dropdown idiom: nothing
+        // inside can be seen. A padding-box ratio hack has non-zero padding instead.
+        let zero = |name: &str| {
+            values.get(name).is_none_or(|v| {
+                let v = v.trim();
+                v == "0"
+                    || v.strip_suffix("px")
+                        .or_else(|| v.strip_suffix("rem"))
+                        .is_some_and(|n| n.trim().parse::<f32>().is_ok_and(|n| n == 0.0))
+            })
+        };
+        let clips = ["overflow", "overflow-y"].iter().any(|n| {
+            values.get(*n).is_some_and(|v| {
+                v.split_whitespace()
+                    .next_back()
+                    .is_some_and(|w| matches!(w, "hidden" | "clip" | "auto" | "scroll"))
+            })
+        });
+        let collapsed = clips
+            && values.contains_key("height")
+            && zero("height")
+            && zero("padding-top")
+            && zero("padding-bottom");
         let column = values
             .get("flex-direction")
             .is_some_and(|v| v.starts_with("column"))
@@ -1266,6 +1303,11 @@ impl Sheet {
                         .map(|px| Length::Cells(px.div_ceil(8).min(240)))
                 });
             }
+        }
+        // An absolutely positioned box that is not visible (a closed dropdown) takes
+        // no space in flow, so there is nothing to reserve rows for.
+        if collapsed || (style.positioned_outside_flow && style.invisible) {
+            style.hidden = true;
         }
         style
     }

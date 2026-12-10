@@ -2691,6 +2691,64 @@ mod tests {
         );
     }
     #[test]
+    fn layer_and_supports_blocks_apply_and_unlayered_rules_win() {
+        let html = "<style>\
+            @layer reset, base;\
+            @layer base{.tip{display:none}.t{color:red}p{margin:0}}\
+            @layer base{#hl.t{color:blue}}\
+            .t{color:green}\
+            @supports (display:grid){.grid{display:none}}\
+            @supports not (display:grid){.fallback{display:none}}\
+            @supports not ((-webkit-mask-image:none) or (mask-image:none)){.nomask{display:none}}\
+            </style>\
+            <p class=tip>TIP</p><p class=grid>GRID</p><p class=fallback>FALLBACK</p>\
+            <p class=nomask>NOMASK</p><p id=hl class=t>COLORED</p>";
+        let page = render(html.as_bytes(), 60).unwrap();
+        let text = page.text();
+        assert!(!text.contains("TIP"), "{text}");
+        assert!(!text.contains("GRID"), "{text}");
+        assert!(
+            text.contains("FALLBACK") && text.contains("NOMASK"),
+            "{text}"
+        );
+        // The unlayered `.t{color:green}` beats the layered `#hl.t{color:blue}`.
+        let styled = crate::css::Sheet::new(60);
+        let mut sheet = styled;
+        sheet.add("@layer base{#a{color:blue}}.t{color:green}");
+        let doc = scraper::Html::parse_fragment("<p id=a class=t>x</p>");
+        let el = doc
+            .select(&scraper::Selector::parse("p").unwrap())
+            .next()
+            .unwrap();
+        let style = sheet.style(el, &crate::css::Style::default());
+        assert_eq!(style.color.as_deref(), Some("green"));
+    }
+    #[test]
+    fn closed_dropdowns_and_popovers_take_no_rows_and_ratio_boxes_stay() {
+        let html = "<style>.dd{position:absolute;visibility:hidden;opacity:0;height:0;overflow:hidden}\
+            .clip{height:0;overflow:hidden}.ratio{height:0;overflow:hidden;padding-bottom:56%}\
+            .tip{display:none}.tip[popover].open{display:block}</style>\
+            <p>TOP</p><div class=dd><ul><li><a href='/m'>MENU ITEM</a></li></ul></div>\
+            <div class=clip>CLIPPED</div><div class=ratio><a href='/v'>RATIO CHILD</a></div>\
+            <span popover>POPOVER</span><dialog>CLOSED DIALOG</dialog><dialog open>OPEN DIALOG</dialog><p>BOTTOM</p>";
+        let text = render(html.as_bytes(), 60).unwrap().text();
+        for gone in ["MENU ITEM", "CLIPPED", "POPOVER", "CLOSED DIALOG"] {
+            assert!(!text.contains(gone), "{gone}: {text}");
+        }
+        for kept in ["RATIO CHILD", "OPEN DIALOG"] {
+            assert!(text.contains(kept), "{kept}: {text}");
+        }
+        let top = text.lines().position(|l| l.contains("TOP")).unwrap();
+        let ratio = text
+            .lines()
+            .position(|l| l.contains("RATIO CHILD"))
+            .unwrap();
+        assert!(
+            ratio - top <= 3,
+            "no blank rows for the closed dropdown: {text}"
+        );
+    }
+    #[test]
     fn top_fixed_bar_late_in_the_dom_is_laid_out_first_once() {
         // YouTube-style: the player shell precedes the app shell that holds the
         // fixed masthead; a browser paints that bar over the top of the page.

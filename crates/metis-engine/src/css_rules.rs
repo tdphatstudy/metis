@@ -6,7 +6,128 @@ use cssparser::{
 pub struct Rule {
     pub prelude: String,
     pub body: String,
+    /// A grouping at-rule (`@media`, `@container`, `@supports`, `@layer`) whose
+    /// body holds more rules and applies when `prelude` is true.
     pub media: bool,
+    /// `@layer`: the body loses to unlayered rules regardless of specificity.
+    pub layer: bool,
+}
+/// Properties a page can feature-test that a terminal renderer honours or can
+/// sensibly claim: anything else (including unknown names) is unsupported.
+const SUPPORTED_PROPERTIES: &[&str] = &[
+    "display",
+    "position",
+    "color",
+    "background",
+    "background-color",
+    "width",
+    "height",
+    "min-width",
+    "max-width",
+    "margin",
+    "padding",
+    "gap",
+    "row-gap",
+    "column-gap",
+    "flex",
+    "flex-direction",
+    "flex-wrap",
+    "flex-grow",
+    "flex-shrink",
+    "flex-basis",
+    "align-items",
+    "justify-content",
+    "align-self",
+    "order",
+    "grid-template-columns",
+    "grid-column",
+    "font-weight",
+    "box-sizing",
+    "visibility",
+    "white-space",
+    "list-style",
+    "overflow",
+    "opacity",
+    "text-align",
+    "float",
+    "border",
+    "border-radius",
+    "aspect-ratio",
+    "inset",
+    "top",
+    "bottom",
+    "left",
+    "right",
+    "z-index",
+    "text-decoration",
+    "transform",
+    "content",
+    "-webkit-mask-image",
+    "mask-image",
+    "-webkit-box-orient",
+    "line-clamp",
+];
+/// Evaluates an `@supports` condition: `not`, `and`, `or`, parentheses,
+/// `(property: value)` tests against the list above, and `selector(...)`.
+fn supports(condition: &str) -> bool {
+    fn split<'a>(text: &'a str, word: &str) -> Option<Vec<&'a str>> {
+        let (mut depth, mut start, mut parts) = (0usize, 0usize, Vec::new());
+        let bytes = text.as_bytes();
+        let pattern = format!(" {word} ");
+        let mut i = 0;
+        while i < bytes.len() {
+            match bytes[i] {
+                b'(' => depth += 1,
+                b')' => depth = depth.saturating_sub(1),
+                _ if depth == 0 && text[i..].starts_with(&pattern) => {
+                    parts.push(&text[start..i]);
+                    start = i + pattern.len();
+                    i = start;
+                    continue;
+                }
+                _ => {}
+            }
+            i += 1;
+        }
+        parts.push(&text[start..]);
+        (parts.len() > 1).then_some(parts)
+    }
+    fn eval(text: &str, depth: usize) -> bool {
+        let text = text.trim();
+        if depth > 8 || text.is_empty() {
+            return false;
+        }
+        if let Some(rest) = text
+            .strip_prefix("not ")
+            .or_else(|| text.strip_prefix("not("))
+        {
+            let rest = if text.starts_with("not(") {
+                &text[3..]
+            } else {
+                rest
+            };
+            return !eval(rest, depth + 1);
+        }
+        if let Some(parts) = split(text, "or") {
+            return parts.iter().any(|p| eval(p, depth + 1));
+        }
+        if let Some(parts) = split(text, "and") {
+            return parts.iter().all(|p| eval(p, depth + 1));
+        }
+        if text.starts_with("selector(") {
+            return true;
+        }
+        let Some(inner) = text.strip_prefix('(').and_then(|t| t.strip_suffix(')')) else {
+            return false;
+        };
+        match inner.split_once(':') {
+            Some((name, _)) if !inner.trim_start().starts_with('(') => {
+                SUPPORTED_PROPERTIES.contains(&name.trim().to_ascii_lowercase().as_str())
+            }
+            _ => eval(inner, depth + 1),
+        }
+    }
+    eval(condition, 0)
 }
 fn source(input: &mut Parser<'_>) -> String {
     let start = input.position();
@@ -15,14 +136,27 @@ fn source(input: &mut Parser<'_>) -> String {
 }
 struct Rules;
 impl<'i> AtRuleParser<'i> for Rules {
-    type Prelude = String;
+    type Prelude = (String, bool);
     type AtRule = Rule;
     type Error = ();
     fn parse_prelude(
         &mut self,
         name: CowRcStr<'i>,
         input: &mut Parser<'i>,
-    ) -> Result<String, ParseError<()>> {
+    ) -> Result<(String, bool), ParseError<()>> {
+        if name.eq_ignore_ascii_case("supports") {
+            let text = source(input);
+            return if supports(&text) {
+                Ok((String::new(), false))
+            } else {
+                Err(ParseError::custom(()))
+            };
+        }
+        if name.eq_ignore_ascii_case("layer") {
+            // `@layer a, b;` only orders layers and has no block to parse.
+            let _ = source(input);
+            return Ok((String::new(), true));
+        }
         if name.eq_ignore_ascii_case("container") {
             // A size container is approximated by the viewport, which is what
             // the page-wide wrapper that sites query is in practice. The
@@ -41,16 +175,16 @@ impl<'i> AtRuleParser<'i> for Rules {
             {
                 return Err(ParseError::custom(()));
             }
-            return Ok(condition.to_owned());
+            return Ok((condition.to_owned(), false));
         }
         if !name.eq_ignore_ascii_case("media") {
             return Err(ParseError::custom(()));
         }
-        Ok(source(input))
+        Ok((source(input), false))
     }
     fn parse_block(
         &mut self,
-        prelude: String,
+        (prelude, layer): (String, bool),
         _: &ParserState,
         input: &mut Parser<'i>,
     ) -> Result<Rule, ParseError<()>> {
@@ -58,6 +192,7 @@ impl<'i> AtRuleParser<'i> for Rules {
             prelude,
             body: source(input),
             media: true,
+            layer,
         })
     }
 }
@@ -78,6 +213,7 @@ impl<'i> QualifiedRuleParser<'i> for Rules {
             prelude,
             body: source(input),
             media: false,
+            layer: false,
         })
     }
 }
@@ -296,7 +432,7 @@ mod tests {
     }
     #[test]
     fn braces_in_strings_and_unknown_at_rules_do_not_leak_rules() {
-        let items=rules("@supports(display:grid){p{color:red}} @media screen{p{color:blue}} a[data-text='}']{color:green} @font-face{font-family:'{';src:url(x)} b{font-weight:bold}");
+        let items=rules("@scope(.a){p{color:red}} @media screen{p{color:blue}} a[data-text='}']{color:green} @font-face{font-family:'{';src:url(x)} b{font-weight:bold}");
         assert_eq!(items.len(), 3);
         assert!(items[0].media);
         assert_eq!(items[1].prelude.trim(), "a[data-text='}']");
