@@ -11,6 +11,8 @@ pub struct Style {
     pub color: Option<String>,
     pub background: Option<String>,
     pub bold: bool,
+    /// `list-style: none` (inherited): list items draw no marker.
+    pub no_marker: bool,
     pub margin: [usize; 4],
     pub auto_margin_left: bool,
     pub auto_margin_right: bool,
@@ -319,6 +321,18 @@ fn calc(expression: &str, vertical: bool) -> Option<Length> {
     (terms > 0).then_some(Length::Mixed { percent, cells })
 }
 fn spacing(value: &str, vertical: bool) -> Option<usize> {
+    // A terminal row is two to three times a pixel line, so rounding up would
+    // inflate every 16px gutter to two blank rows; round to the nearest row.
+    if vertical {
+        if let Some(px) = value.trim().strip_suffix("px") {
+            let n = px
+                .trim()
+                .parse::<f32>()
+                .ok()
+                .filter(|n| n.is_finite() && *n >= 0.0)?;
+            return Some(((n / 16.0).round() as usize).min(8));
+        }
+    }
     match length(value, vertical)? {
         Length::Cells(n) => Some(n.min(if vertical { 8 } else { 120 })),
         _ => None,
@@ -728,6 +742,8 @@ fn declarations(text: &str) -> Vec<(String, Value, bool)> {
                 | "top"
                 | "bottom"
                 | "white-space"
+                | "list-style"
+                | "list-style-type"
                 | "color"
                 | "background-color"
                 | "background"
@@ -845,6 +861,7 @@ impl Sheet {
             hidden: hidden.is_some(),
             color: parent.color.clone(),
             invisible: parent.invisible,
+            no_marker: parent.no_marker,
             bold: parent.bold
                 || matches!(
                     element.value().name(),
@@ -935,6 +952,14 @@ impl Sheet {
                     "inherit" | "unset" => style.invisible = parent.invisible,
                     _ => {}
                 },
+                "list-style" | "list-style-type" => {
+                    let words = value.split_ascii_whitespace().collect::<Vec<_>>();
+                    if words.contains(&"none") {
+                        style.no_marker = true;
+                    } else if !matches!(value.as_str(), "inherit" | "unset") {
+                        style.no_marker = false;
+                    }
+                }
                 "white-space" => {
                     style.white_space = match value.as_str() {
                         "pre" | "pre-wrap" | "break-spaces" => WhiteSpace::Preserve,

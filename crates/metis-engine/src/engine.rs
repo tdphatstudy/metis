@@ -1831,7 +1831,7 @@ impl Layout {
                 if tag == "br" {
                     self.flush()?;
                 }
-                if tag == "li" {
+                if tag == "li" && !style.no_marker {
                     self.normal("• ")?;
                 }
                 if matches!(tag, "td" | "th") && !self.line.is_empty() {
@@ -2638,6 +2638,28 @@ mod tests {
                 "{parent}: {text:?}"
             );
         }
+    }
+    #[test]
+    fn list_style_none_drops_markers_and_pixel_gutters_round_to_rows() {
+        let html =
+            "<style>ul.nav{list-style:none;padding:0}ul.nav li a{display:block;padding:16.5px 0}\
+            ol.kept{list-style:disc}ul.type{list-style-type:none}</style>\
+            <ul class=nav><li><a href='/a'>First</a></li><li><a href='/b'>Second</a></li></ul>\
+            <ul><li>Plain item</li></ul><ul class=type><li>Typed</li></ul>";
+        let text = render(html.as_bytes(), 60).unwrap().text();
+        let line = |needle: &str| {
+            text.lines()
+                .find(|l| l.contains(needle))
+                .unwrap()
+                .to_owned()
+        };
+        assert!(!line("First").contains('\u{2022}'), "{text}");
+        assert!(!line("Typed").contains('\u{2022}'), "{text}");
+        assert!(line("Plain item").contains('\u{2022}'), "{text}");
+        // 16.5px of padding is one row above and below, not two.
+        let first = text.lines().position(|l| l.contains("First")).unwrap();
+        let second = text.lines().position(|l| l.contains("Second")).unwrap();
+        assert_eq!(second - first, 3, "{text}");
     }
     #[test]
     fn top_fixed_bar_late_in_the_dom_is_laid_out_first_once() {
