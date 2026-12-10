@@ -419,3 +419,9 @@ Findings from reading the code:
   needing a behaviour test.
 - Custom Elements and Shadow DOM should land in the same change set, since the earlier experiments showed they only
   help once the module path exists.
+
+Follow-up finding: rquickjs 0.14 `Module<Declared>` exposes `declare`, `eval`, `meta` and `namespace` but no list of
+import specifiers. The graph therefore has to be discovered either by a lexical scan of `import`/`export ... from`
+statements (fragile on minified code, needs a real ES lexer to be correct) or by an iterate-and-retry loader that
+records each missing specifier, lets the broker fetch it, and re-declares (costly for multi-MiB bundles, which would be
+compiled once per graph level). Neither is a small change; the lexer-based discovery is the more predictable option.
