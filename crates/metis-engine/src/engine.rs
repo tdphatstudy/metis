@@ -388,6 +388,17 @@ fn href_label(target: &str) -> Option<String> {
 #[inline(never)]
 fn painted_label(label: &str, node: NodeRef<'_, Node>) -> String {
     if label.is_empty() {
+        // Only icon links get an invented name: a bare box (a vote arrow, a spacer) is better
+        // left as its marker than padded with a word that wraps a narrow cell onto a second row.
+        let icon = node.descendants().any(|d| {
+            matches!(
+                d.value().as_element().map(|e| e.name()),
+                Some("img" | "svg" | "i" | "picture")
+            )
+        });
+        if !icon {
+            return String::new();
+        }
         return ElementRef::wrap(node)
             .and_then(|e| e.value().attr("href"))
             .and_then(href_label)
