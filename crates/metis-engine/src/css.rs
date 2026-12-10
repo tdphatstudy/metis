@@ -1658,6 +1658,14 @@ impl Sheet {
         if element.value().name() == "svg" {
             style.block = Some(false);
         }
+        // Replaced content paints at most one label row. Padding its box out to the CSS height (a 150px
+        // thumbnail, an aspect-ratio frame) would only add blank rows around that one line.
+        if matches!(
+            element.value().name(),
+            "img" | "svg" | "canvas" | "video" | "iframe" | "embed" | "object" | "picture"
+        ) {
+            style.height = style.height.map(|h| h.min(1));
+        }
         // An element with nothing to show (an ad slot, a lazy-load placeholder, a
         // spacer div) keeps at most one row of its CSS padding, margin and height:
         // modern pages are full of them and each would otherwise be a screenful of

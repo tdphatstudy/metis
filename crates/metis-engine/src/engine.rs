@@ -3022,6 +3022,18 @@ fn drop_rows(page: &mut Page, keep: &[bool]) {
 mod tests {
     use super::*;
     #[test]
+    fn replaced_elements_do_not_pad_their_box_out_to_the_css_height() {
+        let tall = "<style>img{display:block;height:150px;width:100%}</style><p>before</p>\
+            <img src=\"/a.png\" alt=\"thumb\"><img src=\"/b.png\" alt=\"other\"><p>after</p>";
+        let page = render(tall.as_bytes(), 80).unwrap();
+        let rows = page.text().lines().count();
+        assert!(rows <= 10, "{rows} rows:\n{}", page.text());
+        // A text block keeps the height it asks for, within the existing cap.
+        let boxed = "<style>div{height:96px}</style><p>before</p><div>text</div><p>after</p>";
+        let rows = render(boxed.as_bytes(), 80).unwrap().text().lines().count();
+        assert!(rows >= 6, "{rows}");
+    }
+    #[test]
     fn an_empty_icon_anchor_repeating_the_previous_link_gets_no_marker_of_its_own() {
         let html = "<figure><a href=\"/file\" title=\"Play video\"><span></span></a>\
             <a href=\"/file\"></a><figcaption>caption text</figcaption></figure>";
