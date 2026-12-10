@@ -392,5 +392,9 @@ reverted because it made the offline YouTube watch replay (render corpus `youtub
 worse: with `window.customElements` present YouTube skips its own Custom Elements polyfill and then expects
 native Shadow DOM, so the replay fell from 95 rendered lines to 26 with no title or description. With no
 `customElements` the page runs its polyfill path and renders its content (this path also renders a duplicated
-masthead search form, which is still open). Custom Elements should be revisited together with Shadow DOM, not
-before it; `customElements`, `attachShadow` and `ElementInternals` remain unsupported.
+masthead search form, which is still open). A second experiment added a flattened `attachShadow` (a wrapper element as the host's first child, no scoping or slots)
+on top of it and the replay stayed at 26 lines. The offline request list then showed why: without `customElements`
+YouTube loads its `...base_module_set...es5` bundle, while with it the page asks for nothing beyond the player,
+which means the modern path loads its application through ES module scripts (`type=module`), which the runtime does
+not execute. Custom Elements, Shadow DOM and ES module scripts therefore have to arrive together for modern sites;
+`customElements`, `attachShadow`, `ElementInternals` and `<script type=module>` remain unsupported.
