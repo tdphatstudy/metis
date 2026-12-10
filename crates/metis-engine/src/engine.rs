@@ -3535,6 +3535,22 @@ mod tests {
     }
 
     #[test]
+    fn off_canvas_drawers_and_far_offscreen_boxes_are_not_printed() {
+        let html = b"<style>.d{position:fixed;right:0;transform:translateX(100%)}.d.on{transform:translateX(0)}.s{position:absolute;left:-9999px}.k{position:absolute;transform:translate(0,-100%)}</style><p>Page</p><aside class=d>Drawer menu</aside><aside class='d on'>Open drawer</aside><a class=s href=#x>Skip link</a><div class=k>Parked</div>";
+        let text = render(html, 60).unwrap().text();
+        assert!(
+            text.contains("Page") && text.contains("Open drawer"),
+            "{text}"
+        );
+        assert!(
+            !text.contains("Drawer menu")
+                && !text.contains("Skip link")
+                && !text.contains("Parked"),
+            "{text}"
+        );
+    }
+
+    #[test]
     fn long_empty_gaps_shrink_but_links_and_paint_keep_their_rows() {
         let html = "<p>top</p><div style='height:900px'></div><div style='height:900px'></div>\
             <p>middle <a href='/m'>link</a></p><div style='height:900px'></div>\

@@ -244,6 +244,58 @@ fn is_decorative_copy(element: ElementRef<'_>) -> bool {
         .is_some_and(|previous| signature(previous) == own)
 }
 
+/// A positioned box parked outside the screen: an off-canvas drawer (`transform: translateX(100%)`)
+/// or a skip-link style hide (`left: -9999px`). Scripts slide these in; a terminal has no screen
+/// edge to slide them over, so printing them would put a hidden menu in the middle of the page.
+fn is_offscreen(values: &HashMap<String, String>) -> bool {
+    let positioned = values
+        .get("position")
+        .is_some_and(|p| p == "fixed" || p == "absolute");
+    if !positioned {
+        return false;
+    }
+    let far = |value: &str| {
+        let value = value.trim();
+        if let Some(percent) = value.strip_suffix('%') {
+            return percent.trim().parse::<f32>().is_ok_and(|n| n <= -100.0);
+        }
+        value
+            .strip_suffix("px")
+            .and_then(|n| n.trim().parse::<f32>().ok())
+            .is_some_and(|n| n <= -1000.0)
+    };
+    if ["left", "top"]
+        .iter()
+        .any(|side| values.get(*side).is_some_and(|v| far(v)))
+    {
+        return true;
+    }
+    // translateX(100%) / translate(-100%, 0) / translate3d(100%, 0, 0): a full-size shove either way.
+    values.get("transform").is_some_and(|value| {
+        let lower = value.to_ascii_lowercase();
+        let Some(open) = lower.find("translate") else {
+            return false;
+        };
+        let Some(args) = lower[open..]
+            .split_once('(')
+            .and_then(|(_, rest)| rest.split_once(')'))
+        else {
+            return false;
+        };
+        args.0.split(',').take(2).any(|first| {
+            let first = first.trim();
+            first
+                .strip_suffix('%')
+                .and_then(|n| n.trim().parse::<f32>().ok())
+                .is_some_and(|n| n.abs() >= 100.0)
+                || first
+                    .strip_suffix("px")
+                    .and_then(|n| n.trim().parse::<f32>().ok())
+                    .is_some_and(|n| n.abs() >= 1000.0)
+        })
+    })
+}
+
 /// Whether the first family of a `font-family` list is an icon font.
 fn icon_font(value: &str) -> bool {
     let first = value
@@ -950,6 +1002,9 @@ fn declarations(text: &str) -> Vec<(String, Value, bool)> {
                 | "position"
                 | "top"
                 | "bottom"
+                | "left"
+                | "right"
+                | "transform"
                 | "white-space"
                 | "list-style"
                 | "list-style-type"
@@ -1268,6 +1323,7 @@ impl Sheet {
                     .is_some_and(|first| first.starts_with("column"))
             });
         let icons = values.get("font-family").is_some_and(|v| icon_font(v));
+        let offscreen = is_offscreen(&values);
         // HashMap order differs per process; some declarations (display, float, width...)
         // interact, so apply them in a fixed order or the same page lays out differently each run.
         let mut ordered: Vec<(String, String)> = values.into_iter().collect();
@@ -1538,7 +1594,7 @@ impl Sheet {
         }
         // Icon fonts (Material Icons, Font Awesome...) draw glyphs from ligature text such as
         // "arrow_drop_down" that a terminal would print literally.
-        if icons {
+        if icons || offscreen {
             style.hidden = true;
         }
         if column {
