@@ -1974,6 +1974,7 @@ impl Layout {
             bail!("DOM complexity limit exceeded");
         }
         let mut block = false;
+        let mut marker_joined = false;
         let old_left = self.left;
         let old_width = self.width;
         let mut content_start = 0;
@@ -2066,6 +2067,7 @@ impl Layout {
                     // A block that opens right after a bare link marker (`<a><div>Label`)
                     // continues that row instead of starting a new one.
                     let joins_marker = self.marker_only_line() && style.borders[0].cells() == 0;
+                    marker_joined = joins_marker;
                     if joins_marker {
                         // Its top gutter would push the marker away from the label.
                         style.margin[0] = 0;
@@ -2227,7 +2229,8 @@ impl Layout {
                 if tag == "br" {
                     self.flush()?;
                 }
-                if tag == "li" && !style.no_marker {
+                // Only `display:list-item` has a marker: a flex/grid `li` (a tile, a card) has none.
+                if tag == "li" && !style.no_marker && !style.flex && !style.grid {
                     self.normal("• ")?;
                 }
                 if matches!(tag, "td" | "th") && !self.line.is_empty() {
@@ -2388,7 +2391,11 @@ impl Layout {
             }
         }
         if block {
-            self.boundary()?;
+            // A block that joined a link marker but printed nothing (an empty image wrapper)
+            // leaves the marker for the next block to join instead of stranding it on a row.
+            if !(marker_joined && self.marker_only_line()) {
+                self.boundary()?;
+            }
             if let Some(mut height) = style.height {
                 if style.border_box {
                     height = height.saturating_sub(
@@ -2419,7 +2426,9 @@ impl Layout {
             }
             self.left = old_left;
             self.width = old_width;
-            self.blank(style.margin[2])?;
+            if !(marker_joined && self.marker_only_line()) {
+                self.blank(style.margin[2])?;
+            }
         }
         Ok(())
     }
@@ -2618,6 +2627,7 @@ pub fn render_with_policy_in_mode(
     {
         layout.flush()?;
     }
+    join_stranded_markers(&mut layout.page);
     compact_blank_runs(&mut layout.page);
     drop_invisible_text_colors(&mut layout.page);
     layout.page.validate()?;
@@ -2740,13 +2750,76 @@ fn compact_blank_runs(page: &mut Page) {
         }
         start = end;
     }
+    drop_rows(page, &keep);
+}
+/// A link marker (`[41]`, optionally behind a bullet) that sits alone on a row while its label
+/// starts on the next one (a grid or flex link whose first track is empty) joins that label.
+fn join_stranded_markers(page: &mut Page) {
+    let count = page.lines.len();
+    let mut keep = vec![true; count];
+    let marker = |line: &str| {
+        let text = line.trim().trim_start_matches('•').trim();
+        text.strip_prefix('[')
+            .and_then(|t| t.strip_suffix(']'))
+            .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+    };
+    let column_bound = |page: &Page, line: usize| {
+        page.videos.iter().any(|v| v.line == line)
+            || page
+                .borders
+                .iter()
+                .any(|b| (b.line..b.line + b.height.max(1)).contains(&line))
+    };
+    for row in 0..count.saturating_sub(1) {
+        if !marker(&page.lines[row]) || page.lines[row + 1].trim().is_empty() {
+            continue;
+        }
+        if page.links.iter().filter(|l| l.line == row).count() != 1
+            || page.images.iter().any(|i| i.line == row + 1)
+            || column_bound(page, row)
+            || column_bound(page, row + 1)
+        {
+            continue;
+        }
+        let head = page.lines[row].trim().to_owned();
+        let next = page.lines[row + 1].clone();
+        let lead = next.len() - next.trim_start().len();
+        let tail = next.trim_start();
+        page.lines[row + 1] = format!("{head} {tail}");
+        // The label moved right of where the marker used to leave it; keep its colours aligned.
+        let new_lead = head.chars().count() + 1;
+        for run in page.runs.iter_mut().filter(|r| r.line == row + 1) {
+            let chars_before = next.chars().take(lead).count();
+            if run.start >= chars_before {
+                run.start = run.start - chars_before + new_lead;
+                run.end = run.end - chars_before + new_lead;
+            }
+        }
+        let head_lead = page.lines[row].chars().take_while(|c| *c == ' ').count();
+        for run in page.runs.iter_mut().filter(|r| r.line == row) {
+            run.start = run.start.saturating_sub(head_lead);
+            run.end = run.end.saturating_sub(head_lead);
+            run.line = row + 1;
+        }
+        for image in page.images.iter_mut().filter(|i| i.line == row) {
+            image.line = row + 1;
+        }
+        for link in page.links.iter_mut().filter(|l| l.line == row) {
+            link.line = row + 1;
+        }
+        keep[row] = false;
+    }
+    drop_rows(page, &keep);
+}
+fn drop_rows(page: &mut Page, keep: &[bool]) {
+    let count = page.lines.len();
     if keep.iter().all(|k| *k) {
         return;
     }
     // kept_before[i]: how many rows before row i survive.
     let mut kept_before = Vec::with_capacity(count + 1);
     let mut total = 0;
-    for &k in &keep {
+    for &k in keep {
         kept_before.push(total);
         total += usize::from(k);
     }
@@ -2779,6 +2852,8 @@ fn compact_blank_runs(page: &mut Page) {
         border.line = at(border.line);
         border.height = end - border.line;
     }
+    page.backgrounds.retain(|paint| paint.height > 0);
+    page.borders.retain(|border| border.height > 0);
 }
 #[cfg(test)]
 mod tests {
@@ -3548,6 +3623,29 @@ mod tests {
                 && !text.contains("Parked"),
             "{text}"
         );
+    }
+
+    #[test]
+    fn a_link_whose_first_block_is_empty_keeps_its_marker_with_the_label() {
+        let html = b"<ul><li><a href=/x><div><img src=a.png alt=''></div><div><b>Stream now</b><p>Comedy</p></div></a></li></ul>";
+        let text = render(html, 60).unwrap().text();
+        let line = text.lines().find(|l| l.contains("Stream now")).unwrap();
+        assert!(line.contains("[1]"), "{text}");
+    }
+
+    #[test]
+    fn a_grid_link_with_an_empty_first_track_keeps_its_marker_on_the_label_row() {
+        let html = b"<ul><li style='display:flex'><a href=/x style='display:grid;background:#000;color:#fff'><div><img src=a.png alt=''></div><div><b>Stream now</b><p>Comedy</p></div></a></li></ul>";
+        let page = render(html, 60).unwrap();
+        let text = page.text();
+        let row = page
+            .lines
+            .iter()
+            .position(|l| l.contains("Stream now"))
+            .unwrap();
+        assert!(page.lines[row].contains("[1]"), "{text}");
+        assert!(!text.contains('•'), "a flex li has no bullet: {text}");
+        assert!(page.links.iter().all(|l| l.line == row), "{text}");
     }
 
     #[test]
