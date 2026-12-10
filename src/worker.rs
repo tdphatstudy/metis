@@ -165,6 +165,10 @@ struct Document {
     keep_last_html: bool,
     last_warnings: Vec<String>,
     last_pending: bool,
+    /// When the last page was produced and what it cost; a page that keeps
+    /// changing is re-sent no more often than twice its own cost.
+    last_page_end: Option<Instant>,
+    last_page_cost: Duration,
 }
 impl Document {
     fn new(request: RenderRequest) -> Result<Self> {
@@ -203,9 +207,26 @@ impl Document {
             keep_last_html: false,
             last_warnings: Vec::new(),
             last_pending: false,
+            last_page_end: None,
+            last_page_cost: Duration::ZERO,
         })
     }
     fn page(&mut self, width: usize, only_if_changed: bool) -> Result<Option<Page>> {
+        // Background churn (an application still mounting) would otherwise spend
+        // a third or more of every tick re-serializing and re-laying out a DOM
+        // nobody can read yet. Wait until the work is a small share of the time.
+        if only_if_changed
+            && self.vm.is_some()
+            && self.last_pending
+            && self.last_page_cost >= HEAVY_PAGE
+        {
+            if let Some(end) = self.last_page_end {
+                if end.elapsed() < self.last_page_cost * 2 {
+                    return Ok(None);
+                }
+            }
+        }
+        let page_started = Instant::now();
         let snapshot = self.vm.as_mut().map(|vm| {
             vm.set_viewport(width).context("Viewport update failed")?;
             vm.snapshot()
@@ -254,6 +275,8 @@ impl Document {
         self.last_html = html;
         self.last_warnings = warnings.clone();
         self.last_pending = pending;
+        self.last_page_cost = page_started.elapsed();
+        self.last_page_end = Some(Instant::now());
         page.warnings.extend(warnings);
         page.has_timers = pending;
         Ok(Some(page))
@@ -296,6 +319,9 @@ fn process_cpu(pid: u32) -> Option<Duration> {
 /// CPU it has not used up (a loaded host slows wall time, not work) gets
 /// 100 ms extensions, never beyond three times the deadline; a worker that
 /// uses no CPU, or whose CPU cannot be read, fails at the wall deadline.
+/// Pages cheaper than this are always re-sent promptly.
+const HEAVY_PAGE: Duration = Duration::from_millis(50);
+
 fn wait_for_reply(
     replies: &mpsc::Receiver<Result<Reply>>,
     pid: u32,
@@ -799,5 +825,35 @@ mod tests {
             let settled = document.page(80, true).unwrap().expect("settled page stops polling");
             assert!(!settled.has_timers);
         }
+    }
+    #[test]
+    fn heavy_changing_pages_are_throttled_but_light_ones_are_not() {
+        let request = RenderRequest {
+            version: 1,
+            html: "<p id=a>one</p><script>setInterval(()=>{document.getElementById('a').textContent=String(Math.random())},1);</script>".into(),
+            width: 80,
+            javascript: true,
+            resources: Default::default(),
+            base_url: "https://fixture.invalid/".into(),
+            navigation_timing: None,
+            csp: vec![],
+            limits: Default::default(),
+        };
+        let mut document = Document::new(request).unwrap();
+        assert!(document.page(80, false).unwrap().unwrap().has_timers);
+        // A page that cost a lot to produce is not re-sent until twice that
+        // time has passed...
+        document.last_page_cost = Duration::from_millis(400);
+        document.last_page_end = Some(Instant::now());
+        document.vm.as_mut().unwrap().tick(5).unwrap();
+        assert!(document.page(80, true).unwrap().is_none());
+        // ...and once it has, the changed page goes out.
+        document.last_page_end = Some(Instant::now() - Duration::from_millis(900));
+        assert!(document.page(80, true).unwrap().is_some());
+        // Cheap pages are never held back.
+        document.last_page_cost = Duration::from_millis(5);
+        document.last_page_end = Some(Instant::now());
+        document.vm.as_mut().unwrap().tick(10).unwrap();
+        assert!(document.page(80, true).unwrap().is_some());
     }
 }
