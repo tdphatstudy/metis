@@ -1449,6 +1449,53 @@
   globalThis.UIEvent=UIEvent;globalThis.MouseEvent=MouseEvent;globalThis.KeyboardEvent=events.KeyboardEvent;globalThis.FocusEvent=events.FocusEvent;globalThis.MessageEvent=events.MessageEvent;
   globalThis.matchMedia=media.matchMedia;globalThis.MediaQueryList=media.MediaQueryList;globalThis.MediaQueryListEvent=media.MediaQueryListEvent;
   defineProperty(globalThis,'innerWidth',{get:media.width,enumerable:true,configurable:true});
+  // Query results are arrays, so the collection constructors only need to answer instanceof for them and
+  // accept the prototype polyfills pages install (NodeList.prototype.forEach=Array.prototype.forEach).
+  for(const name of ['NodeList','HTMLCollection']){
+    const ctor=function(){throw new TypeError('Illegal constructor');};
+    Object.defineProperty(ctor,'name',{value:name});
+    Object.defineProperty(ctor,Symbol.hasInstance,{value:value=>Array.isArray(value)});
+    Object.defineProperty(globalThis,name,{value:ctor,writable:true,configurable:true});
+  }
+  // A terminal has no pixel geometry beyond the viewport scale, so the screen is the window.
+  const screenObject={
+    get width(){return globalThis.innerWidth;},get height(){return globalThis.innerHeight??Math.round(globalThis.innerWidth*0.6);},
+    get availWidth(){return this.width;},get availHeight(){return this.height;},
+    colorDepth:24,pixelDepth:24,orientation:{type:'landscape-primary',angle:0},
+  };
+  Object.defineProperty(globalThis,'screen',{value:Object.freeze(screenObject),enumerable:true,configurable:true});
+  // Everything is treated as visible: a terminal page has no scrolled-away regions, and pages that wait for
+  // an intersection before loading their content would otherwise never show it.
+  class IntersectionObserver {
+    #callback;#targets=[];#queued=false;
+    constructor(callback){
+      if(typeof callback!=='function')throw new TypeError('IntersectionObserver requires a callback');
+      this.#callback=callback;
+    }
+    get root(){return null;}get rootMargin(){return '0px';}get thresholds(){return [0];}
+    observe(target){
+      if(!(target instanceof Element))throw new TypeError('observe requires an Element');
+      if(this.#targets.includes(target))return;
+      if(this.#targets.length>=256)return;
+      this.#targets.push(target);
+      if(this.#queued)return;
+      this.#queued=true;
+      queueMicrotask(()=>{
+        this.#queued=false;
+        const entries=this.#targets.map(node=>({target:node,isIntersecting:true,intersectionRatio:1,time:performance.now(),
+          boundingClientRect:node.getBoundingClientRect(),intersectionRect:node.getBoundingClientRect(),rootBounds:null}));
+        if(entries.length)this.#callback.call(this,entries,this);
+      });
+    }
+    unobserve(target){const at=this.#targets.indexOf(target);if(at>=0)this.#targets.splice(at,1);}
+    disconnect(){this.#targets.length=0;}
+    takeRecords(){return [];}
+  }
+  class ResizeObserver {
+    constructor(callback){if(typeof callback!=='function')throw new TypeError('ResizeObserver requires a callback');}
+    observe(){}unobserve(){}disconnect(){}
+  }
+  globalThis.IntersectionObserver=IntersectionObserver;globalThis.ResizeObserver=ResizeObserver;
   globalThis.MessageChannel=messaging.MessageChannel;globalThis.MessagePort=messaging.MessagePort;
   globalThis.CSSStyleDeclaration=styles.CSSStyleDeclaration;
   globalThis.getComputedStyle=computedStyles.getComputedStyle;

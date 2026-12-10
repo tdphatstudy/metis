@@ -1039,3 +1039,38 @@ fn document_cookie_is_always_empty_and_ignores_writes() {
     "#,
     );
 }
+
+#[test]
+fn collection_constructors_screen_and_observers_exist_for_pages_that_probe_them() {
+    verify(
+        r#"<p id="a">one</p><p id="b">two</p>"#,
+        r#"
+      check(document.querySelectorAll('p') instanceof NodeList && document.getElementsByTagName('p') instanceof HTMLCollection,'instanceof');
+      check(!({} instanceof NodeList),'plain objects are not collections');
+      NodeList.prototype.forEach=Array.prototype.forEach;
+      reject(()=>new NodeList(),'TypeError');
+      check(screen.width===innerWidth && screen.colorDepth===24 && screen.availWidth===screen.width,'screen');
+      reject(()=>new IntersectionObserver(),'TypeError');
+      const ro=new ResizeObserver(()=>{throw new Error('never fires');});ro.observe(document.body);ro.disconnect();
+    "#,
+    );
+}
+
+#[test]
+fn intersection_observer_reports_every_target_visible_once_and_asynchronously() {
+    let source = "<!doctype html><p id='a'>one</p><p id='b'>two</p><p id='out'>pending</p><script>\
+        const seen=[];let sync=null;\
+        const io=new IntersectionObserver((entries,observer)=>{for(const e of entries)seen.push(e.target.id+':'+e.isIntersecting+':'+e.intersectionRatio);seen.push(observer===io?'same':'other');});\
+        io.observe(document.getElementById('a'));io.observe(document.getElementById('b'));io.observe(document.getElementById('a'));\
+        sync=seen.length;\
+        try{io.observe({});}catch(error){seen.push('rejected:'+error.name);}\
+        setTimeout(()=>{document.getElementById('out').textContent='RESULT sync='+sync+' '+seen.join('|');},0);\
+        </script>";
+    let (html, warnings) = execute(source.as_bytes()).unwrap();
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let text = crate::engine::render(&html, 120).unwrap().text();
+    assert!(
+        text.contains("RESULT sync=0 rejected:TypeError|a:true:1|b:true:1|same"),
+        "{text}"
+    );
+}
