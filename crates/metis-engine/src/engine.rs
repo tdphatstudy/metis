@@ -2577,6 +2577,8 @@ pub fn render_with_policy_in_mode(
     });
     let mut sheet = crate::css::Sheet::new(width);
     let mut requested = Vec::new();
+    // Module hints only use request slots the stylesheets and scripts left over.
+    let mut hints = Vec::new();
     for node in document
         .select(&Selector::parse("style,link,script[src]").expect("static selector"))
         .filter(|node| crate::html_tree::active(*node))
@@ -2597,18 +2599,16 @@ pub fn render_with_policy_in_mode(
                 }) =>
             {
                 if let Some(href) = node.value().attr("href") {
-                    if requested.len() < 32 {
-                        requested.push(Resource {
-                            target: href.into(),
-                            script: true,
-                            nonce: node.value().attr("nonce").map(str::to_owned),
-                            integrity: node.value().attr("integrity").map(str::to_owned),
-                            use_credentials: node
-                                .value()
-                                .attr("crossorigin")
-                                .is_some_and(|value| value.eq_ignore_ascii_case("use-credentials")),
-                        });
-                    }
+                    hints.push(Resource {
+                        target: href.into(),
+                        script: true,
+                        nonce: node.value().attr("nonce").map(str::to_owned),
+                        integrity: node.value().attr("integrity").map(str::to_owned),
+                        use_credentials: node
+                            .value()
+                            .attr("crossorigin")
+                            .is_some_and(|value| value.eq_ignore_ascii_case("use-credentials")),
+                    });
                 }
             }
             "link"
@@ -2661,6 +2661,11 @@ pub fn render_with_policy_in_mode(
                 }
             }
             _ => {}
+        }
+    }
+    for hint in hints {
+        if requested.len() < 32 {
+            requested.push(hint);
         }
     }
     let mut layout = Layout {
@@ -2985,6 +2990,31 @@ fn drop_rows(page: &mut Page, keep: &[bool]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn module_preload_hints_never_crowd_out_stylesheets_and_scripts() {
+        let mut html = String::new();
+        for n in 0..40 {
+            html.push_str(&format!("<link rel=modulepreload href=\"/m{n}.js\">"));
+        }
+        for n in 0..3 {
+            html.push_str(&format!("<link rel=stylesheet href=\"/s{n}.css\">"));
+        }
+        html.push_str("<script src=\"/app.js\"></script><p>x</p>");
+        let page = render_resources(html.as_bytes(), 80, &Default::default()).unwrap();
+        let targets: Vec<&str> = page.resources.iter().map(|r| r.target.as_str()).collect();
+        for needed in ["/s0.css", "/s1.css", "/s2.css", "/app.js"] {
+            assert!(
+                targets.contains(&needed),
+                "{needed} missing from {targets:?}"
+            );
+        }
+        assert!(targets.len() <= 32, "{}", targets.len());
+        assert!(
+            targets.iter().any(|t| t.starts_with("/m")),
+            "hints should fill spare slots"
+        );
+    }
+
     #[test]
     fn visibility_preserves_cells_and_allows_visible_descendants() {
         let page=render("<div>A<span style='visibility:hidden'>界é👨‍👩‍👧‍👦<b>secret</b><em style='visibility:visible'>shown</em></span>Z</div>".as_bytes(),80).unwrap();
