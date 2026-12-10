@@ -60,7 +60,7 @@ try:
                 session.send(b'\x1b');session.wait_for('Count 0')
                 if len(kinds)>1:
                     for path in ['/redirect-policy','/dynamic-policy']:
-                        session.send(('\x0c'+base+path+'\r').encode());session.wait_loaded(base+path);session.wait_for('Image policy fixture')
+                        session.send(('\x0c'+base+path+'\r').encode());session.wait_loaded(base+path);session.wait_for('Image policy fixture');session.wait_until(lambda:path in server.requests,30,path)
                         before=list(server.requests);session.send(b'i');session.wait_for('Images in this page');session.send(b'\r');session.wait_for('Image preview failed:')
                         assert server.requests[len(before):]==(['/redirect-image']if path=='/redirect-policy'else []),server.requests[len(before):]
                         if path=='/redirect-policy':
