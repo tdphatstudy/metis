@@ -332,7 +332,7 @@ struct Place {
     valign: crate::css::Align,
 }
 /// Words up to this many cells are never split by a narrow CSS width.
-const WORD_FLOOR: usize = 12;
+const WORD_FLOOR: usize = 18;
 fn skips_layout(element: ElementRef<'_>) -> bool {
     matches!(
         element.value().name(),
@@ -357,6 +357,9 @@ struct Layout {
     page_width: usize,
     /// Cells (table, flex, grid) currently being laid out: boxes inside one must stay in it.
     nested: usize,
+    /// Normalised text of every link that has some, so an image link whose alt text just repeats
+    /// a neighbouring text link can be shown as one cell instead of printing the title twice.
+    link_texts: std::collections::HashSet<String>,
     left: usize,
     space: bool,
     visited: usize,
@@ -1216,6 +1219,29 @@ impl Layout {
         (min + outer_edges, max + outer_edges, block)
     }
     /// Widens a narrow explicit block width so no word (or image alt text) is chopped.
+    /// The text an image paints. Kept out of `walk` so deep documents do not pay for it in stack
+    /// per level.
+    #[inline(never)]
+    fn image_text<'a>(
+        &self,
+        node: ego_tree::NodeRef<'_, Node>,
+        el: &'a scraper::node::Element,
+        style: &crate::css::Style,
+    ) -> &'a str {
+        let label = image_label(el, style);
+        let repeats_link = el.attr("alt").is_some()
+            && node
+                .ancestors()
+                .any(|a| a.value().as_element().is_some_and(|e| e.name() == "a"))
+            && self
+                .link_texts
+                .contains(&label.split_whitespace().collect::<Vec<_>>().join(" "));
+        if repeats_link {
+            "▪"
+        } else {
+            label
+        }
+    }
     /// Kept out of `walk` so deep documents do not pay for it in stack per level.
     #[inline(never)]
     fn word_floor(
@@ -1678,6 +1704,44 @@ impl Layout {
                 .map(|&i| child_styles[i].clone())
                 .collect();
         }
+        // `grid-template-areas` + `grid-area`: each named item goes to its area's first row and
+        // columns; the items are laid out row by row in that order.
+        let mut area_rows: Vec<Option<usize>> = vec![None; children.len()];
+        let mut area_cols: Vec<Option<(usize, usize)>> = vec![None; children.len()];
+        if !style.flex && !style.grid_areas.is_empty() {
+            let mut boxes: std::collections::HashMap<&str, (usize, usize, usize)> =
+                std::collections::HashMap::new();
+            for (row, names) in style.grid_areas.iter().enumerate() {
+                for (column, name) in names.iter().enumerate() {
+                    if name != "." {
+                        let entry = boxes.entry(name).or_insert((row, column, column));
+                        entry.1 = entry.1.min(column);
+                        entry.2 = entry.2.max(column);
+                    }
+                }
+            }
+            for (index, c) in child_styles.iter().enumerate() {
+                if let Some(&(row, first, last)) =
+                    c.grid_area.as_deref().and_then(|name| boxes.get(name))
+                {
+                    area_rows[index] = Some(row);
+                    area_cols[index] = Some((first, last));
+                }
+            }
+            if area_rows.iter().any(Option::is_some) {
+                let mut order: Vec<usize> = (0..children.len()).collect();
+                order.sort_by_key(|&i| {
+                    (
+                        area_rows[i].unwrap_or(usize::MAX),
+                        area_cols[i].map_or(0, |c| c.0),
+                    )
+                });
+                children = order.iter().map(|&i| children[i]).collect();
+                child_styles = order.iter().map(|&i| child_styles[i].clone()).collect();
+                area_rows = order.iter().map(|&i| area_rows[i]).collect();
+                area_cols = order.iter().map(|&i| area_cols[i]).collect();
+            }
+        }
         if style.flex && style.columns.is_none() {
             self.flex_row(&children, &child_styles, style, depth)?;
             // Keep overlay actions reachable in the terminal without reserving a track.
@@ -1686,10 +1750,15 @@ impl Layout {
             }
             return Ok(true);
         }
-        let mut tracks = style
-            .columns
-            .clone()
-            .unwrap_or_else(|| vec![Track::Fraction(1); children.len().min(16)]);
+        let area_columns = style.grid_areas.iter().map(Vec::len).max().unwrap_or(0);
+        let mut tracks = style.columns.clone().unwrap_or_else(|| {
+            let named = if area_rows.iter().any(Option::is_some) {
+                area_columns
+            } else {
+                children.len().min(16)
+            };
+            vec![Track::Fraction(1); named.max(1)]
+        });
         let available = self.width.saturating_sub(self.left).max(1);
         if let [Track::Auto(minimum)] = tracks[..] {
             // auto-fit / auto-fill: as many equal columns as the minimum allows.
@@ -1740,10 +1809,32 @@ impl Layout {
             };
             widths[index] -= 1;
         }
-        let spans: Vec<usize> = child_styles
+        // Explicit lines (`grid-column: 2 / -2`) give both the span and the first column.
+        let line = |n: i32| -> i64 {
+            if n > 0 {
+                i64::from(n)
+            } else {
+                count as i64 + 2 + i64::from(n)
+            }
+        };
+        let (spans, starts): (Vec<usize>, Vec<Option<usize>>) = child_styles
             .iter()
-            .map(|c| c.grid_span.clamp(1, count))
-            .collect();
+            .enumerate()
+            .map(|(index, c)| {
+                let start = (c.grid_start != 0).then(|| line(c.grid_start).clamp(1, count as i64));
+                let span = if let Some((first, last)) = area_cols[index] {
+                    (last - first + 1).clamp(1, count)
+                } else if c.grid_start != 0 && c.grid_end != 0 {
+                    (line(c.grid_end) - line(c.grid_start)).clamp(1, count as i64) as usize
+                } else {
+                    c.grid_span.clamp(1, count)
+                };
+                let start = area_cols[index]
+                    .map(|(first, _)| first.min(count - 1))
+                    .or(start.map(|s| s as usize - 1));
+                (span, start)
+            })
+            .unzip();
         let places: Vec<Place> = child_styles
             .iter()
             .map(|c| Place {
@@ -1752,7 +1843,10 @@ impl Layout {
             })
             .collect();
         let separator = " ".repeat(gap);
-        if spans.iter().all(|&n| n == 1) {
+        if spans.iter().all(|&n| n == 1)
+            && starts.iter().all(Option::is_none)
+            && area_rows.iter().all(Option::is_none)
+        {
             let rows = children.chunks(count).map(|row| (row, style));
             self.columns(rows, depth, widths, &separator, style.row_gap, &places)?;
         } else {
@@ -1761,23 +1855,34 @@ impl Layout {
             let mut ranges = Vec::new();
             let (mut start, mut used) = (0, 0);
             for (index, &span) in spans.iter().enumerate() {
-                if used > 0 && used + span > count {
+                // An item pinned to a column at or before the cursor starts a new row.
+                let pinned = starts[index].unwrap_or(used);
+                let next_area_row = index > 0 && area_rows[index] != area_rows[index - 1];
+                if used > 0 && (pinned < used || pinned + span > count || next_area_row) {
                     ranges.push(start..index);
                     start = index;
                     used = 0;
                 }
-                used += span;
+                used = starts[index].unwrap_or(used) + span;
             }
             ranges.push(start..children.len());
             for (row_index, range) in ranges.into_iter().enumerate() {
                 let mut row_widths = Vec::new();
-                let mut column = 0;
-                for &span in &spans[range.clone()] {
+                // Columns before the first pinned item stay empty: indent the row by them.
+                let mut column = starts[range.start].unwrap_or(0).min(count - 1);
+                let skipped = widths[..column].iter().sum::<usize>() + gap * column;
+                for index in range.clone() {
+                    let span = spans[index].min(count - column);
+                    column = starts[index].unwrap_or(column).min(count - 1);
+                    let span = span.min(count - column).max(1);
                     row_widths.push(
                         widths[column..column + span].iter().sum::<usize>() + gap * (span - 1),
                     );
                     column += span;
                 }
+                let (saved_left, saved_width) = (self.left, self.width);
+                self.left += skipped;
+                self.width = self.width.saturating_sub(skipped).max(1);
                 if row_index > 0 {
                     self.boundary()?;
                     for _ in 0..style.row_gap {
@@ -1792,6 +1897,8 @@ impl Layout {
                     0,
                     &places[range],
                 )?;
+                self.left = saved_left;
+                self.width = saved_width;
             }
         }
         // Keep overlay actions reachable in the terminal without reserving a track.
@@ -2180,7 +2287,7 @@ impl Layout {
                             });
                         }
                     }
-                    self.normal(image_label(el, &style))?;
+                    self.normal(self.image_text(node, el, &style))?;
                 }
                 if tag == "input" && el.attr("type") != Some("hidden") {
                     let kind = el.attr("type").unwrap_or("text");
@@ -2469,6 +2576,7 @@ pub fn render_with_policy_in_mode(
         width: width.clamp(10, 240),
         page_width: width.clamp(10, 240),
         nested: 0,
+        link_texts: link_texts(&document),
         left: 0,
         space: false,
         visited: 0,
@@ -2504,6 +2612,27 @@ pub fn render_with_policy_in_mode(
     layout.page.validate()?;
     Ok(layout.page)
 }
+/// Normalised, non-trivial text of the document's links that contain no image.
+fn link_texts(document: &Html) -> std::collections::HashSet<String> {
+    let mut found = std::collections::HashSet::new();
+    for node in document.tree.nodes() {
+        let Some(element) = ElementRef::wrap(node) else {
+            continue;
+        };
+        if element.value().name() != "a" || found.len() >= 4096 {
+            continue;
+        }
+        let text = crate::html_tree::text(element)
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        if text.chars().count() >= 12 {
+            found.insert(text);
+        }
+    }
+    found
+}
+
 /// What an image paints in a terminal: its alt text, or a placeholder. A small image with no alt
 /// text (a logo, spacer or tracking pixel) gets one cell instead of "[image]", which would otherwise
 /// widen it into a bordered box several times its own size.
@@ -2550,9 +2679,9 @@ fn drop_invisible_text_colors(page: &mut Page) {
 }
 /// Longest run of empty rows kept as is; taller gaps are tall boxes, ad slots and
 /// spacers whose height means nothing in a terminal.
-const BLANK_RUN_LIMIT: usize = 6;
+const BLANK_RUN_LIMIT: usize = 4;
 /// Rows kept from a longer run.
-const BLANK_RUN_KEEP: usize = 3;
+const BLANK_RUN_KEEP: usize = 2;
 /// Shortens long runs of empty rows. A row that anything points at (link, image,
 /// video, style run, background or border) is never removed, so every position
 /// the page records stays attached to what it was.
@@ -3278,6 +3407,77 @@ mod tests {
         assert!(text.contains("[image] Photo"), "{text}");
         assert!(text.contains("Avatar"), "{text}");
         assert_eq!(page.images.len(), 3);
+    }
+
+    #[test]
+    fn icon_font_ligature_text_is_not_printed() {
+        let html = b"<style>.mi{font-family:'Material Icons'}.fa{font-family:\"Font Awesome 6 Free\",sans-serif}.ok{font-family:Arial,'Material Icons'}</style><a href=/x>Docs <span class=mi>arrow_drop_down</span></a><i class=fa>home</i><p class=ok>Plain text</p>";
+        let page = render(html, 40).unwrap();
+        let text = page.text();
+        assert!(
+            !text.contains("arrow_drop_down") && !text.contains("home"),
+            "{text}"
+        );
+        assert!(
+            text.contains("Docs") && text.contains("Plain text"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn explicit_grid_lines_pin_items_and_leave_leading_columns_empty() {
+        let html = b"<style>.g{display:grid;grid-template-columns:repeat(12,minmax(0,1fr))}.t{grid-column-start:2;grid-column-end:-2}.s{grid-column:1 / span 6}.e{grid-column:7/13}</style><div class=g><h1 class=t>Wide title that spans the middle ten columns</h1><p class=t>Second centred item</p></div><div class=g><p class=s>Left half</p><p class=e>Right half</p></div>";
+        let page = render(html, 120).unwrap();
+        let text = page.text();
+        let title = text.lines().find(|l| l.contains("Wide title")).unwrap();
+        assert!(
+            title.starts_with(' ')
+                && title.contains("Wide title that spans the middle ten columns"),
+            "{text}"
+        );
+        let halves = text.lines().find(|l| l.contains("Left half")).unwrap();
+        assert!(
+            halves.contains("Right half") && halves.find("Right").unwrap() > 50,
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn aria_hidden_copies_of_the_previous_sibling_are_not_printed_twice() {
+        let html = b"<h1>Financial infrastructure to grow your revenue.</h1><h1 aria-hidden=true>Financial infrastructure to grow  your revenue.</h1><p aria-hidden=true>Different but hidden text</p><span aria-hidden=true>x</span>";
+        let text = render(html, 80).unwrap().text();
+        assert_eq!(
+            text.matches("Financial infrastructure").count(),
+            1,
+            "{text}"
+        );
+        assert!(text.contains("Different but hidden text"), "{text}");
+    }
+
+    #[test]
+    fn an_image_link_repeating_a_neighbouring_text_link_does_not_print_the_title_twice() {
+        let html = "<div><a href=/story><img src=t.jpg alt='A very long story title here'></a></div><h3><a href=/story>A very long story title here</a></h3><a href=/o><img src=o.jpg alt='Unrelated photo caption text'></a>".as_bytes();
+        let text = render(html, 80).unwrap().text();
+        assert_eq!(
+            text.matches("A very long story title here").count(),
+            1,
+            "{text}"
+        );
+        assert!(text.contains("Unrelated photo caption text"), "{text}");
+    }
+
+    #[test]
+    fn named_grid_areas_place_sidebar_beside_content_and_footer_below() {
+        let html = b"<style>.g{display:grid;grid-template:min-content 1fr min-content / 10ch minmax(0,1fr);grid-template-areas:'top top' 'side main' 'foot foot'}.a{grid-area:top}.b{grid-area:side}.c{grid-area:main}.d{grid-area:foot}</style><div class=g><footer class=d>FOOTER</footer><main class=c>MAIN CONTENT</main><nav class=b>SIDEBAR</nav><header class=a>TOPBAR</header></div>";
+        let text = render(html, 80).unwrap().text();
+        let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
+        assert!(lines[0].contains("TOPBAR"), "{text}");
+        assert!(
+            lines[1].contains("SIDEBAR") && lines[1].contains("MAIN CONTENT"),
+            "{text}"
+        );
+        assert!(lines[1].find("SIDEBAR") < lines[1].find("MAIN"), "{text}");
+        assert!(lines[2].contains("FOOTER"), "{text}");
     }
 
     #[test]

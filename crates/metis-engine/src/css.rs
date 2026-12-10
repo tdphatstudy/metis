@@ -24,6 +24,10 @@ pub struct Style {
     pub max_width: Option<Length>,
     pub height: Option<usize>,
     pub columns: Option<Vec<Track>>,
+    /// `grid-template-areas`: one list of area names per row (`.` marks an empty cell).
+    pub grid_areas: Vec<Vec<String>>,
+    /// `grid-area: name` of a grid item.
+    pub grid_area: Option<String>,
     pub flex: bool,
     pub flex_grow: f32,
     /// `None` is the CSS initial value of 1.
@@ -40,6 +44,9 @@ pub struct Style {
     pub order: i32,
     /// Columns this grid item spans; `0` is the default of one, `usize::MAX` is `1 / -1`.
     pub grid_span: usize,
+    /// Explicit grid lines of `grid-column` (`0` when not given; negatives count from the end).
+    pub grid_start: i32,
+    pub grid_end: i32,
     pub positioned_outside_flow: bool,
     /// `float`: 0 none, 1 left, 2 right. Runs of floats are laid out as a row.
     pub float_side: u8,
@@ -67,6 +74,35 @@ fn align(value: &str) -> Option<Align> {
         "stretch" | "normal" => Align::Stretch,
         _ => return None,
     })
+}
+/// The quoted rows of `grid-template-areas`, at most 32 by 32.
+fn area_rows(value: &str) -> Vec<Vec<String>> {
+    let mut rows = Vec::new();
+    let mut rest = value;
+    while let Some(open) = rest.find(['"', '\'']) {
+        let quote = rest[open..].chars().next().unwrap_or('"');
+        let Some(close) = rest[open + 1..].find(quote) else {
+            break;
+        };
+        let names: Vec<String> = rest[open + 1..open + 1 + close]
+            .split_whitespace()
+            .take(32)
+            .map(str::to_string)
+            .collect();
+        if !names.is_empty() {
+            rows.push(names);
+        }
+        rest = &rest[open + close + 2..];
+        if rows.len() >= 32 {
+            break;
+        }
+    }
+    rows
+}
+
+/// A numeric grid line (`2`, `-2`); `0` for `auto`, `span n` or anything else.
+fn grid_line(text: &str) -> i32 {
+    text.trim().parse::<i32>().unwrap_or(0).clamp(-256, 256)
 }
 /// `grid-column` forms that only widen an item: `span 2`, `1 / span 2`,
 /// `1 / -1`, `2 / 4`. Explicit start lines are not honored.
@@ -167,6 +203,46 @@ fn border_width(value: &str, vertical: bool) -> Option<usize> {
         },
     }
 }
+/// An `aria-hidden` element repeating the text of the sibling just before it: a decorative copy
+/// (blend-mode overlays, shadow text, carousel clones) that would print the same words twice.
+fn is_decorative_copy(element: ElementRef<'_>) -> bool {
+    if element.value().attr("aria-hidden") != Some("true") {
+        return false;
+    }
+    let normalise = |e: ElementRef<'_>| {
+        crate::html_tree::text(e)
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let own = normalise(element);
+    if own.chars().count() < 12 {
+        return false;
+    }
+    element
+        .prev_siblings()
+        .find_map(ElementRef::wrap)
+        .is_some_and(|previous| normalise(previous) == own)
+}
+
+/// Whether the first family of a `font-family` list is an icon font.
+fn icon_font(value: &str) -> bool {
+    let first = value
+        .split(',')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .trim_matches(['"', '\''])
+        .to_ascii_lowercase();
+    first.ends_with("icons")
+        || first.ends_with("icon")
+        || first.contains("material symbols")
+        || first.contains("font awesome")
+        || first.contains("fontawesome")
+        || first.contains("glyphicon")
+        || first.contains("symbols outlined")
+}
+
 fn border_color(value: &str) -> bool {
     matches!(value, "currentcolor" | "transparent") || crate::colors::rgb(value).is_some()
 }
@@ -256,6 +332,15 @@ impl Length {
     }
 }
 fn length(value: &str, vertical: bool) -> Option<Length> {
+    length_with(value, vertical, 1.0)
+}
+/// Like `length`, for the sizes of boxes and tracks: there an em is the 1.6 columns that a 16px
+/// em measures against the 10px columns `px` uses, so `20rem` and `320px` agree. Spacing
+/// (padding, margins, gaps) keeps an em as one column, since width is the scarce resource.
+fn box_length(value: &str) -> Option<Length> {
+    length_with(value, false, 1.6)
+}
+fn length_with(value: &str, vertical: bool, em_columns: f32) -> Option<Length> {
     let value = value.trim();
     if value == "0" {
         return Some(Length::Cells(0));
@@ -282,8 +367,8 @@ fn length(value: &str, vertical: bool) -> Option<Length> {
     }
     for (suffix, scale) in [
         ("px", if vertical { 16.0 } else { 10.0 }),
-        ("rem", 1.0),
-        ("em", 1.0),
+        ("rem", if vertical { 1.0 } else { 1.0 / em_columns }),
+        ("em", if vertical { 1.0 } else { 1.0 / em_columns }),
         ("ch", 1.0),
     ] {
         if let Some(number) = value.strip_suffix(suffix) {
@@ -404,7 +489,7 @@ fn flex_shorthand(value: &str) -> Option<(f32, f32, Option<Length>)> {
         basis = if *token == "auto" || *token == "content" {
             None
         } else {
-            Some(length(token, false)?)
+            Some(box_length(token)?)
         };
         index += 1;
     }
@@ -426,7 +511,7 @@ fn tracks(value: &str) -> Option<Vec<Track>> {
                 Some(inner) => inner.split_once(',')?.0.trim(),
                 None => track,
             };
-            return Some(vec![Track::Auto(length(minimum, false)?)]);
+            return Some(vec![Track::Auto(box_length(minimum)?)]);
         }
         let count = count.trim().parse::<usize>().ok()?.clamp(1, 16);
         let parsed = tracks(track)?;
@@ -468,7 +553,7 @@ fn tracks(value: &str) -> Option<Vec<Track>> {
         } else if matches!(part, "auto" | "min-content" | "max-content") {
             Track::Fraction(1)
         } else {
-            Track::Fixed(length(part, false)?)
+            Track::Fixed(box_length(part)?)
         });
     }
     (!result.is_empty()).then_some(result)
@@ -856,6 +941,9 @@ fn declarations(text: &str) -> Vec<(String, Value, bool)> {
                 | "background-color"
                 | "background"
                 | "grid-template-columns"
+                | "grid-template-areas"
+                | "grid-template"
+                | "grid-area"
                 | "align-items"
                 | "align-self"
                 | "order"
@@ -874,6 +962,7 @@ fn declarations(text: &str) -> Vec<(String, Value, bool)> {
                 | "column-gap"
                 | "row-gap"
                 | "font-weight"
+                | "font-family"
                 | "box-sizing"
                 | "width"
                 | "min-width"
@@ -968,6 +1057,18 @@ impl Sheet {
         style.fixed && style.has_top && !style.has_bottom && !style.hidden
     }
     pub fn style_allowed(
+        &self,
+        element: ElementRef<'_>,
+        parent: &Style,
+        inline_allowed: bool,
+    ) -> Style {
+        let mut style = self.style_unfiltered(element, parent, inline_allowed);
+        if !style.hidden && is_decorative_copy(element) {
+            style.hidden = true;
+        }
+        style
+    }
+    fn style_unfiltered(
         &self,
         element: ElementRef<'_>,
         parent: &Style,
@@ -1124,7 +1225,12 @@ impl Sheet {
                     .next()
                     .is_some_and(|first| first.starts_with("column"))
             });
-        for (name, value) in values {
+        let icons = values.get("font-family").is_some_and(|v| icon_font(v));
+        // HashMap order differs per process; some declarations (display, float, width...)
+        // interact, so apply them in a fixed order or the same page lays out differently each run.
+        let mut ordered: Vec<(String, String)> = values.into_iter().collect();
+        ordered.sort();
+        for (name, value) in ordered {
             match name.as_str() {
                 "display" => {
                     let display = value.split_ascii_whitespace().collect::<Vec<_>>().join(" ");
@@ -1203,15 +1309,39 @@ impl Sheet {
                     style.positioned_outside_flow = matches!(value.as_str(), "absolute" | "fixed")
                         || value == "inherit" && parent.positioned_outside_flow;
                 }
-                "width" => style.width = length(&value, false),
-                "min-width" => style.min_width = length(&value, false),
-                "max-width" => style.max_width = length(&value, false),
+                "width" => style.width = box_length(&value),
+                "min-width" => style.min_width = box_length(&value),
+                "max-width" => style.max_width = box_length(&value),
                 "height" => style.height = spacing_capped(&value, true, 8),
                 "grid-template-columns" => {
                     // An unsupported value keeps the one-column default instead
                     // of erasing it, so later grid layout stays deterministic.
                     if let Some(parsed) = tracks(&value) {
                         style.columns = Some(parsed);
+                    }
+                }
+                "grid-template-areas" => style.grid_areas = area_rows(&value),
+                "grid-template" => {
+                    // `rows / columns`, where a row may carry an area string.
+                    let (rows, columns) = value.split_once('/').unwrap_or((&value, ""));
+                    let areas = area_rows(rows);
+                    if !areas.is_empty() {
+                        style.grid_areas = areas;
+                    }
+                    if let Some(parsed) = tracks(columns) {
+                        style.columns = Some(parsed);
+                    }
+                }
+                "grid-area" if !value.contains('/') => {
+                    let name = value.trim();
+                    if name != "auto"
+                        && name
+                            .chars()
+                            .all(|c| c.is_alphanumeric() || c == '-' || c == '_')
+                        && !name.starts_with("span")
+                        && name.parse::<i32>().is_err()
+                    {
+                        style.grid_area = Some(name.to_string());
                     }
                 }
                 "align-items" => {
@@ -1231,10 +1361,18 @@ impl Sheet {
                     if let Some(n) = grid_span(&value) {
                         style.grid_span = n;
                     }
+                    let (start, end) = value.split_once('/').unwrap_or((&value, ""));
+                    style.grid_start = grid_line(start);
+                    style.grid_end = grid_line(end);
                 }
                 "grid-column-start" | "grid-column-end" => {
                     if let Some(n) = grid_span(&value) {
                         style.grid_span = n;
+                    }
+                    if name == "grid-column-start" {
+                        style.grid_start = grid_line(&value);
+                    } else {
+                        style.grid_end = grid_line(&value);
                     }
                 }
                 "flex-direction" if value.starts_with("column") => style.flex = false,
@@ -1355,6 +1493,11 @@ impl Sheet {
                 }
                 _ => {}
             }
+        }
+        // Icon fonts (Material Icons, Font Awesome...) draw glyphs from ligature text such as
+        // "arrow_drop_down" that a terminal would print literally.
+        if icons {
+            style.hidden = true;
         }
         if column {
             style.flex = false;

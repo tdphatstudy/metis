@@ -368,3 +368,17 @@ The metrics catch symptoms, not whether text sits in the right place. This is su
   hundred on `:root`, and the old limit silently dropped every variable on the element.
 - Blank-row share rose on Tailwind, Stripe and DEV once their variables resolved, because real
   spacing now applies. Those baselines were updated deliberately, not hidden.
+
+### Layout evidence added with the named-grid and determinism work (supporting only)
+
+- CSS declarations were applied in `HashMap` order, so some pages (Wikinews) laid out to 321, 462,
+  1224 or 2928 rows on different runs. They are now applied in sorted order and the corpus renders
+  are byte-identical across runs, except pages whose own script calls `Math.random` (sqlite.org
+  shuffles its sponsor logos).
+- Grid: explicit lines (`grid-column: 2 / -2`), `grid-template-areas` with `grid-area`, and the
+  `grid-template` shorthand now place items; Wikipedia's sidebar now sits beside the article.
+  Subgrid, `grid-row` and dense auto-placement remain unsupported.
+- Sizes in `em`/`rem` for widths, max-widths and tracks use 1.6 columns per em (16px against 10px
+  columns). Padding, margins and gaps keep one column per em.
+- Icon-font ligature text (`arrow_drop_down`), `aria-hidden` copies of the preceding sibling and
+  image links repeating a neighbouring text link are not printed twice.
