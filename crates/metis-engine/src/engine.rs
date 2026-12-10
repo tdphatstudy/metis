@@ -385,6 +385,34 @@ fn href_label(target: &str) -> Option<String> {
     (text.chars().any(char::is_alphanumeric)).then(|| text.to_owned())
 }
 
+/// True when `word` has a place to break that is not its last character.
+fn has_break_point(word: &str) -> bool {
+    word.char_indices()
+        .any(|(at, c)| matches!(c, '/' | '-' | '_' | '.') && at + c.len_utf8() < word.len())
+}
+
+/// Splits after each `/`, `-`, `_` or `.` that is followed by something, keeping the separator
+/// with the text before it. A separator run such as `--` or `./` stays together.
+fn break_pieces(word: &str) -> Vec<&str> {
+    let mut pieces = Vec::new();
+    let mut start = 0;
+    let mut chars = word.char_indices().peekable();
+    while let Some((at, c)) = chars.next() {
+        if matches!(c, '/' | '-' | '_' | '.') {
+            let end = at + c.len_utf8();
+            let next_is_separator = chars
+                .peek()
+                .is_some_and(|(_, n)| matches!(n, '/' | '-' | '_' | '.'));
+            if end < word.len() && !next_is_separator {
+                pieces.push(&word[start..end]);
+                start = end;
+            }
+        }
+    }
+    pieces.push(&word[start..]);
+    pieces
+}
+
 #[inline(never)]
 fn painted_label(label: &str, node: NodeRef<'_, Node>) -> String {
     if label.is_empty() {
@@ -655,6 +683,22 @@ impl Layout {
         Ok(())
     }
     fn word(&mut self, word: &str) -> Result<()> {
+        self.indent()?;
+        let width = UnicodeWidthStr::width(word);
+        // A token wider than the whole box, or one that would push a link marker onto a row of its
+        // own, is cut after `/`, `-`, `_` or `.` (the break points UAX #14 allows) instead of
+        // inside a word. Only its first piece may be preceded by a space.
+        let room = self.width.saturating_sub(self.left);
+        let overflows = self.cells + usize::from(self.space) + width > self.width;
+        if (width > room || overflows && self.marker_only_line()) && has_break_point(word) {
+            for piece in break_pieces(word) {
+                self.whole_word(piece)?;
+            }
+            return Ok(());
+        }
+        self.whole_word(word)
+    }
+    fn whole_word(&mut self, word: &str) -> Result<()> {
         self.indent()?;
         let width = UnicodeWidthStr::width(word);
         if self.cells > self.left && self.cells + usize::from(self.space) + width > self.width {
@@ -3021,6 +3065,35 @@ fn drop_rows(page: &mut Page, keep: &[bool]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn long_tokens_break_after_separators_and_keep_their_link_marker_on_the_row() {
+        let narrow = "<div style=\"width:120px\"><a href=\"/x\">Azure/azure-sdk-for-go</a></div>";
+        let text = render(narrow.as_bytes(), 80).unwrap().text();
+        let rows: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
+        assert!(
+            rows[0].starts_with("[1]") && rows[0].contains("Azure/"),
+            "{text}"
+        );
+        assert!(
+            text.contains("sdk-for-go") && !text.contains("sdk-fo\n"),
+            "{text}"
+        );
+        // Nothing but a plain word: still moves whole to the next row rather than being cut.
+        let plain = "<div style=\"width:100px\">go to <b>Documentation</b></div>";
+        let text = render(plain.as_bytes(), 80).unwrap().text();
+        assert!(text.contains("Documentation"), "{text}");
+        // A URL wider than the page breaks after a slash, not inside a path segment.
+        let url = "<p>https://example.test/some/very/long/path/segment/that/goes/on/and/on/forever/and/ever/index.html</p>";
+        let text = render(url.as_bytes(), 40).unwrap().text();
+        for row in text.lines() {
+            assert!(row.chars().count() <= 40, "{row}");
+        }
+        assert!(text.lines().next().unwrap().ends_with('/'), "{text}");
+        assert_eq!(break_pieces("a/b--c.d"), ["a/", "b--", "c.", "d"]);
+        assert_eq!(break_pieces("trailing/"), ["trailing/"]);
+        assert!(!has_break_point("plain") && !has_break_point("end/") && has_break_point("a-b"));
+    }
+
     #[test]
     fn replaced_elements_do_not_pad_their_box_out_to_the_css_height() {
         let tall = "<style>img{display:block;height:150px;width:100%}</style><p>before</p>\
