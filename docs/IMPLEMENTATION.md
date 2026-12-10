@@ -401,7 +401,9 @@ which the runtime does not execute (this inference was not verified against YouT
 
 ## ES module scripts: design notes (not implemented)
 
-Status: `<script type=module>` is skipped with the warning "JavaScript modules are unsupported". Modern sites
+Status: import-free `<script type=module>` scripts now run (deferred, strict, in order; a `nomodule` fallback on the page
+takes precedence). Anything with `import`/`import()` fails closed ("could not load module"). Module requests still use the
+classic-script fetch path in the broker, so the per-module CORS requirement is not enforced yet. Modern sites
 (YouTube's Custom Elements path, many framework apps) depend on it, so it blocks further render fidelity work.
 
 Findings from reading the code:

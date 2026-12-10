@@ -22,7 +22,7 @@ HTML and scripts are decoded as UTF-8 with replacement for invalid sequences. Ot
 
 QuickJS executes classic inline and same-origin external scripts. Each active document keeps one VM for click/input/change/submit events, Promise jobs, timeouts and intervals. Timers use elapsed monotonic time, pause when a tab is suspended and may be reset when its VM is recreated. Background tabs keep bounded source/resource snapshots and UI state; JavaScript heap state is not preserved across suspension.
 
-DOM subset: documentElement/head/body/title, getElementById, basic tag/class/id/descendant queries, createElement/createTextNode, textContent/innerText, attributes, classList, style, node insertion/removal, form values and bubbling events with preventDefault. Unsupported APIs fail in the script without granting native capabilities. Modules, fetch/XHR, WebSocket, workers, iframe execution and WebAssembly are not exposed.
+DOM subset: documentElement/head/body/title, getElementById, basic tag/class/id/descendant queries, createElement/createTextNode, textContent/innerText, attributes, classList, style, node insertion/removal, form values and bubbling events with preventDefault. Unsupported APIs fail in the script without granting native capabilities. Self-contained `<script type=module>` scripts (no `import`, deferred, strict, ordered) run; any `import` statement or dynamic `import()` fails closed because the worker installs no module loader. A page that ships a `nomodule` script keeps using that fallback instead of running its modules. WebSocket, workers, iframe execution and WebAssembly are not exposed.
 
 There are no Node.js, filesystem, shell or native networking bindings. Resource requests are handled by the broker under policy and byte limits.
 

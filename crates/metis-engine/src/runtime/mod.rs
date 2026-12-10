@@ -23,6 +23,7 @@ struct ClassicScript<'a> {
     index: usize,
     external: bool,
     deferred: bool,
+    module: bool,
 }
 
 // Resource tests use wall deadlines, and Metis admits one document VM at a
@@ -445,15 +446,21 @@ impl Session {
         let mut script_indices = HashMap::new();
         let mut warnings = Vec::new();
         let (mut executable, mut unavailable) = (0, 0);
+        let has_nomodule = document
+            .select(&Selector::parse("script[nomodule]").expect("static selector"))
+            .any(|node| crate::html_tree::active(node));
         for script in document
             .select(&Selector::parse("script").expect("static selector"))
             .filter(|node| crate::html_tree::active(*node))
         {
             let kind = script.value().attr("type").unwrap_or("");
-            if !matches!(kind, "" | "text/javascript" | "application/javascript") {
-                if kind == "module" {
-                    warnings.push("JavaScript modules are unsupported".into());
-                }
+            let module = kind.eq_ignore_ascii_case("module");
+            if !module && !matches!(kind, "" | "text/javascript" | "application/javascript") {
+                continue;
+            }
+            // Only import-free modules can run. A page that ships a `nomodule` fallback keeps
+            // using that fallback instead of running both.
+            if module && has_nomodule {
                 continue;
             }
             let attrs = script.value();
@@ -503,9 +510,12 @@ impl Session {
                 slot,
                 index: executable,
                 external: src.is_some(),
-                deferred: src.is_some()
-                    && attrs.attr("defer").is_some()
-                    && attrs.attr("async").is_none(),
+                // Module scripts are deferred by default, whatever their attributes.
+                deferred: module
+                    || (src.is_some()
+                        && attrs.attr("defer").is_some()
+                        && attrs.attr("async").is_none()),
+                module,
             });
         }
         scripts.sort_by_key(|script| script.deferred);
@@ -743,8 +753,19 @@ impl Session {
                 options.strict = false;
                 options.filename = Some(format!("metis-script-{index}"));
                 script_state.set("index", script.slot)?;
-                let evaluation =
-                    ctx.eval_with_options::<(), _>(source.into_owned().into_bytes(), options);
+                let evaluation = if script.module {
+                    // No module loader is installed, so any `import` fails closed instead
+                    // of reaching the network from inside the worker.
+                    rquickjs::Module::declare(
+                        ctx.clone(),
+                        format!("metis-module-{index}"),
+                        source.into_owned().into_bytes(),
+                    )
+                    .and_then(|module| module.eval())
+                    .map(|_| ())
+                } else {
+                    ctx.eval_with_options::<(), _>(source.into_owned().into_bytes(), options)
+                };
                 if let Err(failure) = evaluation {
                     if !cpu_budget::overdue(&deadline) {
                         let (error, detail) = if matches!(failure, rquickjs::Error::Exception) {
@@ -1662,6 +1683,73 @@ mod tests {
             "delayed"
         );
     }
+    #[test]
+    fn import_free_module_scripts_run_deferred_in_strict_mode_and_importing_ones_fail_closed() {
+        let html = br#"
+            <script>var order=[];</script>
+            <script type="module">order.push('inline:'+document.readyState+':'+typeof this);</script>
+            <script type="module" src="/ext.js"></script>
+            <script type="module" src="/imports.js"></script>
+            <script>order.push('classic:'+document.readyState);</script>
+            <p id="result">Pending</p>
+            <script>
+                document.addEventListener('DOMContentLoaded',()=>{
+                    document.getElementById('result').textContent=order.join(' ');
+                });
+            </script>
+        "#;
+        let resources = BTreeMap::from([
+            (
+                "/ext.js".into(),
+                "export const x=1; order.push('ext:'+x);".into(),
+            ),
+            (
+                "/imports.js".into(),
+                "import {y} from './dep.js'; order.push('imports:'+y);".into(),
+            ),
+        ]);
+        let (html, warnings) = execute_resources(html, &resources).unwrap();
+        let html = String::from_utf8(html).unwrap();
+        assert!(
+            html.contains("classic:loading inline:interactive:undefined ext:1"),
+            "{html} {warnings:?}"
+        );
+        assert!(!html.contains("imports:"), "{html}");
+        assert!(
+            warnings.iter().any(|w| w.contains("could not load module")),
+            "{warnings:?}"
+        );
+    }
+
+    #[test]
+    fn module_scripts_obey_script_csp_like_classic_scripts() {
+        let html = br#"
+            <meta http-equiv="Content-Security-Policy" content="script-src 'self'">
+            <p id="result">Pending</p>
+            <script type="module">document.getElementById('result').textContent='ran';</script>
+        "#;
+        let (html, warnings) = execute_resources(html, &BTreeMap::new()).unwrap();
+        let html = String::from_utf8(html).unwrap();
+        assert!(!html.contains(">ran<"), "{html}");
+        assert!(
+            warnings.iter().any(|w| w.contains("blocked by CSP")),
+            "{warnings:?}"
+        );
+    }
+
+    #[test]
+    fn module_scripts_defer_to_a_nomodule_fallback() {
+        let html = br#"
+            <script type="module">document.getElementById('result').textContent+='module ';</script>
+            <script nomodule>document.getElementById('result').textContent+='fallback ';</script>
+            <p id="result"></p>
+            <script>document.addEventListener('DOMContentLoaded',()=>{});</script>
+        "#;
+        let (html, _) = execute_resources(html, &BTreeMap::new()).unwrap();
+        let html = String::from_utf8(html).unwrap();
+        assert!(!html.contains("module "), "{html}");
+    }
+
     #[test]
     fn deferred_classic_scripts_run_in_order_after_interactive_and_before_dom_content_loaded() {
         let html = br#"
