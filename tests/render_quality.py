@@ -177,8 +177,10 @@ def fetch_js(only=None):
             (cache / f.name).write_bytes(f.read_bytes())
         n = 1000
         have = set()
-        for m in re.finditer(r"<script\b[^>]*\bsrc=[\"']([^\"']+)", text):
-            raw = m.group(1).replace("&amp;", "&")
+        hints = [m.group(1) for m in re.finditer(r"<link\b[^>]*\brel=[\"']modulepreload[\"'][^>]*\bhref=[\"']([^\"']+)", text)]
+        hints += [m.group(1) for m in re.finditer(r"<link\b[^>]*\bhref=[\"']([^\"']+)[\"'][^>]*\brel=[\"']modulepreload", text)]
+        for raw in [m.group(1) for m in re.finditer(r"<script\b[^>]*\bsrc=[\"']([^\"']+)", text)] + hints:
+            raw = raw.replace("&amp;", "&")
             if raw in have or raw.startswith("data:"):
                 continue
             body = curl(urllib.parse.urljoin(url, raw))

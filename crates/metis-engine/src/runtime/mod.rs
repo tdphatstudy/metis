@@ -17,13 +17,86 @@ mod url_parser;
 
 const MAX_CLASSIC_SCRIPTS: usize = 100;
 
+type BuildContext = (
+    usize,
+    Option<crate::protocol::NavigationTiming>,
+    Option<(String, url::Url)>,
+    HashMap<String, String>,
+);
+
+/// Resolves `import` specifiers against the importing module's address. Bare specifiers need an
+/// import map, which Metis does not implement, so they fail instead of guessing.
+struct ModuleResolver(Rc<Cell<bool>>);
+
+impl rquickjs::loader::Resolver for ModuleResolver {
+    fn resolve<'js>(
+        &mut self,
+        _ctx: &rquickjs::Ctx<'js>,
+        base: &str,
+        name: &str,
+        _attributes: Option<rquickjs::loader::ImportAttributes<'js>>,
+    ) -> rquickjs::Result<String> {
+        // Until the page's scripts start, only the embedded parser's own modules exist and
+        // they import each other by plain name, exactly as with no loader installed.
+        if !self.0.get() {
+            if !name.starts_with('.') {
+                return Ok(name.to_owned());
+            }
+            let mut parts: Vec<&str> = base.split('/').collect();
+            parts.pop();
+            for part in name.split('/') {
+                match part {
+                    "." => {}
+                    ".." => {
+                        parts.pop();
+                    }
+                    other => parts.push(other),
+                }
+            }
+            return Ok(parts.join("/"));
+        }
+        let relative = name.starts_with("./") || name.starts_with("../") || name.starts_with('/');
+        let resolved = if relative {
+            url::Url::parse(base).and_then(|base| base.join(name)).ok()
+        } else {
+            url::Url::parse(name).ok()
+        };
+        resolved
+            .filter(|url| matches!(url.scheme(), "http" | "https"))
+            .map(|mut url| {
+                url.set_fragment(None);
+                url.to_string()
+            })
+            .ok_or_else(|| rquickjs::Error::new_resolving(base, name))
+    }
+}
+
+/// The document's prefetched scripts keyed by absolute address; nothing else is loadable.
+struct ModuleSet(HashMap<String, String>, Rc<Cell<bool>>);
+
+impl rquickjs::loader::Loader for ModuleSet {
+    fn load<'js>(
+        &mut self,
+        ctx: &rquickjs::Ctx<'js>,
+        name: &str,
+        _attributes: Option<rquickjs::loader::ImportAttributes<'js>>,
+    ) -> rquickjs::Result<rquickjs::Module<'js, rquickjs::module::Declared>> {
+        let source = self
+            .0
+            .get(name)
+            .filter(|_| self.1.get())
+            .ok_or_else(|| rquickjs::Error::new_loading(name))?;
+        rquickjs::Module::declare(ctx.clone(), name, source.as_bytes().to_vec())
+    }
+}
+
 struct ClassicScript<'a> {
     source: Option<Cow<'a, str>>,
     slot: usize,
     index: usize,
     external: bool,
     deferred: bool,
-    module: bool,
+    module: Option<String>,
 }
 
 // Resource tests use wall deadlines, and Metis admits one document VM at a
@@ -446,6 +519,7 @@ impl Session {
         let mut script_indices = HashMap::new();
         let mut warnings = Vec::new();
         let (mut executable, mut unavailable) = (0, 0);
+        let mut inline_modules = 0usize;
         let has_nomodule = document
             .select(&Selector::parse("script[nomodule]").expect("static selector"))
             .any(|node| crate::html_tree::active(node));
@@ -462,6 +536,9 @@ impl Session {
             // using that fallback instead of running both.
             if module && has_nomodule {
                 continue;
+            }
+            if module {
+                inline_modules += 1;
             }
             let attrs = script.value();
             let src = attrs.attr("src");
@@ -515,10 +592,47 @@ impl Session {
                     || (src.is_some()
                         && attrs.attr("defer").is_some()
                         && attrs.attr("async").is_none()),
-                module,
+                // Entry modules are named by their absolute address, so an `import` of the same
+                // address finds the declared module instead of declaring it twice.
+                module: module.then(|| {
+                    src.and_then(|src| resource_base.join(src).ok())
+                        .map_or_else(
+                            || format!("{}#metis-inline-module-{inline_modules}", resource_base),
+                            |url| url.to_string(),
+                        )
+                }),
             });
         }
         scripts.sort_by_key(|script| script.deferred);
+        // Prefetched scripts and `modulepreload` hints are the only modules `import` can reach.
+        let mut modules = HashMap::new();
+        let sources =
+            Selector::parse("script[src], link[rel~=modulepreload]").expect("static selector");
+        for node in document
+            .select(&sources)
+            .filter(|n| crate::html_tree::active(*n))
+        {
+            let attrs = node.value();
+            let Some(target) = attrs.attr("src").or_else(|| attrs.attr("href")) else {
+                continue;
+            };
+            let Ok(url) = resource_base.join(target) else {
+                continue;
+            };
+            if !policy.resource_integrity(&url, true, attrs.attr("nonce"), attrs.attr("integrity"))
+            {
+                continue;
+            }
+            if let Some(body) = resources.get(target).filter(|body| {
+                attrs
+                    .attr("integrity")
+                    .is_none_or(|s| crate::csp::integrity_matches(s, body))
+            }) {
+                modules
+                    .entry(url.to_string())
+                    .or_insert_with(|| body.clone());
+            }
+        }
         let dom = from_node(
             document.tree.root(),
             0,
@@ -543,7 +657,7 @@ impl Session {
             policy,
             limits,
             base,
-            (columns, timing, admitted_base),
+            (columns, timing, admitted_base, modules),
         )
     }
 
@@ -554,11 +668,7 @@ impl Session {
         policy: crate::csp::Policy,
         limits: &crate::limits::Limits,
         document_url: &str,
-        (columns, timing, admitted_base): (
-            usize,
-            Option<crate::protocol::NavigationTiming>,
-            Option<(String, url::Url)>,
-        ),
+        (columns, timing, admitted_base, modules): BuildContext,
     ) -> Result<Self> {
         fn strip_handlers(node: &mut DomNode, policy: &crate::csp::Policy) {
             node.attrs.retain(|key, value| {
@@ -604,6 +714,11 @@ impl Session {
         let gc_threshold =
             (limits.mode == crate::limits::ResourceMode::Expanded).then_some(heap_limit * 2 / 3);
         runtime.set_max_stack_size(limits.mode.javascript_stack_bytes());
+        let modules_armed = Rc::new(Cell::new(false));
+        runtime.set_loader(
+            ModuleResolver(modules_armed.clone()),
+            ModuleSet(modules, modules_armed.clone()),
+        );
         let startup_budget = Duration::from_millis(limits.javascript_startup_timeout_ms());
         let deadline = Rc::new(Cell::new(Instant::now()));
         cpu_budget::arm(&deadline, startup_budget);
@@ -729,6 +844,8 @@ impl Session {
                 }
                 Self::ensure_budget(&deadline)
             };
+            // The embedded parser modules above were declared before the page's graph was reachable.
+            modules_armed.set(true);
             let interactive: rquickjs::Function = bridge.get("interactive")?;
             let mut is_interactive = false;
             for script in scripts {
@@ -753,16 +870,12 @@ impl Session {
                 options.strict = false;
                 options.filename = Some(format!("metis-script-{index}"));
                 script_state.set("index", script.slot)?;
-                let evaluation = if script.module {
-                    // No module loader is installed, so any `import` fails closed instead
-                    // of reaching the network from inside the worker.
-                    rquickjs::Module::declare(
-                        ctx.clone(),
-                        format!("metis-module-{index}"),
-                        source.into_owned().into_bytes(),
-                    )
-                    .and_then(|module| module.eval())
-                    .map(|_| ())
+                let evaluation = if let Some(name) = script.module.as_deref() {
+                    // The loader only serves the document's prefetched scripts, so an
+                    // `import` outside that set fails closed instead of reaching the network.
+                    rquickjs::Module::declare(ctx.clone(), name, source.into_owned().into_bytes())
+                        .and_then(|module| module.eval())
+                        .map(|_| ())
                 } else {
                     ctx.eval_with_options::<(), _>(source.into_owned().into_bytes(), options)
                 };
@@ -1716,9 +1829,98 @@ mod tests {
         );
         assert!(!html.contains("imports:"), "{html}");
         assert!(
-            warnings.iter().any(|w| w.contains("could not load module")),
+            warnings.iter().any(|w| w.contains("Error loading module")),
             "{warnings:?}"
         );
+    }
+
+    #[test]
+    fn modules_import_only_from_the_prefetched_graph() {
+        let html = br#"
+            <base href="https://example.test/app/">
+            <link rel="modulepreload" href="lib/dep.js">
+            <link rel="modulepreload" href="lib/shared.js">
+            <script>var out=[];</script>
+            <script type="module">
+                import {dep} from './lib/dep.js';
+                import shared from './lib/shared.js';
+                out.push('main:'+dep+':'+shared);
+            </script>
+            <p id="result">Pending</p>
+            <script>document.addEventListener('DOMContentLoaded',()=>{
+                document.getElementById('result').textContent=out.join(' ');});</script>
+        "#;
+        let resources = BTreeMap::from([
+            (
+                "lib/dep.js".into(),
+                "import shared from './shared.js'; export const dep='d'+shared;".into(),
+            ),
+            ("lib/shared.js".into(), "export default 's';".into()),
+        ]);
+        let (html, warnings) = execute_resources(html, &resources).unwrap();
+        let html = String::from_utf8(html).unwrap();
+        assert!(html.contains("main:ds:s"), "{html} {warnings:?}");
+    }
+
+    #[test]
+    fn module_imports_fail_closed_for_missing_bare_cross_scheme_and_cyclic_graphs() {
+        for (import, resource) in [
+            ("import './missing.js';", None),
+            ("import 'bare-package';", None),
+            ("import 'data:text/javascript,export default 1';", None),
+            ("import 'file:///etc/passwd';", None),
+            (
+                "import './a.js';",
+                Some("import './b.js'; export const a=1;"),
+            ),
+        ] {
+            let html = format!(
+                r#"<base href="https://example.test/"><link rel="modulepreload" href="a.js">
+                <link rel="modulepreload" href="b.js">
+                <script>var ran=false;</script>
+                <script type="module">{import} ran=true;</script>
+                <p id="r"></p>
+                <script>document.addEventListener('DOMContentLoaded',()=>{{
+                    document.getElementById('r').textContent='ran='+ran;}});</script>"#
+            );
+            let mut resources = BTreeMap::new();
+            if let Some(body) = resource {
+                resources.insert("a.js".into(), body.into());
+                resources.insert("b.js".into(), "import './a.js'; export const b=2;".into());
+            }
+            let (out, warnings) = execute_resources(html.as_bytes(), &resources).unwrap();
+            let out = String::from_utf8(out).unwrap();
+            // The cyclic case is legal and runs; every other import must not run the module body.
+            if resource.is_some() {
+                assert!(out.contains("ran=true"), "{import}: {out} {warnings:?}");
+            } else {
+                assert!(out.contains("ran=false"), "{import}: {out} {warnings:?}");
+                assert!(!warnings.is_empty(), "{import}: {warnings:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn module_graph_respects_script_csp_and_integrity() {
+        let html = br#"
+            <meta http-equiv="Content-Security-Policy" content="script-src 'unsafe-inline' https://example.test">
+            <base href="https://example.test/">
+            <link rel="modulepreload" href="https://evil.test/x.js">
+            <link rel="modulepreload" href="ok.js" integrity="sha256-AAAA">
+            <script>var ran=false;</script>
+            <script type="module">import 'https://evil.test/x.js'; ran=true;</script>
+            <script type="module">import './ok.js'; ran=true;</script>
+            <p id="r"></p>
+            <script>document.addEventListener('DOMContentLoaded',()=>{
+                document.getElementById('r').textContent='ran='+ran;});</script>
+        "#;
+        let resources = BTreeMap::from([
+            ("https://evil.test/x.js".into(), "export default 1;".into()),
+            ("ok.js".into(), "export default 2;".into()),
+        ]);
+        let (out, warnings) = execute_resources(html, &resources).unwrap();
+        let out = String::from_utf8(out).unwrap();
+        assert!(out.contains("ran=false"), "{out} {warnings:?}");
     }
 
     #[test]

@@ -2577,6 +2577,29 @@ pub fn render_with_policy_in_mode(
                     sheet.add(&text);
                 }
             }
+            // Module graph hints: fetched like scripts so the worker can resolve `import`
+            // from this prefetched set without any network access of its own.
+            "link"
+                if node.value().attr("rel").is_some_and(|r| {
+                    r.split_whitespace()
+                        .any(|s| s.eq_ignore_ascii_case("modulepreload"))
+                }) =>
+            {
+                if let Some(href) = node.value().attr("href") {
+                    if requested.len() < 32 {
+                        requested.push(Resource {
+                            target: href.into(),
+                            script: true,
+                            nonce: node.value().attr("nonce").map(str::to_owned),
+                            integrity: node.value().attr("integrity").map(str::to_owned),
+                            use_credentials: node
+                                .value()
+                                .attr("crossorigin")
+                                .is_some_and(|value| value.eq_ignore_ascii_case("use-credentials")),
+                        });
+                    }
+                }
+            }
             "link"
                 if node.value().attr("rel").is_some_and(|r| {
                     r.split_whitespace()
