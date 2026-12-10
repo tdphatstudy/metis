@@ -2662,6 +2662,35 @@ mod tests {
         assert_eq!(second - first, 3, "{text}");
     }
     #[test]
+    fn large_sheets_index_rules_and_visually_hidden_text_stays_readable() {
+        // A 300 KB sheet used to be dropped whole; rules past the first
+        // two thousand were ignored. The dropdown rule below sits after both.
+        let mut css = String::new();
+        for i in 0..6000 {
+            css.push_str(&format!(
+                ".pad{i}{{color:#123456}}.pad{i} a:hover{{color:red}}\n"
+            ));
+        }
+        css.push_str(
+            ".menu .drop{visibility:hidden}.menu:not(.open) > .drop{display:none}\
+            .sm\\:x{display:none}.vh{position:absolute;width:1px;height:1px;overflow:hidden}",
+        );
+        let html = format!(
+            "<style>{css}</style><div class=menu><button>Products</button>\
+             <div class=drop><a href='/d'>HIDDEN DROPDOWN</a></div></div>\
+             <p class='sm:x'>ESCAPED HIDDEN</p><span class=vh>Navigation Menu</span>"
+        );
+        assert!(html.len() > 200_000);
+        let text = render(html.as_bytes(), 60).unwrap().text();
+        assert!(text.contains("Products"), "{text}");
+        assert!(!text.contains("HIDDEN DROPDOWN"), "{text}");
+        assert!(!text.contains("ESCAPED HIDDEN"), "{text}");
+        assert!(
+            text.lines().any(|l| l.contains("Navigation Menu")),
+            "visually hidden text must not wrap per character: {text}"
+        );
+    }
+    #[test]
     fn top_fixed_bar_late_in_the_dom_is_laid_out_first_once() {
         // YouTube-style: the player shell precedes the app shell that holds the
         // fixed masthead; a browser paints that bar over the top of the page.

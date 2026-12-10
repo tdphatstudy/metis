@@ -451,9 +451,75 @@ struct Rule {
     specificity: u32,
     declarations: Vec<(String, Value, bool)>,
 }
+/// Largest single stylesheet and total rule count. Real sites ship megabytes of
+/// CSS; matching stays cheap because rules are looked up by their rightmost
+/// compound (id, class or tag) instead of being tried one by one.
+const MAX_SHEET_BYTES: usize = 4_000_000;
+const MAX_RULES: usize = 60_000;
+#[derive(Clone, Default)]
+struct RuleIndex {
+    ids: HashMap<String, Vec<usize>>,
+    classes: HashMap<String, Vec<usize>>,
+    tags: HashMap<String, Vec<usize>>,
+    /// Rules whose rightmost compound has no id, class or tag to key on.
+    other: Vec<usize>,
+}
+/// The part of a selector's rightmost compound every matching element must
+/// carry: `(kind, name)` with kind `#`, `.` or `t`; `None` when there is none.
+fn rule_key(selector: &str) -> Option<(char, String)> {
+    let mut start = 0;
+    let (mut round, mut square) = (0usize, 0usize);
+    for (index, c) in selector.char_indices() {
+        match c {
+            '(' => round += 1,
+            ')' => round = round.saturating_sub(1),
+            '[' => square += 1,
+            ']' => square = square.saturating_sub(1),
+            c if round == 0
+                && square == 0
+                && (c.is_whitespace() || matches!(c, '>' | '+' | '~')) =>
+            {
+                start = index + c.len_utf8();
+            }
+            _ => {}
+        }
+    }
+    let compound = &selector[start..];
+    if compound.contains(['\\', '|']) {
+        return None;
+    }
+    let (mut tag, mut id, mut class) = (None, None, None);
+    let (mut round, mut square) = (0usize, 0usize);
+    let name_at = |from: usize| {
+        compound[from..]
+            .chars()
+            .take_while(|c| c.is_alphanumeric() || matches!(c, '-' | '_'))
+            .collect::<String>()
+    };
+    for (index, c) in compound.char_indices() {
+        match c {
+            '(' => round += 1,
+            ')' => round = round.saturating_sub(1),
+            '[' => square += 1,
+            ']' => square = square.saturating_sub(1),
+            '#' if round == 0 && square == 0 && id.is_none() => id = Some(name_at(index + 1)),
+            '.' if round == 0 && square == 0 && class.is_none() => class = Some(name_at(index + 1)),
+            c if index == 0 && (c.is_alphabetic()) => tag = Some(name_at(0)),
+            _ => {}
+        }
+    }
+    id.filter(|n| !n.is_empty())
+        .map(|n| ('#', n))
+        .or_else(|| class.filter(|n| !n.is_empty()).map(|n| ('.', n)))
+        .or_else(|| {
+            tag.filter(|n| !n.is_empty())
+                .map(|n| ('t', n.to_ascii_lowercase()))
+        })
+}
 #[derive(Clone)]
 pub struct Sheet {
     rules: Vec<Rule>,
+    index: RuleIndex,
     columns: usize,
 }
 impl Default for Sheet {
@@ -807,6 +873,7 @@ impl Sheet {
     pub fn new(columns: usize) -> Self {
         Self {
             rules: Vec::new(),
+            index: RuleIndex::default(),
             columns: columns.clamp(10, 240),
         }
     }
@@ -817,7 +884,7 @@ impl Sheet {
         self.add_nested(text, 0);
     }
     fn add_nested(&mut self, text: &str, depth: usize) {
-        if text.len() > 200_000 || depth >= 16 {
+        if text.len() > MAX_SHEET_BYTES || depth >= 16 {
             return;
         }
         for rule in crate::css_rules::rules(text) {
@@ -828,10 +895,17 @@ impl Sheet {
                 continue;
             }
             for selector in crate::css_rules::selectors(&rule.prelude) {
-                if self.rules.len() >= 2048 {
+                if self.rules.len() >= MAX_RULES {
                     return;
                 }
                 if let Ok(parsed) = Selector::parse(selector.trim()) {
+                    let at = self.rules.len();
+                    match rule_key(selector.trim()) {
+                        Some(('#', name)) => self.index.ids.entry(name).or_default().push(at),
+                        Some(('.', name)) => self.index.classes.entry(name).or_default().push(at),
+                        Some((_, name)) => self.index.tags.entry(name).or_default().push(at),
+                        None => self.index.other.push(at),
+                    }
                     self.rules.push(Rule {
                         selector: parsed,
                         specificity: specificity(&selector),
@@ -884,7 +958,24 @@ impl Sheet {
                 }
             }
         };
-        for (order, rule) in self.rules.iter().enumerate() {
+        let mut candidates: Vec<usize> = self.index.other.clone();
+        if let Some(id) = element.value().id() {
+            candidates.extend(self.index.ids.get(id).into_iter().flatten());
+        }
+        for class in element.value().classes() {
+            candidates.extend(self.index.classes.get(class).into_iter().flatten());
+        }
+        candidates.extend(
+            self.index
+                .tags
+                .get(&element.value().name().to_ascii_lowercase())
+                .into_iter()
+                .flatten(),
+        );
+        candidates.sort_unstable();
+        candidates.dedup();
+        for order in candidates {
+            let rule = &self.rules[order];
             if rule.selector.matches(&element) {
                 apply(&rule.declarations, rule.specificity, order);
             }
@@ -907,6 +998,26 @@ impl Sheet {
             .filter(|(name, _)| !name.starts_with("--"))
             .filter_map(|(name, (_, value))| Some((name, value.compute(&style.variables)?)))
             .collect::<HashMap<_, _>>();
+        // The "visually hidden" idiom (absolute, 1px by 1px, clipped) keeps text for
+        // screen readers. Cells cannot clip, so a 1px width would stack the label one
+        // character per line; lay such text out normally instead.
+        let mut values = values;
+        let tiny = |name: &str| {
+            values.get(name).is_some_and(|v| {
+                let v = v.trim();
+                v == "0"
+                    || v.strip_suffix("px")
+                        .and_then(|n| n.trim().parse::<f32>().ok())
+                        .is_some_and(|n| n <= 1.0)
+            })
+        };
+        if values.get("position").is_some_and(|p| p == "absolute")
+            && tiny("width")
+            && tiny("height")
+        {
+            values.remove("width");
+            values.remove("height");
+        }
         let column = values
             .get("flex-direction")
             .is_some_and(|v| v.starts_with("column"))

@@ -84,7 +84,7 @@ impl<'i> QualifiedRuleParser<'i> for Rules {
 pub fn rules(text: &str) -> Vec<Rule> {
     let mut input = Parser::new(text);
     StyleSheetParser::new(&mut input, &mut Rules)
-        .take(2048)
+        .take(100_000)
         .filter_map(Result::ok)
         .collect()
 }
