@@ -267,11 +267,14 @@ try:
                         s.send(b'\x1b'); s.wait_for(expected)
 
                     if path in ['/style-first', '/script-order']:
-                        requests = server.requests[before:]
                         # Subresources download concurrently, so arrival order is not
                         # deterministic. Priority is enforced when the shared budget is
                         # charged, in script-first order; every admitted resource is requested.
                         wanted = ['/large.js', '/huge.css'] if path == '/style-first' else ['/first.js', '/last.js', '/huge.css']
+                        # The expected text can still be a previous page's screen while the
+                        # requests are in flight, so wait for all of them before comparing.
+                        s.wait_until(lambda: len(server.requests[before:]) >= 1 + len(wanted), timeout=20, label='all subresource requests')
+                        requests = server.requests[before:]
                         assert requests[0] == path and sorted(requests[1:]) == sorted(wanted), requests
                     # The ordered budget pass still rejects a resource after the shared
                     # limit is spent, even though its download may already be in flight.
