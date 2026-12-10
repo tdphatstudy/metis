@@ -283,6 +283,11 @@ pub fn choose<B: Backend<Error = std::io::Error>>(
         terminal.draw(|f| {
             visible_rows = render_picker(f, &names, selected, creating, &name, &message);
         })?;
+        // Poll instead of blocking so a resize whose SIGWINCH never arrives (a sandbox or
+        // multiplexer that does not forward it) still redraws at the new size.
+        if !event::poll(std::time::Duration::from_millis(250))? {
+            continue;
+        }
         let event = event::read()?;
         if let Event::Paste(text) = &event {
             if creating {

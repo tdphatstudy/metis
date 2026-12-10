@@ -413,6 +413,7 @@ pub fn run<B: Backend<Error = std::io::Error>>(
     let mut suggestions = Vec::<(String, String)>::new();
     let mut suggestion_selected = None::<usize>;
     let animation_clock = std::time::Instant::now();
+    let mut last_size = crossterm::terminal::size().ok();
     loop {
         video_selected = video_selected.min(tabs[active].page.videos.len().saturating_sub(1));
         if mode != Mode::VideoView {
@@ -1165,11 +1166,18 @@ pub fn run<B: Backend<Error = std::io::Error>>(
                 f.set_cursor_position((areas[2].x + 8 + unicode_width::UnicodeWidthStr::width(tail) as u16, areas[2].y + 1));
             }
         })?;
-        if !event::poll(Duration::from_millis(50))? {
-            continue;
-        }
-        let event = event::read()?;
-        if let Event::Resize(width, _) = event {
+        // A resize is normally an `Event::Resize`, but a sandbox or multiplexer may not forward
+        // SIGWINCH; an idle tick therefore also compares the terminal size with the last one seen.
+        let event = if event::poll(Duration::from_millis(50))? {
+            event::read()?
+        } else {
+            match crossterm::terminal::size() {
+                Ok(now) if last_size.is_some_and(|last| last != now) => Event::Resize(now.0, now.1),
+                _ => continue,
+            }
+        };
+        if let Event::Resize(width, height) = event {
+            last_size = Some((width, height));
             if !tabs[active].page.url.is_empty() {
                 tabs[active].reflow = Some(width as usize);
             } else if tabs[active].url.is_empty() && tabs[active].page.title == "Metis home" {
