@@ -24,6 +24,13 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from process_memory import pss as rss
 from startup import BINARY, Session
 
+# A distro run points METIS_TEST_BINARY at a launcher script that re-enters a userspace image.
+# The worker admission probe launches the worker itself in a host sandbox, so it needs the ELF the
+# launcher runs (the same release artifact), not the launcher.
+WORKER_BINARY = BINARY.resolve()
+if WORKER_BINARY.read_bytes()[:2] == b'#!':
+    WORKER_BINARY = (pathlib.Path(__file__).resolve().parents[1] / 'dist/metis').resolve()
+
 
 def script(size, result):
     # Quotes force JSON escaping: this valid 10.8 MB program also crosses the
@@ -111,7 +118,7 @@ def worker_mode_admission():
         args=['bwrap','--unshare-all','--die-with-parent','--new-session','--clearenv','--ro-bind','/usr','/usr']
         for directory in ['/lib','/lib64']:
             if pathlib.Path(directory).exists():args+=['--ro-bind',directory,directory]
-        args+=['--proc','/proc','--dev','/dev','--tmpfs','/tmp','--ro-bind',str(BINARY.resolve()),'/metis',
+        args+=['--proc','/proc','--dev','/dev','--tmpfs','/tmp','--ro-bind',str(WORKER_BINARY),'/metis',
                '--','/metis','--worker','--worker-resource-mode',mode,'--worker-memory-mb',str(memory)]
         process=subprocess.Popen(args,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE)
         try:
