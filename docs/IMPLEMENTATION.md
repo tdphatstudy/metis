@@ -436,3 +436,8 @@ bridge or a lexer), per-module CORS, `import.meta`, top-level `await` ordering a
 cap on requested scripts. On the 40-site corpus no page output changed, so this is capability, not yet a render gain.
 `tests/modules.py` drives the module graph through the real broker: a preloaded graph runs, and an import that was never
 preloaded neither runs nor produces a request. Like `css_import.py` it is a developer-run test, not a release-gate entry.
+
+Re-test with module graphs available: re-applying the Custom Elements layer on top of the module loader still changed
+only `youtube@js` (435 -> 29 words, 2 -> 0 colours) and no other corpus page, so it was reverted again. Nothing in the
+40-site corpus measurably benefits from `customElements` yet; YouTube's modern path needs lazily loaded modules (not
+preloaded) in addition to Custom Elements and Shadow DOM.
