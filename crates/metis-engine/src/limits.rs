@@ -110,6 +110,17 @@ impl Limits {
             self.javascript_timeout_ms
         }
     }
+    /// CPU an application-sized script (several MiB of minified code) may use to compile and run
+    /// in one step. Expanded mode with the default allowance gets three quarters of the worker's
+    /// wall deadline, which still leaves the broker room to receive the reply and to extend a
+    /// worker that is making CPU progress on a loaded host.
+    pub(crate) fn javascript_large_script_timeout_ms(&self) -> u64 {
+        if self.mode == ResourceMode::Expanded && self.javascript_timeout_ms == 2000 {
+            (self.worker_timeout_ms * 3 / 4).max(self.javascript_startup_timeout_ms())
+        } else {
+            self.javascript_startup_timeout_ms()
+        }
+    }
     pub fn validate(&self) -> Result<()> {
         let ceiling = Self::for_mode(self.mode);
         if !(1..=5).contains(&self.max_tabs)
@@ -176,6 +187,27 @@ mod tests {
         assert_eq!(expanded.javascript_startup_timeout_ms(), 3000);
         expanded.javascript_timeout_ms = 250;
         assert_eq!(expanded.javascript_startup_timeout_ms(), 250);
+    }
+    #[test]
+    fn large_script_allowance_grows_only_for_default_expanded_profiles() {
+        // Standard and customised profiles keep exactly their startup allowance.
+        let standard = Limits::default();
+        assert_eq!(
+            standard.javascript_large_script_timeout_ms(),
+            standard.javascript_startup_timeout_ms()
+        );
+        let mut expanded = Limits::expanded();
+        assert_eq!(expanded.javascript_large_script_timeout_ms(), 7500);
+        assert!(expanded.javascript_large_script_timeout_ms() < expanded.worker_timeout_ms);
+        expanded.javascript_timeout_ms = 250;
+        assert_eq!(expanded.javascript_large_script_timeout_ms(), 250);
+        // A tightened worker deadline shrinks it with the startup allowance, never below.
+        let mut tight = Limits::expanded();
+        tight.worker_timeout_ms = 6000;
+        assert_eq!(tight.javascript_large_script_timeout_ms(), 4500);
+        assert!(
+            tight.javascript_large_script_timeout_ms() >= tight.javascript_startup_timeout_ms()
+        );
     }
     #[test]
     fn old_serialized_limits_default_to_standard_and_unknown_modes_fail() {

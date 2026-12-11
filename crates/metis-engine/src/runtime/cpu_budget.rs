@@ -4,7 +4,7 @@
 //! processes: a page that needs 0.6 s of CPU failed with "deadline exceeded" on a
 //! busy two-core machine. Runaway scripts still burn CPU, so they hit the same
 //! budget. Wall time stays as the cheap first check and as a hard ceiling of
-//! three budgets, and an unreadable CPU clock fails closed to wall time.
+//! six budgets, and an unreadable CPU clock fails closed to wall time.
 use std::{
     cell::Cell,
     time::{Duration, Instant},
@@ -21,7 +21,9 @@ thread_local! {
     static ARM: Cell<Option<Arm>> = const { Cell::new(None) };
 }
 
-const WALL_CEILING_FACTOR: u32 = 3;
+/// A thread that gets a third of a core still finishes inside the ceiling; one that is starved
+/// harder than that is not making progress worth waiting for.
+const WALL_CEILING_FACTOR: u32 = 6;
 const EXTENSION_STEP: Duration = Duration::from_millis(100);
 
 fn thread_cpu_ns() -> Option<u64> {
@@ -100,11 +102,8 @@ mod tests {
     fn wall_time_has_a_hard_ceiling() {
         let deadline = Cell::new(Instant::now());
         arm(&deadline, Duration::from_millis(20));
-        std::thread::sleep(Duration::from_millis(90));
-        assert!(
-            overdue(&deadline),
-            "three budgets of wall time is the limit"
-        );
+        std::thread::sleep(Duration::from_millis(150));
+        assert!(overdue(&deadline), "six budgets of wall time is the limit");
     }
 
     #[test]

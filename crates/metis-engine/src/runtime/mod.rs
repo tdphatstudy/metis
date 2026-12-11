@@ -443,7 +443,8 @@ pub struct Session {
     budget: Duration,
     /// Allowance for evaluating a large script chunk, the same as the first
     /// scripts of a document get.
-    startup_budget: Duration,
+    /// What one application-sized script or module may use to compile and run.
+    large_script_budget: Duration,
     snapshot_limit: usize,
     gc_threshold: Option<usize>,
     background_heap_recovered: bool,
@@ -733,6 +734,8 @@ impl Session {
         runtime.set_loader(ModuleResolver(modules.clone()), ModuleSet(modules.clone()));
         let mut graph = modules::Graph::new(modules.clone());
         let startup_budget = Duration::from_millis(limits.javascript_startup_timeout_ms());
+        let large_script_budget =
+            Duration::from_millis(limits.javascript_large_script_timeout_ms());
         let deadline = Rc::new(Cell::new(Instant::now()));
         cpu_budget::arm(&deadline, startup_budget);
         let interrupt = deadline.clone();
@@ -1023,7 +1026,7 @@ impl Session {
             deadline,
             warnings,
             budget,
-            startup_budget,
+            large_script_budget,
             snapshot_limit: limits.mode.page_bytes_ceiling(),
             gc_threshold,
             background_heap_recovered: false,
@@ -1239,7 +1242,7 @@ impl Session {
             return Ok(());
         }
         // Declaring and running an application-sized module is the same work as its script chunk.
-        cpu_budget::arm(&self.deadline, self.startup_budget.max(self.budget));
+        cpu_budget::arm(&self.deadline, self.large_script_budget.max(self.budget));
         self.rearm_collection();
         let (ready, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut self.graph.waiting)
             .into_iter()
@@ -1306,7 +1309,7 @@ impl Session {
         // Compiling and running an application-sized chunk (several MiB of
         // minified code) cannot fit the per-callback allowance.
         if result.text.len() > 256 * 1024 {
-            cpu_budget::arm(&self.deadline, self.startup_budget.max(self.budget));
+            cpu_budget::arm(&self.deadline, self.large_script_budget.max(self.budget));
         } else {
             self.reset_deadline();
         }
