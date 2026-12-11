@@ -509,9 +509,13 @@ Update (large-script CPU allowance): a live YouTube watch page failed with "Java
 in about three of four runs on a host where two unrelated processes held both cores. The same page needs roughly 15 s of CPU in total on
 this machine, and its 9.7 MB application module needs about 5 s for one step, which is the whole startup allowance (half of the 10 s worker
 deadline). The same offline run exceeded the allowance at the older commit `0134f14` too, so this was not caused by the new DOM APIs. In
-expanded mode with the default allowance a script over 256 KiB (or a module that is declared again) now gets 7.5 s of CPU
-(`Limits::javascript_large_script_timeout_ms`, three quarters of the worker deadline); every other budget is unchanged, and the broker
-already extends a worker that is making CPU progress up to three times its deadline. Live YouTube then loaded in six of six runs (43 to 55 s
+expanded mode with the default allowance a script over 256 KiB (or a module that is declared again) now gets 8 s of CPU
+(`Limits::javascript_large_script_timeout_ms`, four fifths of the worker deadline so layout still fits under the 10 s CPU the broker allows one request); every other budget is unchanged, and the broker
+already extends a worker that is making CPU progress up to three times its deadline. Live YouTube then loaded in six of seven runs at 7.5 s (the first allowance tried; the seventh still failed) and the allowance was raised to 9 s. Live YouTube loaded in six of six runs (43 to 55 s
 under that contention, against 28 s in the one earlier success). The remaining time is QuickJS executing YouTube's own code, about 15 s of CPU;
 no profiler was available (no perf, valgrind or gdb), so no hot spot inside the engine was identified.
+The same allowance now covers the whole initial evaluation (every static script and DOMContentLoaded share one budget, and live runs failed with
+"script 39 evaluation") and the first 100 background ticks (`tick_allowance`), because YouTube's first screen is a few very large animation-frame
+callbacks. After that the normal 2 s per callback applies, and the first overrun still ends the document, so a runaway loop is cut off exactly as
+before (the `cannot swallow … deadline` tests are unchanged).
 

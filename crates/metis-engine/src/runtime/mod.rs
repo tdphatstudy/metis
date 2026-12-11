@@ -25,6 +25,20 @@ type BuildContext = (
     Rc<modules::Shared>,
 );
 
+/// Ticks that count as the page starting up: a framework renders its first screen in a handful of
+/// large animation-frame callbacks, which the steady-state allowance would cut off.
+const STARTUP_TICKS: u32 = 100;
+
+/// CPU one background tick may use. Only profiles whose startup allowance is larger than the
+/// normal one (the default expanded profile) get more, and only for the first `STARTUP_TICKS`.
+fn tick_allowance(ticks_run: u32, startup: Duration, steady: Duration) -> Duration {
+    if ticks_run < STARTUP_TICKS {
+        startup.max(steady)
+    } else {
+        steady
+    }
+}
+
 /// Resolves `import` specifiers against the importing module's address. A bare specifier is only
 /// resolved through the page's import map, and fails instead of guessing when it has no entry.
 struct ModuleResolver(Rc<modules::Shared>);
@@ -445,6 +459,9 @@ pub struct Session {
     /// scripts of a document get.
     /// What one application-sized script or module may use to compile and run.
     large_script_budget: Duration,
+    /// What a background tick may use while the page is still starting up.
+    startup_tick_budget: Duration,
+    ticks_run: u32,
     snapshot_limit: usize,
     gc_threshold: Option<usize>,
     background_heap_recovered: bool,
@@ -733,11 +750,13 @@ impl Session {
         runtime.set_max_stack_size(limits.mode.javascript_stack_bytes());
         runtime.set_loader(ModuleResolver(modules.clone()), ModuleSet(modules.clone()));
         let mut graph = modules::Graph::new(modules.clone());
-        let startup_budget = Duration::from_millis(limits.javascript_startup_timeout_ms());
         let large_script_budget =
             Duration::from_millis(limits.javascript_large_script_timeout_ms());
+        let startup_tick_budget = large_script_budget;
         let deadline = Rc::new(Cell::new(Instant::now()));
-        cpu_budget::arm(&deadline, startup_budget);
+        // Every classic script and DOMContentLoaded share this one budget, so it is the same
+        // allowance an application-sized script gets.
+        cpu_budget::arm(&deadline, large_script_budget);
         let interrupt = deadline.clone();
         let budget = Duration::from_millis(limits.javascript_timeout_ms);
         runtime.set_interrupt_handler(Some(Box::new(move || cpu_budget::overdue(&interrupt))));
@@ -1027,6 +1046,8 @@ impl Session {
             warnings,
             budget,
             large_script_budget,
+            startup_tick_budget,
+            ticks_run: 0,
             snapshot_limit: limits.mode.page_bytes_ceiling(),
             gc_threshold,
             background_heap_recovered: false,
@@ -1541,8 +1562,14 @@ impl Session {
     pub fn tick(&mut self, milliseconds: u32) -> Result<()> {
         #[cfg(test)]
         let _test_vm = isolate_test_vm();
-        self.reset_deadline();
-        let yield_at = self.deadline.get() - self.budget / 2;
+        let allowance = tick_allowance(self.ticks_run, self.startup_tick_budget, self.budget);
+        self.ticks_run = self.ticks_run.saturating_add(1);
+        if allowance > self.budget {
+            cpu_budget::arm(&self.deadline, allowance);
+        } else {
+            self.reset_deadline();
+        }
+        let yield_at = self.deadline.get() - allowance / 2;
         self.rearm_collection();
         let resume_checkpoint = self._runtime.is_job_pending();
         let mut heap_pressure = false;
@@ -2211,6 +2238,31 @@ mod tests {
             warnings.iter().any(|w| w.contains("blocked by CSP")),
             "{warnings:?}"
         );
+    }
+
+    #[test]
+    fn startup_ticks_get_the_startup_allowance_and_steady_ticks_do_not() {
+        let startup = Duration::from_millis(5000);
+        let steady = Duration::from_millis(2000);
+        assert_eq!(tick_allowance(0, startup, steady), startup);
+        assert_eq!(tick_allowance(STARTUP_TICKS - 1, startup, steady), startup);
+        assert_eq!(tick_allowance(STARTUP_TICKS, startup, steady), steady);
+        assert_eq!(tick_allowance(u32::MAX, startup, steady), steady);
+        // A profile whose startup allowance is not larger keeps its single budget throughout.
+        assert_eq!(tick_allowance(0, steady, steady), steady);
+        assert_eq!(
+            tick_allowance(0, Duration::from_millis(250), steady),
+            steady
+        );
+        // A default profile is unchanged: its startup timeout equals its callback timeout.
+        let standard = crate::limits::Limits::default();
+        assert_eq!(
+            standard.javascript_startup_timeout_ms(),
+            standard.javascript_timeout_ms
+        );
+        // The default expanded profile is the only one that gets more.
+        let expanded = crate::limits::Limits::expanded();
+        assert!(expanded.javascript_startup_timeout_ms() > expanded.javascript_timeout_ms);
     }
 
     #[test]
