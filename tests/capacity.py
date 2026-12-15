@@ -204,8 +204,16 @@ def main():
                     def navigate(path, expected):
                         address = base + path
                         session.send(('\x0c' + address + '\r').encode())
-                        session.wait_loaded(address, timeout=45)
-                        session.wait_for(expected)
+                        # A partial PTY frame can update the address before the
+                        # loading indicator. Wait for the page in the same frame
+                        # under one timeout. The loop timing assertions stay independent.
+                        def ready():
+                            lines = session.screen_lines()
+                            return (address in lines[2] and 'Ctrl+L address' in lines[1]
+                                    and 'Loading…' not in lines[29]
+                                    and expected in session.screen_text())
+
+                        session.wait_until(ready, timeout=45, label=f'{address} showing {expected}')
                         assert 'OVERBUDGET SCRIPT RAN' not in session.screen_text()
 
                     def diagnostic(text):
