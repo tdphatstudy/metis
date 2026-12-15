@@ -1233,6 +1233,7 @@ dependencies = [
  "cssparser",
  "ego-tree",
  "image",
+ "libc",
  "rquickjs",
  "scraper",
  "serde",

@@ -61,6 +61,7 @@ class Handler(BaseHTTPRequestHandler):
             '/timeout': b'<script src="/slow.js"></script><script src="/small.js"></script>',
             '/wire-escaped': b'<script src="/escaped.js"></script>',
             '/loop': b'<script>while(true){}</script>',
+            '/large-loop': b'<script>/*' + b'x' * 270_000 + b'*/while(true){}</script>',
             '/recovery': b'<script src="/small.js"></script>',
         }
         if self.path in ('/large-document', '/oversize-document'):
@@ -261,6 +262,12 @@ def main():
                         started = time.monotonic()
                         navigate('/loop', 'Original capacity document')
                         assert 3.5 <= time.monotonic() - started < 10, 'startup escaped its bounded allowance'
+                        diagnostic('JavaScript failed')
+                        # This must cross the initial IPC deadline in a real Bubblewrap
+                        # process tree and still let the JS interrupt return the HTML.
+                        started = time.monotonic()
+                        navigate('/large-loop', 'Original capacity document')
+                        assert 14 <= time.monotonic() - started < 31, 'large script escaped its CPU or wall ceiling'
                         diagnostic('JavaScript failed')
                     if mode == 'standard':
                         navigate('/large-document', 'Document read failed (2000000 byte limit, standard mode)')

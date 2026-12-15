@@ -27,13 +27,19 @@ const WALL_CEILING_FACTOR: u32 = 6;
 const EXTENSION_STEP: Duration = Duration::from_millis(100);
 
 fn thread_cpu_ns() -> Option<u64> {
-    // First field of schedstat is the time this thread has spent on a CPU, in ns.
-    std::fs::read_to_string("/proc/thread-self/schedstat")
+    // clock_gettime is already allowed after seccomp. Opening procfs is not.
+    let mut time = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: time is writable and lives for the entire call.
+    if unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut time) } != 0 {
+        return None;
+    }
+    u64::try_from(time.tv_sec)
         .ok()?
-        .split_whitespace()
-        .next()?
-        .parse()
-        .ok()
+        .checked_mul(1_000_000_000)?
+        .checked_add(u64::try_from(time.tv_nsec).ok()?)
 }
 
 /// Starts a new budget: the wall deadline is one budget away and CPU use is
@@ -71,7 +77,10 @@ pub fn overdue(deadline: &Cell<Instant>) -> bool {
         return true;
     }
     let extension = (arm.budget - used).min(EXTENSION_STEP);
-    deadline.set(now + extension.max(Duration::from_millis(1)));
+    deadline.set(
+        (now + extension.max(Duration::from_millis(1)))
+            .min(arm.started + arm.budget * WALL_CEILING_FACTOR),
+    );
     false
 }
 

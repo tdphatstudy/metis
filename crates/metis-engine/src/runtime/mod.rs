@@ -28,6 +28,7 @@ type BuildContext = (
 /// Ticks that count as the page starting up: a framework renders its first screen in a handful of
 /// large animation-frame callbacks, which the steady-state allowance would cut off.
 const STARTUP_TICKS: u32 = 100;
+const LARGE_SCRIPT_BYTES: usize = 256 * 1024;
 
 /// CPU one background tick may use. Only profiles whose startup allowance is larger than the
 /// normal one (the default expanded profile) get more, and only for the first `STARTUP_TICKS`.
@@ -462,7 +463,6 @@ pub struct Session {
     /// What a background tick may use while the page is still starting up.
     startup_tick_budget: Duration,
     ticks_run: u32,
-    script_completions: u32,
     snapshot_limit: usize,
     gc_threshold: Option<usize>,
     background_heap_recovered: bool,
@@ -566,7 +566,7 @@ impl Session {
             if !module && !matches!(kind, "" | "text/javascript" | "application/javascript") {
                 continue;
             }
-            // Only import-free modules can run. A page that ships a `nomodule` fallback keeps
+            // A page that ships a `nomodule` fallback keeps
             // using that fallback instead of running both.
             if module && has_nomodule {
                 continue;
@@ -638,7 +638,7 @@ impl Session {
             });
         }
         scripts.sort_by_key(|script| script.deferred);
-        // Prefetched scripts and `modulepreload` hints are the only modules `import` can reach.
+        // Seed the module graph before requesting missing imports from the broker.
         let sources =
             Selector::parse("script[src], link[rel~=modulepreload]").expect("static selector");
         for node in document
@@ -753,11 +753,20 @@ impl Session {
         let mut graph = modules::Graph::new(modules.clone());
         let large_script_budget =
             Duration::from_millis(limits.javascript_large_script_timeout_ms());
-        let startup_tick_budget = large_script_budget;
+        // Small pages must still fall back to their original HTML before the
+        // broker's first deadline. Only count code admitted for execution.
+        let script_bytes: usize = scripts
+            .iter()
+            .filter_map(|s| s.source.as_ref())
+            .map(|s| s.len())
+            .sum();
+        let startup_tick_budget = if script_bytes > LARGE_SCRIPT_BYTES {
+            large_script_budget
+        } else {
+            Duration::from_millis(limits.javascript_startup_timeout_ms())
+        };
         let deadline = Rc::new(Cell::new(Instant::now()));
-        // Every classic script and DOMContentLoaded share this one budget, so it is the same
-        // allowance an application-sized script gets.
-        cpu_budget::arm(&deadline, large_script_budget);
+        cpu_budget::arm(&deadline, startup_tick_budget);
         let interrupt = deadline.clone();
         let budget = Duration::from_millis(limits.javascript_timeout_ms);
         runtime.set_interrupt_handler(Some(Box::new(move || cpu_budget::overdue(&interrupt))));
@@ -1049,7 +1058,6 @@ impl Session {
             large_script_budget,
             startup_tick_budget,
             ticks_run: 0,
-            script_completions: 0,
             snapshot_limit: limits.mode.page_bytes_ceiling(),
             gc_threshold,
             background_heap_recovered: false,
@@ -1347,22 +1355,18 @@ impl Session {
         if let Some(address) = self.graph.finish(result.id) {
             return self.complete_module(address, result);
         }
-        // Compiling and running an application-sized chunk (several MiB of
-        // minified code) cannot fit the per-callback allowance.
-        // The first completions also run the page's own load/error handlers, which can bootstrap
-        // an entire application even when the script itself is empty or failed.
-        let starting = self.script_completions < STARTUP_TICKS;
-        self.script_completions = self.script_completions.saturating_add(1);
-        if result.text.len() > 256 * 1024 || starting {
-            cpu_budget::arm(&self.deadline, self.large_script_budget.max(self.budget));
-        } else {
-            self.reset_deadline();
-        }
+        // XHR, fetch and media completions always run under the normal deadline.
+        self.reset_deadline();
         self.rearm_collection();
         self.context.with(|ctx| -> Result<()> {
             let bridge = self.bridge.clone().restore(&ctx)?;
             let start_script: rquickjs::Function = bridge.get("startDynamicScript")?;
             let call = if start_script.call::<_, bool>((result.id,))? {
+                // Only dynamic scripts run load/error handlers capable of bootstrapping
+                // an application. Use actual page ticks, not the shared HTTP id sequence.
+                if result.text.len() > LARGE_SCRIPT_BYTES || self.ticks_run < STARTUP_TICKS {
+                    cpu_budget::arm(&self.deadline, self.large_script_budget.max(self.budget));
+                }
                 let loaded = (200..=299).contains(&result.status);
                 if loaded {
                     let mut options = rquickjs::context::EvalOptions::default();

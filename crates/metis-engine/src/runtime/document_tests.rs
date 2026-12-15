@@ -1154,3 +1154,25 @@ fn nodes_compare_by_value_with_isequalnode_and_by_identity_with_issamenode() {
     "#,
     );
 }
+
+#[test]
+fn expanded_fetch_and_late_small_scripts_keep_the_callback_budget() {
+    for (script, ticks) in [
+        ("fetch('/data').then(() => document.title = 'done')", 0),
+        ("const s=document.createElement('script');s.src='/small.js';s.onload=()=>document.title='done';document.head.appendChild(s)", STARTUP_TICKS),
+    ] {
+        let mut session = Session::new_policy(
+            format!("<script>{script}</script>").as_bytes(), &Default::default(),
+            "https://metis.invalid/", &[], &crate::limits::Limits::expanded()
+        ).unwrap();
+        session.ticks_run = ticks;
+        let request = session.take_script_http().unwrap().unwrap();
+        session.complete_script_http(&crate::protocol::ScriptHttpResult {
+            id: request.id, status: 200, url: format!("https://metis.invalid{}", request.target),
+            ..Default::default()
+        }).unwrap();
+        assert!(session.deadline.get() <= Instant::now() + session.budget);
+        let page = crate::engine::render(&session.snapshot().unwrap(), 80).unwrap();
+        assert_eq!(page.title, "done");
+    }
+}
