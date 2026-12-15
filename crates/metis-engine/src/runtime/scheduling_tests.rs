@@ -1,0 +1,536 @@
+use super::*;
+
+#[test]
+fn queued_microtasks_share_promise_order_and_report_callback_errors() {
+    let (html, warnings) = execute(
+        br#"<p id="result">Pending</p><script>
+        const steps=[];
+        window.addEventListener('error',event=>{
+            if(event.isTrusted && event.message==='microtask failure'){
+                steps.push('error');
+                event.preventDefault();
+            }
+        });
+        Promise.resolve().then(()=>steps.push('promise'));
+        queueMicrotask(function(){
+            'use strict';
+            if(this!==undefined)throw Error('invalid microtask receiver');
+            steps.push('queued');
+            queueMicrotask(()=>steps.push('nested'));
+            throw Error('microtask failure');
+        });
+        try { queueMicrotask(null); throw Error('invalid microtask accepted'); }
+        catch(error){ if(!(error instanceof TypeError))throw error; }
+        Promise.resolve().then(()=>steps.push('remaining'));
+        </script><script>
+        document.getElementById('result').textContent=steps.join(' ');
+        </script>"#,
+    )
+    .unwrap();
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert!(String::from_utf8(html)
+        .unwrap()
+        .contains("promise queued error remaining nested"));
+}
+
+fn factory_case(script: &str) {
+    let runtime = rquickjs::Runtime::new().unwrap();
+    runtime.set_memory_limit(8 * 1024 * 1024);
+    let context = rquickjs::Context::full(&runtime).unwrap();
+    context.with(|ctx| {
+        let source = format!(
+            "(()=>{{const factory={};let time=0;const window={{}},errors=[];\
+             const scheduler=factory({{now:()=>time,window,reportError:(error,kind)=>errors.push([error,kind]),timeOrigin:123456}});\
+             const check=(condition,message)=>{{if(!condition)throw new Error(message);}};\
+             const reject=(callback,name)=>{{let caught=false;try{{callback();}}catch(error){{caught=error.name===name;}}check(caught,'Expected '+name);}};\
+             {script}}})()",
+            include_str!("scheduling.js")
+        );
+        if let Err(error) = ctx.eval::<(), _>(source) {
+            let exception = ctx.catch();
+            panic!("{error}: {exception:?}");
+        }
+    });
+}
+
+#[test]
+fn animation_frames_batch_defer_and_cancel_without_starving_siblings() {
+    factory_case(
+        r#"
+        const trace=[];let nested=0,sibling=0;
+        const canceled=scheduler.requestAnimationFrame(()=>trace.push('forbidden'));
+        scheduler.cancelAnimationFrame(canceled);scheduler.cancelAnimationFrame(canceled);scheduler.cancelAnimationFrame(99999);
+        scheduler.requestAnimationFrame(function(timestamp){
+          check(this===window && arguments.length===1,'window receiver and timestamp argument');
+          trace.push('first:'+timestamp);scheduler.cancelAnimationFrame(sibling);
+          nested=scheduler.requestAnimationFrame(value=>trace.push('nested:'+value));
+          check(scheduler.tick()===2,'recursive bridge frame is deferred');
+        });
+        sibling=scheduler.requestAnimationFrame(()=>trace.push('canceled sibling'));
+        scheduler.requestAnimationFrame(timestamp=>trace.push('third:'+timestamp));
+        check(scheduler.pending(),'animation work keeps worker pending');
+        time=15;check(scheduler.tick()===3 && trace.length===0,'frame waits for deadline');
+        time=16;check(scheduler.tick()===1 && trace.join(',')==='first:16,third:16','same frame timestamp and cancellation');
+        check(nested>0,'nested scheduled');scheduler.tick();check(trace.length===2,'same tick cannot drain nested frame');
+        time=31;scheduler.tick();check(trace.length===2,'nested frame waits next deadline');
+        time=1000;scheduler.tick();check(trace.join(',')==='first:16,third:16,nested:1000' && !scheduler.pending(),'one frame after large clock jump');
+        scheduler.requestAnimationFrame(()=>trace.push('canceled only'));scheduler.cancelAnimationFrame(nested+1);
+        check(!scheduler.pending(),'last cancellation removes pending state');
+        "#,
+    );
+}
+
+#[test]
+fn animation_callback_errors_and_limits_are_observable_and_recoverable() {
+    factory_case(
+        r#"
+        reject(()=>scheduler.requestAnimationFrame('string'),'TypeError');
+        reject(()=>scheduler.requestAnimationFrame({handleEvent(){}}),'TypeError');
+        const handles=[];let completed=0;
+        for(let i=0;i<100;i++)handles.push(scheduler.requestAnimationFrame(()=>{if(i<99)throw new Error('failure '+i);completed++;}));
+        reject(()=>scheduler.requestAnimationFrame(()=>{}),'RangeError');
+        scheduler.cancelAnimationFrame(handles[0]);
+        scheduler.requestAnimationFrame(()=>completed++);
+        time=16;check(scheduler.tick()===0 && completed===2 && errors.length===98,'exceptions continue within bounded batch');
+        check(errors.every(entry=>entry[1]==='Timer callback'),'bounded reporter context');
+        scheduler.requestAnimationFrame(()=>completed++);time=32;scheduler.tick();check(completed===3,'quota recovers after drain');
+        "#,
+    );
+}
+
+#[test]
+fn performance_uses_supplied_origin_and_monotonic_vm_time() {
+    factory_case(
+        r#"
+        const performance=scheduler.performance;
+        check(performance.timeOrigin===123456 && performance.now()===0,'supplied time origin and zero start');
+        time=50.25;check(performance.now()===50.25,'fractional timing');
+        time=12;check(performance.now()===50.25,'backwards clock cannot regress performance');
+        time=51;let stamp=-1;scheduler.requestAnimationFrame(value=>stamp=value);time=67;scheduler.tick();
+        check(stamp===performance.now() && stamp===67,'animation timestamp shares performance clock');
+        check(Object.isFrozen(performance) && JSON.stringify(performance)==='{"timeOrigin":123456}','performance serialization');
+        check(performance.mark===undefined && performance.measure===undefined,'unsupported timing APIs stay absent');
+        reject(()=>factory({now:()=>0,window,reportError:()=>{},timeOrigin:Infinity}),'TypeError');
+        "#,
+    );
+}
+
+#[test]
+fn animation_scheduler_captures_intrinsics_before_page_code() {
+    factory_case(
+        r#"
+        let called=false;
+        scheduler.requestAnimationFrame(()=>called=true);
+        Map.prototype.get=Map.prototype.delete=Map.prototype.forEach=Map.prototype.set=()=>{throw new Error('page replaced map intrinsic');};
+        Reflect.apply=()=>{throw new Error('page replaced apply');};
+        time=16;scheduler.tick();check(called && !scheduler.pending(),'captured scheduling intrinsics');
+        "#,
+    );
+}
+
+#[test]
+fn animation_frames_are_wired_into_session_ticks_and_bounded_diagnostics() {
+    let mut session = Session::new(
+        br#"<p id='animation-result'>pending</p><script>
+        const result=document.getElementById('animation-result');let calls=0;
+        const canceled=requestAnimationFrame(()=>result.textContent='forbidden');cancelAnimationFrame(canceled);
+        for(let i=0;i<40;i++)requestAnimationFrame(()=>{throw new Error('animation failure '+i);});
+        requestAnimationFrame(function(timestamp){
+          if(this!==window || timestamp!==performance.now() || !Number.isFinite(performance.timeOrigin))throw new Error('animation clock/receiver');
+          result.textContent='Frame one '+(++calls);
+          requestAnimationFrame(()=>result.textContent='Frame two '+(++calls));
+        });
+        </script>"#,
+        &Default::default(),
+    )
+    .unwrap();
+    assert!(session.has_timers().unwrap());
+    session.tick(16).unwrap();
+    assert!(crate::engine::render(&session.snapshot().unwrap(), 100)
+        .unwrap()
+        .text()
+        .contains("Frame one 1"));
+    assert!(session.has_timers().unwrap());
+    assert_eq!(session.warnings.len(), 33, "{:?}", session.warnings);
+    assert!(session
+        .warnings
+        .iter()
+        .any(|warning| warning.contains("Additional callback errors omitted: 8")));
+    session.tick(32).unwrap();
+    assert!(crate::engine::render(&session.snapshot().unwrap(), 100)
+        .unwrap()
+        .text()
+        .contains("Frame two 2"));
+    assert!(!session.has_timers().unwrap());
+}
+
+#[test]
+fn looping_animation_callback_cannot_swallow_execution_deadline() {
+    let mut session = Session::new(
+        b"<script>requestAnimationFrame(()=>{while(true){}});</script>",
+        &Default::default(),
+    )
+    .unwrap();
+    assert!(session.tick(16).is_err());
+}
+
+#[test]
+fn a_timer_scheduled_by_a_timer_runs_on_the_next_turn() {
+    let source = br#"<p>Timer fixture</p><script>
+      let peer=false,microtask=false;
+      setTimeout(()=>{
+        setTimeout(()=>{document.title=peer && microtask?'Nested on next turn':'Nested too early';},0);
+        Promise.resolve().then(()=>{microtask=true;});
+      },0);
+      setTimeout(()=>{peer=true;},0);
+    </script>"#;
+    let mut session = Session::new(source, &Default::default()).unwrap();
+    let initial = crate::engine::render(&session.snapshot().unwrap(), 80).unwrap();
+    assert!(initial.title.is_empty());
+    assert!(session.has_timers().unwrap());
+    session.tick(1).unwrap();
+    let next = crate::engine::render(&session.snapshot().unwrap(), 80).unwrap();
+    assert_eq!(next.title, "Nested on next turn");
+}
+
+#[test]
+fn expanded_timer_turns_collect_cycles_before_the_heap_cap() {
+    let source = br#"<p>Heap fixture</p><script>
+      let turns=0;
+      setInterval(()=>{
+        for(let i=0;i<40;i++){
+          const cycle=Array(4000).fill(i);
+          cycle[0]=cycle;
+        }
+        document.title='Turn '+(++turns);
+      },1);
+    </script>"#;
+    let limits = crate::limits::Limits {
+        javascript_memory_mb: 12,
+        ..crate::limits::Limits::expanded()
+    };
+    let mut session = Session::new_policy(
+        source,
+        &Default::default(),
+        "https://fixture.invalid/",
+        &[],
+        &limits,
+    )
+    .unwrap();
+    for time in 1..=20 {
+        // Simulate a previous allocation burst raising QuickJS's next GC
+        // threshold above this profile's hard allocation limit.
+        session._runtime.set_gc_threshold(usize::MAX);
+        session.tick(time).unwrap();
+    }
+    assert!(session.warnings.is_empty(), "{:?}", session.warnings);
+    let page = crate::engine::render(&session.snapshot().unwrap(), 80).unwrap();
+    assert_eq!(page.title, "Turn 20");
+}
+
+#[test]
+fn excess_due_timers_remain_pending_across_ticks() {
+    let source = br#"<p>Timer batch fixture</p><script>
+      let callbacks=0;
+      for(let i=0;i<18;i++)setTimeout(()=>{document.title=String(++callbacks);},1);
+    </script>"#;
+    let mut session = Session::new(source, &Default::default()).unwrap();
+    for (time, expected) in [(1, "8"), (2, "16"), (3, "18")] {
+        session.tick(time).unwrap();
+        let page = crate::engine::render(&session.snapshot().unwrap(), 80).unwrap();
+        assert_eq!(page.title, expected);
+        assert_eq!(session.has_timers().unwrap(), time < 3);
+    }
+}
+
+#[test]
+fn background_microtask_backlog_yields_between_worker_ticks() {
+    let source = br#"<p>Promise fixture</p><script>
+      setTimeout(()=>{
+        let completed=0;
+        function job(){
+          document.title=String(++completed);
+          if(completed<65)Promise.resolve().then(job);
+        }
+        Promise.resolve().then(job);
+      },1);
+      setTimeout(()=>{document.title='Timer after '+document.title;},2);
+    </script>"#;
+    let mut session = Session::new(source, &Default::default()).unwrap();
+    for (time, expected) in [(1, "32"), (2, "64"), (3, "65"), (4, "Timer after 65")] {
+        session.tick(time).unwrap();
+        let page = crate::engine::render(&session.snapshot().unwrap(), 80).unwrap();
+        assert_eq!(page.title, expected);
+        assert_eq!(session.has_timers().unwrap(), time < 4);
+    }
+}
+
+#[test]
+fn expired_microtask_slice_keeps_pending_jobs_for_next_tick() {
+    let mut session = Session::new(b"<p>Microtask fixture</p>", &Default::default()).unwrap();
+    session.context.with(|ctx| {
+        ctx.eval::<(), _>("Promise.resolve().then(()=>{document.title='Resumed job';});")
+            .unwrap();
+        Session::drain_background_jobs(&ctx, Instant::now(), &mut 32);
+    });
+    assert!(session.has_timers().unwrap());
+    assert!(crate::engine::render(&session.snapshot().unwrap(), 80)
+        .unwrap()
+        .title
+        .is_empty());
+    session.tick(1).unwrap();
+    assert_eq!(
+        crate::engine::render(&session.snapshot().unwrap(), 80)
+            .unwrap()
+            .title,
+        "Resumed job"
+    );
+}
+
+#[test]
+fn timer_admission_uses_the_trusted_resource_mode_limit() {
+    let source = br#"<script>
+      if(typeof __metisTimerLimit!=='undefined')throw Error('exposed worker settings');
+      const ids=[];
+      for(let i=0;i<257;i++){
+        try{ids.push(setTimeout(()=>{},100000));}
+        catch(error){if(error.name!=='RangeError')throw error;break;}
+      }
+      clearTimeout(ids[0]);
+      const extra=setTimeout(()=>{},100000);clearTimeout(extra);
+      document.title=String(ids.length);
+    </script>"#;
+    for (limits, expected) in [
+        (crate::limits::Limits::default(), "100"),
+        (crate::limits::Limits::expanded(), "256"),
+    ] {
+        let session = Session::new_policy(
+            source,
+            &Default::default(),
+            "https://fixture.invalid/",
+            &[],
+            &limits,
+        )
+        .unwrap();
+        assert!(session.warnings.is_empty(), "{:?}", session.warnings);
+        let page = crate::engine::render(&session.snapshot().unwrap(), 80).unwrap();
+        assert_eq!(page.title, expected);
+    }
+}
+
+#[test]
+fn expired_callback_slice_preserves_due_timer_for_next_tick() {
+    let mut session = Session::new(
+        br#"<script>setTimeout(()=>{document.title='Timer resumed';},1);</script>"#,
+        &Default::default(),
+    )
+    .unwrap();
+    session.context.with(|ctx| {
+        let bridge = session.bridge.clone().restore(&ctx).unwrap();
+        Session::run_background_callbacks(&bridge, 1, Instant::now(), &session.deadline, || {
+            Ok(true)
+        })
+        .unwrap();
+    });
+    assert!(session.has_timers().unwrap());
+    assert!(crate::engine::render(&session.snapshot().unwrap(), 80)
+        .unwrap()
+        .title
+        .is_empty());
+    session.tick(2).unwrap();
+    assert_eq!(
+        crate::engine::render(&session.snapshot().unwrap(), 80)
+            .unwrap()
+            .title,
+        "Timer resumed"
+    );
+}
+
+#[test]
+fn due_timers_run_in_order_with_a_microtask_checkpoint_between_them() {
+    let mut session = Session::new(
+        br#"<script>
+          setTimeout(()=>Promise.resolve().then(()=>{document.title='Promise';}),1);
+          setTimeout(()=>{document.title+=' before timer';},1);
+        </script>"#,
+        &Default::default(),
+    )
+    .unwrap();
+    session.tick(1).unwrap();
+    let page = crate::engine::render(&session.snapshot().unwrap(), 80).unwrap();
+    assert_eq!(page.title, "Promise before timer");
+}
+
+#[test]
+fn interrupted_animation_batch_resumes_with_its_original_timestamp() {
+    factory_case(
+        r#"
+        const trace=[];
+        for(let i=0;i<3;i++)scheduler.requestAnimationFrame(stamp=>trace.push(stamp));
+        time=16;
+        check(scheduler.startFrame() && scheduler.runFrameCallback(),'first frame callback');
+        check(trace.join() === '16' && scheduler.pending(),'rest of frame pending');
+        time=32;
+        check(scheduler.startFrame() && scheduler.runFrameCallback(),'same batch resumes');
+        check(!scheduler.runFrameCallback() && !scheduler.pending(),'frame completed');
+        check(trace.join() === '16,16,16','stable frame timestamp');
+        "#,
+    );
+}
+
+#[test]
+fn background_heap_recovery_preserves_later_timers_without_repeating_a_callback() {
+    let mut session = Session::new(
+        br#"<script>
+        let calls=0;
+        setTimeout(()=>{document.title=String(++calls);},1);
+        setTimeout(()=>{document.title=String(++calls);},1);
+        </script>"#,
+        &Default::default(),
+    )
+    .unwrap();
+    session.context.with(|ctx| {
+        let bridge = session.bridge.clone().restore(&ctx).unwrap();
+        let original: rquickjs::Function = bridge.get("runDueTimer").unwrap();
+        let wrap: rquickjs::Function = ctx
+            .eval(
+                r#"run=>{
+                    let first=true;
+                    return ()=>{
+                        const result=run();
+                        if(first){first=false;throw null;}
+                        return result;
+                    };
+                }"#,
+            )
+            .unwrap();
+        let wrapped: rquickjs::Function = wrap.call((original,)).unwrap();
+        bridge.set("runDueTimer", wrapped).unwrap();
+    });
+    for (time, expected) in [(1, "1"), (2, "2")] {
+        session.tick(time).unwrap();
+        let page = crate::engine::render(&session.snapshot().unwrap(), 80).unwrap();
+        assert_eq!(page.title, expected);
+        assert_eq!(session.has_timers().unwrap(), time == 1);
+    }
+    assert!(session.warnings[0].contains("background heap pressure"));
+}
+
+#[test]
+fn native_promise_rejection_events_preserve_identity_and_skip_early_handlers() {
+    let source = br#"<script>
+      const reason={detail:'original'}, promise=Promise.reject(reason);
+      const check=(ok,message)=>{if(!ok)throw Error(message);};
+      Promise.reject('caught').catch(()=>{});
+      const synthetic=new PromiseRejectionEvent('test',{promise,reason});
+      check(synthetic.promise===promise && synthetic.reason===reason && !synthetic.isTrusted,'constructor');
+      window.onunhandledrejection=event=>{
+        check(event instanceof PromiseRejectionEvent && event.isTrusted && event.cancelable,'trusted rejection');
+        check(event.promise===promise && event.reason===reason,'rejection identity');
+        event.preventDefault();
+        document.title='Unhandled delivered';
+        setTimeout(()=>promise.catch(()=>{}),100);
+      };
+      window.onrejectionhandled=event=>{
+        check(event.isTrusted && !event.cancelable && event.promise===promise && event.reason===reason,'late handler');
+        document.title='Handled delivered';
+      };
+    </script>"#;
+    let mut session = Session::new(source, &Default::default()).unwrap();
+    assert!(session.has_timers().unwrap());
+    session.tick(1).unwrap();
+    assert_eq!(
+        crate::engine::render(&session.snapshot().unwrap(), 80)
+            .unwrap()
+            .title,
+        "Unhandled delivered"
+    );
+    session.tick(101).unwrap();
+    assert_eq!(
+        crate::engine::render(&session.snapshot().unwrap(), 80)
+            .unwrap()
+            .title,
+        "Handled delivered"
+    );
+    assert!(session.warnings.is_empty(), "{:?}", session.warnings);
+}
+
+#[test]
+fn rejection_dispatch_heap_recovery_leaves_other_events_pending() {
+    let mut session = Session::new(
+        br#"<script>
+        let seen='';
+        window.onunhandledrejection=event=>{seen+=event.reason;document.title=seen;};
+        Promise.reject('first');
+        Promise.reject('second');
+        </script>"#,
+        &Default::default(),
+    )
+    .unwrap();
+    session.context.with(|ctx| {
+        let bridge = session.bridge.clone().restore(&ctx).unwrap();
+        let original: rquickjs::Function = bridge.get("promiseRejection").unwrap();
+        let wrap: rquickjs::Function = ctx
+            .eval(
+                r#"notify=>{
+                    let first=true;
+                    return (...args)=>{
+                        notify(...args);
+                        if(first){first=false;throw null;}
+                    };
+                }"#,
+            )
+            .unwrap();
+        let wrapped: rquickjs::Function = wrap.call((original,)).unwrap();
+        bridge.set("promiseRejection", wrapped).unwrap();
+    });
+    for (time, expected) in [(1, "first"), (2, "firstsecond")] {
+        session.tick(time).unwrap();
+        let page = crate::engine::render(&session.snapshot().unwrap(), 80).unwrap();
+        assert_eq!(page.title, expected);
+        assert_eq!(session.has_timers().unwrap(), time == 1);
+    }
+    assert!(session.warnings[0].contains("background heap pressure"));
+}
+
+#[test]
+fn idle_ticks_reuse_the_snapshot_and_every_kind_of_mutation_invalidates_it() {
+    let source = br#"<div id='box' class='a'>text</div><script>
+      const box = document.getElementById('box');
+      globalThis.steps = [
+        () => box.setAttribute('data-x', '1'),
+        () => box.removeAttribute('data-x'),
+        () => { box.className = 'b'; },
+        () => { box.firstChild.data = 'changed'; },
+        () => box.append(document.createElement('i')),
+        () => { box.innerHTML = '<b>inner</b>'; },
+        () => { box.style.color = 'red'; },
+        () => box.classList.add('c'),
+        () => { document.title = 'titled'; },
+        () => box.remove(),
+      ];
+      globalThis.step = n => steps[n]();
+    </script>"#;
+    let session = Session::new(source, &Default::default()).unwrap();
+    let first = session.snapshot().unwrap();
+    let after_first = session.serializations.get();
+    for _ in 0..5 {
+        assert_eq!(session.snapshot().unwrap(), first);
+    }
+    assert_eq!(
+        session.serializations.get(),
+        after_first,
+        "an unchanged document must not be serialized again"
+    );
+    let mut previous = first;
+    for n in 0..10 {
+        session.context.with(|ctx| {
+            if ctx.eval::<(), _>(format!("step({n})")).is_err() {
+                panic!("step {n}: {:?}", ctx.catch());
+            }
+        });
+        let next = session.snapshot().unwrap();
+        assert_ne!(next, previous, "mutation step {n} was not visible");
+        previous = next;
+    }
+}

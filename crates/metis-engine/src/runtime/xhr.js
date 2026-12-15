@@ -1,0 +1,220 @@
+((DOMException, events, adapters) => {
+  'use strict';
+  const {Event, EventTarget, dispatchTrusted} = events;
+  const states = new WeakMap(), queue = [], active = new Map();
+  const apply = Reflect.apply, define = Object.defineProperty;
+  const weakGet = WeakMap.prototype.get, weakSet = WeakMap.prototype.set;
+  const get = Map.prototype.get, set = Map.prototype.set, remove = Map.prototype.delete;
+  const size = Object.getOwnPropertyDescriptor(Map.prototype,'size').get;
+  const parse = JSON.parse, keys = Object.keys, create = Object.create;
+  const replace = String.prototype.replace;
+  const Bytes = Uint8Array;
+  const bigint = BigInt;
+  const byteBuffer = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(Bytes.prototype),'buffer').get;
+  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+  const digits = create(null);
+  for (let index=0;index<alphabet.length;index++) digits[alphabet[index]]=index;
+  function decodeBytes(encoded) {
+    const length=encoded.length;
+    const padding=encoded[length-2]==='='?2:encoded[length-1]==='='?1:0;
+    const size=length/4*3-padding, bytes=new Bytes(size);
+    for(let input=0,output=0;input<length;input+=4) {
+      const word=(digits[encoded[input]]<<18)|(digits[encoded[input+1]]<<12)|
+        (digits[encoded[input+2]]<<6)|digits[encoded[input+3]];
+      bytes[output++]=word>>>16;
+      if(output<size)bytes[output++]=word>>>8;
+      if(output<size)bytes[output++]=word;
+    }
+    return apply(byteBuffer,bytes,[]);
+  }
+  const string = adapters.string;
+  const usv = value => apply(replace,string(value),[/[\uD800-\uDFFF]/gu,'\uFFFD']);
+  let sequence = 0, interactive = false;
+  function data(xhr) {
+    const state = apply(weakGet,states,[xhr]);
+    if (!state) throw new TypeError('Illegal XMLHttpRequest invocation');
+    return state;
+  }
+  function fail(message,name) { throw new DOMException(message,name); }
+  function fire(xhr,type) { dispatchTrusted(xhr,new Event(type)); }
+  function invalidate(state) {
+    if (state.id) apply(remove,active,[state.id]);
+    state.id = 0;
+  }
+  function clear(state) {
+    state.status = 0; state.statusText = ''; state.url = ''; state.redirected = false; state.cors = false;
+    state.text = ''; state.response = null; state.headers = create(null);
+  }
+  class XMLHttpRequest extends EventTarget {
+    constructor() {
+      super();
+      const state = {ready:0,id:0,type:'',timeout:0,credentials:false};
+      clear(state);
+      apply(weakSet,states,[this,state]);
+    }
+    get readyState() { return data(this).ready; }
+    get status() { return data(this).status; }
+    get statusText() { return data(this).statusText; }
+    get responseURL() { return data(this).url; }
+    get responseType() { return data(this).type; }
+    set responseType(type) {
+      const state = data(this);
+      if (state.ready >= 3) fail('Response already loading','InvalidStateError');
+      type = string(type);
+      if (state.id && (type === 'arraybuffer') !== (state.type === 'arraybuffer'))
+        fail('Request already committed to a body format','InvalidStateError');
+      if (type === '' || type === 'text' || type === 'json' || type === 'arraybuffer') state.type = type;
+      else fail('Unsupported response type','NotSupportedError');
+    }
+    get responseText() {
+      const state = data(this);
+      if (state.type !== '' && state.type !== 'text') fail('Response is not text','InvalidStateError');
+      return state.text;
+    }
+    get response() {
+      const state = data(this);
+      return state.type === '' || state.type === 'text' ? state.text : state.response;
+    }
+    get timeout() { return data(this).timeout; }
+    set timeout(value) { data(this).timeout = +value >>> 0; }
+    get withCredentials() { return data(this).credentials; }
+    set withCredentials(value) {
+      const state = data(this);
+      if (state.id || state.ready > 1) fail('Request already started','InvalidStateError');
+      state.credentials = !!value;
+    }
+    open(method,url,async=true,user=null,password=null) {
+      const state = data(this);
+      if (arguments.length < 2) throw new TypeError('open requires method and URL');
+      method = string(method).toUpperCase(); url = usv(url);
+      if (!/^[!#$%&'*+.^_`|~0-9A-Z-]+$/.test(method)) fail('Invalid HTTP method','SyntaxError');
+      if (method === 'CONNECT' || method === 'TRACE' || method === 'TRACK')
+        fail('Forbidden HTTP method','SecurityError');
+      if (!async || user !== null || password !== null || (method !== 'GET' && method !== 'HEAD' && method !== 'POST'))
+        fail('Unsupported XMLHttpRequest configuration','NotSupportedError');
+      if (url.length > (method === 'GET' && /^data:/i.test(url) ? 65536 : 8192)) fail('Request URL limit','QuotaExceededError');
+      invalidate(state);clear(state);
+      const changed = state.ready !== 1;
+      state.ready = 1; state.method = method; state.target = url; state.requestHeaders = create(null);
+      if (changed) fire(this,'readystatechange');
+    }
+    setRequestHeader(name,value) {
+      const state = data(this);
+      if (arguments.length < 2) throw new TypeError('setRequestHeader requires a name and value');
+      if (state.ready !== 1 || state.id) fail('Request is not open','InvalidStateError');
+      name = string(name).toLowerCase(); value = string(value).trim();
+      if (!/^[!#$%&'*+.^_`|~0-9a-z-]+$/.test(name) || /[^\x20-\x7e\t]/.test(value))
+        fail('Invalid request header','SyntaxError');
+      if (name === 'range') {
+        const range = /^bytes=([0-9]{1,20})-([0-9]{0,20})$/.exec(value);
+        const first=range ? bigint(range[1]) : 0n;
+        const last=range?.[2] ? bigint(range[2]) : first;
+        if (state.method !== 'GET' || !range || state.requestHeaders.range !== undefined ||
+            last<first || last>18446744073709551615n)
+          fail('Invalid or unsupported byte range','SyntaxError');
+      }
+      if (name !== 'accept' && name !== 'content-type' && name !== 'range' &&
+          !(name.startsWith('x-') && name !== 'x-http-method' && name !== 'x-http-method-override' && name !== 'x-method-override')) return;
+      const combined = state.requestHeaders[name] === undefined ? value : state.requestHeaders[name] + ', ' + value;
+      if (name.length > 64 || combined.length > 2048 || (state.requestHeaders[name] === undefined && keys(state.requestHeaders).length >= 16))
+        fail('Request header limit','QuotaExceededError');
+      state.requestHeaders[name] = combined;
+    }
+    getResponseHeader(name) {
+      const state = data(this);
+      if (!arguments.length) throw new TypeError('Header name is required');
+      return state.headers[string(name).toLowerCase()] ?? null;
+    }
+    getAllResponseHeaders() {
+      const state = data(this);
+      let result = '';
+      for (const key of keys(state.headers)) result += key + ': ' + state.headers[key] + '\r\n';
+      return result;
+    }
+    send(body=null) {
+      const state = data(this);
+      if (state.ready !== 1 || state.id) fail('Request is not open','InvalidStateError');
+      body = state.method === 'POST' && body !== null ? usv(body) : null;
+      if (body !== null && body.length > 32768) fail('Request body limit','QuotaExceededError');
+      if (apply(size,active,[]) >= 8 || queue.length >= 8 || sequence >= 64)
+        fail('Document request limit','QuotaExceededError');
+      const id = ++sequence;
+      const candidate = adapters.base();
+      const base = candidate === null ? null : usv(candidate);
+      state.id = id;
+      apply(set,active,[id,this]);
+      define(queue,queue.length,{value:{
+        id,method:state.method,target:state.target,base,headers:state.requestHeaders,body,
+        timeout_ms:state.timeout,interactive,binary:state.type==='arraybuffer',
+        allow_cors:!state.credentials && !state.sameOrigin,omit_credentials:state.omitCredentials===true
+      },writable:true,configurable:true});
+      fire(this,'loadstart');
+    }
+    abort() {
+      const state = data(this), sending = state.id !== 0;
+      invalidate(state);clear(state);state.ready = sending ? 4 : 0;
+      if (sending) {
+        fire(this,'readystatechange');
+        if (state.ready === 4) fire(this,'abort');
+        if (state.ready === 4) fire(this,'loadend');
+        if (state.ready === 4) state.ready = 0;
+      }
+    }
+  }
+  events.defineHandlers(XMLHttpRequest.prototype,['readystatechange','loadstart','load','error','abort','timeout','loadend']);
+  const openRequest=XMLHttpRequest.prototype.open;
+  const setHeader=XMLHttpRequest.prototype.setRequestHeader;
+  const sendRequest=XMLHttpRequest.prototype.send;
+  for (const [name,value] of [['UNSENT',0],['OPENED',1],['HEADERS_RECEIVED',2],['LOADING',3],['DONE',4]]) {
+    define(XMLHttpRequest,name,{value,enumerable:true});define(XMLHttpRequest.prototype,name,{value,enumerable:true});
+  }
+  define(XMLHttpRequest.prototype,Symbol.toStringTag,{value:'XMLHttpRequest',configurable:true});
+  function take() {
+    while (queue.length) {
+      const request = queue[0];
+      for (let i = 1; i < queue.length; i++) queue[i-1] = queue[i];
+      queue.length--;
+      if (apply(get,active,[request.id])) return request;
+    }
+    return null;
+  }
+  function complete(result) {
+    const xhr = apply(get,active,[result.id]);
+    if (!xhr) return;
+    const state = data(xhr);
+    if (result.status) {
+      state.status = result.status; state.statusText = result.status_text; state.url = result.url; state.redirected = result.redirected;
+      state.cors = result.cors;
+      for (const key of keys(result.headers)) state.headers[key] = result.headers[key];
+      state.ready = 2;fire(xhr,'readystatechange');
+      if (state.ready !== 2 || state.id !== result.id) return;
+      if (result.text !== '' || result.bytes_base64) {
+        state.text = result.text;state.ready = 3;fire(xhr,'readystatechange');
+        if (state.ready !== 3 || state.id !== result.id) return;
+      }
+      if (state.type === 'json') {
+        try { state.response = parse(state.text); } catch (_) { state.response = null; }
+      } else if (state.type === 'arraybuffer' && typeof result.bytes_base64 === 'string') {
+        state.response = decodeBytes(result.bytes_base64);
+      }
+    }
+    invalidate(state);state.ready = 4;fire(xhr,'readystatechange');
+    if (state.ready !== 4 || state.id) return;
+    fire(xhr,result.status ? 'load' : result.timed_out ? 'timeout' : 'error');
+    if (state.ready === 4 && !state.id) fire(xhr,'loadend');
+  }
+  return {
+    XMLHttpRequest,wasRedirected:request=>data(request).redirected,isCors:request=>data(request).cors,
+    restrictOrigin:request=>{data(request).sameOrigin=true;},
+    omitCredentials:request=>{data(request).omitCredentials=true;},
+    beacon(target,body) {
+      const request=new XMLHttpRequest();
+      apply(openRequest,request,['POST',target]);
+      data(request).sameOrigin=true;
+      if(body!==null)apply(setHeader,request,['Content-Type','text/plain;charset=UTF-8']);
+      apply(sendRequest,request,[body]);
+    },
+    reserveRequest:()=>sequence<64 ? ++sequence : null,
+    take,complete,activate:()=>{interactive=true;},pending:()=>queue.length>0
+  };
+})

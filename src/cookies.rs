@@ -1,7 +1,7 @@
 //! Cookie policy adds request context and quotas to the RFC cookie store.
 use cookie_store::CookieStore;
 use reqwest::{cookie::CookieStore as CookieProvider, header::HeaderValue};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use url::Url;
 #[derive(Default, Clone)]
 struct Context {
@@ -10,7 +10,7 @@ struct Context {
     safe_method: bool,
 }
 pub struct Jar {
-    pub store: Mutex<CookieStore>,
+    pub store: Arc<Mutex<CookieStore>>,
     context: Mutex<Context>,
 }
 fn site(url: &Url) -> (String, String) {
@@ -23,9 +23,18 @@ fn site(url: &Url) -> (String, String) {
 impl Jar {
     pub fn new(store: CookieStore) -> Self {
         Self {
-            store: Mutex::new(store),
+            store: Arc::new(Mutex::new(store)),
             context: Mutex::new(Context::default()),
         }
+    }
+    /// Concurrent browser operations share cookies, but not their SameSite context.
+    pub fn fork(&self, initiator: Option<&str>, navigation: bool) -> Self {
+        let jar = Self {
+            store: self.store.clone(),
+            context: Mutex::new(Context::default()),
+        };
+        jar.context(initiator, navigation, true);
+        jar
     }
     pub fn context(&self, initiator: Option<&str>, navigation: bool, safe_method: bool) {
         if let Ok(mut context) = self.context.lock() {
@@ -134,6 +143,27 @@ mod tests {
     fn set(jar: &Jar, url: &Url, value: &str) {
         let header = HeaderValue::from_str(value).unwrap();
         jar.set_cookies(&mut std::iter::once(&header), url);
+    }
+    #[test]
+    fn concurrent_contexts_share_storage_without_sharing_samesite_decisions() {
+        let jar = Jar::new(CookieStore::default());
+        let origin = Url::parse("https://example.com/").unwrap();
+        set(&jar, &origin, "strict=1; SameSite=Strict; Path=/");
+        let download = jar.fork(Some("https://other.test/"), true);
+        jar.context(Some("https://example.com/"), true, true);
+        assert!(jar.cookies(&origin).is_some());
+        assert!(download.cookies(&origin).is_none());
+        set(
+            &download,
+            &origin,
+            "shared=1; SameSite=None; Secure; Path=/",
+        );
+        assert!(jar
+            .cookies(&origin)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .contains("shared=1"));
     }
     #[test]
     fn domain_secure_prefix_and_samesite_policy() {

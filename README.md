@@ -2,6 +2,10 @@
 
 Experimental Rust terminal browser for Linux without a desktop. The alpha implements a deliberately limited web platform; see the compatibility contract and acceptance evidence below.
 
+## Development upgrade
+
+The current development branch improves rendering and TUI behavior, including width-based screen media queries, inherited CSS variables and padded block backgrounds. Google and YouTube compatibility is still being developed; the published alpha does not establish those capabilities. Downloads are available in the development TUI via F7 (`d` saves a link, `D` saves the page), with per-profile storage and progress/cancel. Direct raster image URLs open a character preview; `i` lists images in an HTML page for preview. PNG/JPEG/GIF/WebP/BMP/ICO decode inside the sandbox, with ASCII fallback on monochrome terminals. With the optional system `ffmpeg` package, direct video URLs open a silent character preview; `v` lists embedded videos, Space pauses/plays and Left/Right seeks. Previews cover the first 30 seconds at 6 fps, within a 16 MiB input limit. HLS/DASH/MSE/DRM and YouTube playback are not supported. Online search suggestions can be enabled in Settings; they use a configurable OpenSearch JSON endpoint, defaulting to DuckDuckGo, and send search text without profile cookies. See [the active acceptance ledger](docs/EXPERIENCE_UPGRADE.md). Run the current source with `cargo run --locked`.
+
 ## Run
 
 The normal entry point is **`metis` with no arguments**:
@@ -28,6 +32,14 @@ Launching `metis` opens the profile picker. Use Up/Down and Enter to select a pr
 
 `--profile NAME` is an optional shortcut to skip the picker. A URL argument remains optional.
 
+For experimental larger pages and scripts, start a session with:
+
+```sh
+cargo run --locked -- --resource-mode expanded
+```
+
+This still opens the profile picker and browser TUI. Expanded mode permits 4 MB of HTML, 24 MB of shared script/CSS resources, a 192 MiB JavaScript heap, a bounded 1 MiB JS stack, up to 5 seconds for JS startup and 2 seconds per subsequent JS operation, a 384 MiB worker address-space ceiling and a 10-second IPC deadline. Serialized requests have a separate 40 MB ceiling. Reply, DOM-node and depth limits continue to apply. The flag applies only to this session; saving unrelated settings does not persist it. To save a preset for a profile, open Settings (`s`), select Resource preset and press Enter, then reopen the profile to apply it. It does not establish YouTube/Google compatibility: browser APIs and other acceptance requirements remain incomplete. Normal no-argument startup preserves the standard v0.1 limits.
+
 Keys: `Ctrl+L` or `o` enters an address/search query, Enter loads/follows a link, Tab selects links, `j/k` scrolls, Left/Right scrolls code horizontally, Alt+Left/Right goes back/forward, Ctrl+T opens a tab, Ctrl+W closes it, F6 switches tabs, `/` finds text and `n` finds the next match, `b` saves a bookmark, `h` opens history, `B` opens bookmarks, `s` opens settings, `f` opens forms, `q` quits. Ctrl-C exits. Profile data is in `$XDG_DATA_HOME/metis` or `~/.local/share/metis`. A profile can only be opened by one process.
 
 ## Current implementation
@@ -37,6 +49,7 @@ Keys: `Ctrl+L` or `o` enters an address/search query, Enter loads/follows a link
 - Metis-owned terminal layout over an html5ever DOM, with Unicode wrapping, preserved code whitespace, table separators and numbered navigable links.
 - Bounded embedded CSS cascade for display/visibility, whitespace, colors and font weight; unsupported layout falls back to readable document flow.
 - Five tabs, background loading with stale-response isolation, back/forward, find, history/bookmark viewers.
+- Development history: F4 opens a filterable title/URL overlay; Enter opens a result, Delete removes its recorded visits, and Esc clears the filter then closes. Bookmarks and the current page's JavaScript state are preserved.
 - Per-profile TOML settings and TUI editor for homepage, search, theme, ASCII borders and JavaScript. Config lives in `$XDG_CONFIG_HOME/metis/profiles/NAME/config.toml` (or `~/.config/metis/profiles/NAME/config.toml`).
 - Bubblewrap namespaces with no host home directory or network visible to the renderer. Rendering refuses to proceed if sandbox launch fails.
 - Profile-separated SQLite history/bookmarks/cookies and process locks. Persistent cookies survive restart; session cookies stay in memory. Cookie policy enforces public suffix rejection, Secure prefixes and schemeful SameSite context.
@@ -45,7 +58,9 @@ Keys: `Ctrl+L` or `o` enters an address/search query, Enter loads/follows a link
 ## Web platform and limits
 
 - QuickJS runs classic inline/same-origin scripts with a bounded DOM, live click/input/change/submit events, Promise jobs and monotonic timers. The active tab keeps its VM; suspended tabs retain source/UI state and recreate their VM on activation.
+- The development runtime exposes Metis's HTTP identity and Linux platform through `navigator`. HTTP and `navigator.languages` share an `en-US` default; configurable language preferences remain future work. Classic scripts opt into strict mode with their own `"use strict"` directive.
 - Basic CSS cascade, spacing/sizing, code and aligned tables are supported. Unsupported layouts fall back to readable document flow. Resize reflows the page.
+- Development block borders support solid/dashed/dotted/double lines, per-side colors/widths and live CSS variables, with terminal-cell limits and ASCII fallback. Inline borders and full CSS box sizing remain incomplete.
 - Supported CSP directives, script/style nonces and hashes, eval restrictions, form-action/base-uri and SRI are enforced. Cross-origin subresources/forms, modules, fetch/XHR, uploads and full SPA support are outside v0.1.
 - Default limits: five tabs, 2 MB HTML, 32 resources / 2 MB total, 192 MiB worker address space, six-second IPC deadline, 24 MiB JS heap and 500 ms per JS operation. Advanced per-profile TOML settings configure validated resource budgets; JS heap accepts 4–32 MiB. JavaScript can be disabled in settings.
 - A single broker handles queued loads and keeps one active sandbox worker. Per-operation failures recover without terminating the browser. No telemetry or automatic updates.

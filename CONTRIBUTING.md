@@ -9,9 +9,23 @@ cargo clippy --workspace --locked --all-targets -- -D warnings
 cargo build --locked
 python3 tests/startup.py
 python3 tests/browsing.py
+python3 tests/navigation.py
+python3 tests/resize_input.py
+python3 tests/notices.py
+python3 tests/capacity.py
+python3 tests/events.py
+python3 tests/borders.py
+python3 tests/experience.py
+python3 tests/history.py
+python3 tests/downloads.py
+python3 tests/images.py
+python3 tests/videos.py
+python3 tests/suggestions.py
+python3 tests/unicode_input.py
 python3 tests/security_browser.py
 python3 tests/terminals.py
 python3 tests/limits.py
+python3 tests/resources.py
 python3 tests/oci_transport.py
 python3 tests/fuzz_worker.py
 python3 tests/memory.py
@@ -22,3 +36,5 @@ python3 tests/memory.py
 For AI-assisted work, give each change a concrete trigger, expected behavior, scope and verification command. Read the diff and test results before accepting a change. Passing unit tests alone does not establish sandbox safety, distro compatibility or real-site usability.
 
 The reusable engine crate is under `crates/metis-engine`; the executable owns TUI/network/storage/sandbox process control. Release validation, license notices, archive construction, distro and real SSH/tmux/serial-console commands are documented in [docs/RELEASE.md](docs/RELEASE.md). CI definitions are provided; a workflow file is not evidence of a successful hosted run.
+
+Video acceptance requires the optional system `ffmpeg` package. The standard Rust unit suite does not run external codecs automatically; `tests/videos.py` does so through the TUI, and `cargo test --locked --bin metis video::tests::sandbox_decodes_actual_webm_and_mp4 -- --ignored` runs the direct codec check. `METIS_VIDEO_RUNTIME` can select a trusted installed runtime root (containing `usr/bin/ffmpeg` and its libraries); the default is `/`.

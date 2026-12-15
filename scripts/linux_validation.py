@@ -128,6 +128,14 @@ def command(name,args,build=False,root_user=False):
         data=Path(os.environ['XDG_DATA_HOME']).resolve()
         if not data.is_dir():raise ValueError('Test data directory must exist')
         flags+=['--bind',str(data),str(data),'--setenv','XDG_DATA_HOME',str(data),'--setenv','XDG_CONFIG_HOME',os.environ.get('XDG_CONFIG_HOME',str(data/'config'))]
+    if os.environ.get('METIS_VIDEO_RUNTIME'):
+        runtime=Path(os.environ['METIS_VIDEO_RUNTIME']).resolve()
+        if runtime!=Path('/'):
+            if not runtime.is_dir():raise ValueError('Video runtime must exist')
+            flags+=['--ro-bind',str(runtime),str(runtime)]
+        flags+=['--setenv','METIS_VIDEO_RUNTIME',str(runtime)]
+    if not build and 'METIS_TEST_INNER_PATH' in os.environ:
+        flags+=['--setenv','PATH',os.environ['METIS_TEST_INNER_PATH']]
     if build:
         toolchain=Path.home()/'.rustup/toolchains/stable-x86_64-unknown-linux-gnu'
         cargo=CACHE/name/'cargo';cargo.mkdir(exist_ok=True)
@@ -137,14 +145,18 @@ def command(name,args,build=False,root_user=False):
 
 def prepare(name):
     pull(name)
-    marker=CACHE/name/'prepared'
+    marker=CACHE/name/'prepared-media-v1'
     if marker.exists():return
     if name in ('debian','ubuntu'):
-        packages='bubblewrap ca-certificates'
+        packages='bubblewrap ca-certificates ffmpeg'
         if name=='debian':packages+=' build-essential pkg-config'
-        script=f'export DEBIAN_FRONTEND=noninteractive; apt-get update -o APT::Sandbox::User=root && apt-get install -y --no-install-recommends -o APT::Sandbox::User=root {packages}'
-    elif name=='fedora':script='dnf install -y bubblewrap ca-certificates'
-    else:script="sed -i '/^DownloadUser/s/^/#/' /etc/pacman.conf && pacman -Syu --noconfirm bubblewrap ca-certificates"
+        script=f'export DEBIAN_FRONTEND=noninteractive; install -d -m 2775 /usr/local/share/fonts; apt-get update -o APT::Sandbox::User=root && apt-get install -y --no-install-recommends -o APT::Sandbox::User=root {packages}'
+    elif name=='fedora':
+        # Single-ID user namespaces cannot assign service users or file capabilities.
+        # Emulate package ownership while retaining stock payloads and all scriptlets;
+        # these userspace checks do not certify system-service startup/ownership.
+        script='chmod u+rw /etc/shadow /etc/gshadow && dnf --setopt=install_weak_deps=False install -y fakeroot && fakeroot dnf --setopt=install_weak_deps=False install -y bubblewrap ca-certificates ffmpeg-free && dnf check'
+    else:script="sed -i '/^DownloadUser/s/^/#/' /etc/pacman.conf && pacman -Syu --noconfirm bubblewrap ca-certificates ffmpeg"
     subprocess.run(command(name,['/bin/sh','-c',script],root_user=True),check=True)
     marker.write_text('prepared\n')
 

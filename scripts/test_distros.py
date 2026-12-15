@@ -28,7 +28,7 @@ for name in args.images:
     version=subprocess.check_output(command(name,['/usr/bin/getconf','GNU_LIBC_VERSION']),text=True).strip()
     release=subprocess.check_output(command(name,['/bin/cat','/etc/os-release']),text=True)
     tests=[]
-    for test in ['startup.py','browsing.py','security_browser.py','terminals.py','limits.py']:
+    for test in ['startup.py','browsing.py','security_browser.py','terminals.py','limits.py','resources.py','navigation.py','resize_input.py','notices.py','capacity.py','events.py','borders.py','experience.py','history.py','downloads.py','images.py','videos.py','suggestions.py','unicode_input.py']:
         result=subprocess.run([sys.executable,str(REPO/'tests'/test)],env=env,text=True,capture_output=True)
         if result.returncode:
             print(result.stdout);print(result.stderr,file=sys.stderr);raise SystemExit(result.returncode)

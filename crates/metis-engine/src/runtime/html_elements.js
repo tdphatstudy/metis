@@ -1,0 +1,198 @@
+((HTMLElement, HTMLTemplateElement, dom) => {
+  'use strict';
+  const define=Object.defineProperty,create=Object.create,apply=Reflect.apply;
+  const TypeErrorClass=TypeError,HTML='http://www.w3.org/1999/xhtml',lower=String.prototype.toLowerCase,exec=RegExp.prototype.exec;
+  const classes=create(null),byTag=create(null),brands=create(null);
+  function make(name,tags,Base=HTMLElement){
+    const Type=class extends Base {constructor(){throw new TypeErrorClass('Illegal constructor');}};
+    define(Type,'name',{value:name,configurable:true});
+    define(Type.prototype,Symbol.toStringTag,{value:name,configurable:true});
+    classes[name]=Type;brands[name]=tags;
+    for(let index=0;index<tags.length;index++)byTag[tags[index]]=Type;
+    return Type;
+  }
+  make('HTMLUnknownElement',[]);
+  const media=make('HTMLMediaElement',['audio','video']);
+  make('HTMLAudioElement',['audio'],media);make('HTMLVideoElement',['video'],media);
+  const definitions=[
+    ['HTMLAnchorElement','a'],['HTMLAreaElement','area'],['HTMLBaseElement','base'],
+    ['HTMLBodyElement','body'],['HTMLBRElement','br'],['HTMLButtonElement','button'],
+    ['HTMLCanvasElement','canvas'],['HTMLDataElement','data'],['HTMLDataListElement','datalist'],
+    ['HTMLDetailsElement','details'],['HTMLDialogElement','dialog'],['HTMLDirectoryElement','dir'],
+    ['HTMLDivElement','div'],['HTMLDListElement','dl'],['HTMLEmbedElement','embed'],
+    ['HTMLFieldSetElement','fieldset'],['HTMLFontElement','font'],['HTMLFormElement','form'],
+    ['HTMLFrameElement','frame'],['HTMLFrameSetElement','frameset'],['HTMLHeadElement','head'],
+    ['HTMLHeadingElement','h1 h2 h3 h4 h5 h6'],['HTMLHRElement','hr'],['HTMLHtmlElement','html'],
+    ['HTMLIFrameElement','iframe'],['HTMLImageElement','img'],['HTMLInputElement','input'],
+    ['HTMLLabelElement','label'],['HTMLLegendElement','legend'],['HTMLLIElement','li'],
+    ['HTMLLinkElement','link'],['HTMLMapElement','map'],['HTMLMarqueeElement','marquee'],
+    ['HTMLMenuElement','menu'],['HTMLMetaElement','meta'],['HTMLMeterElement','meter'],
+    ['HTMLModElement','del ins'],['HTMLObjectElement','object'],['HTMLOListElement','ol'],
+    ['HTMLOptGroupElement','optgroup'],['HTMLOptionElement','option'],['HTMLOutputElement','output'],
+    ['HTMLParagraphElement','p'],['HTMLParamElement','param'],['HTMLPictureElement','picture'],
+    ['HTMLPreElement','pre listing xmp'],['HTMLProgressElement','progress'],['HTMLQuoteElement','blockquote q'],
+    ['HTMLScriptElement','script'],['HTMLSelectElement','select'],['HTMLSlotElement','slot'],
+    ['HTMLSourceElement','source'],['HTMLSpanElement','span'],['HTMLStyleElement','style'],
+    ['HTMLTableCaptionElement','caption'],['HTMLTableCellElement','td th'],
+    ['HTMLTableColElement','col colgroup'],['HTMLTableElement','table'],
+    ['HTMLTableRowElement','tr'],['HTMLTableSectionElement','thead tbody tfoot'],
+    ['HTMLTextAreaElement','textarea'],['HTMLTimeElement','time'],['HTMLTitleElement','title'],
+    ['HTMLTrackElement','track'],['HTMLUListElement','ul'],
+  ];
+  for(let index=0;index<definitions.length;index++){const [name,tags]=definitions[index];make(name,tags.split(' '));}
+  classes.HTMLTemplateElement=HTMLTemplateElement;byTag.template=HTMLTemplateElement;brands.HTMLTemplateElement=['template'];
+  const generic='abbr acronym address article aside b basefont bdi bdo big center cite code dd dfn dt em figcaption figure footer header hgroup i kbd main mark nav nobr noembed noframes noscript plaintext rb rp rt rtc ruby s samp search section small strike strong sub summary sup tt u var wbr'.split(' ');
+  for(let index=0;index<generic.length;index++)byTag[generic[index]]=HTMLElement;
+  const reserved='annotation-xml color-profile font-face font-face-src font-face-uri font-face-format font-face-name missing-glyph'.split(' ');
+  const custom=/^[a-z][.0-9_a-z\-\u00B7\u00C0-\u00D6\u00D8-\u00F6\u00F8-\u037D\u037F-\u1FFF\u200C-\u200D\u203F-\u2040\u2070-\u218F\u2C00-\u2FEF\u3001-\uD7FF\uF900-\uFDCF\uFDF0-\uFFFD\u{10000}-\u{EFFFF}]*$/u;
+  function type(name){
+    if(byTag[name])return byTag[name];
+    if(name.indexOf('-')!==-1 && apply(exec,custom,[name])!==null){
+      let allowed=true;for(let index=0;index<reserved.length;index++)if(name===reserved[index])allowed=false;
+      if(allowed)return HTMLElement;
+    }
+    return classes.HTMLUnknownElement;
+  }
+  function check(node,name){
+    const data=dom.name(node);if(data.namespaceURI!==HTML)throw new TypeErrorClass('Illegal '+name+' invocation');
+    if(name==='HTMLElement')return;
+    const tags=brands[name];for(let index=0;index<tags.length;index++)if(data.localName===tags[index])return;
+    throw new TypeErrorClass('Illegal '+name+' invocation');
+  }
+  function reflect(name,property,attribute=property,boolean=false){
+    const Type=name==='HTMLElement'?HTMLElement:classes[name];
+    define(Type.prototype,property,{
+      enumerable:true,configurable:true,
+      get(){check(this,name);const value=dom.get(this,attribute);return boolean?value!==null:value??'';},
+      set(value){check(this,name);if(boolean){if(value)dom.set(this,attribute,'');else dom.remove(this,attribute);}else dom.set(this,attribute,dom.domString(value));},
+    });
+  }
+  for(const property of ['title','lang','accessKey'])reflect('HTMLElement',property,property==='accessKey'?'accesskey':property);
+  define(HTMLElement.prototype,'hidden',{
+    enumerable:true,configurable:true,
+    get(){check(this,'HTMLElement');const value=dom.get(this,'hidden');return value!==null && apply(lower,value,[])==='until-found'?'until-found':value!==null;},
+    set(value){
+      check(this,'HTMLElement');
+      // Nullable (boolean or unrestricted double or DOMString): undefined is
+      // null, objects and BigInts use DOMString, Symbols reject conversion.
+      if(value===undefined)value=null;
+      else {const kind=typeof value;if(value!==null && kind!=='boolean' && kind!=='number' && kind!=='string')value=dom.domString(value);}
+      if(typeof value==='string' && apply(lower,value,[])==='until-found')dom.set(this,'hidden','until-found');
+      else if(value===false || value==='' || value===null || value===0 || typeof value==='number' && value!==value)dom.remove(this,'hidden');
+      else dom.set(this,'hidden','');
+    },
+  });
+  const strings={
+    HTMLAnchorElement:'target download rel hreflang type name',HTMLAreaElement:'alt coords target download rel',
+    HTMLBaseElement:'target',HTMLBodyElement:'text link vLink aLink bgColor',HTMLBRElement:'clear',
+    HTMLButtonElement:'name',HTMLDataElement:'value',HTMLDetailsElement:'name',
+    HTMLDivElement:'align',HTMLEmbedElement:'type width height',HTMLFieldSetElement:'name',
+    HTMLFontElement:'color face size',HTMLFormElement:'name target acceptCharset rel',
+    HTMLFrameElement:'name scrolling frameBorder marginHeight marginWidth',HTMLFrameSetElement:'cols rows',
+    HTMLHeadingElement:'align',HTMLHRElement:'align color size width',HTMLHtmlElement:'version',
+    HTMLIFrameElement:'name width height allow',HTMLImageElement:'alt name useMap srcset sizes',
+    HTMLInputElement:'name accept alt placeholder pattern min max step',
+    HTMLLabelElement:'htmlFor',HTMLLegendElement:'align',HTMLLIElement:'type',
+    HTMLLinkElement:'rel media hreflang type integrity',HTMLMapElement:'name',
+    HTMLMetaElement:'name httpEquiv content media scheme',HTMLModElement:'dateTime',HTMLObjectElement:'name type width height useMap',
+    HTMLOListElement:'type',HTMLOptGroupElement:'label',HTMLParagraphElement:'align',
+    HTMLParamElement:'name value type valueType',HTMLScriptElement:'type integrity',
+    HTMLSelectElement:'name',HTMLSlotElement:'name',HTMLSourceElement:'type media sizes srcset',
+    HTMLStyleElement:'media type',HTMLTableCaptionElement:'align',HTMLTableCellElement:'abbr headers align vAlign bgColor',
+    HTMLTableColElement:'align vAlign',HTMLTableElement:'align bgColor border cellPadding cellSpacing frame rules summary width',
+    HTMLTableRowElement:'align vAlign bgColor',HTMLTableSectionElement:'align vAlign',
+    HTMLTextAreaElement:'name placeholder',HTMLTimeElement:'dateTime',HTMLTrackElement:'label srclang',
+    HTMLUListElement:'type',
+  };
+  const aliases={acceptCharset:'accept-charset',htmlFor:'for',httpEquiv:'http-equiv'};
+  for(const name of Object.keys(strings))for(const property of strings[name].split(' '))reflect(name,property,aliases[property]||property.toLowerCase());
+  const urls={
+    HTMLAnchorElement:'href',HTMLAreaElement:'href',HTMLBaseElement:'href',HTMLLinkElement:'href',
+    HTMLImageElement:'src',HTMLMediaElement:'src',HTMLScriptElement:'src',HTMLSourceElement:'src',
+  };
+  for(const [name,property] of Object.entries(urls))define(classes[name].prototype,property,{
+    enumerable:true,configurable:true,
+    get(){
+      check(this,name);
+      const value=dom.get(this,property);
+      return value===null ? '' : dom.resolveURL(this,value,name==='HTMLBaseElement');
+    },
+    set(value){check(this,name);dom.set(this,property,dom.domString(value));},
+  });
+  for(const name of ['HTMLAnchorElement','HTMLAreaElement']){
+    const prototype=classes[name].prototype;
+    for(const part of ['origin','protocol','username','password','host','hostname','port','pathname','search','hash']){
+      const descriptor={enumerable:true,configurable:true,get(){check(this,name);return dom.readLinkPart(this,part);}};
+      if(part!=='origin')descriptor.set=function(value){check(this,name);dom.writeLinkPart(this,part,value);};
+      define(prototype,part,descriptor);
+    }
+  }
+  const mediaPrototype=classes.HTMLMediaElement.prototype;
+  define(mediaPrototype,'canPlayType',{
+    enumerable:true,configurable:true,writable:true,
+    value:function canPlayType(type){
+      check(this,'HTMLMediaElement');
+      if(!arguments.length)throw new TypeError('canPlayType requires a MIME type');
+      dom.domString(type);
+      // Terminal previews do not decode into an HTML media element.
+      return '';
+    },
+  });
+  define(mediaPrototype,'load',{
+    configurable:true,writable:true,
+    value:function load(){check(this,'HTMLMediaElement');dom.loadMedia(this);},
+  });
+  for(const property of ['networkState','readyState','currentSrc','error'])define(mediaPrototype,property,{
+    enumerable:true,configurable:true,
+    get(){check(this,'HTMLMediaElement');return dom.mediaState(this,property);},
+  });
+  define(classes.HTMLMediaElement.prototype,'preload',{
+    enumerable:true,configurable:true,
+    get(){
+      check(this,'HTMLMediaElement');
+      const value=dom.get(this,'preload');
+      if(value===null)return '';
+      const keyword=apply(lower,value,[]);
+      return keyword===''?'auto':['none','metadata','auto'].includes(keyword)?keyword:'';
+    },
+    set(value){check(this,'HTMLMediaElement');dom.set(this,'preload',dom.domString(value));},
+  });
+  define(classes.HTMLScriptElement.prototype,'crossOrigin',{
+    enumerable:true,configurable:true,
+    get(){
+      check(this,'HTMLScriptElement');
+      const value=dom.get(this,'crossorigin');
+      if(value===null)return null;
+      return apply(lower,value,[])==='use-credentials' ? 'use-credentials' : 'anonymous';
+    },
+    set(value){
+      check(this,'HTMLScriptElement');
+      if(value===null || value===undefined)dom.remove(this,'crossorigin');
+      else dom.set(this,'crossorigin',dom.domString(value));
+    },
+  });
+  const booleans={
+    HTMLButtonElement:'disabled formNoValidate',HTMLDetailsElement:'open',HTMLDialogElement:'open',
+    HTMLDirectoryElement:'compact',HTMLDListElement:'compact',HTMLFieldSetElement:'disabled',
+    HTMLFrameElement:'noResize',HTMLHRElement:'noShade',HTMLImageElement:'isMap',
+    HTMLInputElement:'disabled multiple required readOnly defaultChecked formNoValidate',
+    HTMLLinkElement:'disabled',HTMLMediaElement:'autoplay controls loop defaultMuted',HTMLMenuElement:'compact',
+    HTMLObjectElement:'declare',HTMLOListElement:'reversed compact',HTMLOptGroupElement:'disabled',
+    HTMLOptionElement:'disabled defaultSelected',HTMLScriptElement:'defer noModule',
+    HTMLSelectElement:'disabled multiple required',HTMLTextAreaElement:'disabled readOnly required',
+    HTMLTrackElement:'default',HTMLUListElement:'compact',HTMLFormElement:'noValidate',
+  };
+  const booleanAliases={defaultChecked:'checked',defaultSelected:'selected',defaultMuted:'muted'};
+  for(const name of Object.keys(booleans))for(const property of booleans[name].split(' '))reflect(name,property,booleanAliases[property]||property.toLowerCase(),true);
+  for(const name of ['HTMLTitleElement','HTMLScriptElement'])define(classes[name].prototype,'text',{
+    enumerable:true,configurable:true,
+    get(){check(this,name);let text='';for(const child of dom.children(this)){const type=dom.type(child);if(type===3 || type===4)text+=dom.text(child);}return text;},
+    set(value){check(this,name);apply(dom.textSet,this,[dom.domString(value)]);},
+  });
+  define(classes.HTMLAnchorElement.prototype,'text',{
+    enumerable:true,configurable:true,
+    get(){check(this,'HTMLAnchorElement');return apply(dom.textGet,this,[]);},
+    set(value){check(this,'HTMLAnchorElement');apply(dom.textSet,this,[dom.domString(value)]);},
+  });
+  return {classes,type};
+})

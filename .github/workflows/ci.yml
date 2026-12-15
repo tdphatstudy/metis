@@ -11,23 +11,40 @@ jobs:
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
-      - run: sudo apt-get update && sudo apt-get install -y bubblewrap
+      - run: sudo apt-get update && sudo apt-get install -y bubblewrap ffmpeg
       - name: Allow user namespaces on the disposable runner
         run: |
           if test -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns; then
             sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           fi
       - run: cargo fmt --all --check
+      - run: python3 scripts/verify_html_parser.py
       - run: cargo test --workspace --locked
+      - run: cargo test --locked --bin metis video::tests::sandbox_decodes_actual_webm_and_mp4 -- --ignored
       - run: cargo clippy --workspace --locked --all-targets -- -D warnings
       - run: cargo build --locked
       - name: Deterministic PTY, security, limits and resource gates
         run: |
+          python3 tests/terminal_decoder.py
           python3 tests/startup.py
           python3 tests/browsing.py
           python3 tests/security_browser.py
           python3 tests/terminals.py
+          python3 tests/navigation.py
+          python3 tests/resize_input.py
+          python3 tests/notices.py
+          python3 tests/capacity.py
+          python3 tests/events.py
+          python3 tests/borders.py
+          python3 tests/experience.py
+          python3 tests/history.py
+          python3 tests/downloads.py
+          python3 tests/images.py
+          python3 tests/videos.py
+          python3 tests/suggestions.py
+          python3 tests/unicode_input.py
           python3 tests/limits.py
+          python3 tests/resources.py
           python3 tests/fuzz_worker.py
           python3 tests/memory.py
   audit:
@@ -46,7 +63,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - run: sudo apt-get update && sudo apt-get install -y bubblewrap
+      - run: sudo apt-get update && sudo apt-get install -y bubblewrap ffmpeg
       - name: Allow user namespaces on the disposable runner
         run: |
           if test -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns; then
@@ -74,7 +91,7 @@ jobs:
           name: linux-baseline
           path: dist
       - run: chmod +x dist/metis
-      - run: sudo apt-get update && sudo apt-get install -y bubblewrap
+      - run: sudo apt-get update && sudo apt-get install -y bubblewrap ffmpeg
       - name: Allow user namespaces on the disposable runner
         run: |
           if test -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns; then

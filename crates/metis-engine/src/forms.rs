@@ -118,6 +118,7 @@ pub fn parse(element: ElementRef<'_>) -> Form {
     let mut fields = Vec::new();
     for child in element
         .select(&Selector::parse("input,textarea,select,button").expect("static selector"))
+        .filter(|node| crate::html_tree::active(*node))
         .take(256)
     {
         let e = child.value();
@@ -145,10 +146,11 @@ pub fn parse(element: ElementRef<'_>) -> Form {
             let mut selected = false;
             for option in child
                 .select(&Selector::parse("option").expect("static selector"))
+                .filter(|node| crate::html_tree::active(*node))
                 .filter(|o| o.value().attr("disabled").is_none())
                 .take(256)
             {
-                let label = option.text().collect::<String>();
+                let label = crate::html_tree::text(option);
                 let val = option.value().attr("value").unwrap_or(&label).to_owned();
                 if options.is_empty() || (!selected && option.value().attr("selected").is_some()) {
                     value = val.clone();

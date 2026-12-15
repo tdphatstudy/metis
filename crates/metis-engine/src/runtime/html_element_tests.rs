@@ -1,0 +1,305 @@
+use super::*;
+
+#[test]
+fn form_data_supports_ordered_text_entries_and_branded_receivers() {
+    verify(
+        "<form id='form'></form>",
+        r#"
+        const data=new FormData();
+        data.append('name','first');
+        data.append('name','second');
+        data.append('other',42);
+        check(data.get('name')==='first' && data.getAll('name').join(',')==='first,second','duplicate fields');
+        data.set('name','changed');
+        check(JSON.stringify([...data])==='[["name","changed"],["other","42"]]','replacement order');
+        const seen=[];
+        data.forEach(function(value,key,source){check(source===data && this===seen,'callback arguments');this.push(key+'='+value);},seen);
+        check(seen.join(',')==='name=changed,other=42','iteration');
+        data.delete('other','ignored');
+        check(!data.has('other') && data.get('not present')===null,'deletion and missing values');
+        reject(()=>data.append('missing'),'TypeError');
+        reject(()=>data.append('file','text','name.txt'),'TypeError');
+        reject(()=>FormData.prototype.get.call({},'name'),'TypeError');
+        reject(()=>new FormData(document.getElementById('form')),'TypeError');
+        "#,
+    );
+}
+
+fn verify(fixture: &str, script: &str) {
+    let html = format!("{fixture}<p id='result'>Element pending</p><script>const check=(value,message)=>{{if(!value)throw new Error(message);}};const reject=(callback,name)=>{{try{{callback();}}catch(error){{check(error.name===name,'Expected '+name+' got '+error.name);return;}}throw new Error('Missing '+name);}};{script}document.getElementById('result').textContent='Element behavior verified';</script>");
+    let (html, warnings) = execute(html.as_bytes()).unwrap();
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert!(crate::engine::render(&html, 110)
+        .unwrap()
+        .text()
+        .contains("Element behavior verified"));
+}
+
+#[test]
+fn parsed_created_fragment_cloned_and_imported_nodes_keep_specific_html_interfaces() {
+    verify("<div id='source'><h2>Heading</h2><span>Text</span></div><table><tr><td id='cell'>Cell</td></tr></table>",r#"
+      const source=document.getElementById('source');
+      check(source instanceof HTMLDivElement && source instanceof HTMLElement && source instanceof Element && !(source instanceof HTMLSpanElement),'specific hierarchy');
+      check(source.firstChild instanceof HTMLHeadingElement && source.lastChild instanceof HTMLSpanElement && document.getElementById('cell') instanceof HTMLTableCellElement,'parsed classes');
+      check(document.documentElement instanceof HTMLHtmlElement && document.head instanceof HTMLHeadElement && document.body instanceof HTMLBodyElement,'document structure classes');
+      const types=[['a',HTMLAnchorElement],['input',HTMLInputElement],['button',HTMLButtonElement],['p',HTMLParagraphElement],['textarea',HTMLTextAreaElement],['link',HTMLLinkElement],['style',HTMLStyleElement],['img',HTMLImageElement],['canvas',HTMLCanvasElement],['select',HTMLSelectElement],['option',HTMLOptionElement],['iframe',HTMLIFrameElement],['form',HTMLFormElement],['thead',HTMLTableSectionElement],['colgroup',HTMLTableColElement],['q',HTMLQuoteElement]];
+      for(const [tag,Type] of types){const node=document.createElement(tag);check(Object.getPrototypeOf(node)===Type.prototype && node instanceof HTMLElement && Object.prototype.toString.call(node)==='[object '+Type.name+']','created '+tag);reject(()=>new Type(),'TypeError');}
+      const video=document.createElement('video'),audio=document.createElement('audio');check(video instanceof HTMLVideoElement && audio instanceof HTMLAudioElement && video instanceof HTMLMediaElement && audio instanceof HTMLMediaElement,'media inheritance');
+      const clone=source.cloneNode(true),other=document.implementation.createHTMLDocument(),copy=other.importNode(source,true);
+      check(clone instanceof HTMLDivElement && copy instanceof HTMLDivElement && copy.firstChild instanceof HTMLHeadingElement,'clone/import interfaces');
+      source.innerHTML='<p><button>Parsed action</button></p><template><span>Inert</span></template>';
+      check(source.firstChild instanceof HTMLParagraphElement && source.querySelector('button') instanceof HTMLButtonElement && source.lastChild.content.firstChild instanceof HTMLSpanElement,'live fragment interfaces');
+      const original=HTMLDivElement,parent=Object.getPrototypeOf(original);let calls=0;
+      try{Object.setPrototypeOf(original,()=>{calls++;throw new Error('Public constructor used');});globalThis.HTMLDivElement=()=>{calls++;throw new Error('Global constructor used');};check(document.createElement('div') instanceof original && clone.cloneNode() instanceof original && document.importNode(clone,true) instanceof original,'private element allocation');reject(()=>new original(),'TypeError');}finally{Object.setPrototypeOf(original,parent);globalThis.HTMLDivElement=original;}
+      check(calls===0,'mutable public constructors do not intercept private allocation');
+      check(typeof __metisHTMLElementFactory==='undefined','private bootstrap removed');
+    "#);
+}
+
+#[test]
+fn interface_selection_handles_unknown_custom_obsolete_and_namespaced_element_names() {
+    verify(
+        "<a.b_card-one id='custom-name'>Custom classification</a.b_card-one>",
+        r#"
+      for(const name of ['unknown','applet','bgsound','blink','isindex','keygen','multicol','nextid','spacer','font-face','annotation-xml'])check(document.createElement(name) instanceof HTMLUnknownElement,'unknown '+name);
+      for(const name of ['section','article','abbr','basefont','noembed','plaintext','search','my-card'])check(Object.getPrototypeOf(document.createElement(name))===HTMLElement.prototype,'generic/custom '+name);
+      const parsed=document.getElementById('custom-name');check(Object.getPrototypeOf(parsed)===HTMLElement.prototype,'valid parsed custom-name grammar');parsed.remove();
+      reject(()=>document.createElement('a.b_card-one'),'NotSupportedError');
+      check(document.createElement('xmp') instanceof HTMLPreElement && document.createElement('listing') instanceof HTMLPreElement,'obsolete aliases');
+      const xml=new Document(),ns='http://www.w3.org/1999/xhtml';
+      check(xml.createElement('div') instanceof Element && !(xml.createElement('div') instanceof HTMLElement),'XML default namespace');
+      check(xml.createElementNS(ns,'x:div') instanceof HTMLDivElement && xml.createElementNS(ns,'DIV') instanceof HTMLUnknownElement,'exact local names in XML');
+      check(!(document.createElementNS('http://www.w3.org/2000/svg','div') instanceof HTMLDivElement) && !(document.createElementNS('urn:test','div') instanceof HTMLElement),'foreign interfaces');
+      const node=xml.createElementNS(ns,'div');document.body.append(node);check(node instanceof HTMLDivElement && node.ownerDocument===document,'adoption retains actual interface');
+      reject(()=>new HTMLUnknownElement(),'TypeError');reject(()=>new HTMLMediaElement(),'TypeError');
+    "#,
+    );
+}
+
+#[test]
+fn reflected_html_attributes_update_real_dom_mutations_and_validate_private_receivers() {
+    verify(
+        "",
+        r#"
+      const div=document.createElement('div'),input=document.createElement('input'),form=document.createElement('form'),label=document.createElement('label'),video=document.createElement('video');
+      const observer=new MutationObserver(()=>{});observer.observe(div,{attributes:true,attributeOldValue:true});
+      check(!div.hasAttributes() && div.getAttributeNames().length===0,'new element attributes empty');
+      div.title='Tiếng Việt 日本語';div.lang='vi';div.align=123;div.accessKey='m';check(div.getAttribute('title')===div.title && div.getAttribute('lang')==='vi' && div.getAttribute('align')==='123' && div.getAttribute('accesskey')==='m','DOMString reflection');
+      check(observer.takeRecords().length===4,'real attribute mutations');div.setAttribute('title','Changed');check(div.title==='Changed','attribute changes reflect back');
+      const names=div.getAttributeNames();check(div.hasAttributes() && names.join(',')==='title,lang,align,accesskey','attribute names and insertion order');names.push('fake');check(div.getAttributeNames().length===4 && !div.hasAttribute('fake'),'fresh attribute-name sequence');
+      const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');svg.setAttribute('viewBox','0 0 1 1');check(svg.hasAttributes() && svg.getAttributeNames()[0]==='viewBox','foreign attribute spelling');
+      for(const method of [Element.prototype.hasAttributes,Element.prototype.getAttributeNames])for(const receiver of [{},document,document.createTextNode('text')])reject(()=>method.call(receiver),'TypeError');
+      input.disabled=true;input.required='yes';input.readOnly=true;input.defaultChecked=true;check(input.hasAttribute('disabled') && input.hasAttribute('required') && input.hasAttribute('readonly') && input.hasAttribute('checked'),'boolean content attributes');
+      input.disabled=false;check(!input.hasAttribute('disabled') && !input.disabled,'boolean removal');form.acceptCharset='UTF-8';form.noValidate=true;label.htmlFor='field';video.defaultMuted=true;
+      check(form.getAttribute('accept-charset')==='UTF-8' && form.hasAttribute('novalidate') && label.getAttribute('for')==='field' && video.hasAttribute('muted'),'attribute aliases');
+      const getter=Object.getOwnPropertyDescriptor(HTMLDivElement.prototype,'align').get,setter=Object.getOwnPropertyDescriptor(HTMLDivElement.prototype,'align').set;
+      for(const fake of [{},Object.create(HTMLDivElement.prototype),input,document.createElementNS('urn:test','div')])reject(()=>getter.call(fake),'TypeError');
+      input.tag='div';Object.setPrototypeOf(input,HTMLDivElement.prototype);reject(()=>getter.call(input),'TypeError');
+      reject(()=>setter.call(div,Symbol()),'TypeError');check(div.align==='123','failed coercion preserves attribute');
+      const old=Node.prototype.getAttribute;Node.prototype.getAttribute=()=>{throw new Error('Public method interception');};try{check(div.title==='Changed','internal attribute access');}finally{Node.prototype.getAttribute=old;}
+    "#,
+    );
+}
+
+#[test]
+fn title_script_anchor_and_body_text_have_distinct_live_semantics_without_snapshot_duplication() {
+    verify(
+        "<title>Initial title</title><p id='content'>Visible</p>",
+        r#"
+      const title=document.querySelector('title');check(title instanceof HTMLTitleElement && title.text==='Initial title','parsed title text');title.text='New title';check(document.title==='New title' && title.firstChild instanceof Text,'title writes real children');
+      const nested=document.createElement('b');nested.textContent='Nested';title.append(nested,' tail');check(title.text==='New title tail' && title.textContent==='New titleNested tail','title uses child text');
+      document.body.text='red';check(document.body.getAttribute('text')==='red' && document.body.textContent.includes('Visible'),'body text reflects color without replacing children');
+      const anchor=document.createElement('a');anchor.append('Link ',nested);check(anchor.text==='Link Nested','anchor uses descendant text');anchor.text='<Literal &>';check(anchor.children.length===0 && anchor.textContent==='<Literal &>','anchor setter uses text nodes');
+      const script=document.createElement('script');script.text='globalThis.unexpectedScript=1';script.append(nested);document.body.append(script);check(script.text==='globalThis.unexpectedScript=1' && typeof unexpectedScript==='undefined','script text stays inert and excludes element descendants');
+      const clone=script.cloneNode(true);check(clone.text===script.text && clone.childNodes.length===2,'script clone has no duplicated text');
+      check(!Object.hasOwn(script,'text') && !Object.hasOwn(title,'text') && !Object.hasOwn(document.body,'text'),'raw node storage does not shadow HTML IDL properties');
+      title.text=null;check(title.text==='null','DOMString null conversion');
+    "#,
+    );
+}
+
+#[test]
+fn hidden_property_converts_values_and_changes_rendered_visibility_without_resetting_nodes() {
+    let html=br#"<button id='action'>Toggle</button><div id='panel' hidden><p>Revealed content</p></div><script>const panel=document.getElementById('panel');document.getElementById('action').addEventListener('click',()=>panel.hidden=!panel.hidden);</script>"#;
+    let mut session = Session::new(html, &Default::default()).unwrap();
+    let render = |s: &Session| {
+        crate::engine::render(&s.snapshot().unwrap(), 80)
+            .unwrap()
+            .text()
+    };
+    assert!(!render(&session).contains("Revealed content"));
+    let snapshot = session.snapshot().unwrap();
+    let parsed = Html::parse_document(std::str::from_utf8(&snapshot).unwrap());
+    let target = parsed
+        .select(&Selector::parse("#action").unwrap())
+        .next()
+        .unwrap()
+        .value()
+        .attr("data-metis-node-id")
+        .unwrap()
+        .parse()
+        .unwrap();
+    session.event(target, "click", None).unwrap();
+    assert!(render(&session).contains("Revealed content"));
+    session.event(target, "click", None).unwrap();
+    assert!(!render(&session).contains("Revealed content"));
+    verify(
+        "",
+        r#"
+      const div=document.createElement('div');
+      for(const value of [false,'',null,undefined,0,-0,NaN]){div.hidden=true;div.hidden=value;check(!div.hidden && !div.hasAttribute('hidden'),'false hidden conversion');}
+      for(const value of [true,'false',1,-1,Infinity,{},0n]){div.hidden=value;check(div.hidden===true && div.getAttribute('hidden')==='','true hidden conversion');}
+      div.hidden='UNTIL-FOUND';check(div.hidden==='until-found' && div.getAttribute('hidden')==='until-found','until-found token');
+      reject(()=>{div.hidden=Symbol();},'TypeError');check(div.hidden==='until-found','failed union conversion preserves state');
+    "#,
+    );
+}
+
+#[test]
+fn image_constructor_builds_real_detached_nodes_with_dimensions() {
+    verify(
+        "<img id='parsed' width='  +42px' height='-9' alt='Parsed image'>",
+        r#"
+        const image=new Image(14,8);
+        check(image instanceof Image && image instanceof HTMLImageElement && Image.prototype===HTMLImageElement.prototype,'image interfaces');
+        check(image.ownerDocument===document && !image.isConnected && image.parentNode===null,'detached owner');
+        check(image.width===14 && image.height===8 && image.getAttribute('width')==='14','constructor dimensions');
+        const parsed=document.getElementById('parsed');
+        check(parsed.width===42 && parsed.height===0,'dimension parsing');
+        image.height=9.5;
+        check(image.height===9 && image.getAttribute('height')==='9','unsigned integer reflection');
+        reject(()=>{image.width=Symbol();},'TypeError');
+        check(image.width===14,'failed conversion preserves attribute');
+        const empty=new Image(undefined,0);
+        check(!empty.hasAttribute('width') && empty.getAttribute('height')==='0','optional dimensions');
+        class CustomImage extends Image {}
+        check(new CustomImage(2) instanceof CustomImage,'subclass');
+        reject(()=>Image(),'TypeError');
+        reject(()=>Object.getOwnPropertyDescriptor(Image.prototype,'width').get.call({}),'TypeError');
+        reject(()=>new Image(3,Symbol()),'TypeError');
+        image.src='https://example.com/image.png';
+        check(image.getAttribute('src')===image.src && !image.isConnected,'source reflection on detached image');
+        image.alt='Constructed image';document.body.append(image);
+        check(image.isConnected && image.cloneNode().getAttribute('width')==='14','ordinary DOM insertion and clone');
+        "#,
+    );
+}
+
+#[test]
+fn canvas_color_sampling_draws_real_bounded_pixels() {
+    verify(
+        "<canvas id='parsed' width='2' height='2'></canvas>",
+        r#"
+        const canvas=document.getElementById('parsed'),context=canvas.getContext('2d');
+        const sample=(x=0,y=0)=>Array.from(context.getImageData(x,y,1,1).data).join(',');
+        check(context===canvas.getContext('2d') && context.canvas===canvas && context instanceof CanvasRenderingContext2D,'context identity');
+        check(canvas.getContext('webgl')===null && sample()==='0,0,0,0','blank canvas');
+        context.fillStyle='rebeccapurple';check(context.fillStyle==='#663399','named color serialization');
+        context.fillStyle='bad';check(context.fillStyle==='#663399','invalid style preserves color');
+        context.fillRect(0,0,2,1);check(sample()==='102,51,153,255' && sample(0,1)==='0,0,0,0','fill and clipping');
+        context.fillStyle='rgba(255, 0, 0, 0.5)';context.fillRect(1,1,1,1);
+        check(sample(1,1)==='255,0,0,128','alpha');
+        context.fillStyle='#0000ff';context.fillRect(1.5,1,1,1);
+        check(sample(1,1)==='85,0,170,192','fractional source-over');
+        context.clearRect(2,2,-1,-1);check(sample(1,1)==='0,0,0,0','clear with negative size');
+        check(sample(-1,-1)==='0,0,0,0','out of bounds transparent');
+        canvas.setAttribute('width','2');
+        check(canvas.getContext('2d')===context && sample()==='0,0,0,0' && context.fillStyle==='#000000','reset equal dimensions');
+        context.fillStyle='hsl(0.5turn 100% 50%)';check(context.fillStyle==='#00ffff','hsl parsing');
+        canvas.width=1000000;
+        reject(()=>context.fillRect(0,0,1,1),'QuotaExceededError');
+        reject(()=>context.getImageData(0,0,10000,10000),'QuotaExceededError');
+        reject(()=>context.getImageData(0,0,0,1),'IndexSizeError');
+        reject(()=>CanvasRenderingContext2D.prototype.fillRect.call({},0,0,1,1),'TypeError');
+        canvas.removeAttribute('width');check(canvas.width===300,'default restored');
+        context.fillRect(0,0,1,1);check(sample()==='0,0,0,255','recovery after limit');
+        "#,
+    );
+}
+
+#[test]
+fn dataset_reflects_data_attributes_and_feeds_dom_selectors() {
+    verify(
+        "<div id='player' data-video-id='one'></div>",
+        r#"
+        const element=document.getElementById('player'),data=element.dataset;
+        check(data===element.dataset && data instanceof DOMStringMap && data.videoId==='one','live dataset identity');
+        data.version=3;
+        check(element.getAttribute('data-version')==='3' && document.querySelector('[data-version="3"]')===element,'write reaches DOM');
+        element.setAttribute('data-video-id','two');
+        check(data.videoId==='two' && Object.keys(data).join(',')==='videoId,version','attribute changes and enumeration');
+        delete data.version;
+        check(!('version' in data) && !element.hasAttribute('data-version'),'dataset deletion');
+        reject(()=>{data['invalid-name']='x'},'SyntaxError');
+        reject(()=>new DOMStringMap(),'TypeError');
+        "#,
+    );
+}
+
+#[test]
+fn audio_constructor_builds_detached_media_with_reflected_source() {
+    verify(
+        "",
+        r#"
+      const bare=new Audio(), audio=new Audio('/sound.ogg');
+      check(bare instanceof HTMLAudioElement && bare instanceof Audio &&
+            bare instanceof HTMLMediaElement && bare.ownerDocument===document &&
+            !bare.isConnected && bare.src==='' && bare.preload==='auto','detached audio defaults');
+      check(audio.getAttribute('src')==='/sound.ogg' &&
+            audio.src==='https://metis.invalid/sound.ogg','source URL reflection');
+      class CustomAudio extends Audio {}
+      check(new CustomAudio() instanceof CustomAudio,'derived constructor');
+      reject(()=>Audio(),'TypeError');
+      reject(()=>new Audio(Symbol()),'TypeError');
+    "#,
+    );
+}
+
+#[test]
+fn media_capability_probe_returns_a_negative_result_without_throwing() {
+    verify(
+        "<video id='video'></video>",
+        r#"
+        const video=document.getElementById('video'), audio=new Audio();
+        check(video.canPlayType('video/mp4; codecs="avc1.42E01E"')==='', 'element decoding unavailable');
+        let conversions=0;
+        check(audio.canPlayType({toString(){conversions++;return 'audio/webm';}})==='' &&
+          conversions===1, 'coerce required DOMString');
+        check(video.canPlayType('application/octet-stream')==='', 'generic binary format');
+        reject(()=>video.canPlayType(),'TypeError');
+        reject(()=>video.canPlayType(Symbol()),'TypeError');
+        reject(()=>video.canPlayType.call(document.body,'video/mp4'),'TypeError');
+        "#,
+    );
+}
+
+#[test]
+fn geometry_apis_answer_with_an_empty_box_instead_of_throwing() {
+    // Polymer/YouTube measure elements while handling events; a missing
+    // getBoundingClientRect aborted their property effects.
+    verify(
+        "<div id='box'>text</div><svg id='vector'></svg>",
+        r#"
+        const box=document.getElementById('box');
+        const rect=box.getBoundingClientRect();
+        check(rect instanceof DOMRect && rect instanceof DOMRectReadOnly,'rect interface');
+        check(rect.top===0 && rect.left===0 && rect.right===0 && rect.bottom===0 && rect.width===0 && rect.height===0,'empty rect');
+        check(JSON.stringify(rect)==='{"x":0,"y":0,"width":0,"height":0,"top":0,"right":0,"bottom":0,"left":0}','rect json');
+        rect.width=-4; rect.x=10;
+        check(rect.left===6 && rect.right===10,'DOMRect normalizes negative sizes');
+        check(box.getBoundingClientRect()!==box.getBoundingClientRect() && box.getBoundingClientRect().width===0,'fresh rect per call');
+        check(Array.isArray(box.getClientRects()) && box.getClientRects().length===0,'no client rects');
+        check(box.offsetWidth===0 && box.offsetHeight===0 && box.offsetTop===0 && box.offsetLeft===0 && box.offsetParent===null,'offset box');
+        check(box.clientWidth===0 && box.clientHeight===0 && box.scrollWidth===0 && box.scrollHeight===0,'client and scroll size');
+        box.scrollTop=50; box.scrollLeft=5;
+        check(box.scrollTop===0 && box.scrollLeft===0,'scroll offsets stay zero');
+        box.scrollIntoView({block:'center'}); box.scrollTo(0,10); box.scrollBy(1,1);
+        check(document.getElementById('vector').getBoundingClientRect().height===0,'SVG elements measure too');
+        check(window.scrollX===0 && window.pageYOffset===0,'window offsets');
+        scrollTo(0,100); window.scrollBy(0,5);
+        check(new DOMRect(1,2,3,4).bottom===6 && DOMRectReadOnly.fromRect({x:1,width:2}).right===3,'rect constructors');
+        reject(()=>Element.prototype.getBoundingClientRect.call({}),'TypeError');
+        reject(()=>Object.getOwnPropertyDescriptor(Element.prototype,'clientWidth').get.call({}),'TypeError');
+        "#,
+    );
+}

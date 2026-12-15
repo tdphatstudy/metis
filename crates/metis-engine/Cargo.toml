@@ -13,7 +13,9 @@ url = "2"
 unicode-width = "0.2"
 scraper = { version = "0.29", default-features = false }
 ego-tree = "0.11"
-rquickjs = "0.14"
+rquickjs = { version = "0.14", features = ["loader"] }
 sha2 = "0.10"
 base64 = "0.22"
 unicode-segmentation = "1"
+cssparser = "0.38"
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "ico"] }

@@ -1,34 +1,421 @@
 (() => {
   'use strict';
+  const computedStyleFactory=globalThis.__metisComputedStyleFactory;delete globalThis.__metisComputedStyleFactory;
+  const styleAttributesAllowed=globalThis.__metisStyleAttributesAllowed;delete globalThis.__metisStyleAttributesAllowed;
+  const fetchFactory=globalThis.__metisFetchFactory;delete globalThis.__metisFetchFactory;
+  const urlSearchParamsFactory=globalThis.__metisURLSearchParamsFactory;delete globalThis.__metisURLSearchParamsFactory;
+  const urlParserFactory=globalThis.__metisURLParserFactory;delete globalThis.__metisURLParserFactory;
+  const urlMappingTable=globalThis.__metisURLMappingTable;delete globalThis.__metisURLMappingTable;
+  const urlFactory=globalThis.__metisURLFactory;delete globalThis.__metisURLFactory;
+  const xhrFactory=globalThis.__metisXhrFactory;delete globalThis.__metisXhrFactory;
+  const rangeFactory=globalThis.__metisRangeFactory;delete globalThis.__metisRangeFactory;
+  const historyFactory=globalThis.__metisHistoryFactory;delete globalThis.__metisHistoryFactory;
+  const canvasFactory=globalThis.__metisCanvasFactory;delete globalThis.__metisCanvasFactory;
+  const canvasColors=JSON.parse(globalThis.__metisCanvasColors);delete globalThis.__metisCanvasColors;
+  const htmlElementFactory=globalThis.__metisHTMLElementFactory;delete globalThis.__metisHTMLElementFactory;
+  const htmlFragmentFactory=globalThis.__metisHTMLFragmentFactory;delete globalThis.__metisHTMLFragmentFactory;
+  const htmlParser=globalThis.__metisHTMLParser;delete globalThis.__metisHTMLParser;
+  const mediaFactory=globalThis.__metisMediaFactory;delete globalThis.__metisMediaFactory;
+  const timerLimit=globalThis.__metisTimerLimit;delete globalThis.__metisTimerLimit;
+  const viewportColumns=globalThis.__metisViewportColumns;delete globalThis.__metisViewportColumns;
+  const messageCloneFactory=globalThis.__metisMessageCloneFactory;delete globalThis.__metisMessageCloneFactory;
+  const messagingFactory=globalThis.__metisMessagingFactory;delete globalThis.__metisMessagingFactory;
+  const traversalFactory=globalThis.__metisTraversalFactory;delete globalThis.__metisTraversalFactory;
+  const observerMultiplier=globalThis.__metisObserverMultiplier;delete globalThis.__metisObserverMultiplier;
+  const mutationFactory=globalThis.__metisMutationFactory;delete globalThis.__metisMutationFactory;
+  const characterDataFactory=globalThis.__metisCharacterDataFactory;delete globalThis.__metisCharacterDataFactory;
+  const apply=Reflect.apply,createObject=Object.create,freezeObject=Object.freeze,assignObject=Object.assign;
+  const NativeMap=Map,NativeWeakMap=WeakMap,NativeWeakSet=WeakSet,NativeWeakRef=WeakRef;
+  const derefNode=WeakRef.prototype.deref;
+  const arraySplice=Array.prototype.splice,arrayIndexOf=Array.prototype.indexOf,arraySlice=Array.prototype.slice,arrayPush=Array.prototype.push;
+  const defineProperty=Object.defineProperty,ownProperty=Object.hasOwn,attributeNames=Object.keys;
+  const mapGet=Map.prototype.get,mapSet=Map.prototype.set,mapHas=Map.prototype.has,mapDelete=Map.prototype.delete,mapClear=Map.prototype.clear,mapEntries=Map.prototype.entries,mapEach=Map.prototype.forEach;
+  const mapSize=Object.getOwnPropertyDescriptor(Map.prototype,'size').get,mapNext=Object.getPrototypeOf(new Map().entries()).next;
+  const weakGet=WeakMap.prototype.get,weakSet=WeakMap.prototype.set,weakHas=WeakMap.prototype.has;
+  const setHas=WeakSet.prototype.has,setAdd=WeakSet.prototype.add;
+  const bindMethod=Function.prototype.bind;
+  const bound=(method,receiver)=>apply(bindMethod,method,[receiver]);
+  // Keep native collection receivers private and avoid allocating an argument
+  // array on every node/owner/ID lookup. Public prototype replacements cannot
+  // intercept these bound intrinsics.
+  function PrivateWeakMap(){
+    const value=new NativeWeakMap(),set=bound(weakSet,value);
+    return freezeObject({get:bound(weakGet,value),has:bound(weakHas,value),set:(key,item)=>{set(key,item);}});
+  }
+  function PrivateWeakSet(){
+    const value=new NativeWeakSet(),add=bound(setAdd,value);
+    return freezeObject({has:bound(setHas,value),add:key=>{add(key);}});
+  }
+  function PrivateMap(){
+    const value=new NativeMap(),set=bound(mapSet,value),size=bound(mapSize,value),iterate=bound(mapEntries,value),each=bound(mapEach,value);
+    const entries=()=>{const cursor=iterate();return freezeObject({next:bound(mapNext,cursor),[Symbol.iterator](){return this;}});};
+    return freezeObject({get:bound(mapGet,value),has:bound(mapHas,value),set:(key,item)=>{set(key,item);},delete:bound(mapDelete,value),clear:bound(mapClear,value),forEach:callback=>each((item,key)=>callback(item,key)),get size(){return size();},entries,[Symbol.iterator]:entries});
+  }
+  const schedulingFactory=globalThis.__metisSchedulingFactory;delete globalThis.__metisSchedulingFactory;
+  const navigationTiming=JSON.parse(globalThis.__metisNavigationTiming);delete globalThis.__metisNavigationTiming;
+  const navigationOffset=navigationTiming?.script_start_ms ?? 0;
+  const timeOrigin=navigationTiming?.time_origin_ms ?? Date.now();
+  const locationFactory=globalThis.__metisLocationFactory;delete globalThis.__metisLocationFactory;
+  const locationParts=JSON.parse(globalThis.__metisLocationParts);delete globalThis.__metisLocationParts;
+  const admittedBase=JSON.parse(globalThis.__metisAdmittedBase);delete globalThis.__metisAdmittedBase;
   const initial = JSON.parse(globalThis.__metisInput);
   delete globalThis.__metisInput;
-  const stringify = JSON.stringify;
-  let count = 0;
-  const nodes=new Map();const ids=new WeakMap();
-  let idIndex=null;
-  class Event {
-    constructor(type, options = {}) { this.type=String(type); this.bubbles=!!options.bubbles; this.cancelable=!!options.cancelable; this.defaultPrevented=false; this.target=null; this.currentTarget=null; this.stopped=false; }
-    preventDefault() { if(this.cancelable) this.defaultPrevented=true; }
-    stopPropagation() { this.stopped=true; }
-  }
-  class Node {
-    constructor(data) {
-      if(++count > 50000) throw new RangeError('DOM node limit');
-      nodes.set(count,this);ids.set(this,count);
-      this.tag=data.tag; this.text=data.text || ''; this.attrs=Object.assign(Object.create(null),data.attrs);
-      this.childNodes=[]; this.parentNode=null; this.listeners=Object.create(null);
-      for(const child of data.children || []) this.appendChild(new Node(child));
-      for(const [name,source] of Object.entries(this.attrs)){if(/^on[a-z]+$/.test(name))this[name]=new Function('event',source);}
+  const environment=JSON.parse(globalThis.__metisEnvironment);
+  delete globalThis.__metisEnvironment;
+  const selectorFactory=globalThis.__metisSelectorFactory;
+  delete globalThis.__metisSelectorFactory;
+  const eventFactory=globalThis.__metisEventFactory;
+  delete globalThis.__metisEventFactory;
+  const styleFactory=globalThis.__metisStyleFactory;
+  delete globalThis.__metisStyleFactory;
+  let now=0;
+  const languages=Object.freeze(environment.languages);
+  const navigators=new PrivateWeakSet();
+  function navigatorInfo(value){if(!navigators.has(value))throw new TypeError('Illegal Navigator invocation');return environment;}
+  class Navigator {
+    constructor(){throw new TypeError('Illegal constructor');}
+    get userAgent(){return navigatorInfo(this).user_agent;}
+    // HTML's appVersion algorithm returns empty for non-Mozilla/5.0 UAs.
+    get appVersion(){navigatorInfo(this);return '';}
+    get platform(){return navigatorInfo(this).platform;}
+    get appCodeName(){navigatorInfo(this);return 'Mozilla';}
+    get appName(){navigatorInfo(this);return 'Netscape';}
+    get product(){navigatorInfo(this);return 'Gecko';}
+    get productSub(){navigatorInfo(this);return '20100101';}
+    get vendor(){navigatorInfo(this);return '';}
+    get vendorSub(){navigatorInfo(this);return '';}
+    get language(){navigatorInfo(this);return languages[0];}
+    get languages(){navigatorInfo(this);return languages;}
+    sendBeacon(target,body=null){
+      navigatorInfo(this);
+      if(!arguments.length)throw new TypeError('sendBeacon requires a URL');
+      const url=new URLInterface(domString(target),baseAddress(document));
+      const protocol=apply(urlProperties.protocol.get,url,[]);
+      if(protocol!=='http:' && protocol!=='https:')throw new TypeError('Beacon requires HTTP or HTTPS');
+      if(apply(urlProperties.origin.get,url,[])!==locationParts.origin)return false;
+      if(body!==null && typeof body!=='string')throw new TypeError('Only text beacon bodies are supported');
+      try{
+        xhr.beacon(apply(urlProperties.href.get,url,[]),body);
+        return true;
+      }catch(error){if(error?.name==='QuotaExceededError')return false;throw error;}
     }
-    get nodeType() { return this.tag==='#text'?3:this.tag==='#document'?9:1; }
-    get tagName() { return this.tag.toUpperCase(); }
-    get nodeName() { return this.tagName; }
-    get children() { return this.childNodes.filter(n=>n.nodeType===1); }
-    get firstChild() { return this.childNodes[0] || null; }
-    get lastChild() { return this.childNodes[this.childNodes.length-1] || null; }
-    get parentElement() { return this.parentNode?.nodeType===1?this.parentNode:null; }
-    get textContent() { return this.nodeType===3?this.text:this.childNodes.map(n=>n.textContent).join(''); }
-    set textContent(value) { if(this.nodeType===3) this.text=String(value); else this.replaceChildren(new Node({tag:'#text',text:String(value)})); }
+  }
+  Object.defineProperty(Navigator.prototype,Symbol.toStringTag,{value:'Navigator',configurable:true});
+  const navigator=Object.create(Navigator.prototype);navigators.add(navigator);
+  globalThis.Navigator=Navigator;
+  for(const name of ['navigator','clientInformation'])Object.defineProperty(globalThis,name,{get:()=>navigator,enumerable:true,configurable:true});
+  const stringify = JSON.stringify;
+  const emptyAttributes=freezeObject(createObject(null));
+  let count = 0;
+  // A numeric ID lets the terminal dispatch to a live DOM node. The index
+  // must not keep obsolete detached subtrees alive in the script realm.
+  const nodes=new PrivateMap();const ids=new PrivateWeakMap();
+  function nodeById(id){
+    const ref=nodes.get(id);
+    return ref===undefined?undefined:apply(derefNode,ref,[]);
+  }
+  const initialScripts=new PrivateMap(),scriptState=createObject(null);
+  scriptState.index=0;
+  const createdScripts=new PrivateMap();
+  let scriptCandidate=null, activeDynamicScript=null, runningDynamicScript=null;
+  let scannedScriptTree=-1, scannedScriptAttributes=-1;
+  const textValues=new PrivateWeakMap(), parents=new PrivateWeakMap(), childLists=new PrivateWeakMap();
+  const parentOf=node=>parents.get(node)??null;
+  const childrenOf=node=>childLists.get(node);
+  const owners=new PrivateWeakMap(),documents=new PrivateWeakMap(),implementations=new PrivateWeakMap(),inlineHandlers=new PrivateWeakMap();
+  const templates=new PrivateWeakMap(),templateHosts=new PrivateWeakMap();
+  let document=null,focusedElement=null,focusGeneration=0,hasLiveRanges=false,buildingInitialTree=true,styleVersion=0;
+  function nodeCheck(node){if(!ids.has(node))throw new TypeError('Expected Node');return node;}
+  function documentData(node){const state=documents.get(node);if(!state)throw new TypeError('Illegal Document invocation');return state;}
+  function nodeDocument(node){nodeCheck(node);return node.nodeType===9?node:owners.get(node);}
+  function changeOwner(node,owner){
+    if(owners.get(node)===owner)return;
+    const pending=[[node,owner]];
+    while(pending.length){
+      const [current,target]=pending.pop();owners.set(current,target);
+      for(const child of childrenOf(current))pending.push([child,target]);
+      if(current.tag==='template'){const content=templates.get(current);if(content)pending.push([content,templateDocument(target)]);}
+    }
+  }
+  const elementNames=new PrivateWeakMap(),attributeNamespaces=new PrivateWeakMap();
+  const HTML_NS='http://www.w3.org/1999/xhtml';
+  const XML_NS='http://www.w3.org/XML/1998/namespace',XMLNS_NS='http://www.w3.org/2000/xmlns/';
+  function elementName(node){const data=elementNames.get(node);if(!data)throw new TypeError('Illegal Element invocation');return data;}
+  const nodeTypes=Object.assign(Object.create(null),{'#text':3,'#cdata-section':4,'#processing-instruction':7,'#comment':8,'#document':9,'#doctype':10,'#document-fragment':11});
+  let treeVersion=0;
+  const idIndexes=new PrivateWeakMap();
+  function invalidateDocumentIds(node){
+    const owner=documents.has(node)?node:owners.get(node);
+    if(!owner || !idIndexes.get(owner))return;
+    for(let ancestor=node;ancestor;ancestor=parentOf(ancestor)){
+      if(ancestor===owner){idIndexes.set(owner,null);return;}
+    }
+  }
+  const domString=value=>{if(typeof value==='symbol')throw new TypeError('Cannot convert a Symbol to DOMString');return String(value);};
+  const exceptions=new PrivateWeakMap();
+  const exceptionNames=[null,'IndexSizeError',null,'HierarchyRequestError','WrongDocumentError','InvalidCharacterError',null,'NoModificationAllowedError','NotFoundError','NotSupportedError','InUseAttributeError','InvalidStateError','SyntaxError','InvalidModificationError','NamespaceError','InvalidAccessError',null,'TypeMismatchError','SecurityError','NetworkError','AbortError','URLMismatchError','QuotaExceededError','TimeoutError','InvalidNodeTypeError','DataCloneError'];
+  function exceptionData(value){const data=exceptions.get(value);if(!data)throw new TypeError('Illegal DOMException invocation');return data;}
+  class DOMException extends Error {
+    constructor(message='',name='Error'){super();exceptions.set(this,{message:domString(message),name:domString(name)});}
+    get name(){return exceptionData(this).name;}
+    get message(){return exceptionData(this).message;}
+    get code(){const code=exceptionNames.indexOf(exceptionData(this).name);return code<0?0:code;}
+  }
+  const exceptionConstants='INDEX_SIZE_ERR DOMSTRING_SIZE_ERR HIERARCHY_REQUEST_ERR WRONG_DOCUMENT_ERR INVALID_CHARACTER_ERR NO_DATA_ALLOWED_ERR NO_MODIFICATION_ALLOWED_ERR NOT_FOUND_ERR NOT_SUPPORTED_ERR INUSE_ATTRIBUTE_ERR INVALID_STATE_ERR SYNTAX_ERR INVALID_MODIFICATION_ERR NAMESPACE_ERR INVALID_ACCESS_ERR VALIDATION_ERR TYPE_MISMATCH_ERR SECURITY_ERR NETWORK_ERR ABORT_ERR URL_MISMATCH_ERR QUOTA_EXCEEDED_ERR TIMEOUT_ERR INVALID_NODE_TYPE_ERR DATA_CLONE_ERR'.split(' ');
+  for(let i=0;i<exceptionConstants.length;i++){
+    Object.defineProperty(DOMException,exceptionConstants[i],{value:i+1,enumerable:true});
+    Object.defineProperty(DOMException.prototype,exceptionConstants[i],{value:i+1,enumerable:true});
+  }
+  Object.defineProperty(DOMException.prototype,Symbol.toStringTag,{value:'DOMException',configurable:true});
+  const readSelectorAttribute=(node,name)=>apply(elementGetAttribute,node,[name]);
+  const selectors=selectorFactory(DOMException,readSelectorAttribute);
+  const fail=name=>{throw new DOMException(name,name);};
+  function validInsertion(parent,node,child,excluded=[]) {
+    nodeCheck(parent);nodeCheck(node);
+    if(child!==null)nodeCheck(child);
+    const parentType=parent.nodeType,nodeType=node.nodeType;
+    if(parentType!==1 && parentType!==9 && parentType!==11)fail('HierarchyRequestError');
+    // Character-data nodes cannot be ancestors in a valid DOM tree.
+    if(nodeType===1 || nodeType===9 || nodeType===11)for(let p=parent;p;p=parentOf(p) || (p.nodeType===11?templateHosts.get(p):null) || null)if(p===node)fail('HierarchyRequestError');
+    if(child!==null && parentOf(child)!==parent)fail('NotFoundError');
+    if(![1,3,4,7,8,10,11].includes(nodeType))fail('HierarchyRequestError');
+    if(parentType!==9){if(nodeType===10)fail('HierarchyRequestError');return;}
+    if(node.nodeType===3 || node.nodeType===4)fail('HierarchyRequestError');
+    if(node.nodeType===7 || node.nodeType===8)return;
+    if(node.nodeType===11){
+      if(node.children.length>1 || childrenOf(node).some(n=>n.nodeType===3 || n.nodeType===4))fail('HierarchyRequestError');
+      if(!node.children.length)return;
+    }
+    const kept=childrenOf(parent).filter(n=>!excluded.includes(n));
+    const index=child===null?childrenOf(parent).length:childrenOf(parent).indexOf(child);
+    if(node.nodeType===1 || node.nodeType===11){
+      if(kept.some(n=>n.nodeType===1) || childrenOf(parent).slice(index+1).some(n=>n.nodeType===10) || (child?.nodeType===10 && !excluded.includes(child)))fail('HierarchyRequestError');
+    }else if(kept.some(n=>n.nodeType===10) || childrenOf(parent).slice(0,index).some(n=>n.nodeType===1 && (child!==null || !excluded.includes(n))))fail('HierarchyRequestError');
+  }
+  function childChange(target,addedNodes,removedNodes,previousSibling=null,nextSibling=null){
+    if(mutations.active())mutations.queue({type:'childList',target,addedNodes,removedNodes,previousSibling,nextSibling});
+  }
+  function detachNode(node,suppress=false){
+    const parent=parentOf(node);if(!parent)return;nodeCheck(parent);
+    const index=apply(arrayIndexOf,childrenOf(parent),[node]);if(index<0)fail('NotFoundError');
+    const previous=childrenOf(parent)[index-1]||null,next=childrenOf(parent)[index+1]||null;
+    if(hasLiveRanges)ranges.removed(parent,node,index);
+    clearDetachedFocus(node);
+    apply(arraySplice,childrenOf(parent),[index,1]);treeVersion++;
+    if(mutations.active())mutations.removed(node,parent);
+    parents.set(node,null);if(node.nodeType!==3)invalidateDocumentIds(parent);
+    if(!suppress)childChange(parent,[],[node],previous,next);
+  }
+  function insertInternal(parent,node,ref,suppress=false,validate=true){
+    if(validate)validInsertion(parent,node,ref);
+    if(node===ref)ref=node.nextSibling;
+    if(node.nodeType===11){
+      const targetDocument=nodeDocument(parent),adopt=owners.get(node)!==targetDocument;
+      if(hasLiveRanges && childrenOf(node).length)ranges.cleared(node);
+      const moved=apply(arraySplice,childrenOf(node),[0]);if(moved.length)treeVersion++;
+      for(let index=0;index<moved.length;index++){
+        if(mutations.active())mutations.removed(moved[index],node);
+        parents.set(moved[index],null);if(adopt)changeOwner(moved[index],targetDocument);
+      }
+      if(moved.length)childChange(node,[],moved);
+      const siblings=childrenOf(parent),length=siblings.length;
+      const index=ref===null?length:apply(arrayIndexOf,siblings,[ref]);
+      const previous=siblings[index-1]||null;
+      if(hasLiveRanges && moved.length)ranges.inserted(parent,index,moved.length);
+      siblings.length+=moved.length;
+      for(let position=length-1;position>=index;position--)siblings[position+moved.length]=siblings[position];
+      for(let position=0;position<moved.length;position++){siblings[index+position]=moved[position];parents.set(moved[position],parent);}
+      if(moved.length){invalidateDocumentIds(parent);treeVersion++;}
+      if(moved.length && !suppress)childChange(parent,moved,[],previous,ref);
+      return node;
+    }
+    detachNode(node);changeOwner(node,nodeDocument(parent));
+    const index=ref===null?childrenOf(parent).length:apply(arrayIndexOf,childrenOf(parent),[ref]);
+    const previous=childrenOf(parent)[index-1]||null;
+    if(hasLiveRanges)ranges.inserted(parent,index,1);
+    const siblings=childrenOf(parent);
+    if(ref===null)apply(arrayPush,siblings,[node]);
+    else apply(arraySplice,siblings,[index,0,node]);
+    treeVersion++;parents.set(node,parent);if(node.nodeType!==3)invalidateDocumentIds(parent);
+    if(!suppress)childChange(parent,[node],[],previous,ref);return node;
+  }
+  function replaceAll(parent,node){
+    const added=node===null?[]:node.nodeType===11?apply(arraySlice,childrenOf(node),[]):[node];
+    // Remove the batch once. Repeated splice(0,1) shifts every remaining child
+    // for each removal and makes large reactive replacements quadratic.
+    if(hasLiveRanges && childrenOf(parent).length)ranges.cleared(parent);
+    if(focusedElement!==parent)clearDetachedFocus(parent);
+    const removed=apply(arraySplice,childrenOf(parent),[0]);let elements=false;
+    for(let index=0;index<removed.length;index++){
+      const child=removed[index];if(mutations.active())mutations.removed(child,parent);
+      parents.set(child,null);if(child.nodeType!==3)elements=true;
+    }
+    if(removed.length){treeVersion++;if(elements)invalidateDocumentIds(parent);}
+    if(node!==null)insertInternal(parent,node,null,true,false);
+    if(removed.length || added.length)childChange(parent,added,removed);
+  }
+  function convertNodes(values,owner) {
+    const converted=values.map(value=>ids.has(value)?value:makeNode({tag:'#text',text:domString(value)},owner));
+    if(converted.length===1)return converted[0];
+    const fragment=allocateNode(DocumentFragment,{tag:'#document-fragment'},owner);
+    for(const node of converted)fragment.appendChild(node);
+    return fragment;
+  }
+  function collectElements(root,match) {
+    const result=[];
+    const visit=node=>{
+      const children=childrenOf(node);
+      for(let i=0;i<children.length;i++){
+        const child=children[i];
+        if(!elementNames.has(child))continue;
+        if(match(child))result.push(child);
+        visit(child);
+      }
+    };
+    visit(root);return result;
+  }
+  const allLists=new WeakMap();
+  class HTMLAllCollection {
+    constructor(){throw new TypeError('Illegal constructor');}
+    get length(){return allLists.get(this)().length;}
+    item(index){const list=allLists.get(this)();index=Number(index)>>>0;return index<list.length?list[index]:null;}
+    namedItem(name){
+      name=domString(name);
+      for(const node of allLists.get(this)())if(node.attrs.id===name || node.attrs.name===name && (node.tag==='a'||node.tag==='img'||node.tag==='form'||node.tag==='input'||node.tag==='select'||node.tag==='textarea'||node.tag==='button'||node.tag==='iframe'||node.tag==='embed'||node.tag==='object'))return node;
+      return null;
+    }
+    *[Symbol.iterator](){yield* allLists.get(this)();}
+  }
+  // Live, stable view of all elements. It must be an object: pages compare
+  // values with document.all, and undefined must never match it.
+  function makeAllCollection(root){
+    const collection=Object.create(HTMLAllCollection.prototype);
+    allLists.set(collection,()=>collectElements(root,()=>true));
+    return new Proxy(collection,{
+      get(target,key){
+        if(typeof key==='string' && /^(0|[1-9][0-9]*)$/.test(key)){const list=allLists.get(target)();return Number(key)<list.length?list[Number(key)]:undefined;}
+        return Reflect.get(target,key,target);
+      },
+      has(target,key){
+        if(typeof key==='string' && /^(0|[1-9][0-9]*)$/.test(key))return Number(key)<allLists.get(target)().length;
+        return Reflect.has(target,key);
+      },
+    });
+  }
+  function elementsByTag(root,tag) {
+    tag=domString(tag);
+    if(tag==='*')return collectElements(root,()=>true);
+    const html=documents.get(nodeDocument(root))?.html, folded=html?selectors.lower(tag):tag;
+    return collectElements(root,node=>{
+      const name=elementNames.get(node);
+      const qualified=name.prefix===null?name.localName:name.prefix+':'+name.localName;
+      if(!html || name.namespaceURI!==HTML_NS)return qualified===tag;
+      return (name.foldedQualified??=selectors.lower(qualified))===folded;
+    });
+  }
+  function elementsByClass(root,value) {
+    const names=selectors.words(domString(value));
+    return names.length?collectElements(root,node=>{
+      const value=readSelectorAttribute(node,'class');
+      if(!value)return false;
+      return names.every(name=>selectors.hasWord(value,name));
+    }):[];
+  }
+  let messaging=null;
+  const events=eventFactory(DOMException,{
+    now:()=>now,window:globalThis,
+    isWindow:value=>value===globalThis,
+    isMessageSource:value=>value===globalThis || !!messaging?.isPort(value),
+    isMessagePort:value=>!!messaging?.isPort(value),
+    parent:(target,event)=>ids.has(target)?(target.nodeType===9?(target===document && event.type!=='load'?globalThis:null):parentOf(target)):null,
+    handler:(target,type)=>(target instanceof Node || target===globalThis)?target['on'+type]:null,
+    defaultPassive:(type,target)=>['touchstart','touchmove','wheel','mousewheel'].includes(type) && (target===globalThis || target instanceof Node && [9].includes(target.nodeType) || target instanceof Node && ['html','body'].includes(target.tag))
+  });
+  const {Event,CustomEvent,EventTarget,UIEvent,MouseEvent}=events;
+  const cloneMessage=messageCloneFactory(DOMException,{isPlatform:value=>value===globalThis || ids.has(value) || exceptions.has(value) || events.isPlatform(value)});
+  messaging=messagingFactory(DOMException,events,cloneMessage);
+  const media=mediaFactory(DOMException,events,viewportColumns);
+  const mutations=mutationFactory(DOMException,observerMultiplier,{isNode:node=>ids.has(node),parent:parentOf,reportError:events.reportError});
+  const styles=styleFactory(DOMException);
+  function readTextValue(){if(!textValues.has(this))throw new TypeError('Illegal CharacterData invocation');return textValues.get(this);}
+  function updateTextValue(node,value,offset,removed,inserted){
+    const oldValue=textValues.get(node);textValues.set(node,value);styleVersion++;
+    if(hasLiveRanges)ranges.textChanged(node,offset,removed,inserted);
+    if(mutations.active())mutations.queue({type:'characterData',target:node,oldValue});
+  }
+  function writeTextValue(value){
+    if(!textValues.has(this))throw new TypeError('Illegal CharacterData invocation');
+    value=domString(value);
+    updateTextValue(this,value,0,textValues.get(this).length,value.length);
+  }
+  function allocateNode(Type,data,owner){const node=createObject(Type.prototype);events.register(node);initializeNode(node,data,owner);return node;}
+  function appendParsedChildren(parent,children,owner){
+    if(!children)return;
+    for(let i=0;i<children.length;i++){
+      const child=makeNode(children[i],owner);
+      // The initial tree is already constructed and bounded by the Rust HTML parser.
+      // Fresh children have the final owner and no observable prior attachment.
+      if(buildingInitialTree){
+        parents.set(child,parent);
+        childrenOf(parent)[childrenOf(parent).length]=child;
+      }else apply(insertNode,parent,[child,null]);
+    }
+  }
+  function initializeNode(node,data,owner){
+      if(++count > 50000) throw new RangeError('DOM node limit');
+      const element=!data.tag.startsWith('#');
+      // Only elements can appear as terminal action targets or document IDs.
+      if(element)nodes.set(count,new NativeWeakRef(node));
+      ids.set(node,count);owners.set(node,data.tag==='#document'?null:owner);
+      if(buildingInitialTree && data.initial_script)initialScripts.set(data.initial_script,node);
+      node.tag=data.tag;
+      if(['#text','#cdata-section','#comment','#processing-instruction'].includes(data.tag)){
+        textValues.set(node,data.text||'');
+        defineProperty(node,'text',{enumerable:true,get:readTextValue,set:writeTextValue});
+      }else if(data.tag.startsWith('#'))node.text=data.text||'';
+      node.attrs=data.tag.startsWith('#') && (data.attrs===undefined || data.attrs===emptyAttributes)?emptyAttributes:assignObject(createObject(null),data.attrs);
+      if(data.attribute_namespaces)attributeNamespaces.set(node,assignObject(createObject(null),data.attribute_namespaces));
+      if(element)elementNames.set(node,{localName:data.tag,namespaceURI:Object.hasOwn(data,'namespace')?data.namespace:HTML_NS,prefix:data.prefix ?? null,foldedQualified:null});
+      childLists.set(node,[]); parents.set(node,null);
+      appendParsedChildren(node,data.children,owner);
+      if(buildingInitialTree && (data.computed_rules || data.admitted_inline_style))computedStyles.remember(node,data.computed_rules,data.admitted_inline_style);
+      if(!data.skipHandlers && node.attrs!==emptyAttributes)for(const [name,source] of Object.entries(node.attrs)){if(/^on[a-z]+$/.test(name)){const callback=new Function('event',source);node[name]=callback;let handlers=inlineHandlers.get(node);if(!handlers){handlers=new PrivateMap();inlineHandlers.set(node,handlers);}handlers.set(name,{source,callback});}}
+  }
+  class Node extends EventTarget {
+    get baseURI(){nodeCheck(this);return baseAddress(nodeDocument(this));}
+    constructor(){throw new TypeError('Illegal constructor');}
+    get nodeType() { return nodeTypes[this.tag] ?? (this.tag.startsWith('#')?0:1); }
+    get tagName() { if(this.nodeType!==1)return undefined;const data=elementName(this),name=data.prefix===null?data.localName:data.prefix+':'+data.localName;return data.namespaceURI===HTML_NS && documents.get(owners.get(this))?.html?name.toUpperCase():name; }
+    get nodeName() { return this.nodeType===1?this.tagName:this.nodeType===10?this.text:this.nodeType===7?this.target:this.tag; }
+    get childNodes(){nodeCheck(this);return childrenOf(this);}
+    get firstChild() { return childrenOf(this)[0] || null; }
+    get lastChild() { return childrenOf(this)[childrenOf(this).length-1] || null; }
+    get previousSibling() { const siblings=childrenOf(parentOf(this));return siblings?.[siblings.indexOf(this)-1] || null; }
+    get nextSibling() { const siblings=childrenOf(parentOf(this));return siblings?.[siblings.indexOf(this)+1] || null; }
+    get previousElementSibling() { let n=this.previousSibling;while(n && n.nodeType!==1)n=n.previousSibling;return n; }
+    get nextElementSibling() { let n=this.nextSibling;while(n && n.nodeType!==1)n=n.nextSibling;return n; }
+    get parentNode(){nodeCheck(this);return parentOf(this);}
+    get parentElement() { return parentOf(this)?.nodeType===1?parentOf(this):null; }
+    get ownerDocument() { nodeCheck(this);return owners.get(this); }
+    get isConnected() { nodeCheck(this);return this.getRootNode().nodeType===9; }
+    get nodeValue() {nodeCheck(this);return [3,4,7,8].includes(this.nodeType)?this.text:null;}
+    set nodeValue(value) {nodeCheck(this);if([3,4,7,8].includes(this.nodeType))this.text=value==null?'':domString(value);}
+    cloneNode(deep=false){nodeCheck(this);return clone(this,owners.get(this),!!deep);}
+    getRootNode() { let node=this;while(parentOf(node))node=parentOf(node);return node; }
+    isSameNode(other){nodeCheck(this);if(other!=null && !(other instanceof Node))throw new TypeError('Expected Node');return other===this;}
+    isEqualNode(other){nodeCheck(this);if(other==null)return false;if(!(other instanceof Node))throw new TypeError('Expected Node');return equalNodes(this,other);}
+    hasChildNodes() { return childrenOf(this).length>0; }
+    contains(other) { if(other==null)return false;if(!(other instanceof Node))throw new TypeError('Expected Node');for(let p=other;p;p=parentOf(p))if(p===this)return true;return false; }
+    get textContent() { return [3,4,7,8].includes(this.nodeType)?this.text:[9,10].includes(this.nodeType)?null:childrenOf(this).filter(n=>n.nodeType===1 || n.nodeType===3 || n.nodeType===4).map(n=>n.textContent).join(''); }
+    set textContent(value) {
+      nodeCheck(this);
+      value=value==null?'':domString(value);
+      if(textValues.has(this)){updateTextValue(this,value,0,textValues.get(this).length,value.length);return;}
+      if(!elementNames.has(this) && (documents.has(this) || apply(nativeNodeType,this,[])!==11))return;
+      const text=value?makeNode({tag:'#text',text:value},nodeDocument(this)):null;
+      if(childrenOf(this).length)replaceAll(this,text);
+      else if(text)insertInternal(this,text,null,false,false);
+    }
     get innerText() { return this.textContent; }
     set innerText(value) { this.textContent=value; }
     get id() { return this.getAttribute('id') || ''; }
@@ -39,93 +426,1388 @@
     set value(value) { value=String(value);if(this.tag==='textarea')this.textContent=value;else if(this.tag==='select'){for(const option of this.querySelectorAll('option')){if((option.getAttribute('value') ?? option.textContent)===value)option.setAttribute('selected','');else option.removeAttribute('selected');}}else this.setAttribute('value',value); }
     get checked() { return this.hasAttribute('checked'); }
     set checked(value) { if(value)this.setAttribute('checked','');else this.removeAttribute('checked'); }
-    getAttribute(name) { name=String(name).toLowerCase();return Object.hasOwn(this.attrs,name)?this.attrs[name]:null; }
-    setAttribute(name,value) { name=String(name).toLowerCase();this.attrs[name]=String(value);if(name==='id')idIndex=null; }
-    removeAttribute(name) { name=String(name).toLowerCase();delete this.attrs[name];if(name==='id')idIndex=null; }
-    hasAttribute(name) { return this.getAttribute(name)!==null; }
-    appendChild(node) { return this.insertBefore(node,null); }
+    appendChild(node) { return apply(insertNode,this,[node,null]); }
     insertBefore(node,ref) {
-      if(!(node instanceof Node)) throw new TypeError('Expected Node');
-      for(let p=this;p;p=p.parentNode) if(p===node) throw new Error('HierarchyRequestError');
-      if(ref!==null && !this.childNodes.includes(ref)) throw new Error('NotFoundError');
-      if(node===ref)return node;
-      if(node.parentNode)node.parentNode.removeChild(node);
-      const i=ref===null?this.childNodes.length:this.childNodes.indexOf(ref);
-      this.childNodes.splice(i,0,node);node.parentNode=this;if(node.nodeType!==3)idIndex=null;return node;
+      if(arguments.length<2)throw new TypeError('insertBefore requires two arguments');
+      return insertInternal(this,node,ref===undefined?null:ref);
     }
-    removeChild(node) {const i=this.childNodes.indexOf(node);if(i<0)throw new Error('NotFoundError');this.childNodes.splice(i,1);node.parentNode=null;if(node.nodeType!==3)idIndex=null;return node;}
-    remove() { if(this.parentNode)this.parentNode.removeChild(this); }
-    replaceChildren(...nodes) {for(const n of this.childNodes){n.parentNode=null;if(n.nodeType!==3)idIndex=null;}this.childNodes=[];for(const n of nodes)this.appendChild(typeof n==='string'?new Node({tag:'#text',text:n}):n);}
-    append(...nodes) { for(const n of nodes)this.appendChild(typeof n==='string'?new Node({tag:'#text',text:n}):n); }
+    removeChild(node) {nodeCheck(this);nodeCheck(node);if(parentOf(node)!==this)fail('NotFoundError');detachNode(node);return node;}
+    replaceChild(node,old) {
+      if(arguments.length<2)throw new TypeError('replaceChild requires two arguments');
+      nodeCheck(old);validInsertion(this,node,old,[old]);
+      let reference=old.nextSibling;if(reference===node)reference=node.nextSibling;
+      const previous=old.previousSibling;
+      detachNode(node);changeOwner(node,nodeDocument(this));
+      const removed=parentOf(old)?[old]:[];if(parentOf(old))detachNode(old,true);
+      const added=node.nodeType===11?apply(arraySlice,childrenOf(node),[]):[node];
+      insertInternal(this,node,reference,true,false);
+      childChange(this,added,removed,previous,reference);return old;
+    }
+    remove() {nodeCheck(this);detachNode(this);}
+    replaceChildren(...values) {
+      const node=convertNodes(values,nodeDocument(this));
+      validInsertion(this,node,null,childrenOf(this));replaceAll(this,node);
+    }
+    append(...values) {insertInternal(this,convertNodes(values,nodeDocument(this)),null);}
+    prepend(...values) {insertInternal(this,convertNodes(values,nodeDocument(this)),this.firstChild);}
+    get style() { return styles.getStyle(this); }
+    set style(value) { styles.getStyle(this).cssText = value; }
+    toJSON() {
+      const name=elementNames.get(this);
+      return {node_id:ids.get(this),tag:this.tag,namespace:name?.namespaceURI ?? null,prefix:name?.prefix ?? null,text:name?'':this.text,attrs:this.attrs,children:childrenOf(this),template_content:this.tag==='template'?templates.get(this):undefined};
+    }
+  }
+  const insertNode=Node.prototype.insertBefore;
+  const nativeNodeType=Object.getOwnPropertyDescriptor(Node.prototype,'nodeType').get;
+  const nativeTextContent=Object.getOwnPropertyDescriptor(Node.prototype,'textContent').get;
+  const computedStyles=computedStyleFactory(DOMException,styles,media,{
+    isElement:node=>elementNames.has(node),attr:(node,name)=>ownProperty(node.attrs,name)?node.attrs[name]:null,
+    tag:node=>elementName(node).localName,text:node=>apply(nativeTextContent,node,[]),
+    parent:parentOf,children:childrenOf,version:()=>treeVersion,styleVersion:()=>styleVersion,document:()=>document,
+    compile:selectors.compile,string:domString,
+  },styleAttributesAllowed);
+  const ranges=rangeFactory(DOMException,{
+    check:nodeCheck,type:node=>apply(nativeNodeType,node,[]),parent:parentOf,
+    children:childrenOf,text:node=>textValues.get(node),document:()=>document,
+    string:domString,track:value=>{hasLiveRanges=value;},
+    fragment(node,value){
+      const owner=nodeDocument(node);
+      let element=elementNames.has(node)?node:parentOf(node);
+      const name=elementNames.get(element);
+      if(!name || (name.namespaceURI===HTML_NS && name.localName==='html'))element=makeNode({tag:'body'},owner);
+      return fragments.parse(element,value,owner);
+    },
+  });
+  const traversal=traversalFactory(DOMException,{isNode:node=>ids.has(node),parent:parentOf,children:childrenOf,type:node=>apply(nativeNodeType,node,[]),version:()=>treeVersion});
+  function attributeChanged(element,name,oldValue){
+    const metadata=attributeNamespaces.get(element)?.[name],namespace=metadata?.[0] ?? null;
+    styleVersion++;
+    if(!ownProperty(element.attrs,name))detachListedAttribute(element,name,oldValue);
+    if(namespace===null && name==='id')invalidateDocumentIds(element);
+    if(namespace===null && (name==='width'||name==='height'))canvas.reset(element);
+    if(mutations.active())mutations.queue({type:'attributes',target:element,attributeName:metadata?.[1] ?? name,attributeNamespace:namespace,oldValue});
+  }
+  const normalizeAttributeNamespace=value=>value==null?null:domString(value)||null;
+  function attributeKey(element,namespace,local){
+    const attrs=element.attrs,metadata=attributeNamespaces.get(element);
+    if(namespace===null)return !metadata?.[local] && ownProperty(attrs,local)?local:null;
+    if(metadata)for(const key of attributeNames(metadata)){
+      const [ns,name]=metadata[key];
+      if(ns===namespace && name===local && ownProperty(attrs,key))return key;
+    }
+    return null;
+  }
+  function attributeName(element,name){
+    const html=elementName(element).namespaceURI===HTML_NS && documents.get(owners.get(element))?.html;
+    name=domString(name);
+    return html?selectors.lower(name):name;
+  }
+  function removeContentAttribute(element,name){
+    if(!ownProperty(element.attrs,name))return;
+    const oldValue=element.attrs[name];delete element.attrs[name];attributeChanged(element,name,oldValue);
+    const metadata=attributeNamespaces.get(element);if(metadata)delete metadata[name];
+  }
+  class Element extends Node {
+    get attributes(){elementName(this);return listAttributes(this);}
+    get classList(){elementName(this);return classTokens(this);}
+    constructor(){throw new TypeError('Illegal constructor');}
     matches(selector) {
-      selector=String(selector).trim();
-      const parts=selector.match(/^(\*|[a-zA-Z][\w-]*)?((?:[.#][\w-]+)*)$/);
-      if(!parts || !selector)throw new Error('Selector not supported');
-      if(this.nodeType!==1)return false;
-      if(parts[1] && parts[1]!=='*' && this.tag!==parts[1].toLowerCase())return false;
-      for(const part of parts[2].match(/[.#][\w-]+/g)||[]) {if(part[0]==='#' ? this.id!==part.slice(1) : !this.className.split(/\s+/).includes(part.slice(1)))return false;}
+      elementName(this);
+      if(!arguments.length)throw new TypeError('matches requires a selector');
+      return selectors.compile(selector)(this)(this);
+    }
+    closest(selector) {
+      elementName(this);
+      if(!arguments.length)throw new TypeError('closest requires a selector');
+      const match=selectors.compile(selector)(this);
+      for(let node=this;elementNames.has(node);node=parentOf(node))if(match(node))return node;
+      return null;
+    }
+    getAttribute(name) { name=attributeName(this,name);return ownProperty(this.attrs,name)?this.attrs[name]:null; }
+    setAttribute(name,value) {
+      name=attributeName(this,name);
+      value=domString(value);const oldValue=ownProperty(this.attrs,name)?this.attrs[name]:null;
+      this.attrs[name]=value;attributeChanged(this,name,oldValue);
+    }
+    removeAttribute(name) { removeContentAttribute(this,attributeName(this,name)); }
+    hasAttribute(name) { return ownProperty(this.attrs,attributeName(this,name)); }
+    toggleAttribute(name,force){
+      if(!arguments.length)throw new TypeError('toggleAttribute requires a name');
+      name=attributeName(this,name);
+      if(!name || /[\0\t\n\f\r /=>]/.test(name))fail('InvalidCharacterError');
+      const present=ownProperty(this.attrs,name), enabled=force===undefined?!present:!!force;
+      if(enabled && !present){
+        this.attrs[name]='';attributeChanged(this,name,null);
+      }else if(!enabled && present)removeContentAttribute(this,name);
+      return enabled;
+    }
+    getAttributeNS(namespace,local){
+      elementName(this);if(arguments.length<2)throw new TypeError('getAttributeNS requires two arguments');
+      const key=attributeKey(this,normalizeAttributeNamespace(namespace),domString(local));
+      return key===null?null:this.attrs[key];
+    }
+    hasAttributeNS(namespace,local){
+      elementName(this);if(arguments.length<2)throw new TypeError('hasAttributeNS requires two arguments');
+      return attributeKey(this,normalizeAttributeNamespace(namespace),domString(local))!==null;
+    }
+    setAttributeNS(namespace,qualified,value){
+      elementName(this);if(arguments.length<3)throw new TypeError('setAttributeNS requires three arguments');
+      namespace=normalizeAttributeNamespace(namespace);qualified=domString(qualified);value=domString(value);
+      if(qualified.length>1024 || namespace!==null && namespace.length>4096)fail('QuotaExceededError');
+      if(!/^[A-Za-z_][A-Za-z0-9_.-]*(?::[A-Za-z_][A-Za-z0-9_.-]*)?$/.test(qualified))fail('InvalidCharacterError');
+      const colon=qualified.indexOf(':'),prefix=colon<0?null:qualified.slice(0,colon),local=qualified.slice(colon+1);
+      if(prefix!==null && namespace===null || prefix==='xml' && namespace!==XML_NS || (qualified==='xmlns'||prefix==='xmlns') !== (namespace===XMLNS_NS))fail('NamespaceError');
+      const existing=attributeKey(this,namespace,local);
+      if(existing===null && ownProperty(this.attrs,qualified))fail('NotSupportedError');
+      const key=existing ?? qualified, oldValue=existing===null?null:this.attrs[key];
+      if(namespace!==null && existing===null){
+        let metadata=attributeNamespaces.get(this);
+        if(!metadata){metadata=createObject(null);attributeNamespaces.set(this,metadata);}
+        metadata[key]=[namespace,local];
+      }
+      this.attrs[key]=value;attributeChanged(this,key,oldValue);
+    }
+    removeAttributeNS(namespace,local){
+      elementName(this);if(arguments.length<2)throw new TypeError('removeAttributeNS requires two arguments');
+      const key=attributeKey(this,normalizeAttributeNamespace(namespace),domString(local));
+      if(key===null)return;
+      const value=this.attrs[key];delete this.attrs[key];attributeChanged(this,key,value);
+      const metadata=attributeNamespaces.get(this);if(metadata)delete metadata[key];
+    }
+    hasAttributes(){elementName(this);return attributeNames(this.attrs).length!==0;}
+    getAttributeNames(){elementName(this);return attributeNames(this.attrs);}
+    get innerHTML(){return fragments.get(this);}
+    set innerHTML(value){fragments.set(this,value);}
+    get namespaceURI(){return elementName(this).namespaceURI;}
+    get localName(){return elementName(this).localName;}
+    get prefix(){return elementName(this).prefix;}
+    getElementsByTagName(tag){elementName(this);if(!arguments.length)throw new TypeError('getElementsByTagName requires a name');return elementsByTag(this,tag);}
+    getElementsByClassName(value){elementName(this);if(!arguments.length)throw new TypeError('getElementsByClassName requires names');return elementsByClass(this,value);}
+  }
+  class HTMLElement extends Element {constructor(){throw new TypeError('Illegal constructor');}}
+  class HTMLTemplateElement extends HTMLElement {
+    constructor(){throw new TypeError('Illegal constructor');}
+    get content(){const content=templates.get(this);if(!content)throw new TypeError('Illegal HTMLTemplateElement invocation');return content;}
+  }
+  Object.defineProperty(HTMLTemplateElement.prototype,Symbol.toStringTag,{value:'HTMLTemplateElement',configurable:true});
+  // Geometry: scripts get a layout-free answer. The terminal layout lives in the
+  // broker-side engine and is not reflected into JavaScript, so every element
+  // reports the same empty box as a node without a rendered box. Pages written
+  // for browsers treat that as "not measurable" instead of throwing.
+  const rectState=new PrivateWeakMap();
+  const rectNumber=value=>{const number=Number(value);return Number.isFinite(number)?number:0;};
+  const rectValues=rect=>{const state=rectState.get(rect);if(!state)throw new TypeError('Illegal DOMRect invocation');return state;};
+  class DOMRectReadOnly {
+    constructor(x=0,y=0,width=0,height=0){rectState.set(this,{x:rectNumber(x),y:rectNumber(y),width:rectNumber(width),height:rectNumber(height)});}
+    static fromRect(init={}){return new this(init?.x,init?.y,init?.width,init?.height);}
+    get x(){return rectValues(this).x;}
+    get y(){return rectValues(this).y;}
+    get width(){return rectValues(this).width;}
+    get height(){return rectValues(this).height;}
+    get top(){const rect=rectValues(this);return Math.min(rect.y,rect.y+rect.height);}
+    get left(){const rect=rectValues(this);return Math.min(rect.x,rect.x+rect.width);}
+    get right(){const rect=rectValues(this);return Math.max(rect.x,rect.x+rect.width);}
+    get bottom(){const rect=rectValues(this);return Math.max(rect.y,rect.y+rect.height);}
+    toJSON(){return {x:this.x,y:this.y,width:this.width,height:this.height,top:this.top,right:this.right,bottom:this.bottom,left:this.left};}
+  }
+  class DOMRect extends DOMRectReadOnly {
+    get x(){return rectValues(this).x;}set x(value){rectValues(this).x=rectNumber(value);}
+    get y(){return rectValues(this).y;}set y(value){rectValues(this).y=rectNumber(value);}
+    get width(){return rectValues(this).width;}set width(value){rectValues(this).width=rectNumber(value);}
+    get height(){return rectValues(this).height;}set height(value){rectValues(this).height=rectNumber(value);}
+  }
+  for(const Type of [DOMRectReadOnly,DOMRect])defineProperty(Type.prototype,Symbol.toStringTag,{value:Type.name,configurable:true});
+  const methodOf=(target,name,value)=>defineProperty(target,name,{value,writable:true,configurable:true});
+  methodOf(Element.prototype,'getBoundingClientRect',function getBoundingClientRect(){elementName(this);return new DOMRect();});
+  methodOf(Element.prototype,'getClientRects',function getClientRects(){elementName(this);return [];});
+  for(const name of ['scrollIntoView','scrollTo','scroll','scrollBy'])methodOf(Element.prototype,name,function(){elementName(this);});
+  for(const name of ['clientTop','clientLeft','clientWidth','clientHeight','scrollWidth','scrollHeight'])defineProperty(Element.prototype,name,{get(){elementName(this);return 0;},enumerable:true,configurable:true});
+  for(const name of ['scrollTop','scrollLeft'])defineProperty(Element.prototype,name,{get(){elementName(this);return 0;},set(value){elementName(this);},enumerable:true,configurable:true});
+  for(const name of ['offsetTop','offsetLeft','offsetWidth','offsetHeight'])defineProperty(HTMLElement.prototype,name,{get(){elementName(this);return 0;},enumerable:true,configurable:true});
+  defineProperty(HTMLElement.prototype,'offsetParent',{get(){elementName(this);return null;},enumerable:true,configurable:true});
+  globalThis.DOMRectReadOnly=DOMRectReadOnly;globalThis.DOMRect=DOMRect;
+  for(const name of ['scrollX','scrollY','pageXOffset','pageYOffset'])defineProperty(globalThis,name,{get:()=>0,enumerable:true,configurable:true});
+  for(const name of ['scrollTo','scroll','scrollBy'])methodOf(globalThis,name,function(){});
+  const elementGetAttribute=Element.prototype.getAttribute,elementSetAttribute=Element.prototype.setAttribute,elementRemoveAttribute=Element.prototype.removeAttribute;
+  const attributeLists=new PrivateWeakMap(), attributeListOwners=new PrivateWeakMap();
+  const attributeRecords=new PrivateWeakMap(), attachedAttributes=new PrivateWeakMap();
+  const attributeKeyToken={};
+  function ownerOfAttributes(list){
+    const owner=attributeListOwners.get(list);
+    if(!owner)throw new TypeError('Illegal NamedNodeMap invocation');
+    return owner;
+  }
+  function attributeRecord(attr){
+    const record=attributeRecords.get(attr);
+    if(!record)throw new TypeError('Illegal Attr invocation');
+    return record;
+  }
+  function listedAttribute(owner,name){
+    if(!ownProperty(owner.attrs,name))return null;
+    let entries=attachedAttributes.get(owner);
+    if(!entries){entries=new PrivateMap();attachedAttributes.set(owner,entries);}
+    let attr=entries.get(name);
+    if(!attr){
+      const namespace=attributeNamespaces.get(owner)?.[name];
+      attr=new Attr(attributeKeyToken);
+      attributeRecords.set(attr,{owner,name,
+        namespace:namespace?.[0]??null,local:namespace?.[1]??name,value:''});
+      entries.set(name,attr);
+    }
+    return attr;
+  }
+  function detachListedAttribute(owner,name,value){
+    const entries=attachedAttributes.get(owner), attr=entries?.get(name);
+    if(!attr)return;
+    entries.delete(name);
+    const record=attributeRecord(attr);
+    record.owner=null;record.value=value;
+  }
+  class Attr {
+    constructor(key){if(key!==attributeKeyToken)throw new TypeError('Illegal constructor');}
+    get name(){return attributeRecord(this).name;}
+    get localName(){return attributeRecord(this).local;}
+    get namespaceURI(){return attributeRecord(this).namespace;}
+    get prefix(){
+      const {name,namespace}=attributeRecord(this),colon=name.indexOf(':');
+      return namespace===null || colon<0 ? null : name.slice(0,colon);
+    }
+    get ownerElement(){return attributeRecord(this).owner;}
+    get value(){
+      const {owner,name,value}=attributeRecord(this);
+      return owner===null ? value : owner.attrs[name];
+    }
+    set value(input){
+      const record=attributeRecord(this), value=domString(input);
+      if(record.owner===null)record.value=value;
+      else {
+        const {owner,name}=record, oldValue=owner.attrs[name];
+        owner.attrs[name]=value;
+        attributeChanged(owner,name,oldValue);
+      }
+    }
+    get nodeType(){attributeRecord(this);return 2;}
+    get nodeName(){return attributeRecord(this).name;}
+    get nodeValue(){return this.value;}
+    set nodeValue(value){this.value=value??'';}
+  }
+  function namedAttribute(owner,name){
+    if(elementName(owner).namespaceURI===HTML_NS && documents.get(nodeDocument(owner))?.html)
+      name=selectors.lower(name);
+    return listedAttribute(owner,name);
+  }
+  class NamedNodeMap {
+    constructor(key){if(key!==attributeKeyToken)throw new TypeError('Illegal constructor');}
+    get length(){return attributeNames(ownerOfAttributes(this).attrs).length;}
+    item(index){
+      const owner=ownerOfAttributes(this);
+      if(!arguments.length)throw new TypeError('Attribute index required');
+      const name=attributeNames(owner.attrs)[+index>>>0];
+      return name===undefined ? null : listedAttribute(owner,name);
+    }
+    getNamedItem(name){
+      const owner=ownerOfAttributes(this);
+      if(!arguments.length)throw new TypeError('Attribute name required');
+      return namedAttribute(owner,domString(name));
+    }
+    getNamedItemNS(namespace,local){
+      const owner=ownerOfAttributes(this);
+      if(arguments.length<2)throw new TypeError('Attribute namespace and local name required');
+      const key=attributeKey(owner,normalizeAttributeNamespace(namespace),domString(local));
+      return key===null ? null : listedAttribute(owner,key);
+    }
+    [Symbol.iterator](){
+      const owner=ownerOfAttributes(this);
+      return (function*(){
+        for(const name of attributeNames(owner.attrs)){
+          const attr=listedAttribute(owner,name);
+          if(attr)yield attr;
+        }
+      })();
+    }
+  }
+  defineProperty(Attr.prototype,Symbol.toStringTag,{value:'Attr',configurable:true});
+  defineProperty(NamedNodeMap.prototype,Symbol.toStringTag,{value:'NamedNodeMap',configurable:true});
+  function listAttributes(owner){
+    let list=attributeLists.get(owner);
+    if(!list){
+      list=new Proxy(new NamedNodeMap(attributeKeyToken),{
+        get(target,key,receiver){
+          if(typeof key==='string'){
+            if(/^(?:0|[1-9]\d*)$/.test(key)){
+              const name=attributeNames(owner.attrs)[key];
+              return name===undefined ? undefined : listedAttribute(owner,name);
+            }
+            if(!Reflect.has(target,key))return listedAttribute(owner,key)??undefined;
+          }
+          return Reflect.get(target,key,receiver);
+        },
+      });
+      attributeListOwners.set(list,owner);attributeLists.set(owner,list);
+    }
+    return list;
+  }
+  globalThis.Attr=Attr;
+  globalThis.NamedNodeMap=NamedNodeMap;
+  const tokenLists=new PrivateWeakMap(), tokenOwners=new PrivateWeakMap(), tokenListKey={};
+  function tokenOwner(list){
+    const owner=tokenOwners.get(list);
+    if(!owner)throw new TypeError('Illegal DOMTokenList invocation');
+    return owner;
+  }
+  function readTokens(list){return [...new Set(selectors.words(apply(elementGetAttribute,tokenOwner(list),['class'])??''))];}
+  function validateToken(token){
+    if(!token)fail('SyntaxError');
+    if(/[\t\n\f\r ]/.test(token))fail('InvalidCharacterError');
+    return token;
+  }
+  function writeTokens(list,tokens){apply(elementSetAttribute,tokenOwner(list),['class',tokens.join(' ')]);}
+  class DOMTokenList {
+    constructor(key){if(key!==tokenListKey)throw new TypeError('Illegal constructor');}
+    get length(){return readTokens(this).length;}
+    get value(){return apply(elementGetAttribute,tokenOwner(this),['class'])??'';}
+    set value(value){apply(elementSetAttribute,tokenOwner(this),['class',value]);}
+    item(index){return readTokens(this)[+index>>>0]??null;}
+    contains(token){if(!arguments.length)throw new TypeError('Token required');return readTokens(this).includes(domString(token));}
+    add(...values){
+      const names=values.map(domString).map(validateToken), tokens=readTokens(this);
+      for(const name of names)if(!tokens.includes(name))tokens.push(name);
+      if(names.length || this.value!=='')writeTokens(this,tokens);
+    }
+    remove(...values){
+      const names=values.map(domString).map(validateToken), tokens=readTokens(this);
+      if(apply(elementGetAttribute,tokenOwner(this),['class'])!==null)
+        writeTokens(this,tokens.filter(token=>!names.includes(token)));
+    }
+    toggle(value,force){
+      if(!arguments.length)throw new TypeError('Token required');
+      const name=validateToken(domString(value)), tokens=readTokens(this), index=tokens.indexOf(name);
+      const present=index>=0, desired=arguments.length===1 ? !present : !!force;
+      if(desired!==present){
+        if(desired)tokens.push(name);else tokens.splice(index,1);
+        writeTokens(this,tokens);
+      }
+      return desired;
+    }
+    replace(oldValue,newValue){
+      if(arguments.length<2)throw new TypeError('Two tokens required');
+      const from=domString(oldValue), to=domString(newValue);
+      validateToken(from);validateToken(to);
+      const tokens=readTokens(this), first=tokens.indexOf(from);
+      if(first<0)return false;
+      const second=tokens.indexOf(to);
+      if(second<0)tokens[first]=to;
+      else if(first<second){tokens[first]=to;tokens.splice(second,1);}
+      else if(first>second)tokens.splice(first,1);
+      writeTokens(this,tokens);
       return true;
     }
-    querySelectorAll(selector) {
-      const result=[]; const parts=String(selector).trim().split(/\s+/);
-      const visit=node=>{for(const child of node.childNodes){if(child.nodeType===1 && child.matches(parts[parts.length-1])){let p=child.parentNode;let index=parts.length-2;while(p && index>=0){if(p.matches(parts[index]))index--;p=p.parentNode;}if(index<0)result.push(child);}visit(child);}};
-      visit(this);return result;
+    supports(value){tokenOwner(this);domString(value);throw new TypeError('No supported tokens defined');}
+    forEach(callback,thisArg){
+      tokenOwner(this);
+      if(typeof callback!=='function')throw new TypeError('Expected a callback');
+      for(const [index,value] of iterateTokens(this,'entries'))apply(callback,thisArg,[value,index,this]);
     }
-    querySelector(selector) { return this.querySelectorAll(selector)[0] || null; }
-    addEventListener(type,callback) { if(typeof callback==='function')(this.listeners[type] ||= []).push(callback); }
-    removeEventListener(type,callback) { this.listeners[type]=(this.listeners[type]||[]).filter(f=>f!==callback); }
-    dispatchEvent(event) {
-      if(!(event instanceof Event))throw new TypeError('Expected Event');event.target=this;
-      for(let node=this;node;node=event.bubbles?node.parentNode:null){event.currentTarget=node;for(const fn of [...node.listeners[event.type]||[]])fn.call(node,event);const handler=node['on'+event.type];if(typeof handler==='function')handler.call(node,event);if(event.stopped)break;}
-      return !event.defaultPrevented;
-    }
-    get style() {
-      const node=this;
-      return new Proxy({}, {get(_,key){if(key==='setProperty')return (key,value)=>{const style=node.style;style[key]=value;};const name=String(key).replace(/[A-Z]/g,c=>'-'+c.toLowerCase());return (node.getAttribute('style')||'').split(';').map(s=>s.split(':')).find(p=>p[0].trim()===name)?.[1]?.trim() || '';},
-        set(_,key,value){const name=String(key).replace(/[A-Z]/g,c=>'-'+c.toLowerCase());const declarations=(node.getAttribute('style')||'').split(';').filter(s=>s.split(':')[0].trim()!==name && s.trim());declarations.push(name+':'+String(value));node.setAttribute('style',declarations.join(';'));return true;}});
-    }
-    get classList() {
-      const node=this;return {add(...names){node.className=[...new Set([...node.className.split(/\s+/).filter(Boolean),...names])].join(' ');},remove(...names){node.className=node.className.split(/\s+/).filter(n=>!names.includes(n)).join(' ');},contains(name){return node.className.split(/\s+/).includes(name);},toggle(name){const exists=this.contains(name);if(exists)this.remove(name);else this.add(name);return !exists;}};
-    }
-    toJSON() { return {node_id:ids.get(this),tag:this.tag,text:this.text,attrs:this.attrs,children:this.childNodes}; }
+    entries(){tokenOwner(this);return iterateTokens(this,'entries');}
+    keys(){tokenOwner(this);return iterateTokens(this,'keys');}
+    values(){tokenOwner(this);return iterateTokens(this,'values');}
+    toString(){return apply(elementGetAttribute,tokenOwner(this),['class'])??'';}
   }
-  const document = new Node(initial);
-  Object.defineProperties(document,{
-    documentElement:{get:()=>document.children.find(n=>n.tag==='html')||null},
-    head:{get:()=>document.querySelector('head')},body:{get:()=>document.querySelector('body')},
-    title:{get:()=>document.querySelector('title')?.textContent || '',set:value=>{let title=document.querySelector('title');if(!title){title=new Node({tag:'title'});document.head?.appendChild(title);}if(title)title.textContent=value;}}
+  function* iterateTokens(list,kind){
+    const owner=tokenOwner(list);
+    let index=0, raw, tokens;
+    for(;;){
+      const current=apply(elementGetAttribute,owner,['class'])??'';
+      if(current!==raw){raw=current;tokens=[...new Set(selectors.words(raw))];}
+      if(index>=tokens.length)return;
+      yield kind==='entries'?[index,tokens[index]]:kind==='keys'?index:tokens[index];
+      index++;
+    }
+  }
+  defineProperty(DOMTokenList.prototype,Symbol.iterator,{value:DOMTokenList.prototype.values,writable:true,configurable:true});
+  defineProperty(DOMTokenList.prototype,Symbol.toStringTag,{value:'DOMTokenList',configurable:true});
+  function classTokens(node){
+    let list=tokenLists.get(node);
+    if(!list){
+      list=new Proxy(new DOMTokenList(tokenListKey),{
+        get(target,key,receiver){
+          if(typeof key==='string' && /^(?:0|[1-9]\d*)$/.test(key))return readTokens(receiver)[key];
+          return Reflect.get(target,key,receiver);
+        },
+      });
+      tokenOwners.set(list,node);tokenLists.set(node,list);
+    }
+    return list;
+  }
+  globalThis.DOMTokenList=DOMTokenList;
+  const datasets=new PrivateWeakMap();
+  class DOMStringMap {constructor(){throw new TypeError('Illegal constructor');}}
+  defineProperty(DOMStringMap.prototype,Symbol.toStringTag,{value:'DOMStringMap',configurable:true});
+  const dataKey=name=>name.slice(5).replace(/-([a-z])/g,(_,letter)=>letter.toUpperCase());
+  const dataAttribute=name=>'data-'+name.replace(/[A-Z]/g,letter=>'-'+letter.toLowerCase());
+  function datasetFor(element){
+    elementName(element);
+    let dataset=datasets.get(element);
+    if(dataset)return dataset;
+    const names=()=>attributeNames(element.attrs).filter(name=>name.startsWith('data-') && !/[A-Z]/.test(name.slice(5))).map(dataKey);
+    const entry=key=>typeof key==='string' && !/-[a-z]/.test(key) && ownProperty(element.attrs,dataAttribute(key))
+      ? {value:element.attrs[dataAttribute(key)],writable:true,enumerable:true,configurable:true}:undefined;
+    const set=(key,value)=>{
+      if(typeof key!=='string')return false;
+      if(/-[a-z]/.test(key))fail('SyntaxError');
+      const attribute=dataAttribute(key);
+      if(!/^[A-Za-z_:][A-Za-z0-9_.:-]*$/.test(attribute))fail('InvalidCharacterError');
+      apply(elementSetAttribute,element,[attribute,domString(value)]);
+      return true;
+    };
+    dataset=new Proxy(createObject(DOMStringMap.prototype),{
+      get(target,key,receiver){return entry(key)?.value ?? Reflect.get(target,key,receiver);},
+      set(_target,key,value){return set(key,value);},
+      has(target,key){return !!entry(key) || Reflect.has(target,key);},
+      ownKeys(){return names();},
+      getOwnPropertyDescriptor(_target,key){return entry(key);},
+      defineProperty(_target,key,descriptor){return descriptor.configurable===true && ownProperty(descriptor,'value') && set(key,descriptor.value);},
+      deleteProperty(_target,key){if(entry(key))apply(elementRemoveAttribute,element,[dataAttribute(key)]);return true;},
+      preventExtensions(){return false;},
+    });
+    datasets.set(element,dataset);
+    return dataset;
+  }
+  const htmlElements=htmlElementFactory(HTMLElement,HTMLTemplateElement,{
+    name:elementName,domString,
+    resolveURL:(node,value,useDocumentURL)=>resolveReflectedURL(node,value,useDocumentURL),
+    readLinkPart:(node,part)=>readLinkPart(node,part),
+    loadMedia:node=>loadMedia(node),mediaState:(node,property)=>readMediaState(node,property),
+    writeLinkPart:(node,part,value)=>writeLinkPart(node,part,value),
+    get:(node,name)=>apply(elementGetAttribute,node,[name]),
+    set:(node,name,value)=>apply(elementSetAttribute,node,[name,value]),
+    remove:(node,name)=>apply(elementRemoveAttribute,node,[name]),
+    textGet:Object.getOwnPropertyDescriptor(Node.prototype,'textContent').get,
+    textSet:Object.getOwnPropertyDescriptor(Node.prototype,'textContent').set,
+    children:childrenOf,type:node=>apply(nativeNodeType,node,[]),text:node=>textValues.get(node),
   });
-  document.getElementById=id=>{
-    id=String(id);if(!id)return null;
-    // Index literal IDs in tree order. Text/value changes keep this cache;
-    // element insertion/removal/reordering and ID changes invalidate it.
-    if(idIndex===null){idIndex=new Map();const visit=node=>{for(const child of node.childNodes){if(child.nodeType===1 && child.id && !idIndex.has(child.id))idIndex.set(child.id,child);visit(child);}};visit(document);}
-    return idIndex.get(id)||null;
+  const canvas=canvasFactory(DOMException,htmlElements.classes.HTMLCanvasElement,{
+    name:elementName,namespace:HTML_NS,string:domString,create:createObject,
+    get:(node,name)=>apply(elementGetAttribute,node,[name]),
+    set:(node,name,value)=>apply(elementSetAttribute,node,[name,value]),
+  },assignObject(createObject(null),canvasColors));
+  const setNodePrototype=Object.setPrototypeOf;
+  const ImageElement=htmlElements.classes.HTMLImageElement;
+  const imageDimensions=['width','height'];
+  for(const dimension of imageDimensions)defineProperty(ImageElement.prototype,dimension,{
+    enumerable:true,configurable:true,
+    get(){
+      checkImage(this);
+      const value=apply(elementGetAttribute,this,[dimension]);
+      const digits=value?.match(/^[\t\n\f\r ]*\+?([0-9]+)/)?.[1];
+      const size=digits===undefined?0:+digits;
+      return size<=2147483647?size:0;
+    },
+    set(value){
+      checkImage(this);
+      apply(elementSetAttribute,this,[dimension,(+value>>>0)+'']);
+    },
+  });
+  function checkImage(node){
+    const name=elementNames.get(node);
+    if(name?.namespaceURI!==HTML_NS || name.localName!=='img')throw new TypeError('Illegal HTMLImageElement invocation');
+  }
+  function Image(){
+    if(!new.target)throw new TypeError('Image requires new');
+    const attrs=createObject(null);
+    for(let i=0;i<imageDimensions.length && i<arguments.length;i++){
+      if(arguments[i]!==undefined)attrs[imageDimensions[i]]=(+arguments[i]>>>0)+'';
+    }
+    const node=allocateNode(ImageElement,{tag:'img',attrs},document);
+    if(new.target!==Image){
+      const prototype=new.target.prototype;
+      if(prototype!==null && (typeof prototype==='object' || typeof prototype==='function'))setNodePrototype(node,prototype);
+    }
+    return node;
+  }
+  defineProperty(Image,'prototype',{value:ImageElement.prototype,writable:false});
+  const AudioElement=htmlElements.classes.HTMLAudioElement;
+  function Audio(src){
+    if(!new.target)throw new TypeError('Audio requires new');
+    const attrs=createObject(null);
+    attrs.preload='auto';
+    if(src!==undefined)attrs.src=domString(src);
+    const node=allocateNode(AudioElement,{tag:'audio',attrs},document);
+    if(new.target!==Audio){
+      const prototype=new.target.prototype;
+      if(prototype!==null && (typeof prototype==='object' || typeof prototype==='function'))setNodePrototype(node,prototype);
+    }
+    return node;
+  }
+  defineProperty(Audio,'prototype',{value:AudioElement.prototype,writable:false});
+  function templateDocument(owner){
+    const state=documentData(owner);if(state.templateOwner)return owner;
+    if(!state.templateDocument)state.templateDocument=createDocument({html:state.html,templateOwner:true});
+    return state.templateDocument;
+  }
+  class SVGElement extends Element {constructor(){throw new TypeError('Illegal constructor');}}
+  class MathMLElement extends Element {constructor(){throw new TypeError('Illegal constructor');}}
+  const focusableControls=new Set(['button','input','select','textarea','summary']);
+  function focusable(node){
+    const {namespaceURI,localName}=elementName(node),attrs=node.attrs;
+    const html=namespaceURI===HTML_NS, control=html && focusableControls.has(localName);
+    if(control && (ownProperty(attrs,'disabled') || localName==='input' && selectors.lower(attrs.type??'')==='hidden'))return false;
+    const explicit=/^[\t\n\f\r ]*[+-]?\d/.test(attrs.tabindex??'');
+    const link=(html && (localName==='a'||localName==='area') ||
+                namespaceURI==='http://www.w3.org/2000/svg' && localName==='a') && ownProperty(attrs,'href');
+    const editable=html && ['','true','plaintext-only'].includes(selectors.lower(attrs.contenteditable??'false'));
+    if(!explicit && !control && !link && !editable)return false;
+    for(let current=node;current;current=parentOf(current)){
+      if(current===document)return true;
+      if(elementNames.has(current) && (ownProperty(current.attrs,'hidden') || ownProperty(current.attrs,'inert')))return false;
+    }
+    return false;
+  }
+  function clearDetachedFocus(removed){
+    for(let current=focusedElement;current;current=parentOf(current)){
+      if(current===removed){focusedElement=null;focusGeneration++;return;}
+    }
+  }
+  function changeFocus(next){
+    if(focusedElement===next)return;
+    const previous=focusedElement, generation=++focusGeneration;
+    focusedElement=null;
+    const emit=(node,type,relatedTarget,bubbles)=>events.dispatchTrusted(node,
+      new events.FocusEvent(type,{view:globalThis,relatedTarget,bubbles,composed:true}));
+    if(previous){
+      emit(previous,'blur',next,false);
+      if(focusGeneration!==generation)return;
+      emit(previous,'focusout',next,true);
+      if(focusGeneration!==generation)return;
+    }
+    if(next && focusable(next)){
+      focusedElement=next;
+      emit(next,'focus',previous,false);
+      if(focusGeneration===generation)emit(next,'focusin',previous,true);
+    }
+  }
+  function checkFocusReceiver(node){
+    if(![HTML_NS,'http://www.w3.org/2000/svg','http://www.w3.org/1998/Math/MathML'].includes(elementName(node).namespaceURI))
+      throw new TypeError('Illegal focus invocation');
+  }
+  for(const Type of [HTMLElement,SVGElement,MathMLElement]){
+    defineProperty(Type.prototype,'focus',{value:function focus(){checkFocusReceiver(this);if(focusable(this))changeFocus(this);},configurable:true,writable:true});
+    defineProperty(Type.prototype,'blur',{value:function blur(){checkFocusReceiver(this);if(focusedElement===this)changeFocus(null);},configurable:true,writable:true});
+  }
+
+  for(const Type of [HTMLElement,SVGElement])defineProperty(Type.prototype,'dataset',{
+    get(){return datasetFor(this);},configurable:true,enumerable:true,
+  });
+  const characterData=characterDataFactory(Node,DOMException,{allocate:allocateNode,domString,document:()=>document,update:updateTextValue,split:ranges.textSplit});
+  const {CharacterData,Text,CDATASection,Comment,ProcessingInstruction}=characterData;
+  function makeNode(data,owner){
+    if(['#text','#cdata-section','#comment','#processing-instruction'].includes(data.tag))return characterData.make(data,owner);
+    if(data.tag==='#doctype')return allocateNode(DocumentType,data,owner);
+    if(data.tag==='#document-fragment')return allocateNode(DocumentFragment,{tag:'#document-fragment'},owner);
+    if(data.tag.startsWith('#'))return allocateNode(Node,data,owner);
+    const namespace=Object.hasOwn(data,'namespace')?data.namespace:HTML_NS;
+    if(namespace===HTML_NS && data.tag==='template'){
+      const result=allocateNode(HTMLTemplateElement,assignObject({},data,{children:[]}),owner);
+      const inert=templateDocument(owner),content=allocateNode(DocumentFragment,{tag:'#document-fragment'},inert);
+      templates.set(result,content);templateHosts.set(content,result);
+      appendParsedChildren(result,data.children,owner);
+      appendParsedChildren(content,data.template_content?.children,inert);
+      return result;
+    }
+    const Type=namespace===HTML_NS?htmlElements.type(data.tag):namespace==='http://www.w3.org/2000/svg'?SVGElement:namespace==='http://www.w3.org/1998/Math/MathML'?MathMLElement:Element;
+    return allocateNode(Type,data,owner);
+  }
+  class DocumentFragment extends Node {
+    constructor(){return allocateNode(new.target,{tag:'#document-fragment'},document);}
+    getElementById(id){nodeCheck(this);return findId(this,domString(id));}
+  }
+  class DocumentType extends Node {
+    constructor(){throw new TypeError('Illegal constructor');}
+    get name(){nodeCheck(this);if(this.nodeType!==10)throw new TypeError('Illegal DocumentType invocation');return this.text;}
+    get publicId(){nodeCheck(this);if(this.nodeType!==10)throw new TypeError('Illegal DocumentType invocation');return this.attrs.publicId||'';}
+    get systemId(){nodeCheck(this);if(this.nodeType!==10)throw new TypeError('Illegal DocumentType invocation');return this.attrs.systemId||'';}
+  }
+  function findId(root,id){
+    if(!id)return null;
+    const visit=node=>{for(const child of childrenOf(node)){if(child.nodeType===1 && child.id===id)return child;const found=visit(child);if(found)return found;}return null;};
+    return visit(root);
+  }
+  function creationOptions(options){
+    if(options!==null && (typeof options==='object' || typeof options==='function') && (options.is!==undefined || options.customElementRegistry!==undefined) || typeof options==='string' && options!=='')fail('NotSupportedError');
+  }
+  function elementData(namespace,qualifiedName){
+    namespace=namespace==null?null:domString(namespace);qualifiedName=domString(qualifiedName);
+    if(namespace==='')namespace=null;
+    if(qualifiedName.length>1024 || namespace!==null && namespace.length>4096)throw new DOMException('Element name or namespace limit','QuotaExceededError');
+    const colon=qualifiedName.indexOf(':'),prefix=colon<0?null:qualifiedName.slice(0,colon),localName=colon<0?qualifiedName:qualifiedName.slice(colon+1);
+    const validLocal=/^(?:[A-Za-z][^\0\t\n\f\r />]*|[:_\u0080-\u{10FFFF}][A-Za-z0-9_.:\u0080-\u{10FFFF}-]*)$/u;
+    if(!validLocal.test(localName) || prefix!==null && (!prefix || /[\0\t\n\f\r />]/.test(prefix)))fail('InvalidCharacterError');
+    if(prefix!==null && namespace===null || prefix==='xml' && namespace!==XML_NS || (qualifiedName==='xmlns' || prefix==='xmlns') && namespace!==XMLNS_NS || namespace===XMLNS_NS && qualifiedName!=='xmlns' && prefix!=='xmlns')fail('NamespaceError');
+    if(!/^[A-Za-z][A-Za-z0-9-]*$/.test(localName) || prefix!==null && !/^[A-Za-z][A-Za-z0-9-]*$/.test(prefix))throw new DOMException('Element name is outside the supported snapshot subset','NotSupportedError');
+    return {tag:localName,namespace,prefix};
+  }
+  function cloneChildren(source,target,owner,depth){
+    const destination=childrenOf(target);
+    for(const child of childrenOf(source)){
+      if(parentOf(child)!==source)throw new TypeError('Invalid source tree');
+      const copy=clone(child,owner,true,depth+1);
+      validInsertion(target,copy,null);
+      // The new tree has never been exposed. Its nodes already have the
+      // target owner and cannot have observers, live ranges or previous parents.
+      apply(arrayPush,destination,[copy]);
+      parents.set(copy,target);
+    }
+  }
+  // DOM "equals": same type, same name/namespace/attributes (order independent) or data, and equal children in order.
+  // Iterative with a bounded stack so deep trees cannot exhaust the native one.
+  function equalNodes(first,second){
+    nodeCheck(second);
+    const pending=[first,second];
+    let budget=100000;
+    while(pending.length){
+      const right=pending.pop(),left=pending.pop();
+      if(--budget<0)return false;
+      if(left===right)continue;
+      const type=left.nodeType;
+      if(type!==right.nodeType)return false;
+      if(type===10){
+        if(left.text!==right.text || (left.attrs.publicId||'')!==(right.attrs.publicId||'') || (left.attrs.systemId||'')!==(right.attrs.systemId||''))return false;
+      }else if(type===1){
+        const a=elementNames.get(left),b=elementNames.get(right);
+        if(a.namespaceURI!==b.namespaceURI || a.prefix!==b.prefix || a.localName!==b.localName)return false;
+        const names=attributeNames(left.attrs);
+        if(names.length!==attributeNames(right.attrs).length)return false;
+        const leftSpaces=attributeNamespaces.get(left),rightSpaces=attributeNamespaces.get(right);
+        for(const name of names){
+          if(!ownProperty(right.attrs,name) || right.attrs[name]!==left.attrs[name])return false;
+          if((leftSpaces?.[name]?.[0]??null)!==(rightSpaces?.[name]?.[0]??null))return false;
+        }
+      }else if(type===7){
+        if(left.target!==right.target || left.text!==right.text)return false;
+      }else if(type===3 || type===4 || type===8){
+        if(left.text!==right.text)return false;
+      }
+      const a=childrenOf(left),b=childrenOf(right);
+      if(a.length!==b.length)return false;
+      if(pending.length+2*a.length>200000)return false;
+      for(let at=a.length-1;at>=0;at--){pending.push(a[at],b[at]);}
+    }
+    return true;
+  }
+  function clone(node,owner,deep,depth=0){
+    if(depth>256)throw new RangeError('DOM clone depth limit');
+    let copy;
+    if(node.nodeType===9){
+      const state=documentData(node);copy=createDocument({html:state.html,url:node.URL});owner=copy;
+    }else{
+      const name=elementNames.get(node);
+      copy=makeNode({tag:node.tag,text:name?'':node.text,namespace:name?.namespaceURI ?? null,prefix:name?.prefix ?? null,attrs:node.attrs,attribute_namespaces:attributeNamespaces.get(node),skipHandlers:true},owner);
+      const handlers=inlineHandlers.get(node);
+      if(handlers)handlers.forEach((handler,name)=>{if(node.attrs[name]===handler.source){copy[name]=handler.callback;let copied=inlineHandlers.get(copy);if(!copied){copied=new PrivateMap();inlineHandlers.set(copy,copied);}copied.set(name,handler);}});
+    }
+    if(deep){
+      cloneChildren(node,copy,owner,depth);
+      if(node.tag==='template'){
+        const source=templates.get(node),target=templates.get(copy);
+        if(source)cloneChildren(source,target,owners.get(target),depth);
+      }
+    }
+    return copy;
+  }
+  function createDocument(state,Type=Document){
+    const tree=state.tree||{tag:'#document'};
+    const result=allocateNode(Type,assignObject({},tree,{children:[]}),null);
+    const implementation=createObject(DOMImplementation.prototype);implementations.set(implementation,result);
+    documents.set(result,{html:!!state.html,url:state.url||'about:blank',view:state.view||null,implementation,readyState:state.view?'loading':'complete',templateOwner:!!state.templateOwner,templateDocument:null});
+    for(const child of tree.children || [])apply(insertNode,result,[makeNode(child,result),null]);
+    return result;
+  }
+  function parentChildren(parent) {
+    if(!elementNames.has(parent) && !documents.has(parent) && !(ids.has(parent) && apply(nativeNodeType,parent,[])===11))
+      throw new TypeError('Expected Document, DocumentFragment or Element');
+    return childrenOf(parent);
+  }
+  function firstElement(parent) {
+    const children=parentChildren(parent);
+    for(let i=0;i<children.length;i++)if(elementNames.has(children[i]))return children[i];
+    return null;
+  }
+  function htmlDocumentChild(document, firstName, secondName) {
+    const root=firstElement(document);
+    const name=elementNames.get(root);
+    if(name?.namespaceURI!==HTML_NS || name.localName!=='html')return null;
+    const children=parentChildren(root);
+    for(let i=0;i<children.length;i++){
+      const child=children[i],name=elementNames.get(child);
+      if(name?.namespaceURI===HTML_NS && (name.localName===firstName || name.localName===secondName))return child;
+    }
+    return null;
+  }
+  const parentNodeMembers={
+    querySelectorAll(selector){
+      parentChildren(this);
+      if(!arguments.length)throw new TypeError('querySelectorAll requires a selector');
+      const match=selectors.compile(selector)(documents.has(this)?firstElement(this):this);
+      return collectElements(this,match);
+    },
+    querySelector(selector){
+      parentChildren(this);
+      if(!arguments.length)throw new TypeError('querySelector requires a selector');
+      const match=selectors.compile(selector)(documents.has(this)?firstElement(this):this);
+      const visit=node=>{
+        const children=childrenOf(node);
+        for(let i=0;i<children.length;i++){
+          const child=children[i];
+          if(!elementNames.has(child))continue;
+          if(match(child))return child;
+          const found=visit(child);if(found)return found;
+        }
+        return null;
+      };
+      return visit(this);
+    },
+    get children(){
+      const elements=[],children=parentChildren(this);
+      for(let i=0;i<children.length;i++)if(elementNames.has(children[i]))elements[elements.length]=children[i];
+      return elements;
+    },
+    get childElementCount(){
+      let count=0;
+      const children=parentChildren(this);
+      for(let i=0;i<children.length;i++)if(elementNames.has(children[i]))count++;
+      return count;
+    },
+    get firstElementChild(){return firstElement(this);},
+    get lastElementChild(){
+      const children=parentChildren(this);
+      for(let i=children.length-1;i>=0;i--)if(elementNames.has(children[i]))return children[i];
+      return null;
+    }
   };
-  document.getElementsByTagName=tag=>document.querySelectorAll(tag);
-  document.getElementsByClassName=name=>document.querySelectorAll('.'+name);
-  document.createElement=tag=>new Node({tag:String(tag).toLowerCase()});
-  document.createTextNode=text=>new Node({tag:'#text',text:String(text)});
-  document.readyState='loading';
-  const windowEvents=new Node({tag:'#window'});
+  class Document extends Node {
+    constructor(){return createDocument({},new.target);}
+    get activeElement(){
+      if(documentData(this).view===null)return null;
+      if(focusedElement && !focusable(focusedElement)){focusedElement=null;focusGeneration++;}
+      return focusedElement??htmlDocumentChild(this,'body','frameset')??firstElement(this);
+    }
+    get documentElement(){documentData(this);return firstElement(this);}
+    get doctype(){documentData(this);return childrenOf(this).find(node=>node.nodeType===10)||null;}
+    get head(){documentData(this);return htmlDocumentChild(this,'head');}
+    get body(){documentData(this);return htmlDocumentChild(this,'body','frameset');}
+    get title(){documentData(this);return this.head?.querySelector('title')?.textContent.replace(/[\t\n\f\r ]+/g,' ').trim()||'';}
+    set title(value){documentData(this);value=domString(value);const head=this.head;if(!head)return;let title=head.querySelector('title');if(!title){title=this.createElement('title');head.appendChild(title);}title.textContent=value;}
+    get defaultView(){return documentData(this).view;}
+    get readyState(){return documentData(this).readyState;}
+    get visibilityState(){return documentData(this).view===null ? 'hidden' : 'visible';}
+    get hidden(){return documentData(this).view===null;}
+    // HTML documents expose every element through one stable live collection. Pages compare values with it, so it must never be undefined.
+    get all(){const state=documentData(this);return state.html?(state.all??=makeAllCollection(this)):undefined;}
+    // Cookies live in the broker and are never exposed to page script, as if every cookie were HttpOnly.
+    get cookie(){documentData(this);return '';}
+    set cookie(value){documentData(this);domString(value);}
+    // Same snapshot semantics as getElementsByTagName here; pages iterate them (Array.from(document.scripts)).
+    get scripts(){const state=documentData(this);return state.html?elementsByTag(this,'script'):undefined;}
+    get images(){const state=documentData(this);return state.html?elementsByTag(this,'img'):undefined;}
+    get forms(){const state=documentData(this);return state.html?elementsByTag(this,'form'):undefined;}
+    get embeds(){const state=documentData(this);return state.html?elementsByTag(this,'embed'):undefined;}
+    get currentScript(){documentData(this);return this===document ? runningDynamicScript??initialScripts.get(scriptState.index)??null : null;}
+    get implementation(){return documentData(this).implementation;}
+    get URL(){return documentData(this).url;}
+    get documentURI(){return this.URL;}
+    get contentType(){return documentData(this).html?'text/html':'application/xml';}
+    get characterSet(){documentData(this);return 'UTF-8';}
+    get location(){documentData(this);return null;}
+    createElement(tag,options){
+      const state=documentData(this);if(arguments.length<1)throw new TypeError('createElement requires a name');
+      tag=domString(tag);if(state.html)tag=selectors.lower(tag);creationOptions(options);
+      const data=elementData(state.html?HTML_NS:null,tag);return rememberScript(makeNode(data,this));
+    }
+    createElementNS(namespace,qualifiedName,options){
+      documentData(this);if(arguments.length<2)throw new TypeError('createElementNS requires namespace and qualified name');
+      const data=elementData(namespace,qualifiedName);creationOptions(options);return rememberScript(makeNode(data,this));
+    }
+    createTextNode(data){documentData(this);if(arguments.length<1)throw new TypeError('createTextNode requires data');return characterData.make({tag:'#text',text:domString(data)},this);}
+    createCDATASection(data){
+      const state=documentData(this);if(arguments.length<1)throw new TypeError('createCDATASection requires data');
+      data=domString(data);if(state.html)fail('NotSupportedError');if(data.includes(']]>'))fail('InvalidCharacterError');
+      return characterData.make({tag:'#cdata-section',text:data},this);
+    }
+    createComment(data){documentData(this);if(arguments.length<1)throw new TypeError('createComment requires data');return characterData.make({tag:'#comment',text:domString(data)},this);}
+    createProcessingInstruction(target,data){
+      documentData(this);if(arguments.length<2)throw new TypeError('createProcessingInstruction requires target and data');
+      target=domString(target);data=domString(data);
+      if(!/^[A-Za-z_:][A-Za-z0-9_.:-]*$/.test(target))fail('InvalidCharacterError');
+      if(data.includes('?>'))fail('InvalidCharacterError');
+      return characterData.make({tag:'#processing-instruction',text:data,attrs:{target}},this);
+    }
+    createRange(){documentData(this);return ranges.create(this);}
+    createDocumentFragment(){documentData(this);return allocateNode(DocumentFragment,{tag:'#document-fragment'},this);}
+    createTreeWalker(root,whatToShow=0xFFFFFFFF,filter=null){documentData(this);if(arguments.length<1)throw new TypeError('createTreeWalker requires a root');return traversal.create(root,whatToShow,filter);}
+    createEvent(name){documentData(this);if(arguments.length<1)throw new TypeError('createEvent requires an interface');return events.createEvent(name);}
+    getElementById(id){
+      documentData(this);if(arguments.length<1)throw new TypeError('getElementById requires an ID');id=domString(id);if(!id)return null;
+      let index=idIndexes.get(this);
+      if(!index){
+        const map=new PrivateMap();
+        const visit=node=>{
+          const children=childrenOf(node);
+          for(let i=0;i<children.length;i++){
+            const child=children[i];
+            if(!elementNames.has(child))continue;
+            const key=child.attrs.id;
+            if(key && !attributeNamespaces.get(child)?.id && !map.has(key))map.set(key,ids.get(child));
+            visit(child);
+          }
+        };
+        visit(this);
+        index=map;idIndexes.set(this,index);
+      }
+      return nodeById(index.get(id))??null;
+    }
+    getElementsByTagName(tag){documentData(this);if(arguments.length<1)throw new TypeError('getElementsByTagName requires a name');return elementsByTag(this,tag);}
+    getElementsByClassName(names){documentData(this);if(arguments.length<1)throw new TypeError('getElementsByClassName requires names');return elementsByClass(this,names);}
+    importNode(node,options=false){
+      documentData(this);if(arguments.length<1)throw new TypeError('importNode requires a node');nodeCheck(node);if(node.nodeType===9)fail('NotSupportedError');
+      let deep;
+      if(options===null || typeof options==='object' || typeof options==='function'){
+        if(options?.customElementRegistry!==undefined)fail('NotSupportedError');deep=!options?.selfOnly;
+      }else deep=!!options;
+      return clone(node,this,deep);
+    }
+    adoptNode(node){documentData(this);if(arguments.length<1)throw new TypeError('adoptNode requires a node');nodeCheck(node);if(node.nodeType===9)fail('NotSupportedError');detachNode(node);changeOwner(node,this);return node;}
+  }
+  class DOMImplementation {
+    constructor(){throw new TypeError('Illegal constructor');}
+    createHTMLDocument(title){
+      if(!implementations.has(this))throw new TypeError('Illegal DOMImplementation invocation');
+      const hasTitle=arguments.length>0,converted=hasTitle?domString(title):'';
+      const result=createDocument({html:true});
+      apply(insertNode,result,[allocateNode(DocumentType,{tag:'#doctype',text:'html'},result),null]);
+      const root=makeNode({tag:'html'},result),head=makeNode({tag:'head'},result),body=makeNode({tag:'body'},result);
+      apply(insertNode,root,[head,null]);apply(insertNode,root,[body,null]);apply(insertNode,result,[root,null]);
+      if(hasTitle){const element=makeNode({tag:'title'},result);apply(insertNode,element,[characterData.make({tag:'#text',text:converted},result),null]);apply(insertNode,head,[element,null]);}
+      return result;
+    }
+  }
+  for(const Type of [Document,DocumentFragment,Element]){
+    for(const name of attributeNames(parentNodeMembers))
+      defineProperty(Type.prototype,name,Object.getOwnPropertyDescriptor(parentNodeMembers,name));
+  }
+  for(const [Type,name] of [[Node,'Node'],[Element,'Element'],[HTMLElement,'HTMLElement'],[SVGElement,'SVGElement'],[MathMLElement,'MathMLElement'],[Document,'Document'],[DocumentFragment,'DocumentFragment'],[DocumentType,'DocumentType'],[DOMImplementation,'DOMImplementation']])Object.defineProperty(Type.prototype,Symbol.toStringTag,{value:name,configurable:true});
+  for(const [name,value] of Object.entries({ELEMENT_NODE:1,ATTRIBUTE_NODE:2,TEXT_NODE:3,CDATA_SECTION_NODE:4,ENTITY_REFERENCE_NODE:5,ENTITY_NODE:6,PROCESSING_INSTRUCTION_NODE:7,COMMENT_NODE:8,DOCUMENT_NODE:9,DOCUMENT_TYPE_NODE:10,DOCUMENT_FRAGMENT_NODE:11,NOTATION_NODE:12})){
+    Object.defineProperty(Node,name,{value,enumerable:true});
+    Object.defineProperty(Node.prototype,name,{value,enumerable:true});
+  }
+  const handlerTypes='click dblclick submit input change keydown keyup keypress focus blur focusin focusout load error DOMContentLoaded mouseover mouseout mousemove mousedown mouseup wheel resize scroll hashchange popstate animationstart animationend animationiteration animationcancel transitionrun transitionstart transitionend transitioncancel'.split(' ');
+  events.defineHandlers(Node.prototype,handlerTypes);
+  events.defineHandlers(Document.prototype,['visibilitychange']);
+  const fragments=htmlFragmentFactory(htmlParser,DOMException,{
+    name:elementName,type:node=>apply(nativeNodeType,node,[]),text:node=>textValues.get(node),
+    children:childrenOf,parent:parentOf,attrs:node=>node.attrs,
+    content:node=>templates.get(node),owner:nodeDocument,isHTML:node=>documentData(nodeDocument(node)).html,
+    make:makeNode,createFragment:owner=>allocateNode(DocumentFragment,{tag:'#document-fragment'},owner),
+    append:(parent,node)=>apply(insertNode,parent,[node,null]),replace:replaceAll,allocated:()=>count,
+  });
+  document=createDocument({tree:initial,html:true,view:globalThis});
+  buildingInitialTree=false;
+
+  const readBase=()=>document.querySelector('base[href]')?.getAttribute('href') ?? null;
+  const locations=locationFactory(DOMException,Event,locationParts,readBase,(href,key,value)=>{
+    const url=new URLInterface(href);
+    apply(urlProperties[key].set,url,[key==='hash' && value===''?'#':value]);
+    return apply(urlProperties.href.get,url,[]);
+  });
+  const xhr=xhrFactory(DOMException,events,{string:domString,base:readBase});
+  const mediaStates=new PrivateWeakMap(), pendingMedia=new PrivateMap();
+  let activeMedia=null;
+  function readMediaState(node,property){
+    const state=mediaStates.get(node);
+    if(property==='currentSrc')return state?.url??'';
+    if(property==='error')return state?.error??null;
+    if(property==='networkState')return state?.networkState??0;
+    return 0;
+  }
+  function loadMedia(node){
+    if(!pendingMedia.has(node) && pendingMedia.size>=8)throw new DOMException('Media request limit','QuotaExceededError');
+    const state={networkState:0,url:'',error:null,candidates:null,index:0};
+    mediaStates.set(node,state);
+    pendingMedia.set(node,state);
+  }
+  function mediaFailure(node,state){
+    state.networkState=3;
+    state.error=freezeObject({code:4,message:'Media source unavailable'});
+    events.dispatchTrusted(node,new Event('error'));
+  }
+  function mediaCandidates(node){
+    const read=(element,name)=>apply(elementGetAttribute,element,[name]);
+    const direct=read(node,'src');
+    if(direct!==null)return [{raw:direct,source:null}];
+    const candidates=[];
+    for(const child of childrenOf(node)){
+      const name=elementNames.get(child);
+      if(name?.namespaceURI!==HTML_NS || name.localName!=='source')continue;
+      const raw=read(child,'src');
+      const type=read(child,'type')?.split(';')[0].trim().toLowerCase();
+      if(raw===null || type && !/^(?:audio\/|video\/|application\/ogg$)/.test(type))continue;
+      candidates.push({raw,source:child});
+      if(candidates.length===4)break;
+    }
+    return candidates;
+  }
+  function rejectMediaCandidate(node,state,source){
+    if(source)events.dispatchTrusted(source,new Event('error'));
+    if(mediaStates.get(node)!==state)return;
+    if(state.index<state.candidates.length && pendingMedia.size<8)pendingMedia.set(node,state);
+    else mediaFailure(node,state);
+  }
+  function takeMediaProbe(){
+    if(activeMedia)return null;
+    let remaining=pendingMedia.size;
+    for(const [node,state] of pendingMedia){
+      if(remaining--===0)break;
+      pendingMedia.delete(node);
+      state.candidates??=mediaCandidates(node);
+      const candidate=state.candidates[state.index++];
+      if(!candidate)continue;
+      const {raw,source}=candidate;
+      const target=resolveReflectedURL(node,raw,false);
+      if(!raw || !/^https?:/i.test(target) || target.length>8192){
+        rejectMediaCandidate(node,state,source);continue;
+      }
+      const id=xhr.reserveRequest();
+      if(id===null){mediaFailure(node,state);continue;}
+      state.url=target;
+      if(state.networkState!==2){
+        state.networkState=2;
+        events.dispatchTrusted(node,new Event('loadstart'));
+      }
+      if(mediaStates.get(node)!==state)continue;
+      activeMedia={id,node,state,source};
+      return {id,method:'HEAD',target,base:null,headers:{},body:null,timeout_ms:0,
+        interactive:false,allow_cors:true,omit_credentials:true,media_probe:true};
+    }
+    return null;
+  }
+  function completeMediaProbe(result){
+    if(activeMedia?.id!==result.id)return false;
+    const {node,state,source}=activeMedia;activeMedia=null;
+    if(mediaStates.get(node)===state){
+      if(result.status>=200 && result.status<300){
+        state.networkState=1;
+        events.dispatchTrusted(node,new Event('suspend'));
+      }else rejectMediaCandidate(node,state,source);
+    }
+    return true;
+  }
+  globalThis.XMLHttpRequest=xhr.XMLHttpRequest;
+  const fetchPlatform=fetchFactory(xhr.XMLHttpRequest,xhr.wasRedirected,xhr.isCors,xhr.restrictOrigin,xhr.omitCredentials,domString,DOMException,events);
+  assignObject(globalThis,fetchPlatform.globals);
+  const queryParams=urlSearchParamsFactory(domString,fetchPlatform.decodeUtf8);
+  globalThis.URLSearchParams=queryParams.URLSearchParams;
+  globalThis.FormData=queryParams.FormData;
+  const urlCore=urlParserFactory(
+    class {encode(value){return fetchPlatform.encodeUtf8(value);}},
+    class {decode(bytes){return fetchPlatform.decodeUtf8(bytes.buffer,false);}},
+    urlMappingTable
+  );
+  const URLInterface=urlFactory(urlCore,queryParams,domString);
+  globalThis.URL=URLInterface;
+  const urlProperties=Object.getOwnPropertyDescriptors(URLInterface.prototype);
+  const queryDocument=Document.prototype.querySelector;
+  function baseAddress(owner){
+    const state=documentData(owner);
+    if(owner!==document)return state.url;
+    const base=admittedBase && apply(queryDocument,document,['base[href]']);
+    if(base && apply(elementGetAttribute,base,['href'])===admittedBase[0])return admittedBase[1];
+    return locations.location.href;
+  }
+  function resolveReflectedURL(node,value,useDocumentURL){
+    if(value.length>32768)return value;
+    const owner=nodeDocument(node);
+    const base=useDocumentURL
+      ? (owner===document ? locations.location.href : documentData(owner).url)
+      : baseAddress(owner);
+    const input=value.replace(/[\uD800-\uDFFF]/gu,'\uFFFD');
+    const url=urlCore.basicURLParse(input,{baseURL:urlCore.basicURLParse(base)});
+    return url===null ? value : urlCore.serializeURL(url);
+  }
+  function linkURL(node){
+    const href=apply(elementGetAttribute,node,['href']);
+    if(href===null)return null;
+    try{return new URLInterface(href,baseAddress(nodeDocument(node)));}
+    catch(_){return null;}
+  }
+  function readLinkPart(node,part){
+    const url=linkURL(node);
+    return url===null ? (part==='protocol'?':':'') : apply(urlProperties[part].get,url,[]);
+  }
+  function writeLinkPart(node,part,value){
+    value=domString(value);
+    const url=linkURL(node);
+    if(url===null)return;
+    apply(urlProperties[part].set,url,[value]);
+    apply(elementSetAttribute,node,['href',apply(urlProperties.href.get,url,[])]);
+  }
+  const sessionHistory=historyFactory(DOMException,Event,globalThis,{
+    clone:cloneMessage,dispatch:events.dispatchTrusted,location:locations.location,
+    reload:()=>locations.location.reload(),string:domString,
+    origin:value=>{try{return new URLInterface(value,locations.location.href).origin;}catch{return null;}},
+  });
+  globalThis.Range=ranges.Range;
+  globalThis.History=sessionHistory.History;
+  globalThis.PopStateEvent=sessionHistory.PopStateEvent;
+  defineProperty(globalThis,'history',{get:()=>sessionHistory.history,enumerable:true,configurable:true});
+  globalThis.Location=locations.Location;globalThis.HashChangeEvent=locations.HashChangeEvent;
+  for(const object of [globalThis,document])Object.defineProperty(object,'location',{get:()=>locations.location,set:value=>{locations.location.href=value;},enumerable:true,configurable:false});
+  for(const key of ['URL','documentURI'])Object.defineProperty(document,key,{get:()=>locations.location.href,enumerable:true});
+  // This realm is the one active browsing context. Give its actual global
+  // object the Window/EventTarget chain; inert documents have no Window.
+  class Window extends EventTarget {constructor(){throw new TypeError('Illegal constructor');}}
+  Object.defineProperty(Window.prototype,Symbol.toStringTag,{value:'Window',configurable:true});
+  Object.setPrototypeOf(globalThis,Window.prototype);
+  Object.defineProperty(globalThis,Symbol.toStringTag,{value:'Window',configurable:true});
+  globalThis.Window=Window;
   globalThis.document=document;globalThis.window=globalThis;globalThis.self=globalThis;
-  globalThis.Node=Node;globalThis.Element=Node;globalThis.HTMLElement=Node;globalThis.Event=Event;
-  globalThis.addEventListener=windowEvents.addEventListener.bind(windowEvents);
-  globalThis.removeEventListener=windowEvents.removeEventListener.bind(windowEvents);
-  globalThis.dispatchEvent=windowEvents.dispatchEvent.bind(windowEvents);
+  globalThis.Node=Node;globalThis.Element=Element;globalThis.HTMLElement=HTMLElement;globalThis.HTMLTemplateElement=HTMLTemplateElement;globalThis.SVGElement=SVGElement;globalThis.MathMLElement=MathMLElement;globalThis.Event=Event;
+  Object.assign(globalThis,htmlElements.classes);
+  globalThis.DOMStringMap=DOMStringMap;
+  globalThis.Image=Image;globalThis.Audio=Audio;globalThis.CanvasRenderingContext2D=canvas.CanvasRenderingContext2D;
+  globalThis.Document=Document;globalThis.DocumentType=DocumentType;globalThis.DOMImplementation=DOMImplementation;
+  globalThis.CharacterData=CharacterData;globalThis.Text=Text;globalThis.CDATASection=CDATASection;globalThis.Comment=Comment;globalThis.ProcessingInstruction=ProcessingInstruction;
+  globalThis.DocumentFragment=DocumentFragment;globalThis.DOMException=DOMException;
+  Object.assign(globalThis,events.bind(globalThis));
+  events.defineHandlers(globalThis,[...handlerTypes,'unhandledrejection','rejectionhandled']);
+  globalThis.NodeFilter=traversal.NodeFilter;globalThis.TreeWalker=traversal.TreeWalker;
+  globalThis.MutationObserver=mutations.MutationObserver;globalThis.MutationRecord=mutations.MutationRecord;
+  globalThis.EventTarget=EventTarget;globalThis.CustomEvent=CustomEvent;
+  globalThis.ErrorEvent=events.ErrorEvent;
+  globalThis.PromiseRejectionEvent=events.PromiseRejectionEvent;
+  globalThis.reportError=function(error){if(!arguments.length)throw new TypeError('reportError requires an argument');events.reportError(error,'reportError');};
+  globalThis.AnimationEvent=events.AnimationEvent;globalThis.TransitionEvent=events.TransitionEvent;globalThis.WheelEvent=events.WheelEvent;
+  globalThis.UIEvent=UIEvent;globalThis.MouseEvent=MouseEvent;globalThis.KeyboardEvent=events.KeyboardEvent;globalThis.FocusEvent=events.FocusEvent;globalThis.MessageEvent=events.MessageEvent;
+  globalThis.matchMedia=media.matchMedia;globalThis.MediaQueryList=media.MediaQueryList;globalThis.MediaQueryListEvent=media.MediaQueryListEvent;
+  defineProperty(globalThis,'innerWidth',{get:media.width,enumerable:true,configurable:true});
+  // Query results are arrays, so the collection constructors only need to answer instanceof for them and
+  // accept the prototype polyfills pages install (NodeList.prototype.forEach=Array.prototype.forEach).
+  for(const name of ['NodeList','HTMLCollection']){
+    const ctor=function(){throw new TypeError('Illegal constructor');};
+    Object.defineProperty(ctor,'name',{value:name});
+    Object.defineProperty(ctor,Symbol.hasInstance,{value:value=>Array.isArray(value)});
+    Object.defineProperty(globalThis,name,{value:ctor,writable:true,configurable:true});
+  }
+  // A terminal has no pixel geometry beyond the viewport scale, so the screen is the window.
+  const screenObject={
+    get width(){return globalThis.innerWidth;},get height(){return globalThis.innerHeight??Math.round(globalThis.innerWidth*0.6);},
+    get availWidth(){return this.width;},get availHeight(){return this.height;},
+    colorDepth:24,pixelDepth:24,orientation:{type:'landscape-primary',angle:0},
+  };
+  Object.defineProperty(globalThis,'screen',{value:Object.freeze(screenObject),enumerable:true,configurable:true});
+  // Everything is treated as visible: a terminal page has no scrolled-away regions, and pages that wait for
+  // an intersection before loading their content would otherwise never show it.
+  class IntersectionObserver {
+    #callback;#targets=[];#queued=false;
+    constructor(callback){
+      if(typeof callback!=='function')throw new TypeError('IntersectionObserver requires a callback');
+      this.#callback=callback;
+    }
+    get root(){return null;}get rootMargin(){return '0px';}get thresholds(){return [0];}
+    observe(target){
+      if(!(target instanceof Element))throw new TypeError('observe requires an Element');
+      if(this.#targets.includes(target))return;
+      if(this.#targets.length>=256)return;
+      this.#targets.push(target);
+      if(this.#queued)return;
+      this.#queued=true;
+      queueMicrotask(()=>{
+        this.#queued=false;
+        const entries=this.#targets.map(node=>({target:node,isIntersecting:true,intersectionRatio:1,time:performance.now(),
+          boundingClientRect:node.getBoundingClientRect(),intersectionRect:node.getBoundingClientRect(),rootBounds:null}));
+        if(entries.length)this.#callback.call(this,entries,this);
+      });
+    }
+    unobserve(target){const at=this.#targets.indexOf(target);if(at>=0)this.#targets.splice(at,1);}
+    disconnect(){this.#targets.length=0;}
+    takeRecords(){return [];}
+  }
+  class ResizeObserver {
+    constructor(callback){if(typeof callback!=='function')throw new TypeError('ResizeObserver requires a callback');}
+    observe(){}unobserve(){}disconnect(){}
+  }
+  globalThis.IntersectionObserver=IntersectionObserver;globalThis.ResizeObserver=ResizeObserver;
+  globalThis.MessageChannel=messaging.MessageChannel;globalThis.MessagePort=messaging.MessagePort;
+  globalThis.CSSStyleDeclaration=styles.CSSStyleDeclaration;
+  globalThis.getComputedStyle=computedStyles.getComputedStyle;
   globalThis.console=Object.freeze({log(){},warn(){},error(){},debug(){},info(){}});
-  let now=0,id=0;const timers=new Map();
-  globalThis.setTimeout=(callback,delay=0,...args)=>{if(typeof callback!=='function')throw new TypeError('Timer callback must be a function');if(timers.size>=100)throw new RangeError('Timer limit');const token=++id;timers.set(token,{callback,args,due:now+Math.max(0,Number(delay)||0)});return token;};
+  let id=0;const timers=new PrivateMap();
+  globalThis.setTimeout=(callback,delay=0,...args)=>{if(typeof callback!=='function')throw new TypeError('Timer callback must be a function');if(timers.size>=timerLimit)throw new RangeError('Timer limit');const token=++id;timers.set(token,{callback,args,due:now+Math.max(0,Number(delay)||0)});return token;};
   globalThis.clearTimeout=token=>timers.delete(token);
   globalThis.setInterval=(callback,delay=0,...args)=>{const token=setTimeout(callback,delay,...args);timers.get(token).interval=Math.max(1,Number(delay)||0);return token;};
   globalThis.clearInterval=globalThis.clearTimeout;
-  globalThis.performance=Object.freeze({now:()=>now});
+  const scheduling=schedulingFactory({now:()=>now+navigationOffset,window:globalThis,reportError:events.reportError,timeOrigin,navigationTiming,documentURL:locationParts.href});
+  globalThis.performance=scheduling.performance;
+  // ---- Web Storage: in memory for the lifetime of the document only. Nothing is persisted or
+  // shared between documents, so no profile data leaves the broker and nothing can track across visits.
+  const STORAGE_KEY_LIMIT=1024,STORAGE_CHAR_LIMIT=1048576;
+  const storageStates=PrivateWeakMap();
+  class Storage {
+    constructor(){throw new TypeError('Illegal constructor');}
+    get length(){return storageState(this).data.size;}
+    key(index){
+      const state=storageState(this);index=Number(index)>>>0;let at=0,found=null;
+      state.data.forEach((value,name)=>{if(at++===index)found=name;});
+      return found;
+    }
+    getItem(name){
+      if(arguments.length<1)throw new TypeError('getItem requires a key');
+      const state=storageState(this);name=domString(name);
+      return state.data.has(name)?state.data.get(name):null;
+    }
+    setItem(name,value){
+      if(arguments.length<2)throw new TypeError('setItem requires a key and a value');
+      const state=storageState(this);name=domString(name);value=domString(value);
+      const old=state.data.has(name)?state.data.get(name):null;
+      const next=state.chars-(old===null?0:name.length+old.length)+name.length+value.length;
+      if(next>STORAGE_CHAR_LIMIT || old===null && state.data.size>=STORAGE_KEY_LIMIT)throw new DOMException('Storage quota exceeded','QuotaExceededError');
+      state.data.set(name,value);state.chars=next;
+    }
+    removeItem(name){
+      if(arguments.length<1)throw new TypeError('removeItem requires a key');
+      const state=storageState(this);name=domString(name);
+      if(state.data.has(name)){state.chars-=name.length+state.data.get(name).length;state.data.delete(name);}
+    }
+    clear(){const state=storageState(this);state.data.clear();state.chars=0;}
+  }
+  Object.defineProperty(Storage.prototype,Symbol.toStringTag,{value:'Storage',configurable:true});
+  function storageState(receiver){
+    const state=storageStates.get(receiver);
+    if(!state)throw new TypeError('Illegal invocation');
+    return state;
+  }
+  function makeStorage(){
+    const state={data:PrivateMap(),chars:0};
+    const target=Object.create(Storage.prototype);
+    const proxy=new Proxy(target,{
+      get(object,key,receiver){
+        if(typeof key==='symbol' || key in Storage.prototype)return Reflect.get(object,key,receiver);
+        return state.data.has(key)?state.data.get(key):undefined;
+      },
+      set(object,key,value){
+        if(typeof key==='symbol')return false;
+        if(key in Storage.prototype)return false;
+        Storage.prototype.setItem.call(proxy,key,value);return true;
+      },
+      deleteProperty(object,key){if(typeof key==='string')Storage.prototype.removeItem.call(proxy,key);return true;},
+      has(object,key){return typeof key==='string'?(key in Storage.prototype || state.data.has(key)):Reflect.has(object,key);},
+      ownKeys(){const keys=[];state.data.forEach((value,name)=>{apply(arrayPush,keys,[name]);});return keys;},
+      getOwnPropertyDescriptor(object,key){
+        if(typeof key==='string' && state.data.has(key))return {value:state.data.get(key),writable:true,enumerable:true,configurable:true};
+        return undefined;
+      },
+      defineProperty(){return false;},
+    });
+    storageStates.set(proxy,state);
+    return proxy;
+  }
+  const localStorageObject=makeStorage(),sessionStorageObject=makeStorage();
+  globalThis.Storage=Storage;
+  Object.defineProperty(globalThis,'localStorage',{get:()=>localStorageObject,enumerable:true,configurable:true});
+  Object.defineProperty(globalThis,'sessionStorage',{get:()=>sessionStorageObject,enumerable:true,configurable:true});
+  globalThis.requestAnimationFrame=scheduling.requestAnimationFrame;
+  globalThis.cancelAnimationFrame=scheduling.cancelAnimationFrame;
+  globalThis.queueMicrotask=scheduling.queueMicrotask;
+  {
+    // Idle callbacks run from a short timer; the page is never idle for long
+    // in a terminal, so each deadline is a fixed 10 ms slice.
+    const idle=new PrivateMap(),idleLimit=100;let idleId=0;
+    const deadline=timeout=>Object.freeze({didTimeout:timeout,timeRemaining:()=>timeout?0:10});
+    defineProperty(globalThis,'requestIdleCallback',{value:function requestIdleCallback(callback,options){
+      if(typeof callback!=='function')throw new TypeError('Idle callback must be a function');
+      if(idle.size>=idleLimit)throw new RangeError('Idle callback limit');
+      const timeout=options!==undefined&&options!==null&&Number(options.timeout)>0?Number(options.timeout):0;
+      const handle=++idleId;
+      const timer=setTimeout(()=>{idle.delete(handle);callback(deadline(false));},Math.min(timeout>0?1:1,timeout||1));
+      idle.set(handle,timer);return handle;
+    },writable:true,enumerable:true,configurable:true});
+    defineProperty(globalThis,'cancelIdleCallback',{value:function cancelIdleCallback(handle){
+      const timer=idle.get(handle);if(timer!==undefined){idle.delete(handle);clearTimeout(timer);}
+    },writable:true,enumerable:true,configurable:true});
+  }
+  function interactive(){
+    const state=documentData(document);
+    if(state.readyState!=='loading')return;
+    state.readyState='interactive';
+    events.dispatchTrusted(document,new Event('readystatechange'));
+  }
+  function rememberScript(node){
+    const name=elementNames.get(node);
+    if(name.namespaceURI===HTML_NS && name.localName==='script' && createdScripts.size<64){
+      createdScripts.set(node,true);
+      scannedScriptTree=-1;
+    }
+    return node;
+  }
+  function nextDynamicScript(){
+    if(scannedScriptTree===treeVersion && scannedScriptAttributes===styleVersion)return scriptCandidate;
+    scannedScriptTree=treeVersion;scannedScriptAttributes=styleVersion;scriptCandidate=null;
+    for(const [node] of createdScripts){
+      const src=apply(elementGetAttribute,node,['src']);
+      const type=apply(elementGetAttribute,node,['type'])??'';
+      if(!src || !['','text/javascript','application/javascript'].includes(type))continue;
+      let root=node;
+      for(let depth=0;depth<=256 && parentOf(root);depth++)root=parentOf(root);
+      if(root!==document)continue;
+      scriptCandidate=node;break;
+    }
+    return scriptCandidate;
+  }
+  function takeDynamicScript(){
+    const node=nextDynamicScript();
+    if(!node)return null;
+    createdScripts.delete(node);scannedScriptTree=-1;
+    const id=xhr.reserveRequest();
+    if(id===null){
+      createdScripts.clear();
+      events.dispatchTrusted(node,new Event('error'));
+      return null;
+    }
+    const attr=name=>apply(elementGetAttribute,node,[name]);
+    const crossOrigin=attr('crossorigin');
+    activeDynamicScript={id,node};
+    return {id,method:'GET',target:attr('src'),base:readBase(),headers:{},body:null,
+      timeout_ms:0,interactive:false,
+      allow_cors:crossOrigin!==null && selectors.lower(crossOrigin)!=='use-credentials',
+      script:{nonce:attr('nonce'),integrity:attr('integrity'),allow_embedding:crossOrigin===null}};
+  }
+  let snapshotFrames=null,snapshotDepth=0,snapshotRows=0;
+  function serializeSnapshot(restart,batchSize){
+    const push=(list,value)=>defineProperty(list,list.length,{value,writable:true,configurable:true,enumerable:true});
+    function enter(node,hidden){
+      if(snapshotDepth===snapshotFrames.length){
+        push(snapshotFrames,{node,nextChild:0,hidden});
+      }else{
+        const frame=snapshotFrames[snapshotDepth];
+        frame.node=node;frame.nextChild=0;frame.hidden=hidden;
+      }
+      snapshotDepth++;
+    }
+    if(restart){
+      snapshotFrames=[];
+      snapshotDepth=0;
+      snapshotRows=0;
+      enter(document,false);
+    }
+    if(!snapshotDepth){
+      snapshotFrames=null;
+      return null;
+    }
+    const rows=[];
+    defineProperty(rows,'toJSON',{value:undefined});
+    let visited=0;
+    while(snapshotDepth && visited<batchSize){
+      const frame=snapshotFrames[snapshotDepth-1],node=frame.node;
+      const children=childrenOf(node),content=templates.get(node);
+      const hiddenChildren=frame.hidden || node.tag==='script';
+      if(frame.nextChild===0){
+        visited++;
+        if(snapshotDepth>257 || ++snapshotRows>50000)throw new RangeError('Mutated DOM exceeds limits');
+        if(!frame.hidden){
+          const name=elementNames.get(node),row=createObject(null),data=createObject(null);
+          row.child_count=hiddenChildren?0:children.length;row.node=data;
+          data.node_id=ids.get(node);data.tag=node.tag;data.namespace=name?.namespaceURI??null;data.prefix=name?.prefix??null;
+          data.text=name?'':node.text;
+          data.attrs=node.attrs;data.attribute_namespaces=attributeNamespaces.get(node);
+          push(rows,row);
+        }
+      }
+      const index=frame.nextChild++;
+      if(index<children.length)enter(children[index],hiddenChildren);
+      else if(index===children.length && content!==undefined)enter(content,true);
+      else{frame.node=null;snapshotDepth--;}
+    }
+    return stringify(rows);
+  }
+  let lastScheduledTimer=0;
+  function startTimerTurn(time){
+    now=time;
+    lastScheduledTimer=id;
+  }
+  function runDueTimer(){
+    for(const [token,timer] of timers){
+      // Timers queued by a callback belong to a later event-loop turn.
+      if(token>lastScheduledTimer)break;
+      if(!(timer.due<=now))continue;
+      timers.delete(token);
+      if(timer.interval)timers.set(token,{...timer,due:now+timer.interval});
+      try{apply(timer.callback,globalThis,timer.args);}
+      catch(error){events.reportError(error,'Timer callback');}
+      return true;
+    }
+    return false;
+  }
+  let outboundScriptHttp=null;
   return {
-    setField(id,value,checked){const node=nodes.get(id);if(!node)throw new Error('Unknown field');const changed=node.value!==value || (checked!==null && checked!==undefined && node.checked!==checked);node.value=value;if(checked!==null && checked!==undefined)node.checked=checked;return changed;},
-    event(id,type,value){const node=nodes.get(id);if(!node)throw new Error('Unknown event target');if(value!==null && value!==undefined)node.value=value;const event=new Event(type,{bubbles:true,cancelable:true});return !node.dispatchEvent(event);},
-    ready(){document.readyState='interactive';document.dispatchEvent(new Event('DOMContentLoaded',{bubbles:true}));document.readyState='complete';windowEvents.dispatchEvent(new Event('load'));},
-    tick(time){now=time;let count=0;for(const [token,timer] of timers){if(timer.due<=now){timers.delete(token);if(timer.interval)timers.set(token,{...timer,due:now+timer.interval});timer.callback(...timer.args);if(++count>=100)break;}}return timers.size;},
-    pending(){return timers.size>0;},
-    serialize(){return stringify(document);}
+    scriptState,
+    scriptEvent(slot,type){
+      const node=initialScripts.get(slot);
+      if(node)events.dispatchTrusted(node,new Event(type));
+    },
+    interactive,
+    viewport(columns){return media.update(columns);},
+    takeScriptHttp(){
+      outboundScriptHttp??=xhr.take()??takeDynamicScript()??takeMediaProbe();
+      return stringify(outboundScriptHttp);
+    },
+    acknowledgeScriptHttp(){outboundScriptHttp=null;},
+    startDynamicScript(id){
+      if(activeDynamicScript?.id!==id)return false;
+      runningDynamicScript=activeDynamicScript.node;activeDynamicScript=null;return true;
+    },
+    finishDynamicScript(type){
+      const node=runningDynamicScript;runningDynamicScript=null;
+      events.dispatchTrusted(node,new Event(type));
+    },
+    completeScriptHttp(encoded){const result=JSON.parse(encoded);if(!completeMediaProbe(result))xhr.complete(result);},
+    takeNavigation(){return stringify(locations.takeNavigation());},
+    commitLocation(encoded){const event=locations.commit(JSON.parse(encoded));if(event)events.dispatchTrusted(globalThis,event);},
+    setField(id,value,checked){const node=nodeById(id);if(!node)throw new Error('Unknown field');const changed=node.value!==value || (checked!==null && checked!==undefined && node.checked!==checked);node.value=value;if(checked!==null && checked!==undefined)node.checked=checked;return changed;},
+    event(id,type,value){
+      const node=nodeById(id);if(!node)throw new Error('Unknown event target');
+      xhr.activate();
+      if(value!==null && value!==undefined)node.value=value;
+      if(type==='click' && focusable(node))changeFocus(node);
+      const event=type==='click'
+        ? new MouseEvent(type,{bubbles:true,cancelable:true,composed:true,view:globalThis,detail:0})
+        : new Event(type,{bubbles:true,cancelable:type==='submit'});
+      return !events.dispatchTrusted(node,event);
+    },
+    contentLoaded(){
+      initialScripts.clear();
+      events.dispatchTrusted(document,new Event('DOMContentLoaded',{bubbles:true}));
+    },
+    complete(){
+      documentData(document).readyState='complete';
+      events.dispatchTrusted(document,new Event('readystatechange'));
+      events.dispatchTrusted(globalThis,new Event('load'));
+    },
+    startTimerTurn,
+    runDueTimer,
+    startFrame:scheduling.startFrame,
+    runFrameCallback:scheduling.runFrameCallback,
+    runMessageTask:messaging.tick,
+    runHistoryTask:sessionHistory.tick,
+    tick(time,messageTask=true){
+      startTimerTurn(time);
+      for(let i=0;i<8 && runDueTimer();i++){}
+      scheduling.tick();
+      if(messageTask){messaging.tick();sessionHistory.tick();}
+      return timers.size;
+    },
+    promiseRejection:events.promiseRejection,
+    emitScriptError(error,message){return events.emitError(error,message);},
+    takeErrors(){return stringify(events.takeErrors());},
+    pending(){return timers.size>0 || mutations.pending() || locations.pending() || xhr.pending() || !!nextDynamicScript() || pendingMedia.size>0 || sessionHistory.pending() || scheduling.pending() || messaging.pending();},
+    domVersion:()=>treeVersion+styleVersion,
+    serialize:serializeSnapshot
   };
 })()

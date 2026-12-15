@@ -1,0 +1,380 @@
+((XHR, wasRedirected, isCors, restrictOrigin, omitCredentials, string, DOMException, events) => {
+  'use strict';
+  const requests = new WeakMap(), responses = new WeakMap(), headers = new WeakMap();
+  const PromiseType = Promise, parse = JSON.parse;
+  const Bytes = Uint8Array;
+  const typedArray = Object.getPrototypeOf(Bytes.prototype);
+  const byteBuffer = Object.getOwnPropertyDescriptor(typedArray,'buffer').get;
+  const byteLength = Object.getOwnPropertyDescriptor(typedArray,'length').get;
+  const typedByteOffset = Object.getOwnPropertyDescriptor(typedArray,'byteOffset').get;
+  const typedByteLength = Object.getOwnPropertyDescriptor(typedArray,'byteLength').get;
+  const typedArrayName = Object.getOwnPropertyDescriptor(typedArray,Symbol.toStringTag).get;
+  const viewBuffer = Object.getOwnPropertyDescriptor(DataView.prototype,'buffer').get;
+  const viewOffset = Object.getOwnPropertyDescriptor(DataView.prototype,'byteOffset').get;
+  const viewLength = Object.getOwnPropertyDescriptor(DataView.prototype,'byteLength').get;
+  const bufferLength = Object.getOwnPropertyDescriptor(ArrayBuffer.prototype,'byteLength').get;
+  const isView = ArrayBuffer.isView;
+  const setBytes = typedArray.set;
+  const fromCodePoint = String.fromCodePoint;
+  const codePointAt = String.prototype.codePointAt;
+  const replace = String.prototype.replace;
+  const apply = Reflect.apply;
+  const {Event, EventTarget, dispatchTrusted} = events;
+  const SetType=Set, addStep=Set.prototype.add, removeStep=Set.prototype.delete;
+  const eachStep=Set.prototype.forEach, clearSteps=Set.prototype.clear;
+  const signalStates = new WeakMap(), controllers = new WeakMap();
+  const signalToken = Object.freeze({});
+  const abortRequest = XHR.prototype.abort;
+  class AbortSignal extends EventTarget {
+    constructor(token) {
+      super();
+      if (token!==signalToken) throw new TypeError('Illegal constructor');
+      signalStates.set(this,{aborted:false,reason:undefined,steps:new SetType()});
+    }
+    get aborted() { return checked(signalStates,this).aborted; }
+    get reason() { return checked(signalStates,this).reason; }
+    throwIfAborted() {
+      const state=checked(signalStates,this);
+      if(state.aborted)throw state.reason;
+    }
+    static abort(reason) {
+      const signal=new AbortSignal(signalToken);
+      abortSignal(signal,reason);
+      return signal;
+    }
+  }
+  function abortSignal(signal,reason) {
+    const state=checked(signalStates,signal);
+    if(state.aborted)return;
+    state.aborted=true;
+    state.reason=reason===undefined ? new DOMException('The operation was aborted','AbortError') : reason;
+    apply(eachStep,state.steps,[step=>step()]);
+    apply(clearSteps,state.steps,[]);
+    dispatchTrusted(signal,new Event('abort'));
+  }
+  class AbortController {
+    constructor() { controllers.set(this,new AbortSignal(signalToken)); }
+    get signal() { return checked(controllers,this); }
+    abort(reason) { abortSignal(checked(controllers,this),reason); }
+  }
+  events.defineHandlers(AbortSignal.prototype,['abort']);
+  function decodeUtf8Chunk(bytes, stripBOM, fatal, streaming) {
+    let text = '', index = 0;
+    if (stripBOM && bytes[0]===0xef && bytes[1]===0xbb && bytes[2]===0xbf) index=3;
+    const size = apply(byteLength,bytes,[]);
+    sequence: while (index<size) {
+      const start=index;
+      const first=bytes[index++];
+      if (first<0x80) { text+=fromCodePoint(first); continue; }
+      let count=0, code=0, min=0x80, max=0xbf;
+      if (first>=0xc2 && first<=0xdf) { count=1; code=first&31; }
+      else if (first>=0xe0 && first<=0xef) {
+        count=2; code=first&15;
+        if (first===0xe0) min=0xa0;
+        if (first===0xed) max=0x9f;
+      } else if (first>=0xf0 && first<=0xf4) {
+        count=3; code=first&7;
+        if (first===0xf0) min=0x90;
+        if (first===0xf4) max=0x8f;
+      }
+      if (!count) {
+        if(fatal)throw new TypeError('Invalid UTF-8');
+        text+='\uFFFD';continue;
+      }
+      while (count) {
+        const next=bytes[index];
+        if(next===undefined && streaming){index=start;break sequence;}
+        if (next===undefined || next<min || next>max) break;
+        code=(code<<6)|(next&63);
+        index++; count--; min=0x80; max=0xbf;
+      }
+      if(count && fatal)throw new TypeError('Invalid UTF-8');
+      text+=count?'\uFFFD':fromCodePoint(code);
+    }
+    return {text,consumed:index};
+  }
+  function decodeUtf8(buffer, stripBOM=true) {
+    return decodeUtf8Chunk(new Bytes(buffer),stripBOM,false,false).text;
+  }
+  function textBody(value) {
+    return typeof value==='string' ? value : decodeUtf8(value);
+  }
+  function utf8Width(code) {
+    return code<=0x7f ? 1 : code<=0x7ff ? 2 : code<=0xffff ? 3 : 4;
+  }
+  function writeUtf8(value,destination) {
+    const capacity=apply(byteLength,destination,[]);
+    let read=0,written=0;
+    while(read<value.length) {
+      const code=apply(codePointAt,value,[read]), width=utf8Width(code);
+      if(written+width>capacity)break;
+      if(width===1)destination[written++]=code;
+      else {
+        const prefix=width===2 ? 0xc0 : width===3 ? 0xe0 : 0xf0;
+        destination[written++]=prefix|(code>>((width-1)*6));
+        for(let shift=(width-2)*6;shift>=0;shift-=6)destination[written++]=0x80|((code>>shift)&0x3f);
+      }
+      read+=code>0xffff ? 2 : 1;
+    }
+    return {read,written};
+  }
+  function arrayBody(value) {
+    if (typeof value!=='string') {
+      const source=new Bytes(value), copy=new Bytes(apply(byteLength,source,[]));
+      apply(setBytes,copy,[source]);
+      return apply(byteBuffer,copy,[]);
+    }
+    let size=0;
+    for(let index=0;index<value.length;) {
+      const code=apply(codePointAt,value,[index]);
+      size+=utf8Width(code);
+      index+=code>0xffff ? 2 : 1;
+    }
+    const bytes=new Bytes(size);
+    writeUtf8(value,bytes);
+    return apply(byteBuffer,bytes,[]);
+  }
+  const encoders=new WeakMap(), decoders=new WeakMap();
+  const emptyBytes=new Bytes();
+  function encoderInput(value) {
+    return apply(replace,string(value),[/[\uD800-\uDFFF]/gu,'\uFFFD']);
+  }
+  class TextEncoder {
+    constructor(){encoders.set(this,true);}
+    get encoding(){checked(encoders,this);return 'utf-8';}
+    encode(value=''){checked(encoders,this);return new Bytes(arrayBody(encoderInput(value)));}
+    encodeInto(value,destination){
+      checked(encoders,this);
+      if(arguments.length<2)throw new TypeError('encodeInto requires source and destination');
+      const source=encoderInput(value);
+      if(apply(typedArrayName,destination,[])!=='Uint8Array')
+        throw new TypeError('encodeInto requires a Uint8Array destination');
+      return writeUtf8(source,destination);
+    }
+  }
+  function viewBytes(input) {
+    if(input===undefined)return emptyBytes;
+    if(isView(input)){
+      let buffer;
+      try { buffer=apply(byteBuffer,input,[]); }
+      catch (_) { return new Bytes(apply(viewBuffer,input,[]),apply(viewOffset,input,[]),apply(viewLength,input,[])); }
+      return new Bytes(buffer,apply(typedByteOffset,input,[]),apply(typedByteLength,input,[]));
+    }
+    apply(bufferLength,input,[]);
+    return new Bytes(input);
+  }
+  class TextDecoder {
+    constructor(label='utf-8',options={}){
+      label=string(label).replace(/^[\t\n\f\r ]+|[\t\n\f\r ]+$/g,'').toLowerCase();
+      if(!['utf-8','utf8','unicode-1-1-utf-8','unicode11utf8','unicode20utf8','x-unicode20utf8'].includes(label))
+        throw new RangeError('Unsupported text encoding');
+      decoders.set(this,{fatal:!!options?.fatal,ignoreBOM:!!options?.ignoreBOM,atStart:true,tail:emptyBytes});
+    }
+    get encoding(){checked(decoders,this);return 'utf-8';}
+    get fatal(){return checked(decoders,this).fatal;}
+    get ignoreBOM(){return checked(decoders,this).ignoreBOM;}
+    decode(input,options={}){
+      const state=checked(decoders,this), stream=!!options?.stream;
+      let bytes=viewBytes(input);
+      const tailSize=apply(byteLength,state.tail,[]);
+      if(tailSize){
+        const joined=new Bytes(tailSize+apply(byteLength,bytes,[]));
+        apply(setBytes,joined,[state.tail]);apply(setBytes,joined,[bytes,tailSize]);bytes=joined;
+      }
+      let decoded;
+      try {
+        decoded=decodeUtf8Chunk(bytes,state.atStart && !state.ignoreBOM,state.fatal,stream);
+      } catch(error) {
+        state.atStart=true;state.tail=emptyBytes;
+        throw error;
+      }
+      const {text,consumed}=decoded;
+      const remaining=stream ? apply(byteLength,bytes,[])-consumed : 0;
+      state.tail=remaining ? new Bytes(remaining) : emptyBytes;
+      for(let index=0;index<remaining;index++)state.tail[index]=bytes[consumed+index];
+      state.atStart=!stream || (state.atStart && consumed===0);
+      return text;
+    }
+  }
+  function checked(map, receiver) {
+    const value = map.get(receiver);
+    if (!value) throw new TypeError('Illegal invocation');
+    return value;
+  }
+  function headerName(value) {
+    const name = string(value).toLowerCase();
+    if (!/^[!#$%&'*+.^_`|~0-9a-z-]+$/.test(name) || name.length > 64)
+      throw new TypeError('Invalid header name');
+    return name;
+  }
+  function headerValue(value) {
+    const text = string(value).replace(/^[\t ]+|[\t ]+$/g,'');
+    if (/[^\t\x20-\x7e]/.test(text) || text.length > 2048)
+      throw new TypeError('Invalid header value');
+    return text;
+  }
+  function writeHeader(receiver,key,value,append) {
+    const state = checked(headers,receiver);
+    if (state.immutable) throw new TypeError('Response headers are immutable');
+    const name = headerName(key), text = headerValue(value), previous = state.values.get(name);
+    if (previous === undefined && state.values.size >= 32) throw new RangeError('Header count limit');
+    const combined = append && previous !== undefined ? previous + ', ' + text : text;
+    if (combined.length > 2048) throw new RangeError('Header value limit');
+    state.values.set(name,combined);
+  }
+  class Headers {
+    constructor(init) {
+      headers.set(this,{values:new Map(),immutable:false});
+      if (init === undefined) return;
+      if (init === null || typeof init !== 'object') throw new TypeError('Invalid headers');
+      if (headers.has(init)) {
+        for (const [name,value] of headers.get(init).values) writeHeader(this,name,value,true);
+      } else if (typeof init[Symbol.iterator] === 'function') {
+        for (const pair of init) {
+          if (!Array.isArray(pair) || pair.length !== 2) throw new TypeError('Invalid header pair');
+          writeHeader(this,pair[0],pair[1],true);
+        }
+      } else {
+        for (const name of Object.keys(init)) writeHeader(this,name,init[name],true);
+      }
+    }
+    append(name,value) { writeHeader(this,name,value,true); }
+    set(name,value) { writeHeader(this,name,value,false); }
+    get(name) { return checked(headers,this).values.get(headerName(name)) ?? null; }
+    has(name) { return checked(headers,this).values.has(headerName(name)); }
+    delete(name) {
+      const state=checked(headers,this);
+      if (state.immutable) throw new TypeError('Response headers are immutable');
+      state.values.delete(headerName(name));
+    }
+    entries() { return [...checked(headers,this).values].sort(([a],[b])=>a<b?-1:a===b?0:1).values(); }
+    *keys() { for (const [name] of this.entries()) yield name; }
+    *values() { for (const [,value] of this.entries()) yield value; }
+    [Symbol.iterator]() { return this.entries(); }
+    forEach(callback,thisArg) {
+      if (typeof callback !== 'function') throw new TypeError('Expected a callback');
+      for (const [name,value] of this.entries()) Reflect.apply(callback,thisArg,[value,name,this]);
+    }
+  }
+  function bodyText(value) {
+    if (value === undefined || value === null) return null;
+    if (typeof value !== 'string') throw new TypeError('Only text bodies are supported');
+    return apply(replace,value,[/[\uD800-\uDFFF]/gu,'\uFFFD']);
+  }
+  function consume(state, convert) {
+    if (state.used) return PromiseType.reject(new TypeError('Body already consumed'));
+    if (state.body !== null) state.used = true;
+    return PromiseType.resolve(state.body ?? '').then(convert);
+  }
+  class Request {
+    constructor(input, init = {}) {
+      if (!arguments.length) throw new TypeError('Request requires an input');
+      init = init ?? {};
+      const source = requests.get(input);
+      const url = source ? source.url : string(input);
+      const method = string(init.method ?? source?.method ?? 'GET').toUpperCase();
+      if (!['GET','HEAD','POST'].includes(method) || url.length > (method === 'GET' && /^data:/i.test(url) ? 65536 : 8192)) throw new TypeError('Unsupported request');
+      const mode = init.mode ?? source?.mode ?? 'cors';
+      const credentials = init.credentials ?? source?.credentials ?? 'same-origin';
+      const redirect = init.redirect ?? source?.redirect ?? 'follow';
+      if (!['cors','same-origin'].includes(mode) || !['same-origin','omit'].includes(credentials) || redirect !== 'follow')
+        throw new TypeError('Unsupported request options');
+      const signal=init.signal===null ? new AbortSignal(signalToken)
+        : init.signal ?? source?.signal ?? new AbortSignal(signalToken);
+      checked(signalStates,signal);
+      const body = bodyText(init.body ?? source?.body);
+      if (body !== null && (method !== 'POST' || (source?.used && init.body == null)))
+        throw new TypeError('Invalid request body');
+      const list = new Headers(init.headers ?? source?.headers);
+      if (body !== null && !list.has('content-type')) list.set('content-type','text/plain;charset=UTF-8');
+      if (source?.body !== null && source && init.body == null) source.used = true;
+      requests.set(this,{url,method,body,headers:list,mode,credentials,redirect,signal,used:false});
+    }
+    get url() { return checked(requests,this).url; }
+    get method() { return checked(requests,this).method; }
+    get headers() { return checked(requests,this).headers; }
+    get mode() { return checked(requests,this).mode; }
+    get credentials() { return checked(requests,this).credentials; }
+    get redirect() { return checked(requests,this).redirect; }
+    get signal() { return checked(requests,this).signal; }
+    get bodyUsed() { return checked(requests,this).used; }
+    text() { return consume(checked(requests,this),textBody); }
+    arrayBuffer() { return consume(checked(requests,this),arrayBody); }
+    json() { return consume(checked(requests,this),parse); }
+    clone() {
+      const state=checked(requests,this);
+      if (state.used) throw new TypeError('Body already consumed');
+      const result=Object.create(Request.prototype);
+      requests.set(result,{...state,headers:new Headers(state.headers)});
+      return result;
+    }
+  }
+  class Response {
+    constructor(body = null, init = {}) {
+      const status=+(init.status ?? 200), statusText=string(init.statusText ?? '');
+      body=bodyText(body);
+      if (!Number.isInteger(status) || status<200 || status>599 || /[\r\n]/.test(statusText)
+        || (body !== null && [204,205,304].includes(status))) throw new TypeError('Invalid response');
+      const list=new Headers(init.headers);
+      if (body!==null && !list.has('content-type')) list.set('content-type','text/plain;charset=UTF-8');
+      responses.set(this,{status,statusText,body,headers:list,url:'',type:'default',redirected:false,used:false});
+    }
+    get status() { return checked(responses,this).status; }
+    get statusText() { return checked(responses,this).statusText; }
+    get ok() { const {status}=checked(responses,this); return status>=200 && status<=299; }
+    get headers() { return checked(responses,this).headers; }
+    get url() { return checked(responses,this).url; }
+    get type() { return checked(responses,this).type; }
+    get redirected() { return checked(responses,this).redirected; }
+    get bodyUsed() { return checked(responses,this).used; }
+    text() { return consume(checked(responses,this),textBody); }
+    json() { return consume(checked(responses,this),value=>parse(textBody(value))); }
+    arrayBuffer() { return consume(checked(responses,this),arrayBody); }
+    clone() {
+      const state=checked(responses,this);
+      if (state.used) throw new TypeError('Body already consumed');
+      const result=Object.create(Response.prototype), list=new Headers(state.headers);
+      headers.get(list).immutable=headers.get(state.headers).immutable;
+      responses.set(result,{...state,headers:list});
+      return result;
+    }
+  }
+  function fetch(input,init) {
+    return new PromiseType((resolve,reject)=>{
+      if (!arguments.length) throw new TypeError('fetch requires an input');
+      const request=new Request(input,init), state=checked(requests,request), xhr=new XHR();
+      const signal=checked(signalStates,state.signal);
+      if(signal.aborted){reject(signal.reason);return;}
+      xhr.open(state.method,state.url);
+      if(state.mode==='same-origin')restrictOrigin(xhr);
+      if(state.credentials==='omit')omitCredentials(xhr);
+      xhr.responseType='arraybuffer';
+      for (const [name,value] of headers.get(state.headers).values) xhr.setRequestHeader(name,value);
+      xhr.onload=()=>{
+        cleanup();
+        try {
+          const list=new Headers();
+          for (const line of xhr.getAllResponseHeaders().split('\r\n')) {
+            const index=line.indexOf(':');
+            if (index>0) list.append(line.slice(0,index),line.slice(index+1));
+          }
+          headers.get(list).immutable=true;
+          const result=Object.create(Response.prototype);
+          const body=state.method==='HEAD'||[204,205,304].includes(xhr.status) ? null : xhr.response;
+          responses.set(result,{status:xhr.status,statusText:xhr.statusText,body,headers:list,url:xhr.responseURL,type:isCors(xhr)?'cors':'basic',redirected:wasRedirected(xhr),used:false});
+          resolve(result);
+        } catch(error) { reject(error); }
+      };
+      const cancel=()=>{cleanup();reject(signal.reason);apply(abortRequest,xhr,[]);};
+      const cleanup=()=>apply(removeStep,signal.steps,[cancel]);
+      xhr.onerror=xhr.ontimeout=xhr.onabort=()=>{cleanup();reject(new TypeError('Network request failed'));};
+      if(signal.aborted){reject(signal.reason);return;}
+      apply(addStep,signal.steps,[cancel]);
+      try { xhr.send(state.body); } catch(error) { cleanup(); reject(error); }
+    });
+  }
+  for (const Type of [Headers,Request,Response,AbortSignal,AbortController,TextEncoder,TextDecoder])
+    Object.defineProperty(Type.prototype,Symbol.toStringTag,{value:Type.name,configurable:true});
+  return {globals:{fetch,Headers,Request,Response,AbortSignal,AbortController,TextEncoder,TextDecoder},
+    decodeUtf8,encodeUtf8:value=>new Bytes(arrayBody(encoderInput(value)))};
+})

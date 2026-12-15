@@ -1,16 +1,27 @@
 use metis_engine::{csp, engine, limits, protocol, runtime};
+mod blocklist;
 mod browser;
+mod chrome;
 mod config;
 mod cookies;
+mod css_import;
+mod downloads;
 mod forms;
+mod input;
+mod media_view;
 mod network;
+mod page_background;
 mod profiles;
+mod resource_cache;
 mod security;
+mod suggestions;
 mod terminal;
+mod video;
 mod worker;
 use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand};
 use crossterm::{
+    event::{DisableBracketedPaste, EnableBracketedPaste},
     execute,
     terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen},
 };
@@ -29,6 +40,11 @@ struct Args {
     /// Skip the profile picker and open this profile
     #[arg(long)]
     profile: Option<String>,
+    /// Capacity preset for this session: standard or expanded
+    #[arg(long, value_name = "MODE")]
+    resource_mode: Option<limits::ResourceMode>,
+    #[arg(long, hide = true, default_value = "standard")]
+    worker_resource_mode: limits::ResourceMode,
     #[arg(long, hide = true)]
     worker: bool,
     #[arg(long, hide = true, default_value_t = 192)]
@@ -104,6 +120,7 @@ fn render(html: Vec<u8>, width: usize) -> Result<engine::Page> {
         limits: Default::default(),
         base_url: "https://metis.invalid/".into(),
         csp: Vec::new(),
+        navigation_timing: None,
     })
 }
 fn render_request(request: protocol::RenderRequest) -> Result<engine::Page> {
@@ -129,13 +146,13 @@ struct Screen;
 impl Drop for Screen {
     fn drop(&mut self) {
         let _ = disable_raw_mode();
-        let _ = execute!(io::stdout(), LeaveAlternateScreen);
+        let _ = execute!(io::stdout(), DisableBracketedPaste, LeaveAlternateScreen);
     }
 }
 fn main() -> Result<()> {
     let args = Args::parse();
     if args.worker {
-        return worker::run(args.worker_memory_mb);
+        return worker::run(args.worker_memory_mb, args.worker_resource_mode);
     }
     if matches!(args.command, Some(Action::Doctor)) {
         println!(
@@ -168,7 +185,7 @@ fn main() -> Result<()> {
     }
     enable_raw_mode()?;
     let _screen = Screen;
-    execute!(io::stdout(), EnterAlternateScreen)?;
+    execute!(io::stdout(), EnterAlternateScreen, EnableBracketedPaste)?;
     let mut terminal = Terminal::new(CrosstermBackend::new(io::stdout()))?;
     let (profile, _lock) = if let Some(name) = args.profile {
         if !valid_name(&name) {
@@ -187,13 +204,26 @@ fn main() -> Result<()> {
     };
     let dir = base.join(&profile);
     let db = Connection::open(dir.join("browser.sqlite"))?;
+    db.busy_timeout(std::time::Duration::from_secs(2))?;
+    db.pragma_update(None, "journal_mode", "WAL")?;
     db.execute_batch("CREATE TABLE IF NOT EXISTS history(url TEXT NOT NULL, visited INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS bookmarks(url TEXT PRIMARY KEY);")?;
-    browser::run(&mut terminal, &db, &profile, args.url)
+    browser::run(&mut terminal, &db, &profile, args.url, args.resource_mode)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn resource_capacity_is_optional_and_worker_capacity_is_separate() {
+        let args = Args::try_parse_from(["metis"]).unwrap();
+        assert!(args.resource_mode.is_none());
+        assert_eq!(args.worker_resource_mode, limits::ResourceMode::Standard);
+        let args = Args::try_parse_from(["metis", "--resource-mode", "expanded"]).unwrap();
+        assert_eq!(args.resource_mode, Some(limits::ResourceMode::Expanded));
+        assert!(!args.worker);
+        assert_eq!(args.worker_resource_mode, limits::ResourceMode::Standard);
+        assert!(Args::try_parse_from(["metis", "--resource-mode", "unlimited"]).is_err());
+    }
     #[test]
     fn profile_names_cannot_escape_directory() {
         for s in ["", "..", "../x", "a/b", "a\\b"] {

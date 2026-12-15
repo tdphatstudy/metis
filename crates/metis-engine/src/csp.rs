@@ -132,6 +132,20 @@ impl Policy {
             })
         })
     }
+    pub(crate) fn unrestricted_style_attributes(&self) -> bool {
+        self.policies.iter().all(|policy| {
+            Self::list(policy, &["style-src-attr", "style-src", "default-src"]).is_none_or(
+                |sources| {
+                    sources.iter().any(|source| source == "'unsafe-inline'")
+                        && !sources.iter().any(|source| {
+                            ["'nonce-", "'sha256-", "'sha384-", "'sha512-"]
+                                .iter()
+                                .any(|prefix| source.starts_with(prefix))
+                        })
+                },
+            )
+        })
+    }
     pub fn eval(&self) -> bool {
         self.policies.iter().all(|policy| {
             Self::sandbox(policy, "allow-scripts")
@@ -146,6 +160,47 @@ impl Policy {
                     .is_none_or(|sources| sources.iter().any(|source| self.source(source, target)))
         })
     }
+    /// Whether this document can originate a script navigation at all. Individual
+    /// script execution still requires its nonce/hash/source policy checks.
+    pub fn script_navigation(&self) -> bool {
+        self.policies.iter().all(|policy| {
+            Self::sandbox(policy, "allow-scripts")
+                && !["script-src-elem", "script-src-attr"]
+                    .iter()
+                    .all(|directive| {
+                        Self::list(policy, &[*directive, "script-src", "default-src"]).is_some_and(
+                            |sources| sources.is_empty() || sources.iter().all(|s| s == "'none'"),
+                        )
+                    })
+        })
+    }
+    pub fn download(&self) -> bool {
+        self.policies
+            .iter()
+            .all(|policy| Self::sandbox(policy, "allow-downloads"))
+    }
+    pub fn media(&self, target: &Url) -> bool {
+        self.policies.iter().all(|policy| {
+            Self::sandbox(policy, "allow-same-origin")
+                && Self::list(policy, &["media-src", "default-src"])
+                    .is_none_or(|sources| sources.iter().any(|source| self.source(source, target)))
+        })
+    }
+    pub fn connect(&self, target: &Url) -> bool {
+        self.policies.iter().all(|policy| {
+            Self::sandbox(policy, "allow-scripts")
+                && Self::sandbox(policy, "allow-same-origin")
+                && Self::list(policy, &["connect-src", "default-src"])
+                    .is_none_or(|sources| sources.iter().any(|source| self.source(source, target)))
+        })
+    }
+    pub fn image(&self, target: &Url) -> bool {
+        self.policies.iter().all(|policy| {
+            Self::sandbox(policy, "allow-same-origin")
+                && Self::list(policy, &["img-src", "default-src"])
+                    .is_none_or(|sources| sources.iter().any(|source| self.source(source, target)))
+        })
+    }
     pub fn base(&self, target: &Url) -> bool {
         self.policies.iter().all(|policy| {
             Self::list(policy, &["base-uri"])
@@ -153,6 +208,9 @@ impl Policy {
         })
     }
     fn source(&self, source: &str, target: &Url) -> bool {
+        if target.scheme() == "data" {
+            return source == "data:";
+        }
         if !matches!(target.scheme(), "http" | "https") {
             return false;
         }
@@ -255,6 +313,7 @@ fn hash_matches(source: &str, text: &str) -> bool {
 pub fn meta(document: &scraper::Html) -> Vec<String> {
     document
         .select(&scraper::Selector::parse("meta[http-equiv]").expect("selector"))
+        .filter(|node| crate::html_tree::active(*node))
         .filter(|el| {
             el.value()
                 .attr("http-equiv")
@@ -285,6 +344,31 @@ mod tests {
             "https://example.com/doc",
             &values.iter().map(|s| s.to_string()).collect::<Vec<_>>(),
         )
+    }
+    #[test]
+    fn media_directives_intersect_and_opaque_sandboxes_fail_closed() {
+        let local = Url::parse("https://example.com/clip.webm").unwrap();
+        let remote = Url::parse("https://cdn.example.net/clip.webm").unwrap();
+        assert!(policy(&[]).media(&remote));
+        assert!(policy(&["default-src 'self'"]).media(&local));
+        assert!(!policy(&["default-src 'self'"]).media(&remote));
+        assert!(!policy(&["media-src *", "media-src 'none'"]).media(&local));
+        assert!(!policy(&["sandbox allow-scripts;media-src *"]).media(&local));
+        assert!(!policy(&["sandbox allow-scripts;img-src *"]).image(&local));
+        assert!(policy(&["sandbox allow-same-origin;media-src 'self'"]).media(&local));
+    }
+    #[test]
+    fn image_policies_require_explicit_inline_permission_and_intersect() {
+        let local = Url::parse("https://example.com/picture.png").unwrap();
+        let remote = Url::parse("https://cdn.example.net/picture.png").unwrap();
+        let inline = Url::parse("data:image/png;base64,AAAA").unwrap();
+        assert!(policy(&[]).image(&remote));
+        assert!(policy(&["default-src 'self'"]).image(&local));
+        assert!(!policy(&["default-src 'self'"]).image(&remote));
+        assert!(!policy(&["img-src *"]).image(&inline));
+        assert!(policy(&["img-src data:"]).image(&inline));
+        assert!(!policy(&["img-src 'none'"]).image(&local));
+        assert!(!policy(&["img-src data:", "img-src 'self'"]).image(&inline));
     }
     #[test]
     fn conjunctive_sources_and_directive_fallbacks() {
@@ -342,6 +426,14 @@ mod tests {
     }
     #[test]
     fn forms_sandbox_hosts_and_paths() {
+        assert!(policy(&[]).download());
+        assert!(!policy(&["sandbox allow-same-origin"]).download());
+        assert!(policy(&["sandbox allow-same-origin allow-downloads"]).download());
+        assert!(!policy(&[
+            "sandbox allow-same-origin allow-downloads",
+            "sandbox allow-same-origin"
+        ])
+        .download());
         assert!(!policy(&["form-action 'self'"]).form(&Url::parse("https://other.test/").unwrap()));
         assert!(!policy(&["sandbox allow-scripts"]).eval());
         let p = policy(&["script-src https://*.example.net/assets/"]);

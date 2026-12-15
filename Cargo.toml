@@ -13,10 +13,12 @@ license = "MIT"
 metis-engine = { path = "crates/metis-engine" }
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
-crossterm = "0.29"
+# Level-triggered Unix input keeps pending keys readable across SIGWINCH.
+crossterm = { version = "0.29", features = ["use-dev-tty"] }
 ratatui = { version = "0.30.2", default-features = false, features = ["crossterm_0_29", "layout-cache"] }
-reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls", "cookies"] }
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls", "cookies", "gzip", "deflate"] }
 unicode-width = "0.2"
+unicode-segmentation = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 rusqlite = { version = "0.41", features = ["bundled"] }
@@ -26,8 +28,18 @@ libc = "0.2"
 toml = "0.8"
 cookie_store = "0.22"
 psl = "2"
+encoding_rs = "0.8"
+base64 = "0.22"
 
 [profile.release]
 lto = "thin"
 codegen-units = 1
 strip = "symbols"
+
+# Keep the embedded interpreter practical under the same execution deadlines
+# when running the development TUI or its behavior tests.
+[profile.dev.package.rquickjs-sys]
+opt-level = 2
+
+[profile.test.package.rquickjs-sys]
+opt-level = 2

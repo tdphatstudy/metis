@@ -1,0 +1,221 @@
+{
+  "packages": [
+    {
+      "name": "parse5",
+      "version": "8.0.0",
+      "url": "https://registry.npmjs.org/parse5/-/parse5-8.0.0.tgz",
+      "integrity": "sha512-9m4m5GSgXjL4AjumKzq1Fgfp3Z8rsvjRNbnkVwfu2ImRqE5D0LnY2QfDen18FSY9C573YU5XxSapdHZTZ2WolA==",
+      "license": "MIT"
+    },
+    {
+      "name": "entities",
+      "version": "6.0.1",
+      "url": "https://registry.npmjs.org/entities/-/entities-6.0.1.tgz",
+      "integrity": "sha512-aN97NXWF6AWBTahfVOIrB/NShkzi5H7F9r1s9mD3cDj4Ko5f2qhhVoYMibXF7GlLveb/D2ioWay8lxI97Ven3g==",
+      "license": "BSD-2-Clause"
+    },
+    {
+      "name": "whatwg-url",
+      "version": "14.2.0",
+      "url": "https://registry.npmjs.org/whatwg-url/-/whatwg-url-14.2.0.tgz",
+      "integrity": "sha512-De72GdQZzNTUBBChsXueQUnPKDkg/5A5zp7pFDuQAj5UFoENpiACU0wlCvzpAGnTkj++ihpKwKyYewn/XNUbKw==",
+      "license": "MIT",
+      "upstream_license": "package/LICENSE.txt"
+    },
+    {
+      "name": "tr46",
+      "version": "5.1.1",
+      "url": "https://registry.npmjs.org/tr46/-/tr46-5.1.1.tgz",
+      "integrity": "sha512-hdF5ZgjTqgAntKkklYw0R03MG2x/bSzTtkxmIRw/sTNV8YXsCJ1tfLAX23lhxhHJlEf3CRCOCGGWw3vI3GaSPw==",
+      "license": "MIT",
+      "upstream_license": "package/LICENSE.md"
+    },
+    {
+      "name": "punycode",
+      "version": "2.3.1",
+      "url": "https://registry.npmjs.org/punycode/-/punycode-2.3.1.tgz",
+      "integrity": "sha512-vYt7UD1U9Wg6138shLtLOvdAu+8DsC/ilFtEVHcH+wydcSpNE20AfSOduf6MkRFahL5FY7X1oU7nKVZFtfq8Fg==",
+      "license": "MIT",
+      "upstream_license": "package/LICENSE-MIT.txt"
+    }
+  ],
+  "modules": [
+    {
+      "module": "parse5/common/unicode.js",
+      "path": "parse5/common/unicode.js",
+      "upstream_path": "package/dist/common/unicode.js",
+      "sha256": "69a0a52be895d2bcf88850beead4a098c5305c0b5669d1e8a0fe26f621ea25c6"
+    },
+    {
+      "module": "parse5/common/error-codes.js",
+      "path": "parse5/common/error-codes.js",
+      "upstream_path": "package/dist/common/error-codes.js",
+      "sha256": "b38ae5ac4f2a31ce2e1cfeca35cf7b89cc66736cd5be068cc433a3ccaca78be2"
+    },
+    {
+      "module": "parse5/tokenizer/preprocessor.js",
+      "path": "parse5/tokenizer/preprocessor.js",
+      "upstream_path": "package/dist/tokenizer/preprocessor.js",
+      "sha256": "12199175a31eb461dcecefa10ce2536c69ab92cdd2a1f67da3ea20b214599ac1"
+    },
+    {
+      "module": "parse5/common/token.js",
+      "path": "parse5/common/token.js",
+      "upstream_path": "package/dist/common/token.js",
+      "sha256": "52dac9efba3a637771818d633a5cf1df30c7913d05ff23235150c88319ea035a"
+    },
+    {
+      "module": "entities/generated/decode-data-html.js",
+      "path": "entities/generated/decode-data-html.js",
+      "upstream_path": "package/dist/esm/generated/decode-data-html.js",
+      "sha256": "b035b71d6969983297e39df1a06d760f2a8000a0f98444c4fe845fe1155da451"
+    },
+    {
+      "module": "entities/generated/decode-data-xml.js",
+      "path": "entities/generated/decode-data-xml.js",
+      "upstream_path": "package/dist/esm/generated/decode-data-xml.js",
+      "sha256": "e28599f48fddd869435e44e6ae8644e70a610450d97562e33c869c056e3b129f"
+    },
+    {
+      "module": "entities/decode-codepoint.js",
+      "path": "entities/decode-codepoint.js",
+      "upstream_path": "package/dist/esm/decode-codepoint.js",
+      "sha256": "5d8ee93923d609724c69c8c356147176af5226585d4f343c87a5eec6590ebca9"
+    },
+    {
+      "module": "entities/decode",
+      "path": "entities/decode.js",
+      "upstream_path": "package/dist/esm/decode.js",
+      "sha256": "8af227bae5682a686bf9e9a6547af8c388274f41cb857ff39592fe74fc848d25"
+    },
+    {
+      "module": "parse5/common/html.js",
+      "path": "parse5/common/html.js",
+      "upstream_path": "package/dist/common/html.js",
+      "sha256": "e6cf93f387be70ddcd4f2bec67fbeb53161094f6306d834de461ec888a9dab76"
+    },
+    {
+      "module": "parse5/tokenizer/index.js",
+      "path": "parse5/tokenizer/index.js",
+      "upstream_path": "package/dist/tokenizer/index.js",
+      "sha256": "738969a05c4e7d3c0ce566225e742d730d248db82972a84e517828cd97bc3bb4"
+    },
+    {
+      "module": "parse5/parser/open-element-stack.js",
+      "path": "parse5/parser/open-element-stack.js",
+      "upstream_path": "package/dist/parser/open-element-stack.js",
+      "sha256": "fe4b609a572c9aa06fbd45ac53632b3ad565168903f4126a6f98d5a9d1f42999"
+    },
+    {
+      "module": "parse5/parser/formatting-element-list.js",
+      "path": "parse5/parser/formatting-element-list.js",
+      "upstream_path": "package/dist/parser/formatting-element-list.js",
+      "sha256": "a6e04b000b228a0bf7eba4e5462b343ec1e13dbfbe40bce913ade646bbde4461"
+    },
+    {
+      "module": "parse5/tree-adapters/default.js",
+      "path": "parse5/tree-adapters/default.js",
+      "upstream_path": "package/dist/tree-adapters/default.js",
+      "sha256": "14b6408b0abb1c041e645644f977db34da280239be8a59a2eb3c9e282e89b7c4"
+    },
+    {
+      "module": "parse5/common/doctype.js",
+      "path": "parse5/common/doctype.js",
+      "upstream_path": "package/dist/common/doctype.js",
+      "sha256": "855d8cd764782cdc73003a9847d03ed261c5158f6a6901e563ccd4d3b92c8b16"
+    },
+    {
+      "module": "parse5/common/foreign-content.js",
+      "path": "parse5/common/foreign-content.js",
+      "upstream_path": "package/dist/common/foreign-content.js",
+      "sha256": "129a84a9d04b6050b6896de45a70e1ee468434e19bdd6486e3aef3405d137cac"
+    },
+    {
+      "module": "parse5/parser/index.js",
+      "path": "parse5/parser/index.js",
+      "upstream_path": "package/dist/parser/index.js",
+      "sha256": "23eb8e0f6b45abc36132c08f067899e0e615acbe9069762ba7780a66db78e65d"
+    },
+    {
+      "module": "entities/escape",
+      "path": "entities/escape.js",
+      "upstream_path": "package/dist/esm/escape.js",
+      "sha256": "50528d67b2fb87687f0658cfab58eb640ebbcd7e3bcfe8e5e2863e8293ae65b7"
+    },
+    {
+      "module": "parse5/serializer/index.js",
+      "path": "parse5/serializer/index.js",
+      "upstream_path": "package/dist/serializer/index.js",
+      "sha256": "bb11a62d05d463bf756814d89227ea889733d3808fe7ebe27cb4f607ed85a4c7"
+    },
+    {
+      "module": "parse5/index.js",
+      "path": "parse5/index.js",
+      "upstream_path": "package/dist/index.js",
+      "sha256": "b825162aced2e79be8d68d45efb1f89ec34ed4189467195a071a0d7b694a19d4"
+    },
+    {
+      "module": "whatwg-url/lib/infra.js",
+      "path": "whatwg-url/lib/infra.js",
+      "upstream_path": "package/lib/infra.js",
+      "sha256": "91fbea02892661405243c59d70441718b92e405e3787ae3297e4ab36bc825bfa",
+      "bootstrap": "url_parser.rs"
+    },
+    {
+      "module": "whatwg-url/lib/encoding.js",
+      "path": "whatwg-url/lib/encoding.js",
+      "upstream_path": "package/lib/encoding.js",
+      "sha256": "a63171ed7efc4bf570f07d06aab52ffcda1f0ee965a0bb0fca35e8be5ec3624d",
+      "bootstrap": "url_parser.rs"
+    },
+    {
+      "module": "whatwg-url/lib/percent-encoding.js",
+      "path": "whatwg-url/lib/percent-encoding.js",
+      "upstream_path": "package/lib/percent-encoding.js",
+      "sha256": "1a5beae2cbd7def6e7a58a1320a4673f4de07106081d68fafcb580ffb815fd78",
+      "bootstrap": "url_parser.rs"
+    },
+    {
+      "module": "whatwg-url/lib/url-state-machine.js",
+      "path": "whatwg-url/lib/url-state-machine.js",
+      "upstream_path": "package/lib/url-state-machine.js",
+      "sha256": "42b04c1134efa5940fcc87963fe38536befa98462cb0fd112ba4e92e2cd720d7",
+      "bootstrap": "url_parser.rs"
+    },
+    {
+      "module": "tr46/index.js",
+      "path": "tr46/index.js",
+      "upstream_path": "package/index.js",
+      "sha256": "dd2eae4174a287b5a081feba8c41dd85d713d8b5185b5e98313c7ffe83834646",
+      "bootstrap": "url_parser.rs"
+    },
+    {
+      "module": "tr46/lib/regexes.js",
+      "path": "tr46/lib/regexes.js",
+      "upstream_path": "package/lib/regexes.js",
+      "sha256": "891f21489462424d90b2b028ff3f4900d45cfb7700ccf945a235d09f77c76bd0",
+      "bootstrap": "url_parser.rs"
+    },
+    {
+      "module": "tr46/lib/statusMapping.js",
+      "path": "tr46/lib/statusMapping.js",
+      "upstream_path": "package/lib/statusMapping.js",
+      "sha256": "ab7f706a1e3e74f4efd276560bb50e15f71dd0b20f85e87e21d1c18259420064",
+      "bootstrap": "url_parser.rs"
+    },
+    {
+      "module": "tr46/lib/mappingTable.json",
+      "path": "tr46/lib/mappingTable.json",
+      "upstream_path": "package/lib/mappingTable.json",
+      "sha256": "49c6079c1713c0561432acf010fa8d8c88d475e392eb6af0e3b795ca3be8edb5",
+      "bootstrap": "url_parser.rs"
+    },
+    {
+      "module": "punycode/punycode.js",
+      "path": "punycode/punycode.js",
+      "upstream_path": "package/punycode.js",
+      "sha256": "6052a80eac47e46bd4de17ae0095e0192c336d3d7c387d292ad2176ebfc53d04",
+      "bootstrap": "url_parser.rs"
+    }
+  ]
+}
