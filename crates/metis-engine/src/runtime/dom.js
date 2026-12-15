@@ -1810,4 +1810,4 @@
     domVersion:()=>treeVersion+styleVersion,
     serialize:serializeSnapshot
   };
-})()
+})

@@ -23,6 +23,7 @@ python3 tests/videos.py
 python3 tests/suggestions.py
 python3 tests/unicode_input.py
 python3 tests/security_browser.py
+python3 tests/worker_clock.py
 python3 tests/terminals.py
 python3 tests/limits.py
 python3 tests/resources.py

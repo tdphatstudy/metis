@@ -29,6 +29,7 @@ jobs:
           python3 tests/startup.py
           python3 tests/browsing.py
           python3 tests/security_browser.py
+          python3 tests/worker_clock.py
           python3 tests/terminals.py
           python3 tests/navigation.py
           python3 tests/resize_input.py

@@ -8,7 +8,7 @@ In standard mode (the default), the worker address space is capped at 192 MiB. A
 
 An explicit experimental `--resource-mode expanded` session or saved expanded preset permits 4 MB of HTML, 24 MB of shared script/CSS resources, a 192 MiB JS heap, a 1 MiB JS stack, a 384 MiB worker address space and 600 seconds of lifetime CPU.
 
-Before supplying any document data to QuickJS, the worker installs the embedded fragment parser and compiles its other built-in factories. Each of these two fixed stages has its own ordinary JS deadline. DOM construction, page scripts, microtasks and initial events then share one document startup deadline. The broker deadline covers the whole request.
+Before supplying any document data to QuickJS, the worker installs the embedded fragment and URL parsers, compiles the web API and DOM factories and compiles the DOM bridge. Each of these five fixed stages has its own ordinary JS deadline. DOM construction, page scripts, microtasks and initial events then share one document startup deadline. The broker deadline covers the whole request.
 
 With the default expanded budgets, initial evaluation shares 5 seconds of CPU across the admitted scripts and startup events. More than 256 KiB of admitted script source raises that allowance to 15 seconds. The first 100 background ticks use the corresponding startup allowance. A dynamic script completion gets 15 seconds before tick 100 or when the script exceeds 256 KiB. This includes early load and error handlers with empty bodies. Deferred module retries get the large allowance. Fetch, XHR, media completions and ordinary callbacks get 2 seconds. Tightening the JS timeout disables these increases.
 

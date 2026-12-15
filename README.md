@@ -50,7 +50,7 @@ This still opens the profile picker and browser TUI. The flag applies only to th
 | Initial IPC deadline / maximum wait | 6 s / 6 s | 10 s / 30 s |
 | Request / reply frame | 8 MB / 8 MB | 40 MB / 8 MB |
 
-JS allowances count thread CPU time. The worker loads its built-in parser and factories in two separately timed stages before starting the document budget. Expanded mode grants additional time for over 256 KiB of admitted startup scripts, early dynamic scripts, and module evaluation. Extensions require measurable worker progress. See [the exact rules](SECURITY.md). Expanded mode remains experimental. Google Search and YouTube compatibility are unverified.
+JS allowances count thread CPU time. The worker loads its built-in parsers and factories in separately timed stages before starting the document budget. Expanded mode grants additional time for over 256 KiB of admitted startup scripts, early dynamic scripts, and module evaluation. Extensions require measurable worker progress. See [the exact rules](SECURITY.md). Expanded mode remains experimental. Google Search and YouTube compatibility are unverified.
 
 Keys: `Ctrl+L` or `o` enters an address/search query, Enter loads/follows a link, Tab selects links, `j/k` scrolls, Left/Right scrolls code horizontally, Alt+Left/Right goes back/forward, Ctrl+T opens a tab, Ctrl+W closes it, F6 switches tabs, `/` finds text and `n` finds the next match, `b` saves a bookmark, `h` opens history, `B` opens bookmarks, `s` opens settings, `f` opens forms, `q` quits. Ctrl-C exits. Profile data is in `$XDG_DATA_HOME/metis` or `~/.local/share/metis`. A profile can only be opened by one process.
 

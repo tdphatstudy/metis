@@ -8,18 +8,23 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub(super) fn install(
-    ctx: &rquickjs::Ctx<'_>,
+pub(super) fn install<'js>(
+    ctx: &rquickjs::Ctx<'js>,
     deadline: &Cell<Instant>,
     budget: Duration,
-) -> Result<()> {
+) -> Result<rquickjs::Function<'js>> {
     let parser_bootstrap = fragment_parser::install(ctx.clone());
     if parser_bootstrap.is_err() {
         ctx.catch();
     }
     Session::ensure_budget(deadline).context("HTML fragment parser bootstrap failed")?;
     parser_bootstrap.context("HTML fragment parser bootstrap failed")?;
-    // The parser and factory stages contain only build-time sources.
+    // Only these fixed build-time sources may start a new operation. The
+    // broker still bounds the entire request, including trusted setup.
+    cpu_budget::arm(deadline, budget);
+    url_parser::install(ctx.clone()).context("URL parser bootstrap failed")?;
+    Session::ensure_budget(deadline).context("URL parser bootstrap failed")?;
+
     cpu_budget::arm(deadline, budget);
     let fragments: rquickjs::Function = ctx.eval(include_str!("html_fragments.js"))?;
     ctx.globals().set("__metisHTMLFragmentFactory", fragments)?;
@@ -39,7 +44,6 @@ pub(super) fn install(
     let url_search_params: rquickjs::Function = ctx.eval(include_str!("url_search_params.js"))?;
     ctx.globals()
         .set("__metisURLSearchParamsFactory", url_search_params)?;
-    url_parser::install(ctx.clone()).context("URL parser bootstrap failed")?;
     let url: rquickjs::Function = ctx.eval(include_str!("url.js"))?;
     ctx.globals().set("__metisURLFactory", url)?;
     let xhr: rquickjs::Function = ctx.eval(include_str!("xhr.js"))?;
@@ -50,6 +54,9 @@ pub(super) fn install(
     ctx.globals().set("__metisHistoryFactory", history)?;
     let locations: rquickjs::Function = ctx.eval(include_str!("location.js"))?;
     ctx.globals().set("__metisLocationFactory", locations)?;
+    Session::ensure_budget(deadline).context("Web API factory bootstrap failed")?;
+
+    cpu_budget::arm(deadline, budget);
     let selectors: rquickjs::Function = ctx
         .eval(include_str!("selectors.js"))
         .context("Selector bootstrap failed")?;
@@ -71,5 +78,14 @@ pub(super) fn install(
     ctx.globals().set("__metisComputedStyleFactory", computed)?;
     let styles: rquickjs::Function = ctx.eval(include_str!("style.js"))?;
     ctx.globals().set("__metisStyleFactory", styles)?;
-    Session::ensure_budget(deadline).context("DOM factory bootstrap failed")
+    Session::ensure_budget(deadline).context("DOM factory bootstrap failed")?;
+
+    // Compile the bridge now. Calling it will create the page's DOM, which
+    // must be charged to the document along with its scripts and handlers.
+    cpu_budget::arm(deadline, budget);
+    let factory = ctx
+        .eval(include_str!("dom.js"))
+        .context("DOM bridge compilation failed")?;
+    Session::ensure_budget(deadline).context("DOM bridge compilation failed")?;
+    Ok(factory)
 }

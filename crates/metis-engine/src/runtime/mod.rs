@@ -799,7 +799,7 @@ impl Session {
         let context =
             rquickjs::Context::full(&runtime).context("JavaScript context allocation failed")?;
         let bridge = context.with(|ctx| -> Result<_> {
-            bootstrap::install(&ctx, &deadline, budget)?;
+            let build_dom = bootstrap::install(&ctx, &deadline, budget)?;
             // One uninterrupted budget covers all document input, DOM construction,
             // admitted scripts, microtasks and initial events. No per-script reset.
             cpu_budget::arm(&deadline, startup_tick_budget);
@@ -840,7 +840,7 @@ impl Session {
                 "__metisEnvironment",
                 serde_json::to_string(&crate::environment::navigator())?,
             )?;
-            let bridge = ctx.eval::<rquickjs::Object, _>(include_str!("dom.js"));
+            let bridge = build_dom.call::<_, rquickjs::Object>(());
             if bridge.is_err() {
                 ctx.catch();
                 Self::ensure_budget(&deadline).context("DOM bootstrap failed")?;
@@ -1444,7 +1444,12 @@ impl Session {
         self.context.with(|ctx| -> Result<bool> {
             let bridge = self.bridge.clone().restore(&ctx)?;
             let event: rquickjs::Function = bridge.get("event")?;
-            let prevented = event.call((target, kind, value))?;
+            let result = event.call((target, kind, value));
+            if result.is_err() {
+                ctx.catch();
+            }
+            Self::ensure_budget(&self.deadline)?;
+            let prevented = result?;
             for _ in 0..100 {
                 if !ctx.execute_pending_job() {
                     break;
