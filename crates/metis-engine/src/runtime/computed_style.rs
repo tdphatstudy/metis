@@ -16,6 +16,7 @@ pub(super) struct FontRule {
 pub(super) struct Styles<'a> {
     pub policy: &'a Policy,
     pub base: &'a url::Url,
+    pub expanded: &'a BTreeMap<String, String>,
     pub resources: &'a BTreeMap<String, String>,
     pub unrestricted_inline: bool,
     pub remaining_rules: usize,
@@ -60,7 +61,7 @@ impl Styles<'_> {
                 {
                     return Vec::new();
                 }
-                std::borrow::Cow::Borrowed(content.as_str())
+                std::borrow::Cow::Borrowed(self.expanded.get(href).unwrap_or(content).as_str())
             }
             _ => return Vec::new(),
         };

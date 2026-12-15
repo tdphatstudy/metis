@@ -513,6 +513,30 @@ impl Session {
         columns: usize,
         timing: Option<crate::protocol::NavigationTiming>,
     ) -> Result<Self> {
+        Self::new_document_with_styles(
+            html,
+            crate::css_import::Sources {
+                raw: resources,
+                expanded: &BTreeMap::new(),
+            },
+            base,
+            headers,
+            limits,
+            columns,
+            timing,
+        )
+    }
+    pub fn new_document_with_styles(
+        html: &[u8],
+        sources: crate::css_import::Sources<'_>,
+        base: &str,
+        headers: &[String],
+        limits: &crate::limits::Limits,
+        columns: usize,
+        timing: Option<crate::protocol::NavigationTiming>,
+    ) -> Result<Self> {
+        let resources = sources.raw;
+        let expanded = sources.expanded;
         #[cfg(test)]
         let _test_vm = isolate_test_vm();
         if html.len() > limits.page_bytes.min(limits.mode.page_bytes_ceiling()) {
@@ -676,6 +700,7 @@ impl Session {
                 policy: &policy,
                 base: resource_base,
                 resources,
+                expanded,
                 unrestricted_inline: policy.unrestricted_style_attributes(),
                 remaining_rules: 2048,
                 remaining_bytes: 262144,

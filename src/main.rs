@@ -4,7 +4,6 @@ mod browser;
 mod chrome;
 mod config;
 mod cookies;
-mod css_import;
 mod downloads;
 mod forms;
 mod input;
@@ -111,11 +110,12 @@ fn sandbox() -> Result<Command> {
     Ok(c)
 }
 fn render(html: Vec<u8>, width: usize) -> Result<engine::Page> {
-    render_request(protocol::RenderRequest {
+    render_request(&protocol::RenderRequest {
         version: 1,
         html: String::from_utf8_lossy(&html).into_owned(),
         width,
         javascript: false,
+        style_imports: Default::default(),
         resources: Default::default(),
         limits: Default::default(),
         base_url: "https://metis.invalid/".into(),
@@ -123,7 +123,7 @@ fn render(html: Vec<u8>, width: usize) -> Result<engine::Page> {
         navigation_timing: None,
     })
 }
-fn render_request(request: protocol::RenderRequest) -> Result<engine::Page> {
+fn render_request(request: &protocol::RenderRequest) -> Result<engine::Page> {
     worker::Worker::spawn(&request.limits)?.render(request)
 }
 fn normalize_address(value: &str) -> Result<String> {

@@ -26,6 +26,9 @@ python3 tests/security_browser.py
 python3 tests/terminals.py
 python3 tests/limits.py
 python3 tests/resources.py
+python3 tests/css_import.py
+python3 tests/modules.py
+python3 tests/resource_cache.py
 python3 tests/oci_transport.py
 python3 tests/fuzz_worker.py
 python3 tests/memory.py

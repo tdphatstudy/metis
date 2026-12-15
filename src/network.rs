@@ -1,4 +1,5 @@
 //! Network broker: workers never receive sockets or cookie/database access.
+mod imports;
 use crate::{engine::Page, protocol::RenderRequest};
 use anyhow::{bail, Context, Result};
 use rusqlite::{Connection, OptionalExtension};
@@ -473,7 +474,7 @@ impl Broker {
         if resumed {
             self.active = None;
             let mut worker = crate::worker::Worker::spawn(&cached.request.limits)?;
-            worker.render(cached.request.clone())?;
+            worker.render(&cached.request)?;
             self.active = Some((self.key, worker));
         }
         let result = self
@@ -546,12 +547,7 @@ impl Broker {
             let mut remaining =
                 (16 * SCRIPT_HTTP_RESPONSE_LIMIT).saturating_sub(cached.script_http_bytes);
             if loading_script {
-                let initial = cached
-                    .request
-                    .resources
-                    .values()
-                    .map(String::len)
-                    .sum::<usize>();
+                let initial = cached.request.resource_size();
                 let available = cached
                     .request
                     .limits
@@ -944,6 +940,7 @@ impl Broker {
                             error: None,
                             navigation: self.navigation.take(),
                             script_http: None,
+                            import_targets: Vec::new(),
                             commits: Vec::new(),
                         },
                         Outcome::Download(response) => {
@@ -1099,6 +1096,7 @@ impl Broker {
                     error: None,
                     navigation: self.navigation.take(),
                     script_http: None,
+                    import_targets: Vec::new(),
                     commits: Vec::new(),
                 };
                 let reply = self.follow_navigation(reply, width, height)?;
@@ -1470,6 +1468,7 @@ impl Broker {
             html,
             width,
             javascript: false,
+            style_imports: Default::default(),
             resources: Default::default(),
             limits: self.limits.clone(),
             base_url: final_url.to_string(),
@@ -1481,17 +1480,7 @@ impl Broker {
         // Once a replacement document is admitted, reap its worker before the
         // discovery pass so the broker never owns two live renderer processes.
         self.active = None;
-        let mut page = crate::render_request(RenderRequest {
-            version: 1,
-            html: request.html.clone(),
-            width,
-            javascript: false,
-            resources: Default::default(),
-            limits: self.limits.clone(),
-            base_url: final_url.to_string(),
-            csp: headers.clone(),
-            navigation_timing: None,
-        })?;
+        let mut page = crate::render_request(&request)?;
         append_document_policies(&mut request.csp, &page.policies)?;
         let policy = crate::csp::Policy::new(final_url.as_str(), &request.csp);
         let resource_base = url::Url::parse(&page.base_url)?;
@@ -1852,6 +1841,8 @@ impl Broker {
                 }
             }
         }
+        drop(outputs);
+        let mut worker = crate::worker::Worker::spawn(&request.limits)?;
         {
             let mut budget = resource_bytes.saturating_sub(total);
             let sheets: Vec<(String, url::Url)> = page
@@ -1860,7 +1851,7 @@ impl Broker {
                 .filter(|r| !r.script && request.resources.contains_key(&r.target))
                 .filter_map(|r| Some((r.target.clone(), resource_base.join(&r.target).ok()?)))
                 .collect();
-            let mut fetcher = ImportFetcher {
+            let mut fetcher = imports::ImportFetcher {
                 client: &resource_client,
                 policy: &policy,
                 cache: &self.resource_cache,
@@ -1872,15 +1863,22 @@ impl Broker {
                 warnings: &mut warnings,
             };
             for (target, base) in sheets {
-                if let Some(css) = request.resources.get(&target) {
-                    if let Some(expanded) = fetcher.expand(css, &base, 0) {
-                        request.resources.insert(target, expanded);
-                    }
+                if request.style_imports.roots.contains_key(&target) || http_url(&base).is_err() {
+                    continue;
+                }
+                let css = &request.resources[&target];
+                if fetcher.discover(
+                    &mut worker,
+                    css,
+                    &base,
+                    0,
+                    &mut request.style_imports.bodies,
+                )? {
+                    request.style_imports.roots.insert(target, base.into());
                 }
             }
         }
         request.javascript = javascript && is_html;
-        let mut worker = crate::worker::Worker::spawn(&request.limits)?;
         if let Some(time_origin_ms) = time_origin_ms.filter(|_| {
             request.javascript && !redirected.load(std::sync::atomic::Ordering::Relaxed)
         }) {
@@ -1891,9 +1889,7 @@ impl Broker {
                 script_start_ms: elapsed_ms(),
             });
         }
-        let mut reply = worker.request(crate::protocol::Command::Render {
-            request: request.clone(),
-        })?;
+        let mut reply = worker.render_reply(&request)?;
         self.navigation = reply.navigation.take();
         page = reply.page.context("Missing rendered page")?;
         // Meta policies inserted by initial scripts must also constrain broker fetches.
@@ -1929,119 +1925,6 @@ impl Broker {
         page.url = final_url.into();
         page.validate()?;
         Ok(Outcome::Page(Box::new(page)))
-    }
-}
-
-/// Downloads `@import`ed stylesheets and splices them into their importer (see `css_import`).
-/// Same-origin only; every import is bounded by depth, count, bytes and the document deadline.
-struct ImportFetcher<'a> {
-    client: &'a reqwest::blocking::Client,
-    policy: &'a crate::csp::Policy,
-    cache: &'a crate::resource_cache::Cache,
-    partition: &'a str,
-    origin: url::Origin,
-    started: std::time::Instant,
-    budget: &'a mut usize,
-    fetched: usize,
-    warnings: &'a mut Vec<String>,
-}
-impl ImportFetcher<'_> {
-    const MAX_DEPTH: usize = 4;
-    const MAX_IMPORTS: usize = 32;
-
-    /// Returns the sheet with its imports resolved, or `None` when it has none.
-    fn expand(&mut self, css: &str, base: &url::Url, depth: usize) -> Option<String> {
-        let imports = crate::css_import::find(css);
-        if imports.is_empty() {
-            return None;
-        }
-        let mut bodies = std::collections::HashMap::new();
-        for import in &imports {
-            if bodies.contains_key(&import.target) {
-                continue;
-            }
-            if depth >= Self::MAX_DEPTH || self.fetched >= Self::MAX_IMPORTS {
-                break;
-            }
-            let Ok(target) = base.join(&import.target) else {
-                continue;
-            };
-            let Some(body) = self.fetch(&target) else {
-                continue;
-            };
-            let body = self.expand(&body, &target, depth + 1).unwrap_or(body);
-            bodies.insert(import.target.clone(), body);
-        }
-        Some(crate::css_import::inline(css, &imports, &bodies))
-    }
-
-    fn fetch(&mut self, target: &url::Url) -> Option<String> {
-        if target.origin() != self.origin || http_url(target).is_err() {
-            self.warnings
-                .push("Cross-origin stylesheet blocked".to_string());
-            return None;
-        }
-        if !self.policy.resource_integrity(target, false, None, None) {
-            self.warnings.push("Resource blocked by CSP".to_string());
-            return None;
-        }
-        self.fetched += 1;
-        let remaining = RESOURCE_CEILING.saturating_sub(self.started.elapsed());
-        if remaining.is_zero() || *self.budget == 0 {
-            return None;
-        }
-        let now = crate::resource_cache::unix_now();
-        if let crate::resource_cache::Lookup::Fresh(entry) =
-            self.cache.lookup(self.partition, target.as_str(), now)
-        {
-            if entry.meta.mime == "text/css" && entry.body.len() <= *self.budget {
-                *self.budget -= entry.body.len();
-                return Some(entry.body);
-            }
-        }
-        let request = self.client.get(target.clone());
-        let limit = *self.budget;
-        let fetched = guarded(STALL, move |activity| -> Result<_> {
-            activity.touch();
-            let response = request.timeout(remaining).send()?.error_for_status()?;
-            let mime = response
-                .headers()
-                .get("content-type")
-                .and_then(|v| v.to_str().ok())
-                .unwrap_or("")
-                .split(';')
-                .next()
-                .unwrap_or("")
-                .trim()
-                .to_ascii_lowercase();
-            let meta = crate::resource_cache::policy(
-                response.headers(),
-                crate::resource_cache::unix_now(),
-            );
-            let mut used = 0;
-            let body = read_active(response, limit, &mut used, Some(activity))?;
-            Ok((mime, meta, body, used))
-        })
-        .ok()?;
-        let (mime, meta, body, used) = match fetched {
-            Ok(value) => value,
-            Err(_) => {
-                self.warnings
-                    .push("Subresource unavailable (stylesheet): @import failed".to_string());
-                return None;
-            }
-        };
-        *self.budget = self.budget.saturating_sub(used);
-        if mime != "text/css" {
-            self.warnings
-                .push("Subresource unavailable (stylesheet): @import type blocked".to_string());
-            return None;
-        }
-        if let Some(meta) = meta {
-            self.cache
-                .store(self.partition, target.as_str(), &meta, &body);
-        }
-        Some(body)
     }
 }
 
@@ -2083,6 +1966,7 @@ mod navigation_tests {
                 html: String::new(),
                 width: 80,
                 javascript: true,
+                style_imports: Default::default(),
                 resources: Default::default(),
                 base_url: "https://document.invalid/dir/page?old=1#start".into(),
                 csp: vec![],

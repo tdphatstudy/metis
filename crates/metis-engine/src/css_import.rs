@@ -1,12 +1,115 @@
-//! Resolves `@import` in stylesheets by inlining the imported sheets.
-//!
-//! The broker owns networking, so it downloads imported sheets and splices their text into the
-//! importing sheet (wrapped in `@media`/`@supports`/`@layer` when the import had conditions).
-//! The sandboxed worker only ever sees one self-contained stylesheet.
-use std::collections::HashMap;
+//! Stylesheet discovery and expansion run only in the renderer. The broker
+//! receives bounded URL references and returns separately admitted CSS bodies.
+use crate::protocol::{self, RenderRequest, MAX_IMPORT_DEPTH, MAX_STYLE_IMPORTS};
+use std::collections::BTreeMap;
+use url::Url;
+
+pub type Sheets = BTreeMap<String, String>;
+
+/// Keep the original bytes for integrity checks and for script lookups.
+#[derive(Clone, Copy)]
+pub struct Sources<'a> {
+    pub raw: &'a Sheets,
+    pub expanded: &'a Sheets,
+}
+
+pub fn targets(css: &str) -> Vec<String> {
+    find(css).into_iter().map(|rule| rule.target).collect()
+}
+
+/// Precompute once per document so reflow and computed style share the same CSS.
+/// Repeated imports count toward both the expansion count and the output bound.
+pub fn prepare(request: &RenderRequest) -> Sheets {
+    let mut expanded = Sheets::new();
+    let mut remaining = request.limits.resource_bytes;
+    for (href, base) in &request.style_imports.roots {
+        let (Some(css), Ok(base)) = (request.resources.get(href), Url::parse(base)) else {
+            continue;
+        };
+        let mut output = Expansion {
+            bodies: &request.style_imports.bodies,
+            remaining,
+            count: MAX_STYLE_IMPORTS,
+            text: String::new(),
+        };
+        if output.append(css, &base, 0).is_some() {
+            remaining = output.remaining;
+            expanded.insert(href.clone(), output.text);
+        }
+    }
+    expanded
+}
+
+struct Expansion<'a> {
+    bodies: &'a Sheets,
+    remaining: usize,
+    count: usize,
+    text: String,
+}
+impl Expansion<'_> {
+    fn push(&mut self, text: &str) -> Option<()> {
+        self.remaining = self.remaining.checked_sub(text.len())?;
+        self.text.push_str(text);
+        Some(())
+    }
+
+    fn append(&mut self, css: &str, base: &Url, depth: usize) -> Option<()> {
+        let mut at = 0;
+        for rule in find(css) {
+            self.push(&css[at..rule.start])?;
+            at = rule.end;
+            if depth >= MAX_IMPORT_DEPTH || self.count == 0 {
+                continue;
+            }
+            let Ok(url) = base.join(&rule.target) else {
+                continue;
+            };
+            let Some(body) = self.bodies.get(url.as_str()) else {
+                continue;
+            };
+            self.count -= 1;
+            self.push("\n")?;
+            if let Some(media) = &rule.media {
+                self.push("@media ")?;
+                self.push(media)?;
+                self.push("{")?;
+            }
+            if let Some(test) = &rule.supports {
+                self.push("@supports (")?;
+                self.push(test)?;
+                self.push("){")?;
+            }
+            if let Some(layer) = &rule.layer {
+                self.push("@layer")?;
+                if let Some(name) = layer {
+                    self.push(" ")?;
+                    self.push(name)?;
+                }
+                self.push("{")?;
+            }
+            let body = body.trim_start_matches('\u{feff}');
+            if body.contains('@') {
+                self.append(body, &url, depth + 1)?;
+            } else {
+                self.push(body)?;
+            }
+            for wrapped in [
+                rule.layer.is_some(),
+                rule.supports.is_some(),
+                rule.media.is_some(),
+            ] {
+                if wrapped {
+                    self.push("}")?;
+                }
+            }
+            self.push("\n")?;
+        }
+        self.push(&css[at..])
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Import {
+struct Import {
     pub start: usize,
     pub end: usize,
     pub target: String,
@@ -17,7 +120,7 @@ pub struct Import {
 }
 
 /// Finds top-level `@import` rules, skipping comments and strings.
-pub fn find(css: &str) -> Vec<Import> {
+fn find(css: &str) -> Vec<Import> {
     let bytes = css.as_bytes();
     let mut found = Vec::new();
     let (mut i, mut depth) = (0, 0usize);
@@ -45,6 +148,9 @@ pub fn find(css: &str) -> Vec<Import> {
                 if let Some(import) = parse(css, i) {
                     i = import.end;
                     found.push(import);
+                    if found.len() == MAX_STYLE_IMPORTS {
+                        break;
+                    }
                     continue;
                 }
             }
@@ -61,7 +167,7 @@ fn parse(css: &str, start: usize) -> Option<Import> {
     let mut end = None;
     let (mut paren, mut quote) = (0usize, None);
     let prelude_start = i;
-    while i < bytes.len() {
+    while i < bytes.len() && i - prelude_start <= 16_384 {
         let c = bytes[i];
         match quote {
             Some(q) => {
@@ -88,7 +194,10 @@ fn parse(css: &str, start: usize) -> Option<Import> {
     let end = end?;
     let mut rest = css[prelude_start..end - 1].trim();
     let target;
-    if rest.len() >= 4 && rest[..4].eq_ignore_ascii_case("url(") {
+    if rest
+        .get(..4)
+        .is_some_and(|s| s.eq_ignore_ascii_case("url("))
+    {
         let close = matching_paren(rest, 3)?;
         target = unquote(&rest[4..close]);
         rest = rest[close + 1..].trim();
@@ -100,7 +209,7 @@ fn parse(css: &str, start: usize) -> Option<Import> {
     } else {
         return None;
     }
-    if target.is_empty() {
+    if !protocol::valid_import_target(&target) {
         return None;
     }
     let (mut layer, mut supports) = (None, None);
@@ -167,39 +276,6 @@ fn unquote(text: &str) -> String {
     text.to_string()
 }
 
-/// Replaces each import with its body from `bodies` (keyed by `Import::target`). Imports without a
-/// body are removed, so a failed download never leaves a dangling `@import` rule.
-pub fn inline(css: &str, imports: &[Import], bodies: &HashMap<String, String>) -> String {
-    let mut out = String::with_capacity(css.len());
-    let mut at = 0;
-    for import in imports {
-        out.push_str(&css[at..import.start]);
-        at = import.end;
-        let Some(body) = bodies.get(&import.target) else {
-            continue;
-        };
-        let body = body.trim_start_matches('\u{feff}');
-        let mut wrapped = body.to_string();
-        if let Some(layer) = &import.layer {
-            wrapped = match layer {
-                Some(name) => format!("@layer {name}{{{wrapped}}}"),
-                None => format!("@layer{{{wrapped}}}"),
-            };
-        }
-        if let Some(supports) = &import.supports {
-            wrapped = format!("@supports ({supports}){{{wrapped}}}");
-        }
-        if let Some(media) = &import.media {
-            wrapped = format!("@media {media}{{{wrapped}}}");
-        }
-        out.push('\n');
-        out.push_str(&wrapped);
-        out.push('\n');
-    }
-    out.push_str(&css[at..]);
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -237,15 +313,55 @@ mod tests {
     fn inlining_wraps_conditions_and_drops_failed_imports() {
         let css = "@import url(a.css);@import url(b.css) print;@import url(gone.css);p{color:red}";
         let imports = find(css);
-        let bodies = HashMap::from([
-            ("a.css".to_string(), "a{color:blue}".to_string()),
-            ("b.css".to_string(), "b{color:green}".to_string()),
+        assert_eq!(imports.len(), 3);
+        let bodies = Sheets::from([
+            ("https://example.org/a.css".into(), "a{color:blue}".into()),
+            ("https://example.org/b.css".into(), "b{color:green}".into()),
         ]);
-        let out = inline(css, &imports, &bodies);
+        let mut expansion = Expansion {
+            bodies: &bodies,
+            remaining: 1024,
+            count: MAX_STYLE_IMPORTS,
+            text: String::new(),
+        };
+        expansion
+            .append(css, &Url::parse("https://example.org/").unwrap(), 0)
+            .unwrap();
+        let out = expansion.text;
         assert!(out.contains("a{color:blue}"));
         assert!(out.contains("@media print{b{color:green}}"));
         assert!(!out.contains("@import"));
         assert!(out.ends_with("p{color:red}"));
-        assert_eq!(inline("p{}", &[], &bodies), "p{}");
+    }
+
+    #[test]
+    fn discovery_handles_unicode_and_bounds_the_number_of_references() {
+        assert_eq!(
+            targets("@import '中é.css';@import 'bad\nurl';"),
+            ["中é.css"]
+        );
+        assert_eq!(
+            targets(&"@import 'a.css';".repeat(200)).len(),
+            MAX_STYLE_IMPORTS
+        );
+    }
+
+    #[test]
+    fn repeated_imports_cannot_amplify_past_the_byte_limit() {
+        let bodies = Sheets::from([("https://example.org/a.css".into(), "x".repeat(60))]);
+        let mut expansion = Expansion {
+            bodies: &bodies,
+            remaining: 100,
+            count: MAX_STYLE_IMPORTS,
+            text: String::new(),
+        };
+        assert!(expansion
+            .append(
+                "@import 'a.css';@import 'a.css';",
+                &Url::parse("https://example.org/").unwrap(),
+                0
+            )
+            .is_none());
+        assert!(expansion.text.len() <= 100);
     }
 }

@@ -120,6 +120,8 @@ pub struct RenderRequest {
     pub width: usize,
     pub javascript: bool,
     pub resources: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "StyleImports::is_empty")]
+    pub style_imports: StyleImports,
     pub base_url: String,
     pub csp: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -127,7 +129,35 @@ pub struct RenderRequest {
     #[serde(default)]
     pub limits: crate::limits::Limits,
 }
+pub const MAX_STYLE_IMPORTS: usize = 32;
+pub const MAX_IMPORT_DEPTH: usize = 4;
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StyleImports {
+    /// Document href to resolved external stylesheet URL.
+    pub roots: BTreeMap<String, String>,
+    /// Imported CSS only. Never exposed as a script or module source.
+    pub bodies: BTreeMap<String, String>,
+}
+impl StyleImports {
+    fn is_empty(&self) -> bool {
+        self.roots.is_empty() && self.bodies.is_empty()
+    }
+}
+
+pub fn valid_import_target(target: &str) -> bool {
+    !target.is_empty() && target.len() <= 8192 && !target.chars().any(char::is_control)
+}
+
 impl RenderRequest {
+    pub fn resource_size(&self) -> usize {
+        self.resources
+            .values()
+            .chain(self.style_imports.bodies.values())
+            .map(String::len)
+            .sum()
+    }
     pub fn validate_for_mode(&self, mode: crate::limits::ResourceMode) -> anyhow::Result<()> {
         if self.limits.mode != mode {
             anyhow::bail!("Renderer resource mode differs from trusted worker mode");
@@ -166,7 +196,19 @@ impl RenderRequest {
                 .resources
                 .iter()
                 .any(|(key, value)| key.len() > 8192 || value.len() > self.limits.resource_bytes)
-            || self.resources.values().map(String::len).sum::<usize>() > self.limits.resource_bytes
+            || self.style_imports.roots.len() > self.resources.len()
+            || self.style_imports.bodies.len() > MAX_STYLE_IMPORTS
+            || self
+                .style_imports
+                .roots
+                .iter()
+                .any(|(name, url)| !self.resources.contains_key(name) || !valid_import_target(url))
+            || self
+                .style_imports
+                .bodies
+                .keys()
+                .any(|url| !valid_import_target(url))
+            || self.resource_size() > self.limits.resource_bytes
         {
             anyhow::bail!("Renderer request exceeds protocol limits");
         }
@@ -370,7 +412,12 @@ impl ScriptHttpResult {
 
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "command", rename_all = "snake_case", deny_unknown_fields)]
-pub enum Command {
+/// The broker can borrow cached render requests and CSS during serialization.
+/// Deserialization always uses the owned defaults in the worker.
+pub enum Command<R = Box<RenderRequest>, S = String> {
+    ScanStylesheet {
+        css: S,
+    },
     CompleteScriptHttp {
         result: ScriptHttpResult,
         width: usize,
@@ -383,7 +430,7 @@ pub enum Command {
         request: crate::media::ImageRequest,
     },
     Render {
-        request: RenderRequest,
+        request: R,
     },
     Event {
         target: usize,
@@ -411,13 +458,15 @@ pub struct FieldUpdate {
 }
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Envelope {
+pub struct Envelope<R = Box<RenderRequest>, S = String> {
     pub id: u64,
-    pub payload: Command,
+    pub payload: Command<R, S>,
 }
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Reply {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub import_targets: Vec<String>,
     pub id: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub script_http: Option<ScriptHttpRequest>,
@@ -433,8 +482,8 @@ pub struct Reply {
 }
 /// Serializing must also stop at the wire budget: decoded strings can expand
 /// sixfold under JSON escaping. No partial frame is sent on serialization failure.
-pub fn encode_request(
-    envelope: &Envelope,
+pub fn encode_request<R: Serialize, S: Serialize>(
+    envelope: &Envelope<R, S>,
     mode: crate::limits::ResourceMode,
 ) -> anyhow::Result<Vec<u8>> {
     let mut writer = FrameWriter {
@@ -510,7 +559,7 @@ mod tests {
         assert!(writer.write_all(b"123456789").is_err());
         assert_eq!(writer.bytes, b"12345678");
         assert!(writer.bytes.capacity() <= 16);
-        let envelope = Envelope {
+        let envelope: Envelope = Envelope {
             id: 7,
             payload: Command::Resize { width: 80 },
         };
@@ -529,6 +578,7 @@ mod tests {
             html: "<p>page</p>".into(),
             width: 80,
             javascript: false,
+            style_imports: Default::default(),
             resources: BTreeMap::from([("/large.js".into(), "x".repeat(3_000_000))]),
             base_url: "https://example.com/".into(),
             csp: vec![],
@@ -543,9 +593,11 @@ mod tests {
             .resources
             .insert("/large.js".into(), "\0".repeat(7_000_000));
         request.validate().unwrap();
-        let envelope = Envelope {
+        let envelope: Envelope = Envelope {
             id: 1,
-            payload: Command::Render { request },
+            payload: Command::Render {
+                request: Box::new(request),
+            },
         };
         assert!(encode_request(&envelope, ResourceMode::Expanded).is_err());
         let mut encoded = serde_json::to_vec(&envelope).unwrap();
@@ -587,6 +639,7 @@ mod tests {
             html: "<p>page</p>".into(),
             width: 80,
             javascript: true,
+            style_imports: Default::default(),
             resources: BTreeMap::from([("/large.js".into(), "x".repeat(1_210_000))]),
             base_url: "https://example.com/".into(),
             csp: vec![],
@@ -751,12 +804,58 @@ mod tests {
     }
 
     #[test]
+    fn imported_css_is_separate_and_shares_the_resource_budget() {
+        let mut request: RenderRequest = serde_json::from_value(serde_json::json!({
+            "version": 1, "html": "", "width": 80, "javascript": false,
+            "resources": {"main.css":"abc"}, "base_url": "https://example.com/", "csp": []
+        }))
+        .unwrap();
+        request
+            .style_imports
+            .roots
+            .insert("main.css".into(), "https://example.com/main.css".into());
+        request.style_imports.bodies.insert(
+            "https://example.com/nested.css".into(),
+            "x".repeat(request.limits.resource_bytes - 3),
+        );
+        request.validate().unwrap();
+        assert_eq!(request.resources.len(), 1);
+        let payload = Command::<&RenderRequest>::Render { request: &request };
+        let wire = encode_request(&Envelope { id: 1, payload }, request.limits.mode).unwrap();
+        let decoded: Envelope = serde_json::from_slice(&wire).unwrap();
+        let Command::Render { request: received } = decoded.payload else {
+            panic!("unexpected command")
+        };
+        assert_eq!(received.resource_size(), request.limits.resource_bytes);
+        request
+            .style_imports
+            .bodies
+            .insert("https://example.com/extra.css".into(), "x".into());
+        assert!(request.validate().is_err());
+        request.style_imports.bodies.clear();
+        request
+            .style_imports
+            .roots
+            .insert("unknown.css".into(), "bad".into());
+        assert!(request.validate().is_err());
+        request.style_imports.roots.clear();
+        for i in 0..=MAX_STYLE_IMPORTS {
+            request
+                .style_imports
+                .bodies
+                .insert(format!("https://example.com/{i}"), String::new());
+        }
+        assert!(request.validate().is_err());
+    }
+
+    #[test]
     fn rejects_wrong_version_and_oversized_resources() {
         let mut request = RenderRequest {
             version: 2,
             html: String::new(),
             width: 80,
             javascript: false,
+            style_imports: Default::default(),
             resources: Default::default(),
             limits: Default::default(),
             base_url: "https://metis.invalid/".into(),

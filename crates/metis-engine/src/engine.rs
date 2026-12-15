@@ -2609,6 +2609,27 @@ pub fn render_with_policy_in_mode(
     headers: &[String],
     mode: crate::limits::ResourceMode,
 ) -> Result<Page> {
+    render_with_styles(
+        html,
+        width,
+        crate::css_import::Sources {
+            raw: resources,
+            expanded: &Default::default(),
+        },
+        document_url,
+        headers,
+        mode,
+    )
+}
+pub fn render_with_styles(
+    html: &[u8],
+    width: usize,
+    sources: crate::css_import::Sources<'_>,
+    document_url: &str,
+    headers: &[String],
+    mode: crate::limits::ResourceMode,
+) -> Result<Page> {
+    let resources = sources.raw;
     if html.len() > mode.page_bytes_ceiling() {
         bail!("HTML exceeds input limit");
     }
@@ -2705,7 +2726,7 @@ pub fn render_with_policy_in_mode(
                                     .attr("integrity")
                                     .is_none_or(|s| crate::csp::integrity_matches(s, body))
                         }) {
-                            sheet.add(content);
+                            sheet.add(sources.expanded.get(href).unwrap_or(content));
                         }
                     }
                     if requested.len() < 32 {

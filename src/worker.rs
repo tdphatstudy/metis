@@ -73,9 +73,24 @@ impl Worker {
         self.healthy
     }
     pub fn request(&mut self, payload: Command) -> Result<Reply> {
+        self.send(payload)
+    }
+    pub fn render_reply(&mut self, request: &RenderRequest) -> Result<Reply> {
+        self.send(Command::<&RenderRequest>::Render { request })
+    }
+    pub fn scan_stylesheet(&mut self, css: &str) -> Result<Vec<String>> {
+        Ok(self
+            .send(Command::<Box<RenderRequest>, &str>::ScanStylesheet { css })?
+            .import_targets)
+    }
+    fn send<R: serde::Serialize + std::borrow::Borrow<RenderRequest>, S: serde::Serialize>(
+        &mut self,
+        payload: Command<R, S>,
+    ) -> Result<Reply> {
         if let Command::Render { request } = &payload {
-            request.validate_for_mode(self.mode)?;
+            request.borrow().validate_for_mode(self.mode)?;
         }
+        let scanning = matches!(&payload, Command::ScanStylesheet { .. });
         let image_operation = matches!(&payload, Command::Image { .. });
         let script_http_allowed = matches!(&payload, Command::Tick { .. });
         let mut recoverable = false;
@@ -126,6 +141,19 @@ impl Worker {
                     && reply.prevented;
                 bail!("Renderer: {}", crate::clean(error));
             }
+            if (!scanning && !reply.import_targets.is_empty())
+                || reply.import_targets.len() > protocol::MAX_STYLE_IMPORTS
+                || reply
+                    .import_targets
+                    .iter()
+                    .any(|target| !protocol::valid_import_target(target))
+                || (scanning
+                    && (reply.page.is_some()
+                        || reply.frame.is_some()
+                        || reply.navigation.is_some()))
+            {
+                bail!("Invalid stylesheet discovery reply");
+            }
             if !reply.commits.is_empty() {
                 bail!("Renderer forged broker navigation commits");
             }
@@ -154,9 +182,8 @@ impl Worker {
         }
         result
     }
-    pub fn render(&mut self, request: RenderRequest) -> Result<Page> {
-        request.validate_for_mode(self.mode)?;
-        self.request(Command::Render { request })?
+    pub fn render(&mut self, request: &RenderRequest) -> Result<Page> {
+        self.render_reply(request)?
             .page
             .context("Missing initial page")
     }
@@ -169,6 +196,7 @@ impl Drop for Worker {
 }
 
 struct Document {
+    expanded: metis_engine::css_import::Sheets,
     request: RenderRequest,
     vm: Option<runtime::Session>,
     warnings: Vec<String>,
@@ -183,13 +211,18 @@ struct Document {
     last_page_cost: Duration,
 }
 impl Document {
-    fn new(request: RenderRequest) -> Result<Self> {
+    fn new(mut request: RenderRequest) -> Result<Self> {
         request.validate()?;
+        let expanded = metis_engine::css_import::prepare(&request);
+        request.style_imports = Default::default();
         let mut warnings = Vec::new();
         let vm = if request.javascript {
-            match runtime::Session::new_document(
+            match runtime::Session::new_document_with_styles(
                 request.html.as_bytes(),
-                &request.resources,
+                metis_engine::css_import::Sources {
+                    raw: &request.resources,
+                    expanded: &expanded,
+                },
                 &request.base_url,
                 &request.csp,
                 &request.limits,
@@ -212,6 +245,7 @@ impl Document {
         };
         Ok(Self {
             request,
+            expanded,
             vm,
             warnings,
             started: Instant::now(),
@@ -276,10 +310,13 @@ impl Document {
         {
             return Ok(None);
         }
-        let mut page = engine::render_with_policy_in_mode(
+        let mut page = engine::render_with_styles(
             &html,
             width,
-            &self.request.resources,
+            metis_engine::css_import::Sources {
+                raw: &self.request.resources,
+                expanded: &self.expanded,
+            },
             &self.request.base_url,
             &self.request.csp,
             self.request.limits.mode,
@@ -342,10 +379,20 @@ pub fn run(memory_mb: usize, mode: crate::limits::ResourceMode) -> Result<()> {
         // large escaped frame before allocating a document or running code.
         drop(frame);
         let mut output_frame = None;
+        let mut import_targets = Vec::new();
         let mut script_http = None;
         let operation = operation_label(&envelope.payload);
         let result = (|| -> Result<(Option<Page>, bool)> {
             match envelope.payload {
+                Command::ScanStylesheet { css } => {
+                    if document.is_some()
+                        || css.len() > crate::limits::Limits::for_mode(mode).resource_bytes
+                    {
+                        bail!("Invalid stylesheet discovery request");
+                    }
+                    import_targets = metis_engine::css_import::targets(&css);
+                    Ok((None, false))
+                }
                 Command::CommitLocation { parts, width } => {
                     let doc = document.as_mut().context("No active document")?;
                     parts.validate()?;
@@ -372,7 +419,7 @@ pub fn run(memory_mb: usize, mode: crate::limits::ResourceMode) -> Result<()> {
                     // A validated navigation replaces the old document. Do
                     // not retain two script heaps during the bootstrap.
                     drop(document.take());
-                    document = Some(Document::new(request)?);
+                    document = Some(Document::new(*request)?);
                     Ok((
                         document
                             .as_mut()
@@ -497,6 +544,7 @@ pub fn run(memory_mb: usize, mode: crate::limits::ResourceMode) -> Result<()> {
                 id: envelope.id,
                 navigation,
                 script_http,
+                import_targets,
                 commits: Vec::new(),
                 page,
                 frame: output_frame,
@@ -507,6 +555,7 @@ pub fn run(memory_mb: usize, mode: crate::limits::ResourceMode) -> Result<()> {
                 id: envelope.id,
                 navigation: None,
                 script_http: None,
+                import_targets: Vec::new(),
                 commits: Vec::new(),
                 page: None,
                 frame: None,
@@ -527,6 +576,7 @@ pub fn run(memory_mb: usize, mode: crate::limits::ResourceMode) -> Result<()> {
 
 fn operation_label(command: &Command) -> &'static str {
     match command {
+        Command::ScanStylesheet { .. } => "stylesheet discovery",
         Command::CompleteScriptHttp { .. } => "script resource",
         Command::CommitLocation { .. } => "location commit",
         Command::Image { .. } => "image",
@@ -615,6 +665,7 @@ mod tests {
             html: "<p>page</p>".into(),
             width: 80,
             javascript: false,
+            style_imports: Default::default(),
             resources: Default::default(),
             base_url: "https://fixture.invalid/".into(),
             csp: vec![],
@@ -634,6 +685,7 @@ mod tests {
             html: "<p>Original readable page</p><script>while(true){}</script>".into(),
             width: 80,
             javascript: true,
+            style_imports: Default::default(),
             resources: Default::default(),
             base_url: "https://fixture.invalid/".into(),
             csp: vec![],
@@ -671,7 +723,8 @@ mod tests {
         ] {
             let request=RenderRequest {
                 version:1,html:format!("<p>Stable content</p><script>{script}</script>"),width:80,javascript:true,
-                resources:Default::default(),base_url:"https://fixture.invalid/".into(),navigation_timing:None,csp:vec![],limits:Default::default(),
+                style_imports: Default::default(),
+                resources: Default::default(),base_url:"https://fixture.invalid/".into(),navigation_timing:None,csp:vec![],limits:Default::default(),
             };
             let mut document=Document::new(request).unwrap();
             let first=document.page(80,false).unwrap().unwrap();
@@ -690,6 +743,7 @@ mod tests {
             html: "<p id=a>one</p><script>setInterval(()=>{document.getElementById('a').textContent=String(Math.random())},1);</script>".into(),
             width: 80,
             javascript: true,
+            style_imports: Default::default(),
             resources: Default::default(),
             base_url: "https://fixture.invalid/".into(),
             navigation_timing: None,

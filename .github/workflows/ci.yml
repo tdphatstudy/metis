@@ -45,6 +45,9 @@ jobs:
           python3 tests/unicode_input.py
           python3 tests/limits.py
           python3 tests/resources.py
+          python3 tests/css_import.py
+          python3 tests/modules.py
+          python3 tests/resource_cache.py
           python3 tests/fuzz_worker.py
           python3 tests/memory.py
   audit:

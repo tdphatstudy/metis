@@ -2,6 +2,7 @@
 pub mod colors;
 pub mod csp;
 pub mod css;
+pub mod css_import;
 mod css_rules;
 mod css_variables;
 pub mod engine;
