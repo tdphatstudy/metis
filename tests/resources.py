@@ -34,6 +34,8 @@ class Handler(BaseHTTPRequestHandler):
             body += b'<script src="/partial.js"></script><script src="/followup.js"></script>'
         if self.path == '/style-first':
             body += b'<link rel="stylesheet" href="/huge.css"><script src="/large.js"></script>'
+        if self.path == '/repeat':
+            body += b'<script src="/repeat.js"></script>' * 2
         if self.path == '/script-order':
             body += b'''<link rel="stylesheet" href="/huge.css">
                 <script src="/first.js"></script><script src="/last.js"></script>'''
@@ -152,6 +154,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.path, b'/*' + b'x' * 2_000_001 + b'*/')
             if self.path == '/template-active.js':
                 body = b"const template=document.getElementById('inert');if(!(template instanceof HTMLTemplateElement) || template.childNodes.length || template.content.ownerDocument.defaultView!==null)throw new Error('Template boundary');document.getElementById('result').textContent='Template boundaries verified';"
+            if self.path == '/repeat.js':
+                body = b'globalThis.n=(globalThis.n||0)+1;document.getElementById("result").textContent="Repeated "+globalThis.n;'
             if self.path == '/first.js':
                 body = b'globalThis.resourceOrder="first";'
             if self.path == '/last.js':
@@ -212,7 +216,7 @@ try:
                 s.wait_for('Create profile')
                 s.send(b'resource\r')
                 s.wait_for('Welcome to Metis')
-                for path in ['/large', '/aggregate', '/encoded', '/encoded-aggregate', '/bad-integrity', '/too-big', '/unknown-length', '/truncated', '/style-first', '/script-order', '/defer-order', '/script-events', '/dynamic-scripts', '/dynamic-cors', '/dynamic-embed', '/template-inert', '/other-origin', '/other-style-csp']:
+                for path in ['/repeat', '/large', '/aggregate', '/encoded', '/encoded-aggregate', '/bad-integrity', '/too-big', '/unknown-length', '/truncated', '/style-first', '/script-order', '/defer-order', '/script-events', '/dynamic-scripts', '/dynamic-cors', '/dynamic-embed', '/template-inert', '/other-origin', '/other-style-csp']:
                     before = len(server.requests)
                     s.send(('\x0c' + base + path + '\r').encode())
                     s.wait_loaded(base + path)
@@ -223,6 +227,8 @@ try:
                         expected = 'Encoded script executed'
                     if limit == 2_000_000 and path == '/truncated':
                         expected = 'Followup executed'
+                    if path == '/repeat':
+                        expected = 'Repeated 2'
                     if path == '/script-order':
                         expected = 'first then last'
                     if path == '/defer-order':
@@ -239,6 +245,8 @@ try:
                         expected = 'Template boundaries verified'
                     s.wait_for(expected)
                     assert 'OVERBUDGET SCRIPT RAN' not in s.screen_text()
+                    if path == '/repeat':
+                        assert server.requests[before:] == ['/repeat', '/repeat.js'], server.requests[before:]
                     if path == '/dynamic-scripts':
                         assert server.requests[before:] == ['/dynamic-scripts', '/dynamic-ok.js', '/dynamic-ok.js', '/unshared-script.js', '/dynamic-large.js'], server.requests[before:]
                     if path == '/dynamic-cors':

@@ -1531,6 +1531,7 @@ impl Broker {
         }
         let mut steps = Vec::new();
         let mut jobs: Vec<(usize, url::Url, bool)> = Vec::new();
+        let mut planned = std::collections::HashSet::new();
         for (index, resource) in resources.iter().enumerate() {
             if resource.script && !javascript {
                 continue;
@@ -1563,7 +1564,7 @@ impl Broker {
                 steps.push(Step::Warn(format!("Cross-origin {kind} blocked")));
                 continue;
             }
-            if request.resources.contains_key(&resource.target) {
+            if !planned.insert((&resource.target, resource.script, &resource.integrity)) {
                 continue;
             }
             steps.push(Step::Fetch(jobs.len()));
@@ -1592,7 +1593,6 @@ impl Broker {
                 .map(|job| resources[job.0].script)
                 .collect::<Vec<_>>(),
         );
-        type Fetched = Option<(Result<String>, usize)>;
         let outputs: std::sync::Mutex<Vec<Fetched>> =
             std::sync::Mutex::new((0..jobs.len()).map(|_| None).collect());
         std::thread::scope(|scope| {
@@ -1647,19 +1647,18 @@ impl Broker {
                         };
                         let from_cache = |entry: &crate::resource_cache::Entry,
                                           consumed: &mut usize|
-                         -> Result<String> {
+                         -> Result<()> {
                             check_mime(&entry.meta.mime)?;
                             *consumed = entry.body.len().min(resource_bytes);
                             if entry.body.len() > resource_bytes {
                                 bail!("Resource exceeds byte limit");
                             }
-                            check_integrity(&entry.body)?;
-                            Ok(entry.body.clone())
+                            check_integrity(&entry.body)
                         };
                         let stale = match looked_up {
                             crate::resource_cache::Lookup::Fresh(entry) => {
-                                if let Ok(body) = from_cache(&entry, &mut consumed) {
-                                    return Ok(body);
+                                if from_cache(&entry, &mut consumed).is_ok() {
+                                    return Ok(entry.body);
                                 }
                                 consumed = 0;
                                 None
@@ -1697,7 +1696,7 @@ impl Broker {
                             outgoing.timeout(remaining).send()
                         })??;
                         if let (Some(entry), reqwest::StatusCode::NOT_MODIFIED) =
-                            (&stale, response.status())
+                            (stale, response.status())
                         {
                             if response.url().origin() == expected_origin {
                                 let mut meta = crate::resource_cache::policy(
@@ -1710,14 +1709,14 @@ impl Broker {
                                 meta.last_modified = meta
                                     .last_modified
                                     .or_else(|| entry.meta.last_modified.clone());
-                                if let Ok(body) = from_cache(entry, &mut consumed) {
+                                if from_cache(&entry, &mut consumed).is_ok() {
                                     resource_cache.refresh(
                                         &document_origin,
                                         cache_key,
                                         &meta,
-                                        &body,
+                                        &entry.body,
                                     );
-                                    return Ok(body);
+                                    return Ok(entry.body);
                                 }
                                 consumed = 0;
                             }
@@ -1770,7 +1769,9 @@ impl Broker {
                         }
                         Ok(body)
                     })();
-                    outputs.lock().expect("fetch results")[index] = Some((result, consumed));
+                    let mut outputs = outputs.lock().expect("fetch results");
+                    outputs[index] = Some((result, consumed));
+                    bound_completed_downloads(&mut outputs, resource_bytes);
                 });
             }
         });
@@ -1928,12 +1929,25 @@ impl Broker {
     }
 }
 
-/// Download start order for planned subresources: stylesheets before scripts,
-/// otherwise document order. `is_script[i]` describes job `i`.
+type Fetched = Option<(Result<String>, usize)>;
+
+/// Discard bodies that cannot be admitted even if all outstanding requests
+/// cost zero. Recompute in admission order after each completion (at most 32).
+/// Keep charges and failure diagnostics for the final ordered pass.
+fn bound_completed_downloads(outputs: &mut [Fetched], mut remaining: usize) {
+    for (result, used) in outputs.iter_mut().flatten() {
+        if *used > remaining && result.is_ok() {
+            *result = Err(anyhow::anyhow!("Resource exceeds byte limit"));
+        }
+        remaining = remaining.saturating_sub(*used);
+    }
+}
+
 /// Hard ceiling for one document's subresource downloads. Stalls are cut much
 /// sooner by `guarded` (10 s without a byte); this only bounds links that keep
 /// trickling data, and each finished resource is cached so a retry resumes.
 const RESOURCE_CEILING: std::time::Duration = std::time::Duration::from_secs(120);
+/// Start stylesheets first and preserve document order within each group.
 fn dispatch_order(is_script: &[bool]) -> Vec<usize> {
     let mut order: Vec<usize> = (0..is_script.len()).collect();
     order.sort_by_key(|&job| is_script[job]);
@@ -1942,7 +1956,36 @@ fn dispatch_order(is_script: &[bool]) -> Vec<usize> {
 
 #[cfg(test)]
 mod dispatch_tests {
-    use super::dispatch_order;
+    use super::{bound_completed_downloads, dispatch_order};
+
+    #[test]
+    fn late_high_priority_download_evicts_lower_priority_bodies_and_preserves_charges() {
+        let mut outputs = vec![
+            None,
+            Some((Ok("css".into()), 3)),
+            Some((Ok("12345".into()), 5)),
+        ];
+        bound_completed_downloads(&mut outputs, 8);
+        assert!(outputs[2].as_ref().unwrap().0.is_ok());
+        outputs[0] = Some((Ok("script".into()), 6));
+        bound_completed_downloads(&mut outputs, 8);
+        assert!(outputs[0].as_ref().unwrap().0.is_ok());
+        assert!(outputs[1].as_ref().unwrap().0.is_err());
+        assert_eq!(outputs[1].as_ref().unwrap().1, 3);
+        assert!(outputs[2].as_ref().unwrap().0.is_err());
+        outputs[0] = Some((Err(anyhow::anyhow!("Resource integrity mismatch")), 6));
+        bound_completed_downloads(&mut outputs, 8);
+        assert_eq!(
+            outputs[0]
+                .as_ref()
+                .unwrap()
+                .0
+                .as_ref()
+                .unwrap_err()
+                .to_string(),
+            "Resource integrity mismatch"
+        );
+    }
 
     #[test]
     fn stylesheets_start_downloading_before_scripts_in_document_order() {
