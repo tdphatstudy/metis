@@ -926,6 +926,54 @@ fn descendant_queries_skip_non_elements_without_losing_tree_order() {
 }
 
 #[test]
+fn empty_dynamic_script_completions_run_handlers_and_report_deadlines() {
+    let source = br#"<script>
+      const script = document.createElement('script');
+      script.src = '/empty.js';
+      script.onload = () => { document.title = 'loaded'; };
+      script.onerror = () => { while (true) {} };
+      document.head.appendChild(script);
+    </script>"#;
+    for status in [200, 404] {
+        let mut session = Session::new_policy(
+            source,
+            &Default::default(),
+            "https://metis.invalid/",
+            &[],
+            &crate::limits::Limits::expanded(),
+        )
+        .unwrap();
+        let request = session.take_script_http().unwrap().unwrap();
+        assert!(request.script.is_some());
+        let result = crate::protocol::ScriptHttpResult {
+            id: request.id,
+            status,
+            url: "https://metis.invalid/empty.js".into(),
+            ..Default::default()
+        };
+        if status == 200 {
+            let started = Instant::now();
+            session.complete_script_http(&result).unwrap();
+            assert!(session.deadline.get() >= started + session.large_script_budget);
+            let page = crate::engine::render(&session.snapshot().unwrap(), 80).unwrap();
+            assert_eq!(page.title, "loaded");
+        } else {
+            // Exercise the real interrupt path without spending the full expanded budget.
+            session.budget = Duration::from_millis(20);
+            session.large_script_budget = session.budget;
+            let error = session.complete_script_http(&result).unwrap_err();
+            assert_eq!(
+                error.to_string(),
+                format!(
+                    "JavaScript execution deadline exceeded (0 byte script, request {})",
+                    request.id
+                )
+            );
+        }
+    }
+}
+
+#[test]
 fn script_http_handoff_retries_without_skipping_or_repeating_a_request() {
     let source = br#"<script>
       fetch('/first').catch(()=>{});

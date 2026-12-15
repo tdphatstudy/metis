@@ -524,3 +524,31 @@ code under the 2 s budget. The allowance for a large script is now nine tenths o
 At 9 s only the 9.7 MB script still failed (6 of 10 live runs, always that script; the 0-byte failures were gone), so the large-script allowance is now 15 s (1.5 times
 the worker deadline) and the broker lets an expanded-mode request use up to twice the deadline in CPU before it stops extending a busy worker. The wall deadline and its three-times ceiling are unchanged.
 
+## Development review of expanded deadlines (2026-12-15)
+
+**Capacity gate open.** On the debug build of `040b7c9` with Bubblewrap 0.9.0,
+`python3 tests/capacity.py` failed at the expanded `/loop` fixture. The TUI
+reported `Renderer response deadline exceeded` instead of rendering the original
+HTML. A separate replay of that fixture failed after 10.09 s. Navigation to
+`/recovery` then succeeded.
+
+- The broker samples the PID returned by spawning Bubblewrap. During the replay
+  both Bubblewrap processes stayed at zero CPU ticks while the nested Metis worker
+  consumed 770 ticks in eight seconds (100 Hz). The broker stopped waiting before
+  the 15 s initial JS budget expired. The fixture also requires fallback in under
+  10 s, so correcting the sampled PID alone cannot satisfy it.
+- A local probe could read `/proc/thread-self/schedstat` before calling
+  `restrict_worker()` and got `EPERM` afterwards. The JS clock therefore falls
+  back to elapsed time in the sandbox. Verify CPU accounting inside the worker
+  with the existing syscall policy in place.
+- The 100-completion allowance covers every ordinary request, including fetch
+  and XHR, because those IDs stop at 64 and module completions take a separate
+  path. Verify which callbacks should receive the longer budget.
+
+Formatting, Clippy with warnings denied, 430 Rust tests and the separate FFmpeg
+test passed. The new engine test covers empty script load/error handlers and
+timeout diagnostics. Startup, browsing, security, modules, CSS imports, resource
+cache, terminal modes, memory and video fixtures passed. The standard five-tab
+run peaked at 58,176 KiB RSS with one worker. Video tests used the cached Fedora
+FFmpeg runtime. Live-site, distribution and release acceptance remain open.
+
