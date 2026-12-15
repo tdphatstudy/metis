@@ -462,6 +462,7 @@ pub struct Session {
     /// What a background tick may use while the page is still starting up.
     startup_tick_budget: Duration,
     ticks_run: u32,
+    script_completions: u32,
     snapshot_limit: usize,
     gc_threshold: Option<usize>,
     background_heap_recovered: bool,
@@ -1048,6 +1049,7 @@ impl Session {
             large_script_budget,
             startup_tick_budget,
             ticks_run: 0,
+            script_completions: 0,
             snapshot_limit: limits.mode.page_bytes_ceiling(),
             gc_threshold,
             background_heap_recovered: false,
@@ -1323,13 +1325,35 @@ impl Session {
         &mut self,
         result: &crate::protocol::ScriptHttpResult,
     ) -> Result<()> {
+        // A deadline error alone does not say which script ran out of time.
+        self.complete_script_http_inner(result).map_err(|error| {
+            let message = format!("{error:#}");
+            if message.contains("deadline exceeded") {
+                anyhow::anyhow!(
+                    "{message} ({} byte script, request {})",
+                    result.text.len(),
+                    result.id
+                )
+            } else {
+                error
+            }
+        })
+    }
+    fn complete_script_http_inner(
+        &mut self,
+        result: &crate::protocol::ScriptHttpResult,
+    ) -> Result<()> {
         result.validate()?;
         if let Some(address) = self.graph.finish(result.id) {
             return self.complete_module(address, result);
         }
         // Compiling and running an application-sized chunk (several MiB of
         // minified code) cannot fit the per-callback allowance.
-        if result.text.len() > 256 * 1024 {
+        // The first completions also run the page's own load/error handlers, which can bootstrap
+        // an entire application even when the script itself is empty or failed.
+        let starting = self.script_completions < STARTUP_TICKS;
+        self.script_completions = self.script_completions.saturating_add(1);
+        if result.text.len() > 256 * 1024 || starting {
             cpu_budget::arm(&self.deadline, self.large_script_budget.max(self.budget));
         } else {
             self.reset_deadline();

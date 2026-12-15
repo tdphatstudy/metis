@@ -111,13 +111,12 @@ impl Limits {
         }
     }
     /// CPU an application-sized script (several MiB of minified code) may use to compile and run
-    /// in one step. Expanded mode with the default allowance gets four fifths of the worker's
-    /// wall deadline: that leaves the layout and serialisation that follow in the same request under
-    /// the 10 s CPU the broker allows it, and still lets the broker extend a worker that is making
-    /// CPU progress on a loaded host.
+    /// in one step. Expanded mode with the default allowance gets one and a half times the worker's
+    /// wall deadline of CPU. The broker already extends a worker that is making CPU progress, and
+    /// in expanded mode lets it use up to twice that deadline in one request (`Worker::request`).
     pub(crate) fn javascript_large_script_timeout_ms(&self) -> u64 {
         if self.mode == ResourceMode::Expanded && self.javascript_timeout_ms == 2000 {
-            (self.worker_timeout_ms * 4 / 5).max(self.javascript_startup_timeout_ms())
+            (self.worker_timeout_ms * 3 / 2).max(self.javascript_startup_timeout_ms())
         } else {
             self.javascript_startup_timeout_ms()
         }
@@ -198,14 +197,14 @@ mod tests {
             standard.javascript_startup_timeout_ms()
         );
         let mut expanded = Limits::expanded();
-        assert_eq!(expanded.javascript_large_script_timeout_ms(), 8000);
-        assert!(expanded.javascript_large_script_timeout_ms() < expanded.worker_timeout_ms);
+        assert_eq!(expanded.javascript_large_script_timeout_ms(), 15000);
+        assert!(expanded.javascript_large_script_timeout_ms() < expanded.worker_timeout_ms * 2);
         expanded.javascript_timeout_ms = 250;
         assert_eq!(expanded.javascript_large_script_timeout_ms(), 250);
         // A tightened worker deadline shrinks it with the startup allowance, never below.
         let mut tight = Limits::expanded();
         tight.worker_timeout_ms = 6000;
-        assert_eq!(tight.javascript_large_script_timeout_ms(), 4800);
+        assert_eq!(tight.javascript_large_script_timeout_ms(), 9000);
         assert!(
             tight.javascript_large_script_timeout_ms() >= tight.javascript_startup_timeout_ms()
         );

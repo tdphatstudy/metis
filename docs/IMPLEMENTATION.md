@@ -518,4 +518,9 @@ The same allowance now covers the whole initial evaluation (every static script 
 "script 39 evaluation") and the first 100 background ticks (`tick_allowance`), because YouTube's first screen is a few very large animation-frame
 callbacks. After that the normal 2 s per callback applies, and the first overrun still ends the document, so a runaway loop is cut off exactly as
 before (the `cannot swallow … deadline` tests are unchanged).
+Live runs after that still failed in about half of the attempts. Error messages for script completions now say which script ran out of time, and they showed
+two cases: the 9.7 MB application script itself (8 s was not enough on a loaded host) and empty or failed scripts (0 bytes), whose load/error handlers run page
+code under the 2 s budget. The allowance for a large script is now nine tenths of the worker deadline (9 s), and the first 100 script completions get it regardless of size.
+At 9 s only the 9.7 MB script still failed (6 of 10 live runs, always that script; the 0-byte failures were gone), so the large-script allowance is now 15 s (1.5 times
+the worker deadline) and the broker lets an expanded-mode request use up to twice the deadline in CPU before it stops extending a busy worker. The wall deadline and its three-times ceiling are unchanged.
 

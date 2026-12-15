@@ -101,7 +101,15 @@ impl Worker {
             self.input = Some(input);
             result?;
             let remaining = self.timeout.saturating_sub(start.elapsed());
-            let reply = wait_for_reply(&self.replies, self.child.id(), remaining, self.timeout)??;
+            // Expanded profiles let one request spend up to twice the deadline in CPU, because an
+            // application-sized script legitimately needs more than the wall deadline of CPU on a
+            // loaded host; the wall deadline and its three-times ceiling are unchanged.
+            let cpu_budget = if self.mode == crate::limits::ResourceMode::Expanded {
+                self.timeout * 2
+            } else {
+                self.timeout
+            };
+            let reply = wait_for_reply(&self.replies, self.child.id(), remaining, cpu_budget)??;
             if reply.id != self.sequence {
                 bail!("Renderer reply sequence mismatch");
             }
