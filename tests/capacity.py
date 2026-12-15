@@ -71,6 +71,9 @@ class Handler(BaseHTTPRequestHandler):
                     b'<script>const check=()=>{if(document.getElementById("payload").text.length>2700000)'
                     b'document.getElementById("result").textContent="Large document data retained";};'
                     b'check();document.getElementById("go").onclick=()=>{check();document.title="Retained data verified";};</script>')
+        if self.path == '/large-loop':
+            # A distinct marker prevents the prior loop's fallback from satisfying this wait.
+            body = b'<p>Large application loop fallback</p>'
         body += paths.get(self.path, b'')
         if self.path.endswith('.js'):
             mime = 'application/javascript; charset=utf-8'
@@ -266,8 +269,9 @@ def main():
                         # This must cross the initial IPC deadline in a real Bubblewrap
                         # process tree and still let the JS interrupt return the HTML.
                         started = time.monotonic()
-                        navigate('/large-loop', 'Original capacity document')
-                        assert 14 <= time.monotonic() - started < 31, 'large script escaped its CPU or wall ceiling'
+                        navigate('/large-loop', 'Large application loop fallback')
+                        elapsed = time.monotonic() - started
+                        assert 14 <= elapsed < 31, f'large script escaped its CPU or wall ceiling ({elapsed:.2f}s)'
                         diagnostic('JavaScript failed')
                     if mode == 'standard':
                         navigate('/large-document', 'Document read failed (2000000 byte limit, standard mode)')

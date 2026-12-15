@@ -10,6 +10,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod bootstrap;
 mod computed_style;
 mod cpu_budget;
 mod fragment_parser;
@@ -791,30 +792,17 @@ impl Session {
             Duration::from_millis(limits.javascript_startup_timeout_ms())
         };
         let deadline = Rc::new(Cell::new(Instant::now()));
-        cpu_budget::arm(&deadline, startup_tick_budget);
-        let interrupt = deadline.clone();
         let budget = Duration::from_millis(limits.javascript_timeout_ms);
+        cpu_budget::arm(&deadline, budget);
+        let interrupt = deadline.clone();
         runtime.set_interrupt_handler(Some(Box::new(move || cpu_budget::overdue(&interrupt))));
         let context =
             rquickjs::Context::full(&runtime).context("JavaScript context allocation failed")?;
         let bridge = context.with(|ctx| -> Result<_> {
-            let parser_bootstrap = fragment_parser::install(ctx.clone());
-            if parser_bootstrap.is_err() {
-                ctx.catch();
-            }
-            Self::ensure_budget(&deadline).context("HTML fragment parser bootstrap failed")?;
-            parser_bootstrap.context("HTML fragment parser bootstrap failed")?;
-            let fragments: rquickjs::Function = ctx.eval(include_str!("html_fragments.js"))?;
-            ctx.globals().set("__metisHTMLFragmentFactory", fragments)?;
-            let canvas: rquickjs::Function = ctx.eval(include_str!("canvas.js"))?;
-            ctx.globals().set("__metisCanvasFactory", canvas)?;
-            let named_colors: BTreeMap<_, _> = cssparser::color::all_named_colors().collect();
-            ctx.globals()
-                .set("__metisCanvasColors", serde_json::to_string(&named_colors)?)?;
-            let elements: rquickjs::Function = ctx.eval(include_str!("html_elements.js"))?;
-            ctx.globals().set("__metisHTMLElementFactory", elements)?;
-            let media: rquickjs::Function = ctx.eval(include_str!("media_queries.js"))?;
-            ctx.globals().set("__metisMediaFactory", media)?;
+            bootstrap::install(&ctx, &deadline, budget)?;
+            // One uninterrupted budget covers all document input, DOM construction,
+            // admitted scripts, microtasks and initial events. No per-script reset.
+            cpu_budget::arm(&deadline, startup_tick_budget);
             let timer_limit = match limits.mode {
                 crate::limits::ResourceMode::Standard => 100,
                 crate::limits::ResourceMode::Expanded => 256,
@@ -824,25 +812,6 @@ impl Session {
                 .set("__metisViewportColumns", columns.clamp(10, 240))?;
             ctx.globals()
                 .set("__metisNavigationTiming", serde_json::to_string(&timing)?)?;
-            let scheduling: rquickjs::Function = ctx.eval(include_str!("scheduling.js"))?;
-            ctx.globals().set("__metisSchedulingFactory", scheduling)?;
-            let fetch: rquickjs::Function = ctx.eval(include_str!("fetch.js"))?;
-            ctx.globals().set("__metisFetchFactory", fetch)?;
-            let url_search_params: rquickjs::Function =
-                ctx.eval(include_str!("url_search_params.js"))?;
-            ctx.globals()
-                .set("__metisURLSearchParamsFactory", url_search_params)?;
-            url_parser::install(ctx.clone()).context("URL parser bootstrap failed")?;
-            let url: rquickjs::Function = ctx.eval(include_str!("url.js"))?;
-            ctx.globals().set("__metisURLFactory", url)?;
-            let xhr: rquickjs::Function = ctx.eval(include_str!("xhr.js"))?;
-            ctx.globals().set("__metisXhrFactory", xhr)?;
-            let range: rquickjs::Function = ctx.eval(include_str!("range.js"))?;
-            ctx.globals().set("__metisRangeFactory", range)?;
-            let history: rquickjs::Function = ctx.eval(include_str!("history.js"))?;
-            ctx.globals().set("__metisHistoryFactory", history)?;
-            let locations: rquickjs::Function = ctx.eval(include_str!("location.js"))?;
-            ctx.globals().set("__metisLocationFactory", locations)?;
             ctx.globals().set(
                 "__metisLocationParts",
                 serde_json::to_string(&crate::protocol::LocationParts::new(document_url)?)?,
@@ -853,14 +822,6 @@ impl Session {
                     &admitted_base.as_ref().map(|(raw, url)| (raw, url.as_str())),
                 )?,
             )?;
-            let selectors: rquickjs::Function = ctx
-                .eval(include_str!("selectors.js"))
-                .context("Selector bootstrap failed")?;
-            ctx.globals().set("__metisSelectorFactory", selectors)?;
-            let events: rquickjs::Function = ctx.eval(include_str!("events.js"))?;
-            ctx.globals().set("__metisEventFactory", events)?;
-            let mutations: rquickjs::Function = ctx.eval(include_str!("mutations.js"))?;
-            ctx.globals().set("__metisMutationFactory", mutations)?;
             let observer_multiplier = match (limits.mode, limits.javascript_memory_mb) {
                 (crate::limits::ResourceMode::Expanded, 128..) => 8,
                 (crate::limits::ResourceMode::Expanded, 64..) => 4,
@@ -868,23 +829,10 @@ impl Session {
             };
             ctx.globals()
                 .set("__metisObserverMultiplier", observer_multiplier)?;
-            let clone: rquickjs::Function = ctx.eval(include_str!("message_clone.js"))?;
-            ctx.globals().set("__metisMessageCloneFactory", clone)?;
-            let messaging: rquickjs::Function = ctx.eval(include_str!("messaging.js"))?;
-            ctx.globals().set("__metisMessagingFactory", messaging)?;
-            let traversal: rquickjs::Function = ctx.eval(include_str!("traversal.js"))?;
-            ctx.globals().set("__metisTraversalFactory", traversal)?;
-            let character_data: rquickjs::Function = ctx.eval(include_str!("character_data.js"))?;
-            ctx.globals()
-                .set("__metisCharacterDataFactory", character_data)?;
-            let computed: rquickjs::Function = ctx.eval(include_str!("computed_style.js"))?;
-            ctx.globals().set("__metisComputedStyleFactory", computed)?;
             ctx.globals().set(
                 "__metisStyleAttributesAllowed",
                 policy.unrestricted_style_attributes(),
             )?;
-            let styles: rquickjs::Function = ctx.eval(include_str!("style.js"))?;
-            ctx.globals().set("__metisStyleFactory", styles)?;
             let initial_tree = serde_json::to_string(&dom)?;
             drop(dom);
             ctx.globals().set("__metisInput", initial_tree)?;
