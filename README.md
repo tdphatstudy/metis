@@ -38,7 +38,19 @@ For experimental larger pages and scripts, start a session with:
 cargo run --locked -- --resource-mode expanded
 ```
 
-This still opens the profile picker and browser TUI. Expanded mode permits 4 MB of HTML, 24 MB of shared script/CSS resources, a 192 MiB JavaScript heap, a bounded 1 MiB JS stack, up to 5 seconds for JS startup and 2 seconds per subsequent JS operation, a 384 MiB worker address-space ceiling and a 10-second IPC deadline. Serialized requests have a separate 40 MB ceiling. Reply, DOM-node and depth limits continue to apply. The flag applies only to this session; saving unrelated settings does not persist it. To save a preset for a profile, open Settings (`s`), select Resource preset and press Enter, then reopen the profile to apply it. It does not establish YouTube/Google compatibility: browser APIs and other acceptance requirements remain incomplete. Normal no-argument startup preserves the standard v0.1 limits.
+This still opens the profile picker and browser TUI. The flag applies only to this session. To save a preset, open Settings (`s`), select Resource preset, press Enter and reopen the profile.
+
+| Default budget | Standard | Expanded |
+|---|---:|---:|
+| HTML / shared scripts and CSS | 2 MB / 2 MB | 4 MB / 24 MB |
+| JS heap / stack | 24 MiB / 256 KiB | 192 MiB / 1 MiB |
+| JS startup / ordinary callback | 500 ms / 500 ms | 5 s / 2 s |
+| Large application startup | 500 ms | 15 s |
+| Worker address space / lifetime CPU | 192 MiB / 60 s | 384 MiB / 600 s |
+| Initial IPC deadline / maximum wait | 6 s / 6 s | 10 s / 30 s |
+| Request / reply frame | 8 MB / 8 MB | 40 MB / 8 MB |
+
+JS allowances count thread CPU time. The worker loads its built-in parser and factories in two separately timed stages before starting the document budget. Expanded mode grants additional time for over 256 KiB of admitted startup scripts, early dynamic scripts, and module evaluation. Extensions require measurable worker progress. See [the exact rules](SECURITY.md). Expanded mode remains experimental. Google Search and YouTube compatibility are unverified.
 
 Keys: `Ctrl+L` or `o` enters an address/search query, Enter loads/follows a link, Tab selects links, `j/k` scrolls, Left/Right scrolls code horizontally, Alt+Left/Right goes back/forward, Ctrl+T opens a tab, Ctrl+W closes it, F6 switches tabs, `/` finds text and `n` finds the next match, `b` saves a bookmark, `h` opens history, `B` opens bookmarks, `s` opens settings, `f` opens forms, `q` quits. Ctrl-C exits. Profile data is in `$XDG_DATA_HOME/metis` or `~/.local/share/metis`. A profile can only be opened by one process.
 
@@ -61,7 +73,7 @@ Keys: `Ctrl+L` or `o` enters an address/search query, Enter loads/follows a link
 - The development runtime exposes Metis's HTTP identity and Linux platform through `navigator`. HTTP and `navigator.languages` share an `en-US` default; configurable language preferences remain future work. Classic scripts opt into strict mode with their own `"use strict"` directive.
 - Basic CSS cascade, spacing/sizing, code and aligned tables are supported. Unsupported layouts fall back to readable document flow. Resize reflows the page.
 - Development block borders support solid/dashed/dotted/double lines, per-side colors/widths and live CSS variables, with terminal-cell limits and ASCII fallback. Inline borders and full CSS box sizing remain incomplete.
-- Supported CSP directives, script/style nonces and hashes, eval restrictions, form-action/base-uri and SRI are enforced. Cross-origin subresources/forms, modules, fetch/XHR, uploads and full SPA support are outside v0.1.
+- Supported CSP directives, script/style nonces and hashes, eval restrictions, form-action/base-uri and SRI are enforced. The development branch also supports bounded CSS imports, module loading and brokered fetch/XHR. Cross-origin forms, uploads and full SPA support remain outside v0.1.
 - Default limits: five tabs, 2 MB HTML, 32 resources / 2 MB total, 192 MiB worker address space, six-second IPC deadline, 24 MiB JS heap and 500 ms per JS operation. Advanced per-profile TOML settings configure validated resource budgets; JS heap accepts 4–32 MiB. JavaScript can be disabled in settings.
 - A single broker handles queued loads and keeps one active sandbox worker. Per-operation failures recover without terminating the browser. No telemetry or automatic updates.
 

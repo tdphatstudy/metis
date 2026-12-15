@@ -41,3 +41,7 @@ For AI-assisted work, give each change a concrete trigger, expected behavior, sc
 The reusable engine crate is under `crates/metis-engine`; the executable owns TUI/network/storage/sandbox process control. Release validation, license notices, archive construction, distro and real SSH/tmux/serial-console commands are documented in [docs/RELEASE.md](docs/RELEASE.md). CI definitions are provided; a workflow file is not evidence of a successful hosted run.
 
 Video acceptance requires the optional system `ffmpeg` package. The standard Rust unit suite does not run external codecs automatically; `tests/videos.py` does so through the TUI, and `cargo test --locked --bin metis video::tests::sandbox_decodes_actual_webm_and_mp4 -- --ignored` runs the direct codec check. `METIS_VIDEO_RUNTIME` can select a trusted installed runtime root (containing `usr/bin/ffmpeg` and its libraries); the default is `/`.
+
+## Worker measurements
+
+Run `python3 tests/benchmark.py` after building. Use `METIS_TEST_BINARY` to select a release ELF. The probe sends a synthetic 200-row document through Bubblewrap, checks the rendered output, and reports median sandbox CPU, wall time, frame sizes and settled process-tree PSS over five runs after warm-up. Each row is a complete request including IPC. The measurements exclude network and TUI work. For release memory checks use `tests/memory.py`.

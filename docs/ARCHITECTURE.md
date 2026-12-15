@@ -23,7 +23,11 @@ The `metis-engine` library owns document processing. `engine.rs` parses HTML and
 
 The TUI sends requests to the broker on a background thread, so slow requests do not block keyboard handling. Each tab has a stable ID and navigation generation. Responses update a tab only when both still match, preventing an old request from replacing a newer page.
 
-The broker first renders HTML without JavaScript to discover supported subresources and document policies. It loads bounded same-origin resources, then creates the active document worker. The active worker retains its VM between click, field-change, submit, timer and resize commands. A click or submit is dispatched before its default action; `preventDefault` suppresses navigation/submission. Dirty form fields remain pending until the corresponding response acknowledges them.
+The broker first renders HTML without JavaScript to discover supported subresources and document policies. It plans resource requests under the document policy and downloads them concurrently. It charges results in admission order and drops completed bodies that cannot fit the remaining shared byte budget. Identical static requests can share a download while each script element still executes separately.
+
+The broker starts the active document worker before stylesheet discovery. A `ScanStylesheet` command returns up to 32 URL references. Only the broker resolves network requests and applies origin, CSP, MIME, count, byte and time limits. Imported CSS travels separately from script sources in the render request. The worker expands up to four levels once per document. Layout and computed styles use the same expanded sheets and check integrity against the original source. The broker borrows cached documents during IPC serialization, including when resuming a tab.
+
+The active worker retains its VM between click, field-change, submit, timer and resize commands. A click or submit is dispatched before its default action; `preventDefault` suppresses navigation/submission. Dirty form fields remain pending until the corresponding response acknowledges them.
 
 The optional expanded preset is selected in the broker before launching a worker; its mode and actual address-space budget cannot be increased by request JSON. The settings editor stores a preset for the next profile open; a CLI preset is session-only. Active commands borrow cached resource data instead of duplicating it for every event/tick.
 

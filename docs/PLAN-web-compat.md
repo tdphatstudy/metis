@@ -4,18 +4,14 @@ Goal: make Metis dependable on a fixed set of real sites at many terminal sizes,
 instead of chasing "every page". Each phase ends with measurable evidence; do not
 mark a requirement done in docs/IMPLEMENTATION.md from narrower tests.
 
-## Known state (measured)
+## Current state
 
-- YouTube watch: metadata renders; the player shows its own "can't play" error
-  because there is no `MediaSource`. Related/comments stay skeletons.
-- Slow links (10–50 KB/s): the 20 s document resource deadline blanks YouTube
-  (~14 MB of resources per load, no persistent cache).
-- Colors: canvas painting and colorless-text legibility fixed (1a6bb21, dca71a1).
-- Layout gaps: grid auto-placement, flex `align-items`, `row-reverse`.
-- Worker lifetime `RLIMIT_CPU` 60 s is still a hard cap for animating pages;
-  broker IPC deadline (10 s) is wall-clock.
-- `tests/capacity.py` RSS gate flaky under load; `memory.py`, `terminals.py` and
-  distro checks not run since these changes.
+- See [implementation evidence](IMPLEMENTATION.md) for measured results and remaining acceptance work. The phases below record the original plan.
+- The broker caches static subresources, limits stalls to 10 seconds and bounds a document's subresource downloads to 120 seconds. The sandbox owns CSS import parsing and expansion.
+- The worker measures JS thread CPU. Standard and expanded profiles have separate IPC and CPU limits documented in [SECURITY.md](../SECURITY.md).
+- Layout supports a subset of flex alignment, reverse order and grid auto-placement. Site coverage and precise cell geometry remain ongoing work.
+- Use `python3 tests/benchmark.py` for synthetic worker costs and `tests/render_quality.py` for offline corpus comparisons.
+- Live Google Search and YouTube acceptance remain open. Direct video preview does not implement MediaSource.
 
 ## Phase 0 — Benchmark set (first, small)
 
