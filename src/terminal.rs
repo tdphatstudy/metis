@@ -16,6 +16,52 @@ pub fn set_mouse(on: bool) -> bool {
     };
     true
 }
+static TITLE: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+/// Terminals that print an unknown escape sequence instead of ignoring it.
+fn titles_unsupported() -> bool {
+    matches!(
+        std::env::var("TERM").as_deref(),
+        Ok("linux" | "dumb") | Err(_)
+    )
+}
+/// Remember the title the terminal had, so that it can be put back on exit (xterm title stack).
+pub fn push_title() {
+    if !titles_unsupported() {
+        use std::io::Write;
+        let mut out = std::io::stdout();
+        let _ = out.write_all(b"\x1b[22;0t");
+        let _ = out.flush();
+    }
+}
+pub fn pop_title() {
+    if !titles_unsupported() {
+        use std::io::Write;
+        let mut out = std::io::stdout();
+        let _ = out.write_all(b"\x1b[23;0t");
+        let _ = out.flush();
+    }
+}
+/// Set the window title, once per change. `title` must already be free of control characters.
+pub fn set_title(title: &str) {
+    if titles_unsupported() {
+        return;
+    }
+    let mut last = TITLE.lock().unwrap_or_else(|error| error.into_inner());
+    if *last != title {
+        let _ = crossterm::execute!(std::io::stdout(), crossterm::terminal::SetTitle(title));
+        *last = title.to_string();
+    }
+}
+/// Put `text` on the system clipboard through the terminal (OSC 52). Terminals that do not
+/// allow it ignore the sequence, so the caller cannot tell whether it worked.
+pub fn copy(text: &str) {
+    use base64::Engine;
+    use std::io::Write;
+    let mut out = std::io::stdout();
+    let encoded = base64::engine::general_purpose::STANDARD.encode(text);
+    let _ = write!(out, "\x1b]52;c;{encoded}\x07");
+    let _ = out.flush();
+}
 pub fn mouse() -> bool {
     MOUSE.load(Ordering::Relaxed)
 }

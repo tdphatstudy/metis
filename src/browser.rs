@@ -844,6 +844,7 @@ pub fn run<B: Backend<Error = std::io::Error>>(
         let download_rows = downloads.snapshot();
         download_selected = download_selected.min(download_rows.len().saturating_sub(1));
         let t = &tabs[active];
+        crate::terminal::set_title(&view::window_title(&t.page.title, &t.url));
         terminal.draw(|f| {
             let base = match settings.theme {
                 crate::config::Theme::Dark => Style::default().fg(Color::White).bg(Color::Black),
@@ -2042,6 +2043,10 @@ pub fn run<B: Backend<Error = std::io::Error>>(
             KeyCode::Char('N') => find_step(t, &query, view::Step::Previous, &mut status),
             // Esc clears the search highlight; an ordinary Esc has nothing else to do here.
             KeyCode::Esc if !query.is_empty() => query.clear(),
+            KeyCode::Char('y') if !t.url.is_empty() => {
+                crate::terminal::copy(&t.url);
+                status = "Address copied to the clipboard.".into();
+            }
             KeyCode::Char('b') if !t.url.is_empty() => {
                 db.execute("INSERT OR IGNORE INTO bookmarks VALUES(?1)", params![t.url])?;
                 status = "Bookmark saved.".into();

@@ -118,6 +118,12 @@ class Session:
                 for cluster in terminal_clusters(text[position:end]):write(cluster)
                 position=end;continue
             if position+1==len(text):st['escape']=text[position:];break
+            if text[position+1]==']':
+                # An operating system command (window title, clipboard) draws nothing.
+                bell=text.find('\x07',position);string=text.find('\x1b\\',position)
+                ends=[(bell,1)]if string<0 else[(string,2)]if bell<0 else[(bell,1)if bell<string else(string,2)]
+                if bell<0 and string<0:st['escape']=text[position:];break
+                position=ends[0][0]+ends[0][1];continue
             if text[position+1]!='[':position+=1;continue
             match=CSI.match(text,position)
             if not match:st['escape']=text[position:];break

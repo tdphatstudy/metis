@@ -153,6 +153,7 @@ impl Drop for Screen {
             DisableBracketedPaste,
             LeaveAlternateScreen
         );
+        terminal::pop_title();
     }
 }
 fn main() -> Result<()> {
@@ -191,6 +192,7 @@ fn main() -> Result<()> {
     }
     enable_raw_mode()?;
     let _screen = Screen;
+    terminal::push_title();
     execute!(io::stdout(), EnterAlternateScreen, EnableBracketedPaste)?;
     let mut terminal = Terminal::new(CrosstermBackend::new(io::stdout()))?;
     let (profile, _lock) = if let Some(name) = args.profile {

@@ -1,4 +1,5 @@
 """Reading, pointer and help behavior through the real TUI, sandbox and a local origin."""
+import base64
 import tempfile
 import threading
 import tomllib
@@ -62,6 +63,16 @@ def main():
             assert b'\x1b[?1000h' in session.screen_bytes, 'mouse reporting is on by default'
             session.send((url + '\r').encode())
             session.wait_loaded(url)
+
+            # The terminal's title bar follows the page, and nothing page-controlled reaches it raw.
+            assert b'\x1b]0;Reading fixture - Metis\x07' in session.screen_bytes, 'window title'
+            assert session.screen_bytes.count(b'\x1b[22;0t') == 1, 'title is saved once on start'
+
+            # y copies the address through OSC 52 and says so.
+            session.send(b'y')
+            session.wait_for('Address copied')
+            expected = base64.b64encode(url.encode())
+            assert b'\x1b]52;c;' + expected + b'\x07' in session.output + session.screen_bytes, 'clipboard sequence'
 
             # The key reference is announced, and the reading position starts at the top.
             assert '? help' in session.screen_lines()[28], session.screen_lines()[28]
@@ -184,7 +195,7 @@ def main():
             assert b'\x1b[?1000l' in session.output + session.screen_bytes
         finally:
             session.close()
-    print('PASS: scroll position, paging keys, link focus, search highlight and counts, wheel, click, tabs, help and mouse setting')
+    print('PASS: scroll position, paging keys, link focus, search highlight and counts, wheel, click, tabs, help, window title, address copy and mouse setting')
 
 
 if __name__ == '__main__':

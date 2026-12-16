@@ -282,6 +282,29 @@ pub(super) fn tab_at(strip: &Strip, column: usize) -> Option<usize> {
     })
 }
 
+/// Longest window title sent to the terminal, in characters.
+const TITLE_CHARS: usize = 80;
+/// What the terminal's title bar shows: the page title (or its address) and the product name.
+/// The text is page-controlled and is written inside an escape sequence, so every control
+/// character, and every character that reorders text, is dropped and the length is capped.
+pub(super) fn window_title(title: &str, url: &str) -> String {
+    let source = if title.trim().is_empty() { url } else { title };
+    let clean: String = source
+        .chars()
+        .filter(|c| {
+            !c.is_control()
+                && !matches!(*c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+        })
+        .take(TITLE_CHARS)
+        .collect();
+    let clean = clean.trim();
+    if clean.is_empty() {
+        "Metis".into()
+    } else {
+        format!("{clean} - Metis")
+    }
+}
+
 /// Keys that work on a page. Shown by `?` and F1.
 pub(super) const HELP: &str = "\
 Metis keys · Esc, q, ? or F1 closes · Up/Down scroll
@@ -304,12 +327,36 @@ Tools
   F7               downloads              i / v        images / videos
   f                forms                  F8           page diagnostics
   s or F2          settings               q or Ctrl+C  quit
+  y                copy the address
 Mouse: wheel scrolls, a click follows a link or picks a tab. Hold Shift to
 select text, or turn the mouse off in Settings.";
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn window_titles_drop_anything_that_could_end_the_escape_sequence() {
+        assert_eq!(window_title("Docs", "https://a.invalid/"), "Docs - Metis");
+        assert_eq!(
+            window_title("", "https://a.invalid/x"),
+            "https://a.invalid/x - Metis"
+        );
+        assert_eq!(window_title("  ", ""), "Metis");
+        // BEL and ESC end an OSC string; C1 ST and DEL are controls too.
+        let hostile = "a\x07b\x1b]52;c;ZXZpbA==\x07c\u{9c}d\x7fe\nf";
+        let title = window_title(hostile, "");
+        assert!(title.chars().all(|c| !c.is_control()), "{title:?}");
+        assert!(title.starts_with("ab]52;c;ZXZpbA==cdef"), "{title:?}");
+        // Text that reorders the title bar is removed, ordinary Unicode is kept.
+        assert_eq!(window_title("x\u{202e}gnp.exe", ""), "xgnp.exe - Metis");
+        assert_eq!(
+            window_title("Xin chào thế giới", ""),
+            "Xin chào thế giới - Metis"
+        );
+        let long = window_title(&"a".repeat(500), "");
+        assert_eq!(long.chars().count(), TITLE_CHARS + " - Metis".len());
+    }
     use crate::engine::Link;
 
     fn link(line: usize) -> Link {
