@@ -1,4 +1,6 @@
 //! Network broker: workers never receive sockets or cookie/database access.
+mod document;
+pub use document::{Document, Load};
 mod exchange;
 mod imports;
 mod script_http;
@@ -102,22 +104,31 @@ fn transport_failure(error: &anyhow::Error) -> Option<String> {
         .map(|status| format!("HTTP {}", status.as_u16()))
         .or_else(|| transport.then(|| "Request failed".into()))
 }
-fn read(response: reqwest::blocking::Response, limit: usize) -> Result<String> {
-    let mut consumed = 0;
-    read_counted(response, limit, &mut consumed)
+/// A cancelled transfer may still be waiting on a blocking read. Stop at
+/// the next chunk instead of buffering the rest of the old tab's response.
+struct Body<R> {
+    reader: R,
+    cancelled: Option<Arc<std::sync::atomic::AtomicBool>>,
 }
-fn read_counted(
-    response: reqwest::blocking::Response,
-    limit: usize,
-    consumed: &mut usize,
-) -> Result<String> {
-    read_active(response, limit, consumed, None)
+impl<R: Read> Read for Body<R> {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        if self
+            .cancelled
+            .as_ref()
+            .is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Acquire))
+        {
+            return Err(std::io::ErrorKind::ConnectionAborted.into());
+        }
+        self.reader.read(buffer)
+    }
 }
+
 fn read_active(
     response: reqwest::blocking::Response,
     limit: usize,
     consumed: &mut usize,
     activity: Option<&Activity>,
+    cancelled: Option<Arc<std::sync::atomic::AtomicBool>>,
 ) -> Result<String> {
     let content_type = response
         .headers()
@@ -125,7 +136,15 @@ fn read_active(
         .and_then(|v| v.to_str().ok())
         .unwrap_or("");
     let encoding = resource_encoding(content_type);
-    let bytes = read_active_bytes(response, limit, consumed, activity)?;
+    let bytes = read_active_bytes(
+        Body {
+            reader: response,
+            cancelled,
+        },
+        limit,
+        consumed,
+        activity,
+    )?;
     let (decoded, _, _) = encoding.decode(&bytes);
     *consumed = (*consumed).max(decoded.len().min(limit));
     if decoded.len() > limit {
@@ -212,7 +231,7 @@ fn guarded<T: Send + 'static>(
     }
 }
 fn read_active_bytes(
-    response: reqwest::blocking::Response,
+    response: impl Read,
     limit: usize,
     consumed: &mut usize,
     activity: Option<&Activity>,
@@ -241,19 +260,30 @@ fn read_active_bytes(
     }
     Ok(bytes)
 }
-fn read_image(response: reqwest::blocking::Response) -> Result<Vec<u8>> {
+fn read_image(
+    response: reqwest::blocking::Response,
+    cancelled: Option<Arc<std::sync::atomic::AtomicBool>>,
+) -> Result<Vec<u8>> {
     let limit = metis_engine::media::MAX_ENCODED;
     if response.content_length().is_some_and(|n| n > limit as u64) {
         bail!("Image exceeds 4 MiB encoded limit");
     }
     let mut bytes = Vec::new();
-    response.take((limit + 1) as u64).read_to_end(&mut bytes)?;
+    Body {
+        reader: response,
+        cancelled,
+    }
+    .take((limit + 1) as u64)
+    .read_to_end(&mut bytes)?;
     if bytes.len() > limit {
         bail!("Image exceeds 4 MiB encoded limit");
     }
     Ok(bytes)
 }
-fn read_video(response: reqwest::blocking::Response) -> Result<Vec<u8>> {
+fn read_video(
+    response: reqwest::blocking::Response,
+    cancelled: Option<Arc<std::sync::atomic::AtomicBool>>,
+) -> Result<Vec<u8>> {
     if response
         .content_length()
         .is_some_and(|n| n > crate::video::MAX_ENCODED as u64)
@@ -261,9 +291,12 @@ fn read_video(response: reqwest::blocking::Response) -> Result<Vec<u8>> {
         bail!("Video exceeds 16 MiB preview limit");
     }
     let mut bytes = Vec::with_capacity(crate::video::MAX_ENCODED + 1);
-    response
-        .take((crate::video::MAX_ENCODED + 1) as u64)
-        .read_to_end(&mut bytes)?;
+    Body {
+        reader: response,
+        cancelled,
+    }
+    .take((crate::video::MAX_ENCODED + 1) as u64)
+    .read_to_end(&mut bytes)?;
     if bytes.len() > crate::video::MAX_ENCODED {
         bail!("Video exceeds 16 MiB preview limit");
     }
@@ -386,6 +419,7 @@ impl Broker {
         self.key = key;
     }
     pub fn suspend(&mut self) {
+        self.transfers.abandon();
         self.active = None;
     }
     pub fn close(&mut self, id: u64) {
@@ -393,7 +427,7 @@ impl Broker {
         self.cache.retain(|(tab, _), _| *tab != id);
         self.images.retain(|(tab, _), _| *tab != id);
         if self.active.as_ref().is_some_and(|(key, _)| key.0 == id) {
-            self.active = None;
+            self.suspend();
         }
     }
     pub fn take_commits(&mut self) -> Vec<crate::protocol::NavigationCommit> {
@@ -433,6 +467,7 @@ impl Broker {
             .context("Document is no longer cached; reload the page")?;
         let resumed = self.active.as_ref().is_none_or(|(key, _)| *key != self.key);
         if resumed {
+            self.transfers.abandon();
             self.active = None;
             let mut worker = crate::worker::Worker::spawn(&cached.request.limits)?;
             worker.render(&cached.request)?;
@@ -449,6 +484,7 @@ impl Broker {
             .as_ref()
             .is_some_and(|(_, worker)| !worker.healthy())
         {
+            self.transfers.abandon();
             self.active = None;
         }
         let mut reply = result?;
@@ -552,15 +588,11 @@ impl Broker {
                     }
                     next
                 } else {
-                    self.cookies.context(Some(&cached.url), true, true);
-                    let outcome = self.load_page(
-                        target.as_str(),
-                        width,
-                        height,
-                        cached.request.javascript,
-                        None,
-                        true,
-                    )?;
+                    let document = self
+                        .prepare_transfer(target.as_str(), Some(&cached.url), None, true, true)?
+                        .run(None)?;
+                    let outcome =
+                        self.render_document(document, width, height, cached.request.javascript)?;
                     match outcome {
                         Outcome::Page(page) => crate::protocol::Reply {
                             id: 0,
@@ -624,15 +656,14 @@ impl Broker {
         self.save_cookies(reply.page.as_mut());
         Ok(reply)
     }
-    pub fn load(
+    pub fn begin_load(
         &mut self,
         address: &str,
         width: usize,
         height: usize,
-        javascript: bool,
         initiator: Option<&str>,
         submission: Option<Submission>,
-    ) -> Result<Outcome> {
+    ) -> Result<Load> {
         self.chains
             .insert(self.key.0, (0, std::time::Instant::now()));
         self.commits.clear();
@@ -670,16 +701,11 @@ impl Broker {
                 }
                 let reply = self.follow_navigation(reply, width, height)?;
                 self.commits = reply.commits;
-                return Ok(Outcome::Page(Box::new(
+                return Ok(Load::Fragment(Box::new(
                     reply.page.context("Missing fragment page")?,
                 )));
             }
         }
-        self.cookies.context(
-            initiator,
-            true,
-            submission.as_ref().is_none_or(|s| s.method == "GET"),
-        );
         let downloads_allowed = initiator.is_none()
             || self
                 .cache
@@ -689,14 +715,25 @@ impl Broker {
                     crate::csp::Policy::new(&cached.request.base_url, &cached.request.csp)
                         .download()
                 });
-        let result = self
-            .load_page(address, width, height, javascript, submission, false)
-            .and_then(|outcome| {
-                if matches!(&outcome, Outcome::Download(_)) && !downloads_allowed {
-                    bail!("Downloads blocked by page sandbox policy");
-                }
-                Ok(outcome)
-            });
+        Ok(Load::Fetch(Box::new(self.prepare_transfer(
+            address,
+            initiator,
+            submission,
+            false,
+            downloads_allowed,
+        )?)))
+    }
+    pub fn finish_load(
+        &mut self,
+        document: Result<Document>,
+        width: usize,
+        height: usize,
+        javascript: bool,
+    ) -> Result<Outcome> {
+        self.commits.clear();
+        self.download = None;
+        let result =
+            document.and_then(|document| self.render_document(document, width, height, javascript));
         if matches!(&result, Ok(Outcome::Download(_))) {
             // A download does not replace the current document or its VM.
             if let Some(old_key) = self.images.keys().copied().find(|key| key.0 == self.key.0) {
@@ -766,7 +803,7 @@ impl Broker {
         let reply = if self.cache.contains_key(&self.key) {
             self.command(command)?
         } else {
-            self.active = None;
+            self.suspend();
             crate::worker::Worker::spawn(&self.limits)?.request(command)?
         };
         reply.frame.context("Image decoder returned no frame")
@@ -842,7 +879,7 @@ impl Broker {
             })
             .send();
             self.save_cookies(None);
-            read_image(result?.response.error_for_status()?)?
+            read_image(result?.response.error_for_status()?, None)?
         };
         self.remember_image(bytes, address.into(), columns, rows)
     }
@@ -893,187 +930,52 @@ impl Broker {
         {
             bail!("Resource is not a video");
         }
-        let bytes = read_video(response)?;
+        let bytes = read_video(response, None)?;
         crate::video::decode(&bytes, columns, rows)
     }
-    fn load_page(
+    fn render_document(
         &mut self,
-        address: &str,
+        document: Document,
         width: usize,
         height: usize,
         javascript: bool,
-        submission: Option<Submission>,
-        script_navigation: bool,
     ) -> Result<Outcome> {
-        let mut url = url::Url::parse(address)?;
-        http_url(&url)?;
-        let form_origin = if let Some(form) = &submission {
-            let source = url::Url::parse(&form.source)?;
-            if let Some(cached) = self
-                .cache
-                .iter()
-                .find(|((id, _), c)| *id == self.key.0 && c.url == source.as_str())
-                .map(|(_, c)| c)
-            {
-                if !crate::csp::Policy::new(&cached.request.base_url, &cached.request.csp)
-                    .form(&url)
-                {
-                    bail!("Form action blocked by CSP");
-                }
+        let text = match document {
+            Document::Download(response) => return Ok(Outcome::Download(response)),
+            Document::Image(bytes, final_url) => {
+                self.suspend();
+                let frame = self.remember_image(bytes, final_url.to_string(), width, height)?;
+                self.cache.retain(|(id, _), _| *id != self.key.0);
+                return Ok(Outcome::Image {
+                    frame,
+                    url: final_url.to_string(),
+                });
             }
-            if source.origin() != url.origin()
-                || !matches!(form.method.as_str(), "GET" | "POST")
-                || form.fields.len() > 256
-                || form
-                    .fields
-                    .iter()
-                    .map(|(k, v)| k.len() + v.len())
-                    .sum::<usize>()
-                    > 65_536
-            {
-                bail!("Form submission rejected by origin or size policy");
+            Document::Video(bytes, final_url) => {
+                self.suspend();
+                let clip = crate::video::decode(&bytes, width, height)?;
+                self.cache.retain(|(id, _), _| *id != self.key.0);
+                self.images.retain(|(id, _), _| *id != self.key.0);
+                return Ok(Outcome::Video {
+                    clip,
+                    url: final_url.to_string(),
+                });
             }
-            Some(source.origin())
-        } else {
-            None
+            Document::Text(text) => text,
         };
-        // HTTP requests omit fragments, but the committed document URL retains
-        // the initiating fragment (or an explicit redirect fragment).
-        let timeout = self
-            .chains
-            .get(&self.key.0)
-            .map(|(_, start)| std::time::Duration::from_secs(20).saturating_sub(start.elapsed()))
-            .unwrap_or(std::time::Duration::from_secs(15))
-            .min(std::time::Duration::from_secs(15));
-        if timeout.is_zero() {
-            bail!("Automatic navigation deadline exceeded");
-        }
-        let (method, body) = match &submission {
-            Some(form) => {
-                let encoded = url::form_urlencoded::Serializer::new(String::new())
-                    .extend_pairs(&form.fields)
-                    .finish();
-                if form.method == "POST" {
-                    (reqwest::Method::POST, Some(encoded))
-                } else {
-                    url.set_query(Some(&encoded));
-                    (reqwest::Method::GET, None)
-                }
-            }
-            None => (reqwest::Method::GET, None),
-        };
-        let mut exchange = Exchange::new(&self.clients.site, method, url, timeout)
-            .cookies(self.cookies.clone())
-            .header(
-                reqwest::header::ACCEPT,
-                "text/html,application/xhtml+xml,*/*;q=0.8",
-            )?;
-        if let Some(body) = body {
-            if let Some(origin) = &form_origin {
-                exchange =
-                    exchange.header(reqwest::header::ORIGIN, &origin.ascii_serialization())?;
-            }
-            exchange = exchange
-                .header(
-                    reqwest::header::CONTENT_TYPE,
-                    "application/x-www-form-urlencoded",
-                )?
-                .body(body.into_bytes());
-        }
-        let exchange = exchange.follow(move |next| {
-            if http_url(next).is_err()
-                || form_origin
-                    .as_ref()
-                    .is_some_and(|origin| *origin != next.origin())
-            {
-                bail!("Disallowed redirect");
-            }
-            Ok(())
-        });
-        let navigation_start = std::time::Instant::now();
-        let time_origin_ms = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .ok()
-            .and_then(|duration| u64::try_from(duration.as_millis()).ok());
-        let elapsed_ms = || navigation_start.elapsed().as_millis().min(120_000) as u32;
-        let exchange::Answer {
-            response,
+        let document::Text {
+            html,
+            is_html,
+            headers,
+            final_url,
+            status,
             redirected,
-            fragment,
-        } = exchange.send()?;
-        let response_start_ms = elapsed_ms();
-        let status = response.status();
-        if response
-            .headers()
-            .get("content-disposition")
-            .and_then(|v| v.to_str().ok())
-            .is_some_and(|v| v.to_ascii_lowercase().starts_with("attachment"))
-        {
-            return Ok(Outcome::Download(response.error_for_status()?));
-        }
-        let mut final_url = response.url().clone();
-        final_url.set_fragment(fragment.as_deref());
-        http_url(&final_url)?;
-        let headers: Vec<String> = response
-            .headers()
-            .get_all("content-security-policy")
-            .iter()
-            .map(|v| v.to_str().map(str::to_owned))
-            .collect::<std::result::Result<_, _>>()?;
-        if headers.len() > 16 || headers.iter().any(|s| s.len() > 8192) {
-            bail!("Response security policy exceeds limits");
-        }
-        let content_type = response
-            .headers()
-            .get("content-type")
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or("")
-            .to_ascii_lowercase();
-        if script_navigation
-            && (content_type.starts_with("image/")
-                || content_type.starts_with("video/")
-                || content_type.split(';').next() == Some("application/ogg"))
-        {
-            bail!("Script navigation to media preview unsupported");
-        }
-        if content_type.starts_with("image/") {
-            let bytes = read_image(response.error_for_status()?)?;
-            self.active = None;
-            let frame = self.remember_image(bytes, final_url.to_string(), width, height)?;
-            self.cache.retain(|(id, _), _| *id != self.key.0);
-            return Ok(Outcome::Image {
-                frame,
-                url: final_url.to_string(),
-            });
-        }
-        if content_type.starts_with("video/")
-            || content_type.split(';').next() == Some("application/ogg")
-        {
-            let bytes = read_video(response.error_for_status()?)?;
-            self.active = None;
-            let clip = crate::video::decode(&bytes, width, height)?;
-            self.cache.retain(|(id, _), _| *id != self.key.0);
-            self.images.retain(|(id, _), _| *id != self.key.0);
-            return Ok(Outcome::Video {
-                clip,
-                url: final_url.to_string(),
-            });
-        }
-        if !content_type.is_empty()
-            && !content_type.starts_with("text/")
-            && !content_type.starts_with("application/xhtml+xml")
-        {
-            return Ok(Outcome::Download(response.error_for_status()?));
-        }
-        let mime = content_type.split(';').next().unwrap_or("").trim();
-        let is_html = matches!(mime, "text/html" | "application/xhtml+xml");
-        let html = read(response, self.limits.page_bytes).with_context(|| {
-            format!(
-                "Document read failed ({} byte limit, {} mode)",
-                self.limits.page_bytes, self.limits.mode
-            )
-        })?;
-        let response_end_ms = elapsed_ms();
+            navigation_start,
+            time_origin_ms,
+            response_start_ms,
+            response_end_ms,
+        } = *text;
+        let elapsed_ms = || navigation_start.elapsed().as_millis().min(120_000) as u32;
         let html = if is_html {
             html
         } else {
@@ -1100,7 +1002,7 @@ impl Broker {
         // realm for rejected targets, attachments and failed network reads.
         // Once a replacement document is admitted, reap its worker before the
         // discovery pass so the broker never owns two live renderer processes.
-        self.active = None;
+        self.suspend();
         let mut page = crate::render_request(&request)?;
         append_document_policies(&mut request.csp, &page.policies)?;
         let policy = crate::csp::Policy::new(final_url.as_str(), &request.csp);
@@ -1110,7 +1012,7 @@ impl Broker {
         } else {
             final_url.clone()
         };
-        self.cookies.context(Some(final_url.as_str()), false, true);
+        let page_cookies = Arc::new(self.cookies.fork(Some(final_url.as_str()), false));
         let allowed_origin = final_url.origin();
         let start = std::time::Instant::now();
         let mut total = 0;
@@ -1177,7 +1079,7 @@ impl Broker {
             steps.push(Step::Fetch(jobs.len()));
             jobs.push((index, target, cross_origin));
         }
-        let (clients, cookies) = (&self.clients, &self.cookies);
+        let (clients, cookies) = (&self.clients, &page_cookies);
         let resource_cache = &self.resource_cache;
         let resource_bytes = self.limits.resource_bytes;
         let limit_mode = self.limits.mode;
@@ -1372,7 +1274,8 @@ impl Broker {
                         let available = resource_bytes;
                         let (read, used) = guarded(STALL, move |activity| {
                             let mut used = 0;
-                            let read = read_active(response, available, &mut used, Some(activity));
+                            let read =
+                                read_active(response, available, &mut used, Some(activity), None);
                             (read, used)
                         })?;
                         consumed = used;
@@ -1468,7 +1371,7 @@ impl Broker {
                 .collect();
             let mut fetcher = imports::ImportFetcher {
                 client: &self.clients.site,
-                cookies: &self.cookies,
+                cookies: &page_cookies,
                 policy: &policy,
                 cache: &self.resource_cache,
                 partition: &document_origin,
@@ -1583,6 +1486,29 @@ fn dispatch_order(is_script: &[bool]) -> Vec<usize> {
 mod dispatch_tests {
     use super::{bound_completed_downloads, dispatch_order};
 
+    #[test]
+    fn cancelled_document_body_stops_before_the_next_read() {
+        use std::{
+            io::Read,
+            sync::{
+                atomic::{AtomicBool, Ordering},
+                Arc,
+            },
+        };
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let mut body = super::Body {
+            reader: &b"old page"[..],
+            cancelled: Some(cancelled.clone()),
+        };
+        let mut first = [0; 3];
+        body.read_exact(&mut first).unwrap();
+        cancelled.store(true, Ordering::Release);
+        assert_eq!(
+            body.read(&mut first).unwrap_err().kind(),
+            std::io::ErrorKind::ConnectionAborted
+        );
+        assert_eq!(body.reader, b" page");
+    }
     #[test]
     fn late_high_priority_download_evicts_lower_priority_bodies_and_preserves_charges() {
         let mut outputs = vec![

@@ -103,7 +103,7 @@ impl ImportFetcher<'_> {
                 crate::resource_cache::unix_now(),
             );
             let mut used = 0;
-            let body = read_active(response, limit, &mut used, Some(activity))?;
+            let body = read_active(response, limit, &mut used, Some(activity), None)?;
             Ok((mime, meta, body, used))
         })
         .ok()?;

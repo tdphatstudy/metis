@@ -1,3 +1,4 @@
+mod loader;
 use crate::{
     clean,
     engine::{Link, Page},
@@ -166,8 +167,8 @@ enum Task {
     PreviewVideo { token: u64 },
     ResizeImage { preview: Option<u64> },
     Worker(crate::protocol::Command),
-    Suspend,
-    Close,
+    Activate { closed: Option<u64> },
+    Loaded(Box<Result<crate::network::Document>>),
 }
 enum After {
     Navigate(String, String),
@@ -213,6 +214,21 @@ struct Response {
     navigation: bool,
     acknowledged: Vec<crate::protocol::FieldUpdate>,
     after: Option<After>,
+}
+fn activate_tab(
+    tx: &mpsc::SyncSender<Request>,
+    tab: &Tab,
+    closed: Option<u64>,
+    status: &mut String,
+) -> bool {
+    if tx
+        .try_send(Request::operation(tab, Task::Activate { closed }, None))
+        .is_err()
+    {
+        *status = "Load queue full; try switching tabs again.".into();
+        return false;
+    }
+    true
 }
 fn send_command(
     tx: &mpsc::SyncSender<Request>,
@@ -265,122 +281,14 @@ pub fn run<B: Backend<Error = std::io::Error>>(
         ""
     };
     let mut setting_index = 0usize;
-    let mut broker =
+    let broker =
         crate::network::Broker::new(&crate::root()?.join(profile), effective_limits.clone())?;
     let cookies = broker.cookies();
     let mut confirm_clear_cookies = false;
     let download_manager =
         crate::downloads::Manager::new(&crate::root()?.join(profile), cookies.clone())?;
     let downloads = download_manager.handle.clone();
-    let loader_downloads = downloads.clone();
-    let (tx, rx) = mpsc::sync_channel::<Request>(8);
-    let (results, responses) = mpsc::sync_channel::<Response>(8);
-    std::thread::spawn(move || {
-        while let Ok(r) = rx.recv() {
-            broker.select((r.id, r.generation));
-            let navigation = matches!(r.task, Task::Load);
-            let acknowledged = match &r.task {
-                Task::Worker(crate::protocol::Command::Fields { fields, .. }) => fields.clone(),
-                _ => Vec::new(),
-            };
-            let video_preview = matches!(&r.task, Task::PreviewVideo { .. });
-            let preview = match &r.task {
-                Task::PreviewImage { token } | Task::PreviewVideo { token } => Some(*token),
-                Task::ResizeImage { preview } => *preview,
-                _ => None,
-            };
-            let mut download = None;
-            let mut video = None;
-            let result = match r.task {
-                Task::Load => broker
-                    .load(
-                        &r.url,
-                        r.width,
-                        r.height,
-                        r.javascript,
-                        r.initiator.as_deref(),
-                        r.submission,
-                    )
-                    .and_then(|outcome| {
-                        let mut image = None;
-                        let page = match outcome {
-                            crate::network::Outcome::Page(page) => Some(*page),
-                            crate::network::Outcome::Image { frame, url } => {
-                                let page = image_page(&frame, url);
-                                image = Some(frame);
-                                Some(page)
-                            }
-                            crate::network::Outcome::Video { clip, url } => {
-                                let page = Page {
-                                    version: 1,
-                                    title: "Video preview".into(),
-                                    url,
-                                    lines: vec!["Video preview".into()],
-                                    ..Page::default()
-                                };
-                                video = Some(clip);
-                                Some(page)
-                            }
-                            crate::network::Outcome::Download(response) => {
-                                download = Some(loader_downloads.prepared(response)?);
-                                None
-                            }
-                        };
-                        Ok(crate::protocol::Reply {
-                            id: 0,
-                            navigation: None,
-                            script_http: Vec::new(),
-                            import_targets: Vec::new(),
-                            commits: broker.take_commits(),
-                            page,
-                            frame: image,
-                            prevented: false,
-                            error: None,
-                        })
-                    }),
-                Task::PreviewVideo { .. } => {
-                    broker.preview_video(&r.url, r.width, r.height).map(|clip| {
-                        video = Some(clip);
-                        image_reply_none()
-                    })
-                }
-                Task::PreviewImage { .. } => broker
-                    .preview_image(&r.url, r.width, r.height)
-                    .map(image_reply),
-                Task::ResizeImage { .. } => broker.resize_image(r.width, r.height).map(image_reply),
-                Task::Worker(command) => broker.command(command),
-                Task::Suspend => {
-                    broker.suspend();
-                    continue;
-                }
-                Task::Close => {
-                    broker.close(r.id);
-                    continue;
-                }
-            }
-            .map_err(|e| format!("{e:#}"));
-            if let Some(response) = broker.take_download() {
-                download = loader_downloads.prepared(response).ok();
-            }
-            if results
-                .send(Response {
-                    video_preview,
-                    video,
-                    download,
-                    preview,
-                    id: r.id,
-                    generation: r.generation,
-                    result,
-                    navigation,
-                    acknowledged,
-                    after: r.after,
-                })
-                .is_err()
-            {
-                break;
-            }
-        }
-    });
+    let (tx, responses) = loader::start(broker, downloads.clone())?;
     let mut tabs = vec![Tab::home(1, profile)];
     let mut active = 0usize;
     let mut next_id = 2;
@@ -1310,8 +1218,11 @@ pub fn run<B: Backend<Error = std::io::Error>>(
                 );
                 continue;
             }
-            let _ = tx.try_send(Request::operation(&tabs[active], Task::Suspend, None));
-            tabs.push(Tab::home(next_id, profile));
+            let new_tab = Tab::home(next_id, profile);
+            if !activate_tab(&tx, &new_tab, None, &mut status) {
+                continue;
+            }
+            tabs.push(new_tab);
             next_id += 1;
             active = tabs.len() - 1;
             mode = Mode::Address;
@@ -1319,13 +1230,25 @@ pub fn run<B: Backend<Error = std::io::Error>>(
             continue;
         }
         if ctrl && key.code == KeyCode::Char('w') {
-            let _ = tx.try_send(Request::operation(&tabs[active], Task::Close, None));
+            let closed = Some(tabs[active].id);
             if tabs.len() == 1 {
-                tabs[0] = Tab::home(next_id, profile);
+                let new_tab = Tab::home(next_id, profile);
+                if !activate_tab(&tx, &new_tab, closed, &mut status) {
+                    continue;
+                }
+                tabs[0] = new_tab;
                 next_id += 1;
                 mode = Mode::Address;
                 input.clear();
             } else {
+                let next = if active + 1 < tabs.len() {
+                    active + 1
+                } else {
+                    active - 1
+                };
+                if !activate_tab(&tx, &tabs[next], closed, &mut status) {
+                    continue;
+                }
                 tabs.remove(active);
                 active = active.min(tabs.len() - 1);
                 mode = Mode::Browse;
@@ -1333,7 +1256,11 @@ pub fn run<B: Backend<Error = std::io::Error>>(
             continue;
         }
         if key.code == KeyCode::F(6) || (ctrl && key.code == KeyCode::Tab) {
-            active = (active + 1) % tabs.len();
+            let next = (active + 1) % tabs.len();
+            if next != active && !activate_tab(&tx, &tabs[next], None, &mut status) {
+                continue;
+            }
+            active = next;
             if !tabs[active].page.url.is_empty() {
                 let width = terminal.size()?.width as usize;
                 send_command(
@@ -1342,8 +1269,6 @@ pub fn run<B: Backend<Error = std::io::Error>>(
                     crate::protocol::Command::Resize { width },
                     None,
                 );
-            } else {
-                let _ = tx.try_send(Request::operation(&tabs[active], Task::Suspend, None));
             }
             mode = Mode::Browse;
             continue;

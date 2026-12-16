@@ -20,6 +20,12 @@ MODULE = (pathlib.Path(__file__).resolve().parents[1] / 'crates/metis-engine/src
 DATA = b'Location download data\n' * 1024
 
 
+# Keep an HTTP body or response headers pending until another tab has rendered.
+started = threading.Event()
+release = threading.Event()
+sent = threading.Event()
+
+
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         path = urlsplit(self.path).path
@@ -28,7 +34,31 @@ class Handler(BaseHTTPRequestHandler):
         headers = {}
         title = path
         body = '<h1>Navigation landing</h1>'
-        if path == '/module-only':
+        if path == '/held':
+            data = b'<h1>Background document ready</h1>'
+            self.send_response(200)
+            self.send_header('Content-Type', 'text/html')
+            self.send_header('Content-Length', str(len(data)))
+            self.end_headers()
+            started.set()
+            if release.wait(12):
+                self.wfile.write(data)
+                sent.set()
+            return
+        elif path == '/obsolete':
+            started.set()
+            if release.wait(12):
+                self.send_response(302)
+                self.send_header('Location', '/forbidden-late')
+                self.send_header('Set-Cookie', 'late=1; Path=/')
+                self.end_headers()
+                sent.set()
+            return
+        elif path == '/foreground':
+            body = """<button id=b>Foreground 0</button><script>
+            let clicks=0; const b=document.getElementById('b');
+            b.onclick=()=>b.textContent='Foreground '+(++clicks);</script>"""
+        elif path == '/module-only':
             initial = {'href': origin + '/module-only#start', 'origin': origin, 'protocol': 'http:',
                        'host': f'127.0.0.1:{self.server.server_port}', 'hostname': '127.0.0.1',
                        'port': str(self.server.server_port), 'pathname': '/module-only', 'search': '', 'hash': '#start'}
@@ -147,6 +177,40 @@ try:
             if args.module_only:
                 visit('/module-only', 'Location module verified under CSP')
             else:
+                session.send(('\x0c' + base + '/held\r').encode())
+                assert started.wait(5), 'slow body did not start'
+                session.send(b'\x14')
+                session.wait_for('Welcome to Metis')
+                session.send((base + '/foreground\r').encode())
+                session.wait_for('Foreground 0', 6)
+                session.send(b'\r')
+                session.wait_for('Foreground 1')
+                release.set()
+                assert sent.wait(5)
+                # A background completion must not replace the foreground VM.
+                time.sleep(.3)
+                session.send(b'\r')
+                session.wait_for('Foreground 2')
+                session.send(b'\x1b[17~')
+                session.wait_for('Background document ready')
+                assert sum(path == '/held' for path, _ in server.requests) == 1
+                for close in (False, True):
+                    started.clear()
+                    release.clear()
+                    sent.clear()
+                    session.send(('\x0c' + base + '/obsolete\r').encode())
+                    assert started.wait(5)
+                    if close:
+                        session.send(b'\x17')
+                        session.wait_for('Foreground')
+                    else:
+                        visit('/start', 'Navigation start')
+                    release.set()
+                    assert sent.wait(5)
+                    time.sleep(.2)
+                    visit('/landing', 'Navigation landing')
+                    assert 'late=1' not in server.requests[-1][1], server.requests
+                    assert not any(path == '/forbidden-late' for path, _ in server.requests)
                 visit('/metadata?value=1#start', 'Final document URL metadata verified')
                 session.send(('\x0c' + base + '/http-redirect\r').encode()); session.wait_loaded(base + '/metadata?value=1#start'); session.wait_for('Final document URL metadata verified')
                 session.send(('\x0c' + base + '/timer-auto\r').encode()); session.wait_loaded(base + '/landing'); session.wait_for('Navigation landing')
@@ -208,4 +272,5 @@ try:
             session.close()
     print('PASS: Location module under nonce CSP' if args.module_only else 'PASS: Location metadata, assign/replace/reload/automatic navigation, request-time base/CSP, fragments/events/VM/back stack, scheme/credential rejection, cookies, loops, attachments and recovery')
 finally:
+    release.set()
     server.shutdown(); server.server_close()

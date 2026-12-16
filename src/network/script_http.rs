@@ -45,6 +45,17 @@ pub(super) struct Transfers {
     sender: mpsc::Sender<(Realm, ScriptHttpResult)>,
     finished: mpsc::Receiver<(Realm, ScriptHttpResult)>,
 }
+impl Transfers {
+    pub(super) fn abandon(&mut self) {
+        self.abandoned.store(true, Ordering::Release);
+        // Drop queued requests and already buffered bodies. Keep counting
+        // abandoned threads until the OS returns from their blocking I/O.
+        *self = Self {
+            threads: self.threads.clone(),
+            ..Self::default()
+        };
+    }
+}
 impl Default for Transfers {
     fn default() -> Self {
         let (sender, finished) = mpsc::channel();
@@ -118,11 +129,8 @@ impl Broker {
     pub(super) fn start_script_http(&mut self, requests: Vec<ScriptHttpRequest>) {
         let realm = self.realm();
         if self.transfers.realm != realm {
+            self.transfers.abandon();
             self.transfers.realm = realm;
-            self.transfers.abandoned.store(true, Ordering::Relaxed);
-            self.transfers.abandoned = Arc::default();
-            self.transfers.running = 0;
-            self.transfers.waiting.clear();
         }
         self.transfers.waiting.extend(requests);
         while self.transfers.running < MAX_RUNNING
@@ -340,6 +348,7 @@ impl Job {
             self.target.clone(),
             deadline.saturating_duration_since(Instant::now()),
         );
+        exchange.cancel_on(self.abandoned.clone());
         for (name, value) in &self.request.headers {
             exchange = exchange.header(HeaderName::from_bytes(name.as_bytes())?, value)?;
         }
@@ -546,7 +555,7 @@ impl Job {
         if requested.is_empty() {
             return Ok(());
         }
-        let answer = Exchange::new(
+        let mut preflight = Exchange::new(
             &self.client,
             reqwest::Method::OPTIONS,
             self.target.clone(),
@@ -555,9 +564,9 @@ impl Job {
         .header(header::ACCEPT, "*/*")?
         .header(header::ORIGIN, origin)?
         .header(header::ACCESS_CONTROL_REQUEST_METHOD, &self.request.method)?
-        .header(header::ACCESS_CONTROL_REQUEST_HEADERS, &requested.join(","))?
-        .send()?
-        .response;
+        .header(header::ACCESS_CONTROL_REQUEST_HEADERS, &requested.join(","))?;
+        preflight.cancel_on(self.abandoned.clone());
+        let answer = preflight.send()?.response;
         if !answer.status().is_success()
             || !preflight_grants(
                 answer.headers(),

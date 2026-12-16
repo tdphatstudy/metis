@@ -1,0 +1,244 @@
+//! Schedule document transfers separately from the single renderer. Each tab
+//! owns at most one pending navigation. A background body waits for activation
+//! so that completing it cannot evict the foreground page's live JS realm.
+use super::{image_page, image_reply, image_reply_none, Page, Request, Response, Task};
+use crate::network::{Broker, Load, Outcome};
+use anyhow::{bail, Context, Result};
+use std::{
+    collections::HashMap,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc, Arc, Weak,
+    },
+};
+
+type Sender = mpsc::SyncSender<Request>;
+pub(super) fn start(
+    broker: Broker,
+    downloads: crate::downloads::Handle,
+) -> Result<(Arc<Sender>, mpsc::Receiver<Response>)> {
+    let (tx, rx) = mpsc::sync_channel(8);
+    let tx = Arc::new(tx);
+    let (results, responses) = mpsc::sync_channel(8);
+    let sender = Arc::downgrade(&tx);
+    std::thread::Builder::new()
+        .name("metis-broker".into())
+        .spawn(move || run(broker, downloads, sender, rx, results))?;
+    Ok((tx, responses))
+}
+
+// Includes abandoned transfers still waiting for blocking I/O to finish.
+const MAX_TRANSFERS: usize = 8;
+#[derive(Default)]
+struct Transfers {
+    running: usize,
+    pending: HashMap<u64, (u64, Arc<AtomicBool>)>,
+    waiting: HashMap<u64, Request>,
+}
+impl Transfers {
+    fn cancel(&mut self, tab: u64) {
+        self.waiting.remove(&tab);
+        if let Some((_, cancel)) = self.pending.remove(&tab) {
+            cancel.store(true, Ordering::Release);
+        }
+    }
+    fn dispatch(
+        &mut self,
+        request: &Request,
+        sender: Weak<Sender>,
+        fetch: impl FnOnce(Arc<AtomicBool>) -> Result<crate::network::Document> + Send + 'static,
+    ) -> Result<()> {
+        if self.running >= MAX_TRANSFERS {
+            bail!("Too many document transfers; retry shortly");
+        }
+        let cancel = Arc::new(AtomicBool::new(false));
+        let flag = cancel.clone();
+        let (id, generation, width, height, javascript) = (
+            request.id,
+            request.generation,
+            request.width,
+            request.height,
+            request.javascript,
+        );
+        std::thread::Builder::new()
+            .name("metis-document".into())
+            .spawn(move || {
+                let document =
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| fetch(flag)))
+                        .unwrap_or_else(|_| Err(anyhow::anyhow!("Document transfer failed")));
+                if let Some(sender) = sender.upgrade() {
+                    let _ = sender.send(Request {
+                        task: Task::Loaded(Box::new(document)),
+                        id,
+                        generation,
+                        width,
+                        height,
+                        javascript,
+                        url: String::new(),
+                        after: None,
+                        initiator: None,
+                        submission: None,
+                    });
+                }
+            })
+            .context("Cannot start document transfer")?;
+        self.running += 1;
+        self.pending.insert(id, (generation, cancel));
+        Ok(())
+    }
+}
+
+fn run(
+    mut broker: Broker,
+    downloads: crate::downloads::Handle,
+    sender: Weak<Sender>,
+    rx: mpsc::Receiver<Request>,
+    results: mpsc::SyncSender<Response>,
+) {
+    let mut transfers = Transfers::default();
+    let mut active = 1;
+    while let Ok(mut r) = rx.recv() {
+        match r.task {
+            Task::Activate { closed } => {
+                if let Some(tab) = closed {
+                    transfers.cancel(tab);
+                    broker.close(tab);
+                }
+                broker.suspend();
+                active = r.id;
+                let Some(ready) = transfers.waiting.remove(&active) else {
+                    continue;
+                };
+                r = ready;
+            }
+            Task::Loaded(_) => {
+                transfers.running -= 1;
+                if transfers
+                    .pending
+                    .get(&r.id)
+                    .is_none_or(|(generation, _)| *generation != r.generation)
+                {
+                    continue;
+                }
+                transfers.pending.remove(&r.id);
+                if active != r.id {
+                    transfers.waiting.insert(r.id, r);
+                    continue;
+                }
+            }
+            _ => {}
+        }
+        broker.select((r.id, r.generation));
+        let acknowledged = match &r.task {
+            Task::Worker(crate::protocol::Command::Fields { fields, .. }) => fields.clone(),
+            _ => Vec::new(),
+        };
+        let video_preview = matches!(&r.task, Task::PreviewVideo { .. });
+        let preview = match &r.task {
+            Task::PreviewImage { token } | Task::PreviewVideo { token } => Some(*token),
+            Task::ResizeImage { preview } => *preview,
+            _ => None,
+        };
+        let mut download = None;
+        let mut video = None;
+        let navigation = matches!(r.task, Task::Load | Task::Loaded(_));
+        let mut page_reply =
+            |broker: &mut Broker, outcome: Outcome| -> Result<crate::protocol::Reply> {
+                let mut image = None;
+                let page = match outcome {
+                    Outcome::Page(page) => Some(*page),
+                    Outcome::Image { frame, url } => {
+                        let page = image_page(&frame, url);
+                        image = Some(frame);
+                        Some(page)
+                    }
+                    Outcome::Video { clip, url } => {
+                        let page = Page {
+                            version: 1,
+                            title: "Video preview".into(),
+                            url,
+                            lines: vec!["Video preview".into()],
+                            ..Page::default()
+                        };
+                        video = Some(clip);
+                        Some(page)
+                    }
+                    Outcome::Download(response) => {
+                        download = Some(downloads.prepared(response)?);
+                        None
+                    }
+                };
+                Ok(crate::protocol::Reply {
+                    id: 0,
+                    navigation: None,
+                    script_http: Vec::new(),
+                    import_targets: Vec::new(),
+                    commits: broker.take_commits(),
+                    page,
+                    frame: image,
+                    prevented: false,
+                    error: None,
+                })
+            };
+        let result = match r.task {
+            Task::Load => {
+                transfers.cancel(r.id);
+                match broker.begin_load(
+                    &r.url,
+                    r.width,
+                    r.height,
+                    r.initiator.as_deref(),
+                    r.submission.take(),
+                ) {
+                    Ok(Load::Fetch(transfer)) => {
+                        match transfers
+                            .dispatch(&r, sender.clone(), move |cancel| transfer.run(Some(cancel)))
+                        {
+                            Ok(()) => continue,
+                            Err(error) => Err(error),
+                        }
+                    }
+                    Ok(Load::Fragment(page)) => Ok(Outcome::Page(page)),
+                    Err(error) => Err(error),
+                }
+            }
+            .and_then(|outcome| page_reply(&mut broker, outcome)),
+            Task::Loaded(document) => broker
+                .finish_load(*document, r.width, r.height, r.javascript)
+                .and_then(|outcome| page_reply(&mut broker, outcome)),
+            Task::Activate { .. } => unreachable!("handled before dispatch"),
+            Task::PreviewVideo { .. } => {
+                broker.preview_video(&r.url, r.width, r.height).map(|clip| {
+                    video = Some(clip);
+                    image_reply_none()
+                })
+            }
+            Task::PreviewImage { .. } => broker
+                .preview_image(&r.url, r.width, r.height)
+                .map(image_reply),
+            Task::ResizeImage { .. } => broker.resize_image(r.width, r.height).map(image_reply),
+            Task::Worker(command) => broker.command(command),
+        }
+        .map_err(|e| format!("{e:#}"));
+        if let Some(response) = broker.take_download() {
+            download = downloads.prepared(response).ok();
+        }
+        if results
+            .send(Response {
+                video_preview,
+                video,
+                download,
+                preview,
+                id: r.id,
+                generation: r.generation,
+                result,
+                navigation,
+                acknowledged,
+                after: r.after,
+            })
+            .is_err()
+        {
+            break;
+        }
+    }
+}

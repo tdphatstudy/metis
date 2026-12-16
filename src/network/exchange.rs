@@ -12,7 +12,10 @@ use reqwest::{
     Method, StatusCode,
 };
 use std::{
-    sync::Arc,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
     time::{Duration, Instant},
 };
 use url::Url;
@@ -61,6 +64,7 @@ pub struct Exchange {
     body: Option<Vec<u8>>,
     timeout: Duration,
     admit: Option<Admission>,
+    cancelled: Option<Arc<AtomicBool>>,
 }
 
 pub struct Answer {
@@ -81,7 +85,21 @@ impl Exchange {
             body: None,
             timeout,
             admit: None,
+            cancelled: None,
         }
+    }
+    pub fn cancel_on(&mut self, cancelled: Arc<AtomicBool>) {
+        self.cancelled = Some(cancelled);
+    }
+    fn check_active(&self) -> Result<()> {
+        if self
+            .cancelled
+            .as_ref()
+            .is_some_and(|flag| flag.load(Ordering::Acquire))
+        {
+            bail!("Request superseded");
+        }
+        Ok(())
     }
     pub fn cookies(mut self, jar: Arc<crate::cookies::Jar>) -> Self {
         self.jar = Some(jar);
@@ -105,6 +123,7 @@ impl Exchange {
         let deadline = Instant::now() + self.timeout;
         let mut fragment = self.url.fragment().map(str::to_owned);
         for hop in 0.. {
+            self.check_active()?;
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
                 return Err(std::io::Error::from(std::io::ErrorKind::TimedOut).into());
@@ -121,6 +140,8 @@ impl Exchange {
                 request = request.body(body.clone());
             }
             let response = request.send()?;
+            // Ignore late headers, including Set-Cookie and redirects.
+            self.check_active()?;
             if let Some(jar) = &self.jar {
                 let mut set = response.headers().get_all(header::SET_COOKIE).iter();
                 jar.set_cookies(&mut set, &self.url);

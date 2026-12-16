@@ -1,0 +1,253 @@
+//! The broker decides policy before dispatch. Only HTTP and bounded reads
+//! run concurrently. Parsing and all renderer state remain on the serial path.
+use super::{
+    exchange, http_url, read_active, read_image, read_video, Broker, Exchange, Submission,
+};
+use anyhow::{bail, Context, Result};
+use std::{
+    sync::{atomic::AtomicBool, Arc},
+    time::Instant,
+};
+use url::Url;
+
+pub enum Load {
+    Fragment(Box<crate::engine::Page>),
+    Fetch(Box<Transfer>),
+}
+
+pub struct Transfer {
+    exchange: Exchange,
+    page_bytes: usize,
+    mode: crate::limits::ResourceMode,
+    script_navigation: bool,
+    downloads_allowed: bool,
+}
+
+pub enum Document {
+    Text(Box<Text>),
+    Image(Vec<u8>, Url),
+    Video(Vec<u8>, Url),
+    Download(reqwest::blocking::Response),
+}
+
+pub struct Text {
+    pub(super) html: String,
+    pub(super) is_html: bool,
+    pub(super) headers: Vec<String>,
+    pub(super) final_url: Url,
+    pub(super) status: reqwest::StatusCode,
+    pub(super) redirected: bool,
+    pub(super) navigation_start: Instant,
+    pub(super) time_origin_ms: Option<u64>,
+    pub(super) response_start_ms: u32,
+    pub(super) response_end_ms: u32,
+}
+
+impl Broker {
+    pub(super) fn prepare_transfer(
+        &self,
+        address: &str,
+        initiator: Option<&str>,
+        submission: Option<Submission>,
+        script_navigation: bool,
+        downloads_allowed: bool,
+    ) -> Result<Transfer> {
+        let mut url = url::Url::parse(address)?;
+        http_url(&url)?;
+        let form_origin = if let Some(form) = &submission {
+            let source = url::Url::parse(&form.source)?;
+            if let Some(cached) = self
+                .cache
+                .iter()
+                .find(|((id, _), c)| *id == self.key.0 && c.url == source.as_str())
+                .map(|(_, c)| c)
+            {
+                if !crate::csp::Policy::new(&cached.request.base_url, &cached.request.csp)
+                    .form(&url)
+                {
+                    bail!("Form action blocked by CSP");
+                }
+            }
+            if source.origin() != url.origin()
+                || !matches!(form.method.as_str(), "GET" | "POST")
+                || form.fields.len() > 256
+                || form
+                    .fields
+                    .iter()
+                    .map(|(k, v)| k.len() + v.len())
+                    .sum::<usize>()
+                    > 65_536
+            {
+                bail!("Form submission rejected by origin or size policy");
+            }
+            Some(source.origin())
+        } else {
+            None
+        };
+        // HTTP requests omit fragments, but the committed document URL retains
+        // the initiating fragment (or an explicit redirect fragment).
+        let timeout = self
+            .chains
+            .get(&self.key.0)
+            .map(|(_, start)| std::time::Duration::from_secs(20).saturating_sub(start.elapsed()))
+            .unwrap_or(std::time::Duration::from_secs(15))
+            .min(std::time::Duration::from_secs(15));
+        if timeout.is_zero() {
+            bail!("Automatic navigation deadline exceeded");
+        }
+        let jar = self.cookies.fork(initiator, true);
+        if submission
+            .as_ref()
+            .is_some_and(|form| form.method == "POST")
+        {
+            jar.context(initiator, true, false);
+        }
+        let (method, body) = match &submission {
+            Some(form) => {
+                let encoded = url::form_urlencoded::Serializer::new(String::new())
+                    .extend_pairs(&form.fields)
+                    .finish();
+                if form.method == "POST" {
+                    (reqwest::Method::POST, Some(encoded))
+                } else {
+                    url.set_query(Some(&encoded));
+                    (reqwest::Method::GET, None)
+                }
+            }
+            None => (reqwest::Method::GET, None),
+        };
+        let mut exchange = Exchange::new(&self.clients.site, method, url, timeout)
+            .cookies(Arc::new(jar))
+            .header(
+                reqwest::header::ACCEPT,
+                "text/html,application/xhtml+xml,*/*;q=0.8",
+            )?;
+        if let Some(body) = body {
+            if let Some(origin) = &form_origin {
+                exchange =
+                    exchange.header(reqwest::header::ORIGIN, &origin.ascii_serialization())?;
+            }
+            exchange = exchange
+                .header(
+                    reqwest::header::CONTENT_TYPE,
+                    "application/x-www-form-urlencoded",
+                )?
+                .body(body.into_bytes());
+        }
+        let exchange = exchange.follow(move |next| {
+            if http_url(next).is_err()
+                || form_origin
+                    .as_ref()
+                    .is_some_and(|origin| *origin != next.origin())
+            {
+                bail!("Disallowed redirect");
+            }
+            Ok(())
+        });
+        Ok(Transfer {
+            exchange,
+            page_bytes: self.limits.page_bytes,
+            mode: self.limits.mode,
+            script_navigation,
+            downloads_allowed,
+        })
+    }
+}
+
+impl Transfer {
+    pub fn run(mut self, cancelled: Option<Arc<AtomicBool>>) -> Result<Document> {
+        if let Some(flag) = &cancelled {
+            self.exchange.cancel_on(flag.clone());
+        }
+        let navigation_start = std::time::Instant::now();
+        let time_origin_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()
+            .and_then(|duration| u64::try_from(duration.as_millis()).ok());
+        let elapsed_ms = || navigation_start.elapsed().as_millis().min(120_000) as u32;
+        let exchange::Answer {
+            response,
+            redirected,
+            fragment,
+        } = self.exchange.send()?;
+        let response_start_ms = elapsed_ms();
+        let status = response.status();
+        if response
+            .headers()
+            .get("content-disposition")
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| v.to_ascii_lowercase().starts_with("attachment"))
+        {
+            if !self.downloads_allowed {
+                bail!("Downloads blocked by page sandbox policy");
+            }
+            return Ok(Document::Download(response.error_for_status()?));
+        }
+        let mut final_url = response.url().clone();
+        final_url.set_fragment(fragment.as_deref());
+        http_url(&final_url)?;
+        let headers: Vec<String> = response
+            .headers()
+            .get_all("content-security-policy")
+            .iter()
+            .map(|v| v.to_str().map(str::to_owned))
+            .collect::<std::result::Result<_, _>>()?;
+        if headers.len() > 16 || headers.iter().any(|s| s.len() > 8192) {
+            bail!("Response security policy exceeds limits");
+        }
+        let content_type = response
+            .headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if self.script_navigation
+            && (content_type.starts_with("image/")
+                || content_type.starts_with("video/")
+                || content_type.split(';').next() == Some("application/ogg"))
+        {
+            bail!("Script navigation to media preview unsupported");
+        }
+        if content_type.starts_with("image/") {
+            let bytes = read_image(response.error_for_status()?, cancelled)?;
+            return Ok(Document::Image(bytes, final_url));
+        }
+        if content_type.starts_with("video/")
+            || content_type.split(';').next() == Some("application/ogg")
+        {
+            let bytes = read_video(response.error_for_status()?, cancelled)?;
+            return Ok(Document::Video(bytes, final_url));
+        }
+        if !content_type.is_empty()
+            && !content_type.starts_with("text/")
+            && !content_type.starts_with("application/xhtml+xml")
+        {
+            if !self.downloads_allowed {
+                bail!("Downloads blocked by page sandbox policy");
+            }
+            return Ok(Document::Download(response.error_for_status()?));
+        }
+        let mime = content_type.split(';').next().unwrap_or("").trim();
+        let is_html = matches!(mime, "text/html" | "application/xhtml+xml");
+        let html =
+            read_active(response, self.page_bytes, &mut 0, None, cancelled).with_context(|| {
+                format!(
+                    "Document read failed ({} byte limit, {} mode)",
+                    self.page_bytes, self.mode
+                )
+            })?;
+        let response_end_ms = elapsed_ms();
+        Ok(Document::Text(Box::new(Text {
+            html,
+            is_html,
+            headers,
+            final_url,
+            status,
+            redirected,
+            navigation_start,
+            time_origin_ms,
+            response_start_ms,
+            response_end_ms,
+        })))
+    }
+}
