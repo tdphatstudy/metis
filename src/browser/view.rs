@@ -323,6 +323,14 @@ pub(super) fn load_failure(error: &str) -> String {
     }
 }
 
+/// True when the page lost a script or stylesheet to the Standard mode byte budget, so that
+/// Expanded mode (a larger budget) could show more of it.
+pub(super) fn needs_more_resources(warnings: &[String]) -> bool {
+    warnings
+        .iter()
+        .any(|warning| warning.contains("exceeds byte limit") && warning.contains("mode: standard"))
+}
+
 /// Longest window title sent to the terminal, in characters.
 const TITLE_CHARS: usize = 80;
 /// What the terminal's title bar shows: the page title (or its address) and the product name.
@@ -369,13 +377,31 @@ Tools
   F7               downloads              i / v        images / videos
   f                forms                  F8           page diagnostics
   s or F2          settings               q or Ctrl+C  quit
-  y                copy the address
+  y                copy the address       E            reopen in Expanded
 Mouse: wheel scrolls, a click follows a link or picks a tab. Hold Shift to
 select text, or turn the mouse off in Settings.";
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_standard_budget_losses_suggest_expanded_mode() {
+        let lost = "Subresource unavailable (script): Resource exceeds byte limit (remaining: 1580449 bytes; shared limit: 2000000 bytes; mode: standard)".to_string();
+        assert!(needs_more_resources(std::slice::from_ref(&lost)));
+        assert!(needs_more_resources(&[
+            "External script unavailable or blocked".into(),
+            lost
+        ]));
+        assert!(!needs_more_resources(&[
+            "External script unavailable or blocked".into(),
+            "HTTP 404".into()
+        ]));
+        assert!(!needs_more_resources(&[
+            "Resource exceeds byte limit (mode: expanded)".into()
+        ]));
+        assert!(!needs_more_resources(&[]));
+    }
 
     #[test]
     fn connection_failures_get_a_plain_sentence_and_nothing_else_is_rewritten() {
@@ -484,7 +510,7 @@ mod tests {
         assert_eq!(position(0, 100, 20), "Top · 20/100");
         assert_eq!(position(40, 100, 20), "50% · 60/100");
         assert_eq!(position(80, 100, 20), "Bot · 100/100");
-        // `G` puts the final line at the top; that is still the bottom.
+        // A scroll past the end still reads as the bottom (the browser also clamps it).
         assert_eq!(position(99, 100, 20), "Bot · 100/100");
         assert_eq!(position(5000, 100, 20), "Bot · 100/100");
         assert_eq!(position(0, 0, 0), "All · 0 lines");

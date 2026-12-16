@@ -2275,6 +2275,22 @@ impl Layout {
                 if style.hidden {
                     return Ok(());
                 }
+                // The menu of a closed `<details>` (a language or account dropdown) is a box
+                // positioned over the page that appears only when the summary is toggled.
+                // Printing it would open every dropdown. A body in the flow (an accordion
+                // answer) is still shown: a terminal page has no way to toggle it.
+                if style.positioned_outside_flow
+                    && tag != "summary"
+                    && node
+                        .parent()
+                        .and_then(ElementRef::wrap)
+                        .is_some_and(|parent| {
+                            parent.value().name() == "details"
+                                && parent.value().attr("open").is_none()
+                        })
+                {
+                    return Ok(());
+                }
                 block = matches!(
                     tag,
                     "address"
@@ -4212,6 +4228,61 @@ mod tests {
         )
         .unwrap();
         assert!(!hidden.text().contains("HID"));
+    }
+    #[test]
+    fn a_closed_details_dropdown_is_not_printed_but_an_accordion_body_is() {
+        let html = "<style>.menu{position:absolute;right:0}</style>\
+            <details class=lang><summary>EN</summary><div class=menu><a href='/en'>English</a><a href='/vi'>Tieng Viet</a></div></details>\
+            <details><summary>Question</summary><p>Answer in the flow</p></details>\
+            <details open><summary>Open menu</summary><div class=menu><a href='/x'>Shown</a></div></details>";
+        let page = render(html.as_bytes(), 60).unwrap();
+        let text = page.text();
+        assert!(text.contains("EN") && text.contains("Question"), "{text:?}");
+        assert!(
+            !text.contains("English") && !text.contains("Tieng Viet"),
+            "{text:?}"
+        );
+        assert!(text.contains("Answer in the flow"), "{text:?}");
+        assert!(
+            text.contains("Shown"),
+            "an open details keeps its menu: {text:?}"
+        );
+        assert_eq!(page.links.len(), 1, "{:?}", page.links);
+    }
+    #[test]
+    fn a_launcher_pinned_to_the_bottom_right_floats_at_the_right_edge() {
+        let html = "<style>.chat{position:fixed;right:20px;bottom:20px}.top{position:fixed;left:0;bottom:0}</style>\
+            <p>Body text</p><div class=chat><a href='/ask'>Ask Phat</a></div><div class=top><a href='/up'>Up</a></div>";
+        let page = render(html.as_bytes(), 40).unwrap();
+        let row = page.lines.iter().find(|l| l.contains("Ask Phat")).unwrap();
+        assert!(
+            row.starts_with(' ') && row.trim_end().len() >= 36,
+            "right aligned: {row:?}"
+        );
+        let left = page.lines.iter().find(|l| l.contains("Up")).unwrap();
+        assert!(
+            left.trim_start().len() == left.len() || left.starts_with('['),
+            "left stays left: {left:?}"
+        );
+        assert_eq!(page.links.len(), 2);
+        // A banner with real text stays an ordinary block, and a panel marked hidden is not counted.
+        let banner = render(
+            b"<style>.b{position:fixed;right:0;bottom:0}</style><p>Body</p><div class=b><p>We use cookies to improve this site and measure traffic.</p><p>Accept</p></div>",
+            60,
+        )
+        .unwrap();
+        assert!(
+            banner.lines.iter().any(|l| l.starts_with("We use cookies")),
+            "{:?}",
+            banner.lines
+        );
+        let with_panel = render(
+            b"<style>.c{position:fixed;right:20px;bottom:20px}</style><p>Body</p><div class=c><button data-metis-node-id=3>Ask</button><section hidden><p>A long hidden panel with plenty of text that must not count as visible.</p></section></div>",
+            40,
+        )
+        .unwrap();
+        let ask = with_panel.lines.iter().find(|l| l.contains("Ask")).unwrap();
+        assert!(ask.starts_with(' '), "{ask:?}");
     }
     #[test]
     fn positioned_actions_keep_links_without_reserving_flex_tracks() {

@@ -1,6 +1,7 @@
 """Reading, pointer and help behavior through the real TUI, sandbox and a local origin."""
 import base64
 import tempfile
+import time
 import threading
 import tomllib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -26,6 +27,16 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path == '/':
             body = home()
+        elif self.path == '/big':
+            body = page("<p id='r'>big script pending</p><script src='/big.js'></script>")
+        elif self.path == '/big.js':
+            # Over the 2 MB Standard budget, well inside the 24 MB Expanded one.
+            body = b'document.getElementById("r").textContent="big script ran";\n' + (b'//' + b'x' * 78 + b'\n') * 30000
+            self.send_response(200)
+            self.send_header('Content-Type', 'text/javascript')
+            self.end_headers()
+            self.wfile.write(body)
+            return
         elif self.path == '/form':
             body = page("<p>Search the fixture</p><form action='/p9'><input name='q'><input type='submit' value='Go'></form>")
         elif self.path.startswith('/p'):
@@ -97,6 +108,13 @@ def main():
             session.wait_until(lambda: '%' in status(session), 10, 'Space pages down')
             session.send(b'G')
             session.wait_until(lambda: 'Bot ·' in status(session), 10, 'bottom')
+            # The page stops with its last line at the bottom of the screen, not at the top of a blank one.
+            session.wait_until(lambda: 'Paragraph 69' in session.screen_lines()[27], 10, 'last paragraph on the last row')
+            assert 'Paragraph 50' in session.screen_text(), 'the rows above the last line stay on screen'
+            session.send(b' ')
+            session.send(b'j' * 5)
+            time.sleep(0.3)
+            assert 'Paragraph 69' in session.screen_lines()[27], 'paging and j stop at the end of the page'
             session.send(b'g')
             session.wait_until(lambda: 'Top ·' in status(session), 10, 'top again')
             session.send(b'\x1b[F')
@@ -270,6 +288,25 @@ def main():
             session.wait_until(lambda: 'Metis keys' not in session.screen_text(), 10, 'help toggled')
             assert 'Hello Metis' in session.screen_text()
 
+            # A page that lost a script to the Standard budget says so, and E reopens it in Expanded mode.
+            session.send(('\x0c' + url + 'big\r').encode())
+            session.wait_for('big script pending')
+            session.wait_for('E reopens in Expanded mode')
+            session.send(b'\x14')
+            session.wait_until(lambda: '> 2:' in session.screen_lines()[0], 10, 'second tab for the refusal')
+            session.send(b'\x1b')
+            session.wait_until(lambda: 'Address — Enter opens' not in session.screen_text(), 10, 'address closed on the second tab')
+            session.send(b'E')
+            session.wait_for('Close the other tabs first')
+            session.send(b'\x17')
+            session.wait_until(lambda: '2:' not in session.screen_lines()[0], 10, 'second tab closed')
+            session.wait_for('big script pending')
+            session.send(b'E')
+            session.wait_for('big script ran', timeout=30)
+            session.wait_for('Expanded |')
+            session.send(b'E')
+            session.wait_for('Already in Expanded mode')
+
             # H returns to the built-in home page.
             session.send(b'H')
             session.wait_for('Welcome to Metis')
@@ -289,7 +326,7 @@ def main():
             assert b'\x1b[?1000l' in session.output + session.screen_bytes
         finally:
             session.close()
-    print('PASS: scroll position, paging keys, link focus, search highlight and counts, wheel, click, tabs, help, window title, address copy, open in new tab, editable address with a caret, load failures, scroll restore and mouse setting')
+    print('PASS: scroll position, paging keys, link focus, search highlight and counts, wheel, click, tabs, help, window title, address copy, open in new tab, editable address with a caret, load failures, scroll restore, Expanded reopen and mouse setting')
 
 
 if __name__ == '__main__':

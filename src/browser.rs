@@ -54,7 +54,7 @@ fn empty_page_notice(page: &Page) -> String {
     let capacity_hint = if cause.is_some_and(|warning| {
         warning.contains("exceeds byte limit") && warning.contains("mode: standard")
     }) {
-        "\nFor a larger resource budget, restart with: metis --resource-mode expanded"
+        "\nFor a larger resource budget, press E to reopen this page in Expanded mode (or start with: metis --resource-mode expanded)"
     } else {
         ""
     };
@@ -326,13 +326,20 @@ fn send_command(
     }
 }
 
+/// How a browsing session ended: quit, or the reader asked to open this page again in Expanded
+/// mode, which needs a new process because the sandbox and its budgets are fixed at start.
+pub enum Exit {
+    Quit,
+    Expanded(String),
+}
 pub fn run<B: Backend<Error = std::io::Error>>(
     terminal: &mut Terminal<B>,
     db: &Connection,
     profile: &str,
     initial: Option<String>,
     resource_mode: Option<crate::limits::ResourceMode>,
-) -> Result<()> {
+) -> Result<Exit> {
+    let mut reopen = None::<String>;
     db.execute_batch(
         "CREATE TABLE IF NOT EXISTS page_metadata(url TEXT PRIMARY KEY,title TEXT NOT NULL)",
     )?;
@@ -572,6 +579,14 @@ pub fn run<B: Backend<Error = std::io::Error>>(
                                     warning.clone()
                                 } else if page.warnings.is_empty() {
                                     "Loaded".into()
+                                } else if effective_limits.mode
+                                    == crate::limits::ResourceMode::Standard
+                                    && view::needs_more_resources(&page.warnings)
+                                {
+                                    format!(
+                                        "Loaded · {} warnings · over the Standard budget: E reopens in Expanded mode · F8 details",
+                                        page.warnings.len()
+                                    )
                                 } else {
                                     format!(
                                         "Loaded · {} warnings · F8 details",
@@ -926,6 +941,17 @@ pub fn run<B: Backend<Error = std::io::Error>>(
         }
         let download_rows = downloads.snapshot();
         download_selected = download_selected.min(download_rows.len().saturating_sub(1));
+        // The last page ends at the bottom of the viewport; nothing scrolls past it into blank rows.
+        {
+            let rows = terminal.size()?.height.saturating_sub(6) as usize;
+            let limit = tabs[active]
+                .page
+                .lines
+                .len()
+                .saturating_sub(rows)
+                .min(u16::MAX as usize) as u16;
+            tabs[active].scroll = tabs[active].scroll.min(limit);
+        }
         let t = &tabs[active];
         crate::terminal::set_title(&view::window_title(&t.page.title, &t.url));
         terminal.draw(|f| {
@@ -2029,6 +2055,7 @@ pub fn run<B: Backend<Error = std::io::Error>>(
             }
             continue;
         }
+        let tab_count = tabs.len();
         let t = &mut tabs[active];
         if let Some(video) = &mut t.video {
             match key.code {
@@ -2119,6 +2146,20 @@ pub fn run<B: Backend<Error = std::io::Error>>(
                 status.clear();
             }
             KeyCode::Char('q') => break,
+            KeyCode::Char('E') if !ctrl => {
+                if effective_limits.mode == crate::limits::ResourceMode::Expanded {
+                    status = "Already in Expanded mode.".into();
+                } else if tab_count > 1 {
+                    status =
+                        "Close the other tabs first: Expanded mode restarts Metis with this page."
+                            .into();
+                } else if t.url.is_empty() {
+                    status = "Open a page first.".into();
+                } else {
+                    reopen = Some(t.url.clone());
+                    break;
+                }
+            }
             KeyCode::Char('o') => {
                 mode = Mode::Address;
                 open_address(&mut input, &mut address_selected, &mut caret, t);
@@ -2230,7 +2271,10 @@ pub fn run<B: Backend<Error = std::io::Error>>(
             _ => {}
         }
     }
-    Ok(())
+    Ok(match reopen {
+        Some(url) => Exit::Expanded(url),
+        None => Exit::Quit,
+    })
 }
 /// Play in the chosen place. Playing in this terminal returns when the user quits mpv.
 fn play<B: Backend<Error = std::io::Error>>(

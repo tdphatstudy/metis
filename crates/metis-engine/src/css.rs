@@ -58,6 +58,8 @@ pub struct Style {
     pub fixed: bool,
     pub has_top: bool,
     pub has_bottom: bool,
+    pub has_left: bool,
+    pub has_right: bool,
     pub column_gap: usize,
     pub row_gap: usize,
     pub variables: std::sync::Arc<std::collections::BTreeMap<String, Option<String>>>,
@@ -292,6 +294,31 @@ fn has_visible_twin(element: ElementRef<'_>) -> bool {
                 && sibling.value().attr("href") == Some(href)
                 && sibling.value().attr("aria-hidden") != Some("true")
         })
+}
+
+/// A control with at most a short line of visible text (a chat launcher, "back to top"), as opposed
+/// to a banner or panel. Subtrees marked `hidden` and non-rendered elements do not count.
+fn is_launcher(element: ElementRef<'_>) -> bool {
+    let mut letters = 0usize;
+    let mut stack: Vec<ego_tree::NodeRef<'_, scraper::Node>> = element.children().collect();
+    while let Some(node) = stack.pop() {
+        match node.value() {
+            scraper::Node::Text(text) => {
+                letters += text.trim().chars().count();
+                if letters > 80 {
+                    return false;
+                }
+            }
+            scraper::Node::Element(el)
+                if el.attr("hidden").is_none()
+                    && !matches!(el.name(), "script" | "style" | "template" | "noscript") =>
+            {
+                stack.extend(node.children());
+            }
+            _ => {}
+        }
+    }
+    true
 }
 
 /// A positioned box parked outside the screen: an off-canvas drawer (`transform: translateX(100%)`)
@@ -1291,6 +1318,22 @@ impl Sheet {
         {
             style.block = Some(false);
         }
+        // A button pinned to the bottom-right corner (a chat launcher, "back to top") floats at
+        // the right edge instead of stretching across the row; a terminal has no viewport corner
+        // to pin it to, so it sits at the right of where it appears in the page.
+        if style.fixed
+            && style.has_bottom
+            && !style.has_top
+            && style.has_right
+            && !style.has_left
+            && !style.hidden
+            && !style.flex
+            && !style.grid
+            && is_launcher(element)
+        {
+            style.flex = true;
+            style.justify = Justify::End;
+        }
         style
     }
     fn style_unfiltered(
@@ -1574,6 +1617,10 @@ impl Sheet {
                 "top" => style.has_top = !matches!(value.as_str(), "auto" | "unset" | "initial"),
                 "bottom" => {
                     style.has_bottom = !matches!(value.as_str(), "auto" | "unset" | "initial")
+                }
+                "left" => style.has_left = !matches!(value.as_str(), "auto" | "unset" | "initial"),
+                "right" => {
+                    style.has_right = !matches!(value.as_str(), "auto" | "unset" | "initial")
                 }
                 "position" => {
                     style.fixed = value == "fixed";

@@ -215,7 +215,21 @@ fn main() -> Result<()> {
     db.busy_timeout(std::time::Duration::from_secs(2))?;
     db.pragma_update(None, "journal_mode", "WAL")?;
     db.execute_batch("CREATE TABLE IF NOT EXISTS history(url TEXT NOT NULL, visited INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS bookmarks(url TEXT PRIMARY KEY);")?;
-    browser::run(&mut terminal, &db, &profile, args.url, args.resource_mode)
+    match browser::run(&mut terminal, &db, &profile, args.url, args.resource_mode)? {
+        browser::Exit::Quit => Ok(()),
+        browser::Exit::Expanded(url) => {
+            // Give the terminal and the profile back, then become a new Metis in Expanded mode.
+            drop(terminal);
+            drop(db);
+            drop(_lock);
+            drop(_screen);
+            use std::os::unix::process::CommandExt;
+            let error = Command::new(std::env::current_exe()?)
+                .args(["--profile", &profile, "--resource-mode", "expanded", &url])
+                .exec();
+            bail!("Cannot restart in Expanded mode: {error}")
+        }
+    }
 }
 
 #[cfg(test)]
