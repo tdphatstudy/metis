@@ -408,3 +408,31 @@ fn scripted_clicks_dispatch_once_and_run_supported_default_actions() {
         "#,
     );
 }
+
+#[test]
+fn text_controls_keep_selection_offsets_during_keyboard_and_input_events() {
+    verify(
+        "<input id='field'><textarea>hello</textarea><input type='checkbox' id='box'>",
+        r#"
+      const field=document.querySelector('#field'),area=document.querySelector('textarea');
+      field.focus();field.value='A🙂日';
+      check(field.selectionStart===4 && field.selectionEnd===4,'caret uses UTF-16 units');
+      field.setSelectionRange(1,3,'backward');field.value=field.value;
+      let selected;
+      document.addEventListener('keydown',e=>{
+        if(e.key==='Enter') selected=e.target.value.slice(e.target.selectionStart,e.target.selectionEnd);
+      });
+      field.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true}));
+      check(selected==='🙂' && field.selectionDirection==='backward','delegated keyboard selection');
+      field.selectionStart=10;check(field.selectionEnd===4 && field.selectionStart===4,'clamp');
+      field.selectionEnd=1;check(field.selectionStart===1,'collapse');
+      area.select();check(area.selectionEnd===5 && area.selectionStart===0,'select all');
+      area.value='ab';area.setSelectionRange(2,1);check(area.selectionStart===1 && area.selectionEnd===1,'inverted range');
+      const box=document.querySelector('#box');
+      check(box.selectionStart===null,'invalid type');
+      reject(()=>box.setSelectionRange(0,0),'InvalidStateError');
+      reject(()=>field.setSelectionRange(0),'TypeError');
+      reject(()=>field.select.call(area),'TypeError');
+    "#,
+    );
+}

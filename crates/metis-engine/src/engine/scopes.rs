@@ -1,8 +1,66 @@
 //! CSS matches the owning tree. Layout and inheritance follow the projected
 //! tree, where a slot may contain a child from a different scope.
-use crate::css::{Sheet, Style, MAX_RULES};
+use crate::css::{ShadowContext, Sheet, Style, MAX_RULES};
+use ego_tree::NodeId;
 use scraper::{ElementRef, Html, Node};
-use std::collections::HashMap;
+use std::{cell::RefCell, collections::HashMap, sync::Arc};
+
+// Fixed positioning, track measurement and painting can visit a node many
+// times. This cache lives for one render only. Check all inherited state,
+// including custom properties, before reusing a result.
+#[derive(Default)]
+struct StyleCache {
+    entries: HashMap<NodeId, (Style, Style, bool)>,
+    maps: std::collections::HashSet<*const crate::css_variables::Computed>,
+    bytes: usize,
+}
+impl StyleCache {
+    fn get(&self, id: NodeId, parent: &Style, inline: bool) -> Option<Style> {
+        let (key, result, allowed) = self.entries.get(&id)?;
+        (*allowed == inline && key == parent).then(|| result.clone())
+    }
+    fn insert(&mut self, id: NodeId, parent: &Style, result: &Style, inline: bool) {
+        const MAX_BYTES: usize = 3 * 1024 * 1024;
+        if self.bytes >= MAX_BYTES || self.entries.len() >= 2048 || self.entries.contains_key(&id) {
+            return;
+        }
+        let mut cost = 2 * std::mem::size_of::<Style>();
+        for (index, style) in [parent, result].into_iter().enumerate() {
+            if !style.grid_areas.is_empty() || style.columns.is_some() {
+                return;
+            }
+            cost += [&style.grid_area, &style.color, &style.background]
+                .into_iter()
+                .flatten()
+                .map(String::len)
+                .sum::<usize>();
+            cost += style
+                .borders
+                .iter()
+                .filter_map(|s| s.color.as_ref())
+                .map(String::len)
+                .sum::<usize>();
+            if !self.maps.contains(&Arc::as_ptr(&style.variables))
+                && (index == 0 || !Arc::ptr_eq(&parent.variables, &result.variables))
+            {
+                cost += style
+                    .variables
+                    .iter()
+                    .map(|(name, val)| 80 + name.len() + val.as_ref().map_or(0, String::len))
+                    .sum::<usize>();
+            }
+        }
+        if self.bytes + cost <= MAX_BYTES {
+            self.maps.extend([
+                Arc::as_ptr(&parent.variables),
+                Arc::as_ptr(&result.variables),
+            ]);
+            self.entries
+                .insert(id, (parent.clone(), result.clone(), inline));
+            self.bytes += cost;
+        }
+    }
+}
 
 fn scope(element: ElementRef<'_>) -> Option<usize> {
     element.value().attr("data-metis-scope")?.parse().ok()
@@ -13,22 +71,34 @@ pub(super) struct Sheets {
     components: HashMap<usize, Sheet>,
     empty: Sheet,
     selectors: Option<Html>,
+    hosts: HashMap<usize, NodeId>,
+    roots: HashMap<NodeId, usize>,
     width: usize,
     remaining: usize,
+    cache: RefCell<StyleCache>,
 }
 
 impl Sheets {
     pub(super) fn new(width: usize, document: &Html, scoped: bool) -> Self {
+        let mut hosts = HashMap::new();
+        let selectors = scoped.then(|| selector_tree(document, &mut hosts));
+        let roots = hosts.iter().map(|(&id, &node)| (node, id)).collect();
         Self {
             document: Sheet::new(width),
             components: HashMap::new(),
             empty: Sheet::new(width),
-            selectors: scoped.then(|| selector_tree(document)),
+            selectors,
+            hosts,
+            roots,
             width,
             remaining: MAX_RULES,
+            cache: Default::default(),
         }
     }
 
+    pub(super) fn plain(&self) -> bool {
+        self.selectors.is_none() && self.document.is_empty()
+    }
     pub(super) fn matches_media(&self, media: Option<&str>) -> bool {
         self.document.matches_media(media)
     }
@@ -52,26 +122,64 @@ impl Sheets {
         parent: &Style,
         inline: bool,
     ) -> Style {
+        if self.document.large() || self.selectors.is_some() {
+            if let Some(style) = self.cache.borrow().get(element.id(), parent, inline) {
+                return style;
+            }
+            let style = self.compute(element, parent, inline);
+            self.cache
+                .borrow_mut()
+                .insert(element.id(), parent, &style, inline);
+            return style;
+        }
+        self.document.style_allowed(element, parent, inline)
+    }
+
+    fn compute(&self, element: ElementRef<'_>, parent: &Style, inline: bool) -> Style {
         let Some(tree) = &self.selectors else {
             return self.document.style_allowed(element, parent, inline);
         };
-        let sheet = match scope(element) {
+        let lookup = |id| tree.tree.get(id).and_then(ElementRef::wrap);
+        let sheet_for = |el| match scope(el) {
             Some(id) => self.components.get(&id).unwrap_or(&self.empty),
             None => &self.document,
         };
-        let original = tree
-            .tree
-            .get(element.id())
-            .and_then(ElementRef::wrap)
-            .expect("selector tree preserves node ids");
-        sheet.style_allowed(original, parent, inline)
+        let sheet = sheet_for(element);
+        let original = lookup(element.id()).expect("selector tree preserves node ids");
+        let mut contexts = Vec::new();
+        if let Some(inner) = self
+            .roots
+            .get(&element.id())
+            .and_then(|id| self.components.get(id))
+        {
+            contexts.push((inner, ShadowContext::Host));
+        }
+        let projected_parent = element.parent().and_then(ElementRef::wrap);
+        if let Some(host) = scope(element)
+            .and_then(|id| self.hosts.get(&id))
+            .and_then(|id| lookup(*id))
+        {
+            let direct = projected_parent.is_some_and(|el| el.id() == host.id());
+            contexts.push((sheet, ShadowContext::Inside(host, direct)));
+            if element.value().attr("part").is_some() {
+                contexts.push((sheet_for(host), ShadowContext::Part(host)));
+            }
+        }
+        if let Some(slot) = projected_parent.filter(|el| {
+            el.value().name() == "slot" && scope(*el).is_some() && scope(*el) != scope(element)
+        }) {
+            if let Some(original_slot) = lookup(slot.id()) {
+                contexts.push((sheet_for(slot), ShadowContext::Slotted(original_slot)));
+            }
+        }
+        sheet.scoped_style(original, parent, inline, &contexts)
     }
 }
 
 /// Reparent only in a copy. A projected light child belongs back under the
 /// host. Each shadow tree has its own fragment, so ancestor and sibling
 /// combinators cannot cross a root. Read all edges from the immutable tree.
-fn selector_tree(document: &Html) -> Html {
+fn selector_tree(document: &Html, hosts: &mut HashMap<usize, NodeId>) -> Html {
     let mut result = document.clone();
     let mut fragments = HashMap::new();
     for element in document
@@ -94,6 +202,9 @@ fn selector_tree(document: &Html) -> Html {
             .find(|ancestor| scope(*ancestor) == owner)
             .map(|ancestor| ancestor.id())
             .unwrap_or_else(|| {
+                if let Some(id) = owner {
+                    hosts.entry(id).or_insert(parent.id());
+                }
                 *fragments
                     .entry(owner)
                     .or_insert_with(|| result.tree.orphan(Node::Fragment).id())
@@ -131,5 +242,30 @@ mod tests {
             }
         }
         assert_eq!(sheets.remaining, 0);
+    }
+}
+
+#[cfg(test)]
+mod cache_tests {
+    use super::*;
+
+    #[test]
+    fn cached_style_respects_inline_policy_and_inherited_variables() {
+        let document = Html::parse_document("<p style='color:red'>target</p>");
+        let mut sheets = Sheets::new(80, &document, false);
+        sheets.document.add(&"p{color:var(--ink)}".repeat(65));
+        let p = document
+            .select(&scraper::Selector::parse("p").unwrap())
+            .next()
+            .unwrap();
+        let mut parent = Style::default();
+        Arc::make_mut(&mut parent.variables).insert("--ink".into(), Some("green".into()));
+        let get = |parent: &Style, allow| sheets.style_allowed(p, parent, allow).color;
+        assert_eq!(get(&parent, true).as_deref(), Some("red"));
+        assert_eq!(sheets.cache.borrow().entries.len(), 1);
+        assert_eq!(get(&parent, false).as_deref(), Some("green"));
+        Arc::make_mut(&mut parent.variables).insert("--ink".into(), Some("blue".into()));
+        assert_eq!(get(&parent, false).as_deref(), Some("blue"));
+        assert_eq!(get(&parent, true).as_deref(), Some("red"));
     }
 }

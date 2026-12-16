@@ -494,7 +494,13 @@
     }
     set value(value) {
       value=String(value);
-      if(this.tag==='textarea')this.textContent=value;
+      if(this.tag==='textarea'){
+        if(this.textContent!==value)htmlElements.valueChanged(this,value);
+        this.textContent=value;
+      }else if(this.tag==='input'){
+        if((this.attrs.value??'')!==value)htmlElements.valueChanged(this,value);
+        this.setAttribute('value',value);
+      }
       else if(this.tag==='select'){
         let found=false;
         for(const option of collectElements(this,node=>isHTML(node,'option'))){
@@ -540,7 +546,7 @@
       return {node_id:ids.get(this),tag:this.tag,namespace:name?.namespaceURI ?? null,prefix:name?.prefix ?? null,text:name?'':this.text,attrs:this.attrs,children:childrenOf(this),template_content:this.tag==='template'?templates.get(this):undefined};
     }
   }
-  const insertNode=Node.prototype.insertBefore;
+  const insertNode=Node.prototype.insertBefore,replaceNode=Node.prototype.replaceChild;
   const nativeNodeType=Object.getOwnPropertyDescriptor(Node.prototype,'nodeType').get;
   const nativeTextContent=Object.getOwnPropertyDescriptor(Node.prototype,'textContent').get;
   const computedStyles=computedStyleFactory(DOMException,styles,media,{
@@ -664,6 +670,30 @@
     getAttributeNames(){elementName(this);return attributeNames(this.attrs);}
     get innerHTML(){return fragments.get(this);}
     set innerHTML(value){fragments.set(this,value);}
+    get outerHTML(){return fragments.get(this,this,true);}
+    set outerHTML(value){
+      elementName(this);
+      const text=value===null?'':domString(value),parent=parentOf(this);
+      if(!parent)return;
+      if(apply(nativeNodeType,parent,[])===9)fail('NoModificationAllowedError');
+      const fragment=fragments.parseAt(parent,text);
+      apply(replaceNode,parent,[fragment,this]);
+    }
+    insertAdjacentHTML(position,text){
+      elementName(this);
+      if(arguments.length<2)throw new TypeError('insertAdjacentHTML requires two arguments');
+      position=selectors.lower(domString(position));text=domString(text);
+      let parent=this,reference=null;
+      if(position==='beforebegin'||position==='afterend'){
+        parent=parentOf(this);
+        if(!parent || apply(nativeNodeType,parent,[])===9)fail('NoModificationAllowedError');
+        const siblings=childrenOf(parent);
+        reference=position==='beforebegin'?this:siblings[apply(arrayIndexOf,siblings,[this])+1]??null;
+      }else if(position==='afterbegin')reference=childrenOf(this)[0]??null;
+      else if(position!=='beforeend')fail('SyntaxError');
+      const fragment=fragments.parseAt(parent,text,true);
+      apply(insertNode,parent,[fragment,reference]);
+    }
     get namespaceURI(){return elementName(this).namespaceURI;}
     get localName(){return elementName(this).localName;}
     get prefix(){return elementName(this).prefix;}
@@ -960,7 +990,7 @@
     return dataset;
   }
   const htmlElements=htmlElementFactory(HTMLElement,HTMLTemplateElement,{
-    name:elementName,domString,
+    name:elementName,domString,fail,selections:new PrivateWeakMap(),
     resolveURL:(node,value,useDocumentURL)=>resolveReflectedURL(node,value,useDocumentURL),
     readLinkPart:(node,part)=>readLinkPart(node,part),
     loadMedia:node=>loadMedia(node),mediaState:(node,property)=>readMediaState(node,property),
@@ -2048,7 +2078,7 @@
             // Retain presentation and accessibility hints without associating
             // a shadow control with a light DOM form in the flattened markup.
             if(replacement!=='#comment'){
-              for(const key of ['hidden','disabled','class','id','style','title','aria-label','aria-hidden'])
+              for(const key of ['hidden','disabled','class','id','style','part','slot','title','aria-label','aria-hidden'])
                 if(ownProperty(node.attrs,key))data.attrs[key]=node.attrs[key];
               if(replacement==='button')data.attrs.type='button';
             }

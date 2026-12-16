@@ -1,6 +1,8 @@
 //! Deliberately bounded CSS subset; unsupported rules retain readable flow layout.
+mod shadow;
 use scraper::{ElementRef, Selector};
 use serde::{Deserialize, Serialize};
+pub(crate) use shadow::Context as ShadowContext;
 use std::collections::HashMap;
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Style {
@@ -687,8 +689,10 @@ struct RuleIndex {
     ids: HashMap<String, Vec<usize>>,
     classes: HashMap<String, Vec<usize>>,
     tags: HashMap<String, Vec<usize>>,
+    attributes: HashMap<String, Vec<usize>>,
     /// Rules whose rightmost compound has no id, class or tag to key on.
     other: Vec<usize>,
+    boundary: Vec<(usize, shadow::Boundary)>,
 }
 /// The part of a selector's rightmost compound every matching element must
 /// carry: `(kind, name)` with kind `#`, `.` or `t`; `None` when there is none.
@@ -711,10 +715,22 @@ fn static_selector(selector: &str) -> String {
     text
 }
 fn rule_key(selector: &str) -> Option<(char, String)> {
+    // Skip ambiguous escapes and ignore punctuation inside quoted values.
+    if selector.contains('\\') {
+        return None;
+    }
+    let mut quote = None;
     let mut start = 0;
     let (mut round, mut square) = (0usize, 0usize);
     for (index, c) in selector.char_indices() {
+        if let Some(delimiter) = quote {
+            if c == delimiter {
+                quote = None;
+            }
+            continue;
+        }
         match c {
+            '\'' | '"' => quote = Some(c),
             '(' => round += 1,
             ')' => round = round.saturating_sub(1),
             '[' => square += 1,
@@ -732,6 +748,22 @@ fn rule_key(selector: &str) -> Option<(char, String)> {
     if compound.contains(['\\', '|']) {
         return None;
     }
+    // A positive attribute in the rightmost compound is mandatory. Never
+    // index an attribute inside a negation, alternative or ancestor.
+    if let Some(rest) = compound.strip_prefix('[') {
+        let raw = rest.trim_start();
+        let name = raw
+            .split([']', '=', '~', '^', '$', '*', ' ', '\t', '\n', '\r'])
+            .next()?;
+        if !name.is_empty()
+            && name
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
+        {
+            return Some(('[', name.to_ascii_lowercase()));
+        }
+        return None;
+    }
     let (mut tag, mut id, mut class) = (None, None, None);
     let (mut round, mut square) = (0usize, 0usize);
     let name_at = |from: usize| {
@@ -741,7 +773,14 @@ fn rule_key(selector: &str) -> Option<(char, String)> {
             .collect::<String>()
     };
     for (index, c) in compound.char_indices() {
+        if let Some(delimiter) = quote {
+            if c == delimiter {
+                quote = None;
+            }
+            continue;
+        }
         match c {
+            '\'' | '"' => quote = Some(c),
             '(' => round += 1,
             ')' => round = round.saturating_sub(1),
             '[' => square += 1,
@@ -1139,6 +1178,12 @@ impl Sheet {
             columns: columns.clamp(10, 240),
         }
     }
+    pub(crate) fn is_empty(&self) -> bool {
+        self.rules.is_empty()
+    }
+    pub(crate) fn large(&self) -> bool {
+        self.rules.len() >= 64
+    }
     pub fn matches_media(&self, text: Option<&str>) -> bool {
         text.is_none_or(|text| crate::css_rules::media(text, self.columns))
     }
@@ -1167,9 +1212,20 @@ impl Sheet {
                     return;
                 }
                 let selector = static_selector(&selector);
-                if let Ok(parsed) = Selector::parse(selector.trim()) {
+                if let Some((parsed, boundary)) = shadow::Boundary::parse(selector.trim()) {
+                    self.index.boundary.push((self.rules.len(), boundary));
+                    self.rules.push(Rule {
+                        layered,
+                        selector: parsed,
+                        specificity: specificity(&selector),
+                        declarations: declarations(&rule.body),
+                    });
+                } else if let Ok(parsed) = Selector::parse(selector.trim()) {
                     let at = self.rules.len();
                     match rule_key(selector.trim()) {
+                        Some(('[', name)) => {
+                            self.index.attributes.entry(name).or_default().push(at)
+                        }
                         Some(('#', name)) => self.index.ids.entry(name).or_default().push(at),
                         Some(('.', name)) => self.index.classes.entry(name).or_default().push(at),
                         Some((_, name)) => self.index.tags.entry(name).or_default().push(at),
@@ -1199,7 +1255,16 @@ impl Sheet {
         parent: &Style,
         inline_allowed: bool,
     ) -> Style {
-        let mut style = self.style_unfiltered(element, parent, inline_allowed);
+        self.scoped_style(element, parent, inline_allowed, &[])
+    }
+    pub(crate) fn scoped_style(
+        &self,
+        element: ElementRef<'_>,
+        parent: &Style,
+        inline_allowed: bool,
+        contexts: &[(&Self, ShadowContext<'_>)],
+    ) -> Style {
+        let mut style = self.style_unfiltered(element, parent, inline_allowed, contexts);
         if !style.hidden && is_decorative_copy(element) {
             style.hidden = true;
         }
@@ -1233,6 +1298,7 @@ impl Sheet {
         element: ElementRef<'_>,
         parent: &Style,
         inline_allowed: bool,
+        contexts: &[(&Self, ShadowContext<'_>)],
     ) -> Style {
         let hidden = element.value().attr("hidden");
         let until_found = hidden.is_some_and(|value| value.eq_ignore_ascii_case("until-found"));
@@ -1258,15 +1324,23 @@ impl Sheet {
             background: parent.background.clone(),
             ..Style::default()
         };
-        let mut values = HashMap::<String, ((bool, u8, u32, usize, usize), Value)>::new();
+        let mut values = HashMap::<String, ((bool, u8, u8, u32, usize, usize), Value)>::new();
         let mut apply = |declarations: &[(String, Value, bool)],
                          specificity: u32,
                          order: usize,
-                         layered: bool| {
+                         layered: bool,
+                         context: u8| {
             for (index, (name, value, important)) in declarations.iter().enumerate() {
                 // Normal declarations: unlayered beats layered. !important reverses it.
                 let layer_rank = u8::from(layered == *important);
-                let rank = (*important, layer_rank, specificity, order, index);
+                let rank = (
+                    *important,
+                    if *important { 2 - context } else { context },
+                    layer_rank,
+                    specificity,
+                    order,
+                    index,
+                );
                 if values.get(name).is_none_or(|(old, _)| rank >= *old) {
                     values.insert(name.clone(), (rank, value.clone()));
                 }
@@ -1276,6 +1350,17 @@ impl Sheet {
             let mut candidates: Vec<usize> = self.index.other.clone();
             if let Some(id) = element.value().id() {
                 candidates.extend(self.index.ids.get(id).into_iter().flatten());
+            }
+            if !self.index.attributes.is_empty() {
+                for (name, _) in element.value().attrs() {
+                    candidates.extend(
+                        self.index
+                            .attributes
+                            .get(&name.to_ascii_lowercase())
+                            .into_iter()
+                            .flatten(),
+                    );
+                }
             }
             for class in element.value().classes() {
                 candidates.extend(self.index.classes.get(class).into_iter().flatten());
@@ -1291,13 +1376,27 @@ impl Sheet {
             candidates.dedup();
             for order in candidates {
                 let rule = &self.rules[order];
-                if rule.selector.matches(&element) {
-                    apply(&rule.declarations, rule.specificity, order, rule.layered);
+                if !rule.declarations.is_empty() && rule.selector.matches(&element) {
+                    apply(&rule.declarations, rule.specificity, order, rule.layered, 1);
+                }
+            }
+        }
+        for &(sheet, context) in contexts {
+            for (index, boundary) in &sheet.index.boundary {
+                let rule = &sheet.rules[*index];
+                if let Some(rank) = boundary.rank(&rule.selector, element, context) {
+                    apply(
+                        &rule.declarations,
+                        rule.specificity,
+                        *index,
+                        rule.layered,
+                        rank,
+                    );
                 }
             }
         }
         if let Some(inline) = element.value().attr("style").filter(|_| inline_allowed) {
-            apply(&declarations(inline), 1 << 24, self.rules.len(), false);
+            apply(&declarations(inline), 1 << 24, self.rules.len(), false, 1);
         }
         // Most elements on a long article have no matching declarations.
         // Inheritance and HTML presentation hints still apply to these nodes.
@@ -1943,5 +2042,29 @@ mod tests {
         assert_eq!(result.color.as_deref(), Some("green"));
         assert!(result.bold);
         assert_eq!(result.white_space, WhiteSpace::Preserve);
+    }
+}
+
+#[cfg(test)]
+mod attribute_index_tests {
+    use super::*;
+
+    #[test]
+    fn attributes_filter_candidates_without_skipping_siblings_or_negations() {
+        let doc = scraper::Html::parse_document(
+            r#"<main data-title="] with spaces"><p data-name="item" title="A">First</p><p title="B">Second</p></main>"#,
+        );
+        let mut sheet = Sheet::new(80);
+        sheet.add(r#"[data-name^="it"][TITLE]{color:red} [data-title="] with spaces"] > [title="B"]{color:blue} :not([data-name]){font-weight:bold} [data-name] + p{background-color:green}"#);
+        assert!(sheet.index.attributes.contains_key("title"));
+        assert!(sheet.index.attributes.contains_key("data-name"));
+        let sel = Selector::parse("p").unwrap();
+        let mut nodes = doc.select(&sel);
+        let first = sheet.style(nodes.next().unwrap(), &Style::default());
+        let next = sheet.style(nodes.next().unwrap(), &Style::default());
+        assert_eq!(first.color.as_deref(), Some("red"));
+        assert_eq!(next.color.as_deref(), Some("blue"));
+        assert!(next.bold && !first.bold);
+        assert_eq!(next.background.as_deref(), Some("green"));
     }
 }

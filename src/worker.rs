@@ -277,6 +277,22 @@ impl Document {
             interaction: None,
         })
     }
+    /// Never publish a partial snapshot. Drop the failed realm and keep only
+    /// the last fully rendered input so that resizing still works.
+    fn stop_script(&mut self) -> &'static str {
+        self.vm = None;
+        self.interaction = None;
+        self.keep_last_html = self
+            .last_html
+            .as_ref()
+            .is_some_and(|bytes| !bytes.is_empty());
+        if self.keep_last_html {
+            "last rendered page"
+        } else {
+            "original HTML"
+        }
+    }
+
     /// Run background script work and collect the requests it made. A realm that fails is
     /// dropped and the page stays readable.
     fn advance(
@@ -289,16 +305,7 @@ impl Document {
         match work(vm).and_then(|()| take_requests(vm).context("resource handoff")) {
             Ok(requests) => requests,
             Err(stage) => {
-                self.vm = None;
-                self.keep_last_html = self
-                    .last_html
-                    .as_ref()
-                    .is_some_and(|bytes| !bytes.is_empty());
-                let view = if self.keep_last_html {
-                    "last rendered page"
-                } else {
-                    "original HTML"
-                };
+                let view = self.stop_script();
                 self.warnings.push(format!(
                     "JavaScript background task failed or reached its limit; showing {view} ({stage})"
                 ));
@@ -348,12 +355,12 @@ impl Document {
         let html = match snapshot {
             Some(Ok(html)) => Some(html),
             Some(Err(error)) => {
-                self.vm = None;
+                let view = self.stop_script();
                 // Display only the fixed stage label. The cause may contain page data.
                 self.warnings.push(format!(
-                    "JavaScript DOM exceeded limits; showing original HTML ({error})"
+                    "JavaScript DOM exceeded limits; showing {view} ({error})"
                 ));
-                None
+                self.last_html.clone().filter(|_| self.keep_last_html)
             }
             None if self.keep_last_html => self.last_html.clone(),
             None => None,
@@ -852,6 +859,54 @@ mod tests {
             limits: Default::default(),
         })
         .unwrap()
+    }
+
+    #[test]
+    fn failed_snapshot_keeps_only_the_last_complete_layout() {
+        let mut document = reflow_document(
+            r#"<main>Shell</main><script>
+            const root=document.querySelector('main');
+            root.innerHTML='<a href="/result">Loaded result</a>';
+            setTimeout(()=>{
+              root.textContent='Broken partial output';
+              let node=root;
+              for(let i=0;i<270;i++) node=node.appendChild(document.createElement('div'));
+            },1);
+        </script>"#,
+            true,
+        );
+        let first = document.page(60, false).unwrap().unwrap();
+        assert!(first.text().contains("Loaded result"));
+        document.vm.as_mut().unwrap().tick(4).unwrap();
+        let retained = document.page(60, true).unwrap().unwrap();
+        assert!(document.vm.is_none() && !retained.has_timers);
+        assert_eq!(retained.lines, first.lines);
+        assert!(retained
+            .warnings
+            .iter()
+            .any(|w| w.contains("showing last rendered page")));
+        let resized = document.page(100, false).unwrap().unwrap();
+        assert_eq!(resized.links[0].target, "/result");
+        assert!(!resized.text().contains("Broken") && !resized.text().contains("Shell"));
+        assert_eq!(document.parses, 1);
+    }
+
+    #[test]
+    fn failed_first_snapshot_uses_original_html() {
+        let mut document = reflow_document(
+            r#"<main>Original</main><script>
+            let node=document.querySelector('main');node.textContent='Incomplete';
+            for(let i=0;i<270;i++)node=node.appendChild(document.createElement('div'));
+        </script>"#,
+            true,
+        );
+        let page = document.page(60, false).unwrap().unwrap();
+        assert!(page.text().contains("Original") && !page.text().contains("Incomplete"));
+        assert!(document.vm.is_none() && !page.has_timers);
+        assert!(page
+            .warnings
+            .iter()
+            .any(|w| w.contains("showing original HTML")));
     }
 
     #[test]

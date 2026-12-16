@@ -700,3 +700,30 @@ fn a_terminal_reports_no_touch_support_but_still_accepts_touch_listeners() {
         "#,
     );
 }
+
+#[test]
+fn previously_idle_nodes_keep_distinct_handlers_and_reject_forged_targets() {
+    let source=br#"<main></main><script>
+      const root=document.querySelector('main');
+      for(let i=0;i<500;i++) root.appendChild(document.createElement('span'));
+      const first=root.firstChild,last=root.lastChild;
+      let log='';
+      if(first.onclick!==null)throw Error('unexpected handler');
+      first.addEventListener('click',()=>log+='first',{once:true});
+      last.onclick=()=>log+='last';
+      root.addEventListener('click',()=>log+='!');
+      first.click();first.click();last.click();
+      if(log!=='first!!last!' || first.onclick!==null)throw Error('shared state');
+      let rejected=false;
+      try{EventTarget.prototype.addEventListener.call(Object.create(EventTarget.prototype),'x',()=>{});}
+      catch(e){rejected=e instanceof TypeError;}
+      if(!rejected)throw Error('forged target');
+      document.title='Listeners verified';
+    </script>"#;
+    let (html, warnings) = execute(source).unwrap();
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_eq!(
+        crate::engine::render(&html, 80).unwrap().title,
+        "Listeners verified"
+    );
+}

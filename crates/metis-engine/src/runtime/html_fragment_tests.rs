@@ -126,3 +126,45 @@ fn embedded_parser_does_not_install_file_or_network_module_loading() {
     "#,
     );
 }
+
+#[test]
+fn adjacent_markup_and_outer_html_use_the_parent_context_and_atomic_changes() {
+    verify(
+        r#"
+      const host=document.createElement('div'),item=document.createElement('p');
+      document.body.append(host);host.append(item);
+      item.setAttribute('title','a&"');item.textContent='middle';
+      item.insertAdjacentHTML('afterBegin','<b>first</b>');
+      item.insertAdjacentHTML('beforeend','&amp;last');
+      item.insertAdjacentHTML('beforebegin','<i>left</i>');
+      item.insertAdjacentHTML('AFTEREND','<i>right</i>');
+      check(item.outerHTML==='<p title="a&amp;&quot;"><b>first</b>middle&amp;last</p>','outer serialization');
+      check(host.textContent==='leftfirstmiddle&lastright','four insertion positions');
+      const old=host.innerHTML;
+      reject(()=>item.insertAdjacentHTML('bad','x'),'SyntaxError');
+      reject(()=>item.insertAdjacentHTML('beforeend'),'TypeError');
+      reject(()=>item.outerHTML='x'.repeat(1048577),'QuotaExceededError');
+      reject(()=>document.documentElement.outerHTML='<html></html>','NoModificationAllowedError');
+      check(host.innerHTML===old,'atomic failures');
+      const log=[];new MutationObserver(rows=>log.push(...rows)).observe(host,{childList:true});
+      item.outerHTML='<em>new</em><br>';
+      check(!item.isConnected && host.children.length===4 && host.textContent==='leftnewright','replace fragment');
+      item.outerHTML='ignored';
+      reject(()=>item.insertAdjacentHTML('beforebegin','x'),'NoModificationAllowedError');
+      const table=document.createElement('table');
+      table.insertAdjacentHTML('beforeend','<tr><td>A</td></tr>');
+      table.querySelector('td').outerHTML='<td>B</td><td>C</td>';
+      check(table.outerHTML==='<table><tbody><tr><td>B</td><td>C</td></tr></tbody></table>','table context');
+      const template=document.createElement('template');template.innerHTML='<input>';
+      check(template.outerHTML==='<template><input></template>','template serialization');
+      const fragment=document.createDocumentFragment();fragment.append(item);
+      item.outerHTML='<a>detached</a>';check(fragment.firstChild.localName==='a','fragment parent');
+      host.insertAdjacentHTML('afterbegin','<script>throw 1</scr'+'ipt><button onclick="throw 2">OK</button>');
+      host.querySelector('button').click();
+      Promise.resolve().then(()=>{
+        check(log[0].removedNodes[0]===item && log[0].addedNodes.length===2,'one replacement mutation');
+        document.getElementById('result').textContent='Fragment behavior verified';
+      });
+    "#,
+    );
+}

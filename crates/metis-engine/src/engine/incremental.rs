@@ -1,6 +1,6 @@
 //! Reuse work between snapshots from the same VM. The byte comparison is
 //! conservative: any ambiguity leaves the normal HTML parser in charge.
-use super::{Layout, ParsedDocument, Result};
+use super::{Layout, ParsedDocument, Result, TextRun, TextStyle};
 use ego_tree::NodeId;
 use scraper::{ElementRef, Node};
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
@@ -8,6 +8,9 @@ use std::{cell::RefCell, collections::HashMap, rc::Rc};
 #[derive(Default)]
 pub(super) struct TextCache {
     entries: HashMap<NodeId, Wrapped>,
+    blocks: HashMap<NodeId, Block>,
+    #[cfg(test)]
+    block_hits: usize,
     bytes: usize,
     #[cfg(test)]
     hits: usize,
@@ -52,24 +55,73 @@ impl ParsedDocument {
         if new.len() > 512 * 1024 || old.len() != self.bytes {
             return false;
         }
-        let Some((id, value)) = self.text_edit(old, new) else {
+        let Some(edits) = self.text_edits(old, new) else {
             return false;
         };
-        let mut node = self.document.tree.get_mut(id).expect("validated text node");
-        let Node::Text(text) = node.value() else {
-            return false;
-        };
-        text.text = value.into();
+        // Validate every edit before changing the tree or invalidating entries.
+        let mut cache = cache.borrow_mut();
+        for (id, value) in edits {
+            let child = self.document.tree.get(id).expect("validated text node");
+            for parent in child.ancestors() {
+                if let Some(block) = cache.blocks.remove(&parent.id()) {
+                    cache.bytes -= block.bytes;
+                }
+            }
+            if let Some(old) = cache.entries.remove(&id) {
+                cache.bytes -= old.bytes();
+            }
+            let mut node = self.document.tree.get_mut(id).expect("validated text node");
+            if let Node::Text(text) = node.value() {
+                text.text = value.into();
+            }
+        }
         self.bytes = new.len();
         self.may_have_fixed = std::str::from_utf8(new).is_ok_and(|s| s.contains("fixed"));
-        let mut cache = cache.borrow_mut();
-        if let Some(old) = cache.entries.remove(&id) {
-            cache.bytes -= old.bytes();
-        }
         true
     }
 
-    fn text_edit<'a>(&self, old: &[u8], new: &'a [u8]) -> Option<(NodeId, &'a str)> {
+    fn text_edits<'a>(&self, mut old: &[u8], mut new: &'a [u8]) -> Option<Vec<(NodeId, &'a str)>> {
+        let mut edits = Vec::new();
+        let mut elements = None;
+        while old != new {
+            if edits.len() >= 32 {
+                return None;
+            }
+            let (tag, id, before, after, end, next_end) = Self::next_text(old, new)?;
+            let element = if edits.is_empty() {
+                self.document
+                    .tree
+                    .nodes()
+                    .filter_map(ElementRef::wrap)
+                    .find(|el| el.value().attr("data-metis-node-id") == Some(id))?
+            } else {
+                // Avoid scanning the whole DOM per changed leaf on a batch.
+                let index = elements.get_or_insert_with(|| {
+                    let mut index = HashMap::new();
+                    for el in self.document.tree.nodes().filter_map(ElementRef::wrap) {
+                        if let Some(key) = el.value().attr("data-metis-node-id") {
+                            index.entry(key).or_insert(el);
+                        }
+                    }
+                    index
+                });
+                *index.get(id)?
+            };
+            let child = Self::checked_child(element, tag, before)?;
+            if edits.iter().any(|(pending, _)| *pending == child) {
+                return None;
+            }
+            edits.push((child, after));
+            old = &old[end..];
+            new = &new[next_end..];
+        }
+        (!edits.is_empty()).then_some(edits)
+    }
+
+    fn next_text<'a, 'b>(
+        old: &'a [u8],
+        new: &'b [u8],
+    ) -> Option<(&'a str, &'a str, &'a str, &'b str, usize, usize)> {
         let block = old
             .chunks(64)
             .zip(new.chunks(64))
@@ -82,10 +134,7 @@ impl ParsedDocument {
                 .position(|(a, b)| a != b)?;
         let start = old[..diff].iter().rposition(|b| *b == b'>')? + 1;
         let end = diff + old[diff..].iter().position(|b| *b == b'<')?;
-        let next_end = new.len().checked_sub(old.len() - end)?;
-        if new.get(next_end..)? != &old[end..] {
-            return None;
-        }
+        let next_end = diff + new[diff..].iter().position(|b| *b == b'<')?;
         let before = std::str::from_utf8(&old[start..end]).ok()?;
         let after = std::str::from_utf8(new.get(start..next_end)?).ok()?;
         for value in [before, after] {
@@ -117,12 +166,10 @@ impl ParsedDocument {
             .strip_prefix("data-metis-node-id=\"")?
             .split_once('"')?
             .0;
-        let element = self
-            .document
-            .tree
-            .nodes()
-            .filter_map(ElementRef::wrap)
-            .find(|el| el.value().attr("data-metis-node-id") == Some(id))?;
+        Some((tag, id, before, after, end, next_end))
+    }
+
+    fn checked_child(element: ElementRef<'_>, tag: &str, before: &str) -> Option<NodeId> {
         // An edited link label would invalidate the duplicate-link index.
         if element.value().name() != tag
             || element.ancestors().filter_map(ElementRef::wrap).any(|a| {
@@ -145,7 +192,7 @@ impl ParsedDocument {
         if child.next_sibling().is_some() || &**child.value().as_text()? != before {
             return None;
         }
-        Some((child.id(), after))
+        Some(child.id())
     }
 }
 
@@ -218,6 +265,172 @@ impl Layout {
             cache.entries.insert(id, entry);
         }
         Ok(())
+    }
+}
+
+// Only cache independent text blocks. A link, form, inline style, table,
+// shadow root or active sheet can make output depend on surrounding content.
+struct Block {
+    width: usize,
+    depth: usize,
+    visits: usize,
+    glyphs: usize,
+    lines: Vec<String>,
+    runs: Vec<TextRun>,
+    last: TextStyle,
+    bytes: usize,
+}
+
+fn passive(element: ElementRef<'_>) -> bool {
+    for (i, node) in element.descendants().enumerate() {
+        if i >= 128 {
+            return false;
+        }
+        match node.value() {
+            Node::Text(_) => {}
+            Node::Element(el)
+                if matches!(
+                    el.name(),
+                    "p" | "div"
+                        | "section"
+                        | "article"
+                        | "span"
+                        | "strong"
+                        | "b"
+                        | "em"
+                        | "i"
+                        | "br"
+                ) && el.attr("style").is_none() => {}
+            _ => return false,
+        }
+    }
+    true
+}
+
+impl Layout {
+    #[inline(never)]
+    pub(super) fn try_block(
+        &mut self,
+        node: ego_tree::NodeRef<'_, Node>,
+        depth: usize,
+        parent: &crate::css::Style,
+    ) -> Result<bool> {
+        if self.text_cache.is_some()
+            && self.nested == 0
+            && self.left == 0
+            && self.width == self.page_width
+            && self.line.is_empty()
+            && self.cells == 0
+            && !self.space
+            && self.hoisted.is_empty()
+            && self.sheet.plain()
+            && node.value().as_element().is_some_and(|el| {
+                matches!(el.name(), "div" | "section" | "article") && el.attr("style").is_none()
+            })
+            && parent == &crate::css::Style::default()
+        {
+            return self.block(node, depth, parent);
+        }
+        Ok(false)
+    }
+
+    fn block(
+        &mut self,
+        node: ego_tree::NodeRef<'_, Node>,
+        depth: usize,
+        parent: &crate::css::Style,
+    ) -> Result<bool> {
+        let id = node.id();
+        let shared = self.text_cache.clone().expect("enabled cache");
+        {
+            let mut cache = shared.borrow_mut();
+            if let Some(block) = cache
+                .blocks
+                .get(&id)
+                .filter(|b| b.width == self.width && b.depth == depth)
+            {
+                self.visited += block.visits;
+                if self.visited > super::MAX_NODES {
+                    anyhow::bail!("DOM complexity limit exceeded");
+                }
+                if self.page.runs.len() + block.runs.len() > 100_000 {
+                    anyhow::bail!("Style complexity limit exceeded");
+                }
+                let offset = self.page.lines.len();
+                for line in &block.lines {
+                    self.line.clone_from(line);
+                    self.flush()?;
+                }
+                self.page
+                    .runs
+                    .extend(block.runs.iter().cloned().map(|mut run| {
+                        run.line += offset;
+                        run
+                    }));
+                self.visible_glyphs += block.glyphs;
+                self.style.clone_from(&block.last);
+                self.painting = true;
+                #[cfg(test)]
+                {
+                    cache.block_hits += 1;
+                }
+                return Ok(true);
+            }
+            if let Some(old) = cache.blocks.remove(&id) {
+                cache.bytes -= old.bytes;
+            }
+            if cache.blocks.len() >= 512 || cache.bytes >= 512 * 1024 {
+                drop(cache);
+                return Ok(false);
+            }
+        }
+        if !passive(ElementRef::wrap(node).expect("block element")) {
+            return Ok(false);
+        }
+        let start = self.page.lines.len();
+        let first_run = self.page.runs.len();
+        let glyphs = self.visible_glyphs;
+        let visits = self.visited;
+        // The block replaces per-node wrap entries for this subtree.
+        self.text_cache = None;
+        let result = self.walk(node, depth, parent);
+        self.text_cache = Some(shared.clone());
+        result?;
+        let lines = &self.page.lines[start..];
+        let runs = &self.page.runs[first_run..];
+        if lines.is_empty() || lines.len() > 64 || !self.line.is_empty() || !self.painting {
+            return Ok(true);
+        }
+        let bytes = std::mem::size_of::<Block>()
+            + std::mem::size_of_val(lines)
+            + std::mem::size_of_val(runs)
+            + lines.iter().map(String::len).sum::<usize>();
+        let mut cache = shared.borrow_mut();
+        if bytes + cache.bytes <= 512 * 1024 {
+            let runs = runs
+                .iter()
+                .cloned()
+                .map(|mut run| {
+                    run.line -= start;
+                    run
+                })
+                .collect();
+            cache.blocks.insert(
+                id,
+                Block {
+                    width: self.width,
+                    depth,
+                    visits: self.visited - visits,
+                    glyphs: self.visible_glyphs - glyphs,
+                    lines: lines.to_vec(),
+                    runs,
+                    last: self.style.clone(),
+                    bytes,
+                },
+            );
+            cache.bytes += bytes;
+        }
+        Ok(true)
     }
 }
 
@@ -307,5 +520,56 @@ mod tests {
         ));
         let page = render_with_policy(html, 80, &Default::default(), URL, &[]).unwrap();
         assert!(!page.text().contains("Hidden"));
+    }
+
+    #[test]
+    fn batch_edits_reuse_unaffected_blocks_and_rebase_styled_rows() {
+        let html = r#"<section><p data-metis-node-id="2">Heading</p><p data-metis-node-id="3">Value</p></section><article><p>Untouched <b>太陽</b> and some text wrapping here</p><p>Another line</p></article><div><a href="/x">Link</a></div>"#;
+        let mut tree = ParsedDocument::parse_snapshot(html.as_bytes(), Default::default()).unwrap();
+        compare(&tree, html, 21);
+        let cache = tree.text_cache.as_ref().unwrap().clone();
+        assert_eq!(cache.borrow().blocks.len(), 2);
+        let changed = html
+            .replace("Heading", "This longer heading will shift the rows below")
+            .replace("Value", "Mặt trời");
+        assert!(tree.update_snapshot(html.as_bytes(), changed.as_bytes()));
+        assert_eq!(cache.borrow().blocks.len(), 1);
+        compare(&tree, &changed, 21);
+        assert_eq!(cache.borrow().block_hits, 1);
+        compare(&tree, &changed, 75);
+        assert_eq!(cache.borrow().block_hits, 1);
+        compare(&tree, &changed, 75);
+        assert_eq!(cache.borrow().block_hits, 3);
+    }
+
+    #[test]
+    fn failed_batch_never_partially_updates_cached_blocks() {
+        let html = (1..=33)
+            .map(|i| format!(r#"<section><p data-metis-node-id="{i}">old{i}</p></section>"#))
+            .collect::<String>();
+        let mut tree = ParsedDocument::parse_snapshot(html.as_bytes(), Default::default()).unwrap();
+        compare(&tree, &html, 41);
+        let edits = html.replace("old", "new");
+        assert!(!tree.update_snapshot(html.as_bytes(), edits.as_bytes()));
+        for bad in ["<b>Other</b>", "&amp;", ""] {
+            let edits = html
+                .replace("old1<", "changed<")
+                .replace("old2<", &format!("{bad}<"));
+            assert!(!tree.update_snapshot(html.as_bytes(), edits.as_bytes()));
+            compare(&tree, &html, 41);
+        }
+        let valid = html.replacen("old", "new", 32);
+        assert!(tree.update_snapshot(html.as_bytes(), valid.as_bytes()));
+        compare(&tree, &valid, 41);
+    }
+
+    #[test]
+    fn block_cache_does_not_override_media_rules_or_inline_styles() {
+        let html = r#"<style>@media (min-width:640px){b{display:none}}</style><section><b>Wide hidden</b></section><div><b style="color:red">Painted</b></div>"#;
+        let tree = ParsedDocument::parse_snapshot(html.as_bytes(), Default::default()).unwrap();
+        compare(&tree, html, 40);
+        assert_eq!(tree.text_cache.as_ref().unwrap().borrow().blocks.len(), 1);
+        compare(&tree, html, 100);
+        compare(&tree, html, 40);
     }
 }

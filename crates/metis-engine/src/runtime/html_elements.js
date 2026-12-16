@@ -95,6 +95,53 @@
     },
     set(value){check(this,name);dom.set(this,'type',dom.domString(value));},
   });
+  // Text controls use UTF-16 offsets, independent of terminal cell widths.
+  const selections=dom.selections;
+  const inputType=Object.getOwnPropertyDescriptor(classes.HTMLInputElement.prototype,'type').get;
+  function selection(node,name,write=false){
+    check(node,name);
+    const input=name==='HTMLInputElement';
+    if(input && !['text','search','tel','url','password'].includes(apply(inputType,node,[]))){
+      if(write)dom.fail('InvalidStateError');
+      return null;
+    }
+    const value=input?dom.get(node,'value')??'':apply(dom.textGet,node,[]);
+    let range=selections.get(node);
+    if(!range){range={start:0,end:0,direction:'none'};selections.set(node,range);}
+    range.end=Math.min(range.end,value.length);range.start=Math.min(range.start,range.end);
+    return range;
+  }
+  function setRange(node,name,start,end,direction){
+    start=start>>>0;end=end>>>0;direction=dom.domString(direction);
+    const range=selection(node,name,true);
+    range.start=Math.min(start,end);range.end=end;
+    range.direction=direction==='backward'||direction==='forward'?direction:'none';
+    selection(node,name);
+  }
+  function valueChanged(node,value){
+    selections.set(node,{start:value.length,end:value.length,direction:'none'});
+  }
+  for(const name of ['HTMLInputElement','HTMLTextAreaElement']){
+    const proto=classes[name].prototype;
+    for(const [key,property] of [['start','selectionStart'],['end','selectionEnd'],['direction','selectionDirection']]){
+      define(proto,property,{configurable:true,enumerable:true,
+        get(){return selection(this,name)?.[key]??null;},
+        set(value){
+          const {start,end,direction}=selection(this,name,true);
+          if(key==='direction')setRange(this,name,start,end,value);
+          else if(key==='start'){value=value>>>0;setRange(this,name,value,Math.max(value,end),direction);}
+          else setRange(this,name,start,value,direction);
+        },
+      });
+    }
+    define(proto,'setSelectionRange',{configurable:true,enumerable:true,writable:true,
+      value:function setSelectionRange(start,end,direction='none'){
+        if(arguments.length<2)throw new TypeErrorClass('Two selection offsets required');
+        setRange(this,name,start,end,direction);
+      }});
+    define(proto,'select',{configurable:true,enumerable:true,writable:true,
+      value:function select(){if(selection(this,name))setRange(this,name,0,0xffffffff,'none');}});
+  }
   const strings={
     HTMLAnchorElement:'target download rel hreflang type name',HTMLAreaElement:'alt coords target download rel',
     HTMLBaseElement:'target',HTMLBodyElement:'text link vLink aLink bgColor',HTMLBRElement:'clear',
@@ -207,5 +254,5 @@
     get(){check(this,'HTMLAnchorElement');return apply(dom.textGet,this,[]);},
     set(value){check(this,'HTMLAnchorElement');apply(dom.textSet,this,[dom.domString(value)]);},
   });
-  return {classes,type,validName};
+  return {classes,type,validName,valueChanged};
 })

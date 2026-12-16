@@ -92,8 +92,20 @@
   }
   function parse(element,value,owner){
     check(element);
+    return parseIn(context(element),value,owner);
+  }
+  function parseAt(parent,value,adjacent=false){
+    if(dom.type(parent)===1){
+      check(parent);
+      const name=dom.name(parent);
+      if(!adjacent || name.namespaceURI!==HTML || name.localName!=='html')
+        return parse(parent,value,dom.owner(parent));
+    }
+    return parseIn(adapter.createElement('body',HTML,[]),value,dom.owner(parent));
+  }
+  function parseIn(contextNode,value,owner){
     if(value.length>MAX_TEXT)quota();
-    const tree=parseFragment(context(element),value,{treeAdapter:boundedAdapter(),scriptingEnabled:true});
+    const tree=parseFragment(contextNode,value,{treeAdapter:boundedAdapter(),scriptingEnabled:true});
     validate(tree);
     return makeFragment(tree,owner);
   }
@@ -103,7 +115,7 @@
     // Build and validate before replacing to preserve the old children on failure.
     dom.replace(target,fragment);
   }
-  function get(element,sourceRoot=element){
+  function get(element,sourceRoot=element,outer=false){
     check(element);
     const root=astElement(element),pending=[[sourceRoot,root,0]];let count=1,units=0;
     while(pending.length){
@@ -125,7 +137,16 @@
         if(units>MAX_TEXT || ++count>MAX_NODES)quota();adapter.appendChild(destination,node);
       }
     }
-    const output=serialize(root,{treeAdapter:adapter,scriptingEnabled:true});if(output.length>MAX_TEXT*2)quota();return output;
+    let container=root;
+    if(outer){
+      container=adapter.createDocumentFragment();
+      const name=dom.name(element);
+      if(name.prefix!==null)root.tagName=name.prefix+':'+name.localName;
+      for(const attribute of root.attrs)units+=attribute.name.length+attribute.value.length+4;
+      if(units>MAX_TEXT)quota();
+      adapter.appendChild(container,root);
+    }
+    const output=serialize(container,{treeAdapter:adapter,scriptingEnabled:true});if(output.length>MAX_TEXT*2)quota();return output;
   }
-  return {get,set,parse};
+  return {get,set,parse,parseAt};
 })

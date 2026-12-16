@@ -358,3 +358,77 @@ fn shadow_styles_obey_media_csp_and_live_edits() {
                 .any(|r| r.style.color.as_deref() == Some("blue"))
     );
 }
+
+#[test]
+fn shadow_host_slot_and_part_cross_only_explicit_boundaries() {
+    let input=br#"<style>
+      x-card::part(label){color:blue}
+      x-card::part(secret){display:none}
+      .public{color:green}
+      .forced{color:green!important}
+      .host-wins{display:block}
+    </style>
+    <x-card class="hot host-wins"><b slot="name">Guest</b><b class="public" slot="name">Public</b><b class="forced" slot="name">Forced</b></x-card>
+    <x-cold></x-cold><x-hidden></x-hidden>
+    <script>
+      const root=document.querySelector('x-card').attachShadow({mode:'open'});
+      root.innerHTML='<style>:host{display:none;--ink:red}:host(.hot) > .title{color:var(--ink)} :host(.cold) .title{display:none} slot[name=name]::slotted(b){color:blue} ::slotted(.forced){color:red!important} ::slotted(.fallback){display:none} button{color:red}</style><p class="title">Heading</p><section><p class="title">Deep</p></section><button part="button label">Button</button><slot name="name"></slot><slot><b class="fallback">Fallback</b></slot><x-deep></x-deep>';
+      root.querySelector('x-deep').attachShadow({mode:'open'}).innerHTML='<b part=secret>Private</b>';
+      document.querySelector('x-cold').attachShadow({mode:'open'}).innerHTML='<style>:host(.hot){display:none} ::slotted(b){display:none}</style><b part="secret">Other</b>';
+      document.querySelector('x-hidden').attachShadow({mode:'open'}).innerHTML='<style>:host{display:none}</style>Hidden';
+    </script>"#;
+    let (html, warnings) = execute(input).unwrap();
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let page = render_snapshot(&html, 100, &[]);
+    let text = page.text();
+    for label in [
+        "Heading", "Deep", "Button", "Guest", "Public", "Forced", "Fallback", "Private", "Other",
+    ] {
+        assert!(text.contains(label), "{label}: {text}");
+    }
+    assert!(!text.contains("Hidden"));
+    let color = |label: &str| {
+        page.runs
+            .iter()
+            .find(|r| page.lines[r.line][r.start..r.end].contains(label))
+            .and_then(|r| r.style.color.as_deref())
+    };
+    for (label, expected) in [
+        ("Heading", "red"),
+        ("Button", "blue"),
+        ("Guest", "blue"),
+        ("Public", "green"),
+        ("Forced", "red"),
+    ] {
+        assert_eq!(
+            color(label),
+            Some(expected),
+            "{label} {text} {:?}",
+            page.runs
+        );
+    }
+    assert_eq!(color("Deep"), None);
+}
+
+#[test]
+fn shadow_selector_restrictions_and_encapsulation_order_survive_reassignment() {
+    let input=br#"<style>x-box::part(ok){color:blue!important} x-box::part(bad name){display:none}</style>
+        <x-box><span slot="a">Move</span></x-box><script>
+        const box=document.querySelector('x-box');
+        const root=box.attachShadow({mode:'open'});
+        root.innerHTML='<style>slot[name=a]::slotted(span){display:none} ::slotted(span,em){display:none} ::slotted(div span){display:none} :host-context(body){display:none} b{color:red!important}</style><slot name=a></slot><slot name=b></slot><b part="ok bad name">Part</b>';
+        setTimeout(()=>box.firstChild.slot='b',1);
+        </script>"#;
+    let mut vm = Session::new(input, &Default::default()).unwrap();
+    let page = render_snapshot(&vm.snapshot().unwrap(), 80, &[]);
+    assert!(!page.text().contains("Move"));
+    assert!(page.text().contains("Part"));
+    assert!(page
+        .runs
+        .iter()
+        .any(|r| r.style.color.as_deref() == Some("red")));
+    vm.tick(5).unwrap();
+    assert!(render_snapshot(&vm.snapshot().unwrap(), 80, &[])
+        .text()
+        .contains("Move"));
+}

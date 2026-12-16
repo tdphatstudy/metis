@@ -2215,6 +2215,9 @@ impl Layout {
         depth: usize,
         inherited: &crate::css::Style,
     ) -> Result<()> {
+        if self.text_cache.is_some() && self.try_block(node, depth, inherited)? {
+            return Ok(());
+        }
         self.visited += 1;
         if depth > 256 || self.visited > MAX_NODES {
             bail!("DOM complexity limit exceeded");

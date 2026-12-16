@@ -13,7 +13,7 @@ def youtube_result(rows):
 
 def react_input(rows):
     body = '\n'.join(rows)
-    return 'todos' in body and '[What needs to be done?]' in body
+    return '[What needs to be done?]' in body
 
 
 PAGES = {
@@ -32,11 +32,20 @@ def check(name):
             session.wait_for('Welcome to Metis')
             session.send((url + '\r').encode())
             session.wait_loaded(url, timeout=45)
+            if name == 'react':
+                # The dynamically inserted learn bar can push the app below the fold.
+                session.wait_for('Source', timeout=30)
+                session.send(b'/What needs to be done?\r')
+                session.wait_for('Found: What needs to be done?')
             session.wait_until(lambda: rendered(session.screen_lines()[4:28]), 60, name)
-            print(f'PASS: {name} visible in expanded mode ({session.screen_lines()[-1].strip()})',
-                  flush=True)
+            if name == 'react':
+                session.send(b'\x1b[19~')
+                session.wait_for('No document warnings')
+                session.send(b'\x1b')
+                session.wait_for('[What needs to be done?]')
             session.send(b'q')
-            assert session.process.wait(timeout=5) == 0
+            assert session.wait_exit() == 0
+            print(f'PASS: {name} visible in expanded mode', flush=True)
         finally:
             session.close()
 

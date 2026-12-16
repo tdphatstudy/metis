@@ -32,7 +32,12 @@
   }
   function targetData(value) {
     const state = weakGet(targets, value);
-    if (!state) throw new TypeError('Illegal EventTarget invocation');
+    if (state === undefined) throw new TypeError('Illegal EventTarget invocation');
+    if (state === null) {
+      const created = {listeners: [], handlers: null, clicks: 0};
+      weakSet(targets, value, created);
+      return created;
+    }
     return state;
   }
   function eventType(value) {
@@ -522,7 +527,8 @@
     if (index >= 0) state.listeners.splice(index, 1);
   }
   function register(target) {
-    weakSet(targets, target, {listeners: [], handlers: null, clicks: 0});
+    // Keep the brand for every DOM node. Most nodes never receive a listener.
+    weakSet(targets, target, null);
   }
   class EventTarget {
     constructor() { register(this); }
