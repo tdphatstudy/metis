@@ -1,12 +1,42 @@
+## Scoped component styles and updates to one text node (2026-12-16)
+
+The worker marks elements with their owning open shadow root when it serializes the projected DOM. It discards page-supplied scope attributes. Only VM snapshots enable scope matching. The renderer isolates selectors in a copy of the tree and keeps inheritance and layout on the projection. Inline shadow sheets have a combined limit of 60,000 rules. Each sheet uses the existing media, CSP and CSS parsing checks. External shadow stylesheets still generate no requests.
+
+The new tests in `runtime/custom_element_tests.rs` cover nested and sibling roots, slot ownership, inherited custom properties, CSSOM insertion, stylesheet replacement, media and CSP. The budget test includes nested and grouped rules. The terminal fixture in `tests/events.py` verifies that a document rule cannot hide a shadow button and a shadow rule hides only its own paragraph. Matching across reordered slots and unassigned children remains approximate. See `COMPATIBILITY.md` for unsupported selectors and APIs.
+
+For VM snapshots up to 512 KiB and 6,000 nodes, the worker can patch a single plain text child when its canonical element identifier, parsed text and surrounding markup agree. Ambiguous changes, links, entities, empty text, style edits and structural edits take the parser path. The worker caches wrapping for up to 2,048 normal text nodes starting on empty rows, with a 512 KiB payload budget. Width, indentation and leading space must match. Paint and output limits still apply on reuse. The worker still serializes the DOM after mutation, evaluates CSS and traverses the page. General subtree layout remains open.
+
+Tests compare serialized pages against fresh renders after edits and resizes, including Unicode, styles and link positions. A worker test clicks a button twice and checks that changing text reuses the parse and inserting a link rebuilds it.
+
+### Local comparison
+
+`tests/mutation_benchmark.py --baseline` compared sandboxed debug workers from `087afcc` and `64fc7cf` with 500 unchanged Unicode paragraphs and one counter at 48 columns. Each of three runs compared the complete page digest at startup and on all 12 clicks. All 13 frames matched in every run. The table gives the median of three run medians, each measured on the last ten clicks.
+
+| Metric | Before | After |
+| --- | ---: | ---: |
+| CPU per click (ms) | 45.35 | 22.99 |
+| Wall time per click (ms) | 47.51 | 24.16 |
+| Settled worker process tree PSS (KiB) | 29,378 | 31,149 |
+
+The fixture used 49.3% less CPU per click and about 1.7 MiB more settled memory. Results are specific to this workload and machine. The static `tests/reflow_benchmark.py` comparison also matched independent renders and the previous binary on Python, GitHub, React, MDN and Wikipedia captures at 80 and 120 columns.
+
+### Live checks and remaining evidence
+
+These tests use temporary profiles and public pages through the normal TUI. They depend on current site content, locale, network conditions and worker deadlines.
+
+- `python3 tests/github_smoke.py` hit the renderer response deadline on the mdBook repository in Standard on both builds. Expanded showed 89 links and 17 script warnings in one observation. The initial 30-second test wait expired while loading the source directory. With a 60-second test wait per page, `python3 tests/github_smoke.py --expanded` navigated from the repository to `src`, opened `main.rs` and found `fn main`. Browser limits are unchanged.
+- `python3 tests/live_pages.py react youtube` checks the visible React TodoMVC input and a numbered Rust result on YouTube in Expanded. Both appeared on the sequential run. TodoMVC reported `Event listener: not a function`. Creating and editing items remains unverified. An earlier concurrent run showed only the YouTube search shell after 35 seconds. Reliable results and video playback remain open.
+- Formatting, Clippy with warnings denied and 494 Rust tests passed. The separate FFmpeg test passed with the cached Fedora runtime. The startup, events, browsing, browser security, modules, CSS imports, borders, capacity and limits Python suites passed. The capacity fixture measured peak process tree PSS of 29,400 KiB in Standard and 176,264 KiB in Expanded, with at most one active worker. Release memory, terminal, distribution, SSH and physical console checks still need fresh evidence.
+
 ## Open Shadow DOM and large static page reflow (2026-12-16)
 
 An open shadow root is a separate document fragment in the worker. Queries, ownership, connection state, custom element callbacks and focus follow that tree. The terminal snapshot replaces the host's visible children with shadow content and distributes light children to the first matching slot. The worker checks both physical and projected tree depth, including hidden fallback, unassigned nodes and template contents.
 
 The six shadow tests in `runtime/custom_element_tests.rs` cover separate queries, host cycles, adoption and callback order, slot reassignment, mutation delivery, nested focus, event targets and snapshot limits. The projection test checks that shadow metadata and styles cannot change the page title, base address or stylesheet requests. The terminal fixture in `tests/events.py` clicks a shadow button twice, checks that focus and the event target are retargeted to the host, observes slot fallback and restoration, and checks the server received no shadow stylesheet request.
 
-Open work includes closed and declarative roots, manual slot distribution, focus delegation and full CSS scoping. The renderer omits shadow stylesheets and form fields. Document selectors may still affect projected markup. The slot change check compares assignments at delivery time, so changes that cancel each other before delivery can go unreported.
+Open work includes closed and declarative roots, manual slot distribution, focus delegation and full CSS scoping. At this checkpoint the renderer omitted shadow stylesheets and form fields. Document selectors could still affect projected markup. The slot change check compares assignments at delivery time, so changes that cancel each other before delivery can go unreported.
 
-The renderer skips CSS declaration processing when no rule matches and there is no applicable inline declaration. Inherited values, HTML width hints and visibility checks still apply. The ordinary tree cache remains limited to 512 KiB and 6,000 nodes. A static document with JavaScript disabled and a worker budget of at least 192 MiB can retain one tree up to 1,536 KiB and 32,000 nodes after its second layout. Width changes still rerun media queries and layout. Mutated HTML still requires a new parse.
+The renderer skips CSS declaration processing when no rule matches and there is no applicable inline declaration. Inherited values, HTML width hints and visibility checks still apply. The ordinary tree cache remains limited to 512 KiB and 6,000 nodes. A static document with JavaScript disabled and a worker budget of at least 192 MiB can retain one tree up to 1,536 KiB and 32,000 nodes after its second layout. Width changes still rerun media queries and layout. At this checkpoint all HTML mutations required a new parse.
 
 One local offline replay of a YouTube watch page in the expanded sandbox used the saved HTML and 24 cached resource bodies, 120 columns and 55 timer ticks. The test driver returned cached responses to matching requests and failed other requests without networking. Both `8abd37e` and `d36a134` produced 88 lines, 385 words, 45 links and no warnings. Earlier trials varied between 42 and 45 links on both sides. Those counts do not establish live compatibility, playback or content equivalence.
 
