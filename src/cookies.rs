@@ -5,7 +5,10 @@ use reqwest::{cookie::CookieStore as CookieProvider, header::HeaderValue};
 use rusqlite::Connection;
 use std::{
     collections::BTreeMap,
-    sync::{Arc, Mutex},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc, Mutex,
+    },
 };
 use url::Url;
 pub const MAX_COOKIES: usize = 512;
@@ -21,7 +24,11 @@ struct Context {
     safe_method: bool,
 }
 pub struct Jar {
-    pub store: Arc<Mutex<CookieStore>>,
+    store: Arc<Mutex<CookieStore>>,
+    // Only the profile jar follows clears. Each request keeps its original
+    // generation through every redirect, including requests made by downloads.
+    generation: Arc<AtomicU64>,
+    started: Option<u64>,
     context: Mutex<Context>,
     /// What the profile holds, so unchanged cookies are not written again.
     saved: Arc<Mutex<Vec<u8>>>,
@@ -136,6 +143,8 @@ impl Jar {
     pub fn new(store: CookieStore) -> Self {
         Self {
             store: Arc::new(Mutex::new(store)),
+            generation: Arc::default(),
+            started: None,
             context: Mutex::new(Context::default()),
             saved: Arc::default(),
         }
@@ -144,6 +153,11 @@ impl Jar {
     pub fn fork(&self, initiator: Option<&str>, navigation: bool) -> Self {
         let jar = Self {
             store: self.store.clone(),
+            generation: self.generation.clone(),
+            started: Some(
+                self.started
+                    .unwrap_or_else(|| self.generation.load(Ordering::Acquire)),
+            ),
             context: Mutex::new(Context::default()),
             saved: self.saved.clone(),
         };
@@ -191,7 +205,13 @@ impl Jar {
             saved.clear();
         }
         store.clear();
+        self.generation.fetch_add(1, Ordering::Release);
         Ok(())
+    }
+    // Check while holding the store lock so a clear cannot race a write.
+    fn current(&self) -> bool {
+        self.started
+            .is_none_or(|start| start == self.generation.load(Ordering::Acquire))
     }
     pub fn context(&self, initiator: Option<&str>, navigation: bool, safe_method: bool) {
         if let Ok(mut context) = self.context.lock() {
@@ -208,6 +228,9 @@ impl CookieProvider for Jar {
         let Ok(mut store) = self.store.lock() else {
             return;
         };
+        if !self.current() {
+            return;
+        }
         remove_expired(&mut store);
         let mut quota = Quota::measure(&store);
         for header in headers.take(128) {
@@ -287,6 +310,9 @@ impl CookieProvider for Jar {
     fn cookies(&self, url: &Url) -> Option<HeaderValue> {
         let context = self.context.lock().ok()?.clone();
         let store = self.store.lock().ok()?;
+        if !self.current() {
+            return None;
+        }
         // Schemeful sites use the public suffix list; ports do not affect SameSite.
         let same = context
             .initiator
@@ -407,6 +433,23 @@ mod tests {
         jar.clear(&db).unwrap();
         assert!(jar.cookies(&url).is_none());
         assert_eq!(saved(&db), "");
+    }
+    #[test]
+    fn clearing_invalidates_prior_requests_including_redirects() {
+        let jar = Jar::new(CookieStore::default());
+        let db = database();
+        let url = Url::parse("https://example.com/").unwrap();
+        let old = jar.fork(Some(url.as_str()), false);
+        jar.clear(&db).unwrap();
+        let new = jar.fork(Some(url.as_str()), false);
+        set(&new, &url, "login=new; Max-Age=999; Path=/");
+        set(&old, &url, "login=old; Max-Age=999; Path=/");
+        set(&old.fork(None, true), &url, "late=1; Max-Age=999; Path=/");
+        assert!(old.cookies(&url).is_none());
+        assert_eq!(new.cookies(&url).unwrap(), "login=new");
+        jar.persist(&db).unwrap();
+        assert!(saved(&db).contains("login=new"));
+        assert!(!saved(&db).contains("late=1"));
     }
     #[test]
     fn ip_addresses_are_their_own_site() {

@@ -7,11 +7,19 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from startup import Session
 
 
+started = threading.Event()
+release = threading.Event()
+
+
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         path = self.path
         cookies = []
-        if path.startswith('/large'):
+        if path == '/pending':
+            started.set()
+            assert release.wait(15)
+            cookies = ['login=1; Max-Age=9999; Path=/', 'session=1; Path=/']
+        elif path.startswith('/large'):
             cookies = [f'l{path[6:]}_{i}={"x" * 3900}; Max-Age=9999; Path=/large' for i in range(60)]
         elif path.startswith('/many'):
             cookies = [f'm{path[5:]}_{i}=1; Max-Age=9999; Path=/many' for i in range(90)]
@@ -23,6 +31,10 @@ class Handler(BaseHTTPRequestHandler):
         sent = self.headers.get('Cookie') or ''
         state = ' '.join(name for name in ('login', 'session') if name + '=1' in sent) or 'none'
         body = f'<title>t</title><h1>page {path} cookies: {state}.</h1>'.encode()
+        if path == '/begin':
+            body += b"""<p id=r>Waiting</p><script>fetch('/pending').then(() => {
+                document.getElementById('r').textContent='Late response delivered';
+            });</script>"""
         self.send_response(200)
         self.send_header('Content-Type', 'text/html')
         for cookie in cookies:
@@ -68,6 +80,8 @@ try:
             with sqlite3.connect(database) as db:
                 db.execute('DROP TRIGGER refuse')
             visit(session, other + '/again', 'cookies: login session.')
+            visit(session, other + '/begin', 'Waiting')
+            assert started.wait(5), 'fetch did not start'
             session.send(b's'); session.wait_for('Clear all cookies')
             session.send(b'\x1b[B' * 8 + b'\r'); session.wait_for('Enter confirms')
             # Any other key withdraws the confirmation.
@@ -75,6 +89,8 @@ try:
             session.send(b'\r'); session.wait_for('Enter confirms')
             session.send(b'\r'); session.wait_for('Cookies cleared')
             session.send(b'\x1b')
+            release.set()
+            session.wait_for('Late response delivered')
             visit(session, other + '/cleared', 'cookies: none.')
             session.send(b'\x03'); assert session.wait_exit() == 0
         finally:
@@ -86,6 +102,7 @@ try:
         finally:
             session.close()
 finally:
+    release.set()
     server.shutdown()
     server.server_close()
 print('PASS: cookie site quotas, oversized jars, failed-save warning, confirmed clearing and restart')
