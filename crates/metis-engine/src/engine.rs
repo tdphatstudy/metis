@@ -13,6 +13,8 @@ pub const MAX_INPUT: usize = crate::limits::ResourceMode::Standard.page_bytes_ce
 pub const MAX_OUTPUT: usize = 8_000_000;
 pub const MAX_NODES: usize = 50_000;
 pub const MAX_LINES: usize = 30_000;
+/// Rows at the end of a page that may be drawn pinned to the bottom of the screen.
+pub const MAX_DOCK_ROWS: usize = 8;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Page {
@@ -42,6 +44,11 @@ pub struct Page {
     /// Link entry of the control a page script focused while handling a user action.
     #[serde(default)]
     pub focus: Option<usize>,
+    /// First row of a few rows at the end of the page that a browser would pin to the corner of
+    /// the viewport (a chat launcher fixed bottom-right): the terminal draws them at the bottom of
+    /// the screen, whatever the scroll position. `None` when nothing is pinned.
+    #[serde(default)]
+    pub dock: Option<usize>,
 }
 impl Page {
     /// The link entry that opens or activates a DOM node, directly or through its form.
@@ -135,6 +142,9 @@ impl Page {
     }
     /// A worker is untrusted even when its JSON is syntactically valid.
     pub fn validate(&self) -> Result<()> {
+        if self.dock.is_some_and(|start| start >= self.lines.len()) {
+            bail!("Invalid dock row");
+        }
         if self.borders.len() > 10_000
             || self.borders.iter().any(|border| {
                 border.height == 0
@@ -523,7 +533,7 @@ struct Layout {
     /// holds them; a real browser paints them over the top of the page.
     hoisted: Vec<ego_tree::NodeId>,
     /// Bottom-pinned fixed elements, laid out after the rest of the page.
-    sunk: Vec<(ego_tree::NodeId, crate::css::Style, usize)>,
+    sunk: Vec<(ego_tree::NodeId, crate::css::Style, usize, bool)>,
     hoisting: Option<ego_tree::NodeId>,
 }
 pub(crate) fn is_block_tag(tag: &str) -> bool {
@@ -1411,6 +1421,10 @@ impl Layout {
                 (min, max.max(line))
             }
         };
+        if style.nowrap {
+            // `white-space: nowrap`: the text cannot be broken, so its smallest width is its whole.
+            min = max;
+        }
         if matches!(tag, "a" | "button") {
             // Numbered terminal actions add a `[n] ` marker.
             // The marker is glued to the first word: "[16]41" cannot be split.
@@ -2167,7 +2181,7 @@ impl Layout {
     /// the main walk skips them.
     fn hoist_top_fixed(&mut self, document: &Html) -> Result<()> {
         let mut found: Vec<(ego_tree::NodeId, crate::css::Style, usize)> = Vec::new();
-        let mut sunk: Vec<(ego_tree::NodeId, crate::css::Style, usize)> = Vec::new();
+        let mut sunk: Vec<(ego_tree::NodeId, crate::css::Style, usize, bool)> = Vec::new();
         let mut stack = vec![(document.tree.root(), crate::css::Style::default(), 0usize)];
         while let Some((node, parent, depth)) = stack.pop() {
             let mut next = Vec::new();
@@ -2199,7 +2213,11 @@ impl Layout {
                     // Pinned to the bottom of the viewport: it belongs after the content, wherever
                     // the page's markup puts it (a cookie banner is often the first child of body).
                     if sunk.len() < 4 {
-                        sunk.push((child.id(), parent.clone(), depth));
+                        // A short control at the right edge stays pinned (the dock); the rest
+                        // (cookie banners) is simply the end of the page.
+                        let pinned =
+                            style.has_right && !style.has_left && crate::css::is_launcher(element);
+                        sunk.push((child.id(), parent.clone(), depth, pinned));
                     }
                 } else {
                     next.push((child, style, depth + 1));
@@ -2210,8 +2228,8 @@ impl Layout {
         }
         self.hoisted = found
             .iter()
-            .chain(sunk.iter())
             .map(|(id, _, _)| *id)
+            .chain(sunk.iter().map(|(id, _, _, _)| *id))
             .collect();
         self.sunk = sunk;
         for (id, parent, depth) in found {
@@ -2983,15 +3001,26 @@ pub fn render_parsed(
         layout.hoist_top_fixed(document)?;
     }
     layout.walk(document.tree.root(), 0, &crate::css::Style::default())?;
-    for (id, parent, depth) in std::mem::take(&mut layout.sunk) {
+    // Banners first, then the pinned launchers, so that the pinned rows are the last ones.
+    let mut sunk = std::mem::take(&mut layout.sunk);
+    sunk.sort_by_key(|item| item.3);
+    let mut dock = None;
+    for (id, parent, depth, pinned) in sunk {
         if let Some(node) = document.tree.get(id) {
             layout.boundary()?;
+            if pinned && dock.is_none() {
+                dock = Some(layout.page.lines.len());
+            }
             layout.hoisting = Some(id);
             layout.walk(node, depth, &parent)?;
             layout.hoisting = None;
         }
     }
     layout.boundary()?;
+    // At most eight rows (a launcher with its invitation bubble), and only if something was laid out there.
+    layout.page.dock = dock.filter(|&start| {
+        start < layout.page.lines.len() && layout.page.lines.len() - start <= MAX_DOCK_ROWS
+    });
     // An empty trailing link can still point to the current line.
     if layout.page.lines.is_empty()
         || layout
@@ -3252,6 +3281,7 @@ fn drop_rows(page: &mut Page, keep: &[bool]) {
     }
     page.backgrounds.retain(|paint| paint.height > 0);
     page.borders.retain(|border| border.height > 0);
+    page.dock = page.dock.map(at).filter(|start| *start < page.lines.len());
 }
 #[cfg(test)]
 mod tests {
@@ -4290,6 +4320,84 @@ mod tests {
             page.lines[page.links[1].line].contains("Accept"),
             "{:?}",
             page.links
+        );
+    }
+    #[test]
+    fn nowrap_nav_items_keep_their_labels_on_one_line() {
+        let html = "<style>.bar{display:flex;align-items:center;justify-content:space-between;white-space:nowrap}\
+            .nav{display:flex}.nav a{display:flex;align-items:center;padding:0 2px}\
+            p{margin:0}</style>\
+            <div class=bar><div><p>Brand</p></div>\
+            <div class=nav><a href='/a'><p>Jobs</p></a><a href='/b'><p>Refer and earn rewards</p></a>\
+            <a href='/c'><p>Mock interview</p></a></div>\
+            <div><button data-metis-node-id=9>Post a job now</button></div></div>";
+        let page = render(html.as_bytes(), 70).unwrap();
+        let text = page.text();
+        for label in [
+            "Jobs",
+            "Refer and earn rewards",
+            "Mock interview",
+            "Post a job now",
+        ] {
+            assert!(
+                page.lines.iter().any(|l| l.contains(label)),
+                "{label} whole in {text:?}"
+            );
+        }
+        let wrapping = render(html.replace("nowrap", "normal").as_bytes(), 72).unwrap();
+        assert!(
+            wrapping
+                .lines
+                .iter()
+                .all(|l| !l.contains("Refer and earn rewards")),
+            "without nowrap the squeezed label wraps: {:?}",
+            wrapping.lines
+        );
+    }
+    #[test]
+    fn a_bottom_right_launcher_becomes_the_dock_at_the_end_of_the_page() {
+        let html = "<style>.chat{position:fixed;right:20px;bottom:20px}.cookie{position:fixed;bottom:0;left:0;right:0}</style>\
+            <div class=chat><a href='/ask'>Ask Phat</a></div>\
+            <div class=cookie><p>We use cookies to run this site.</p></div>\
+            <p>Body one</p><p>Body two</p>";
+        let page = render(html.as_bytes(), 60).unwrap();
+        let dock = page.dock.expect("launcher is docked");
+        assert_eq!(page.lines.len() - dock, 1, "{:?}", page.lines);
+        assert!(page.lines[dock].contains("Ask Phat"), "{:?}", page.lines);
+        let cookie = page
+            .lines
+            .iter()
+            .position(|l| l.contains("We use cookies"))
+            .unwrap();
+        assert!(
+            cookie < dock,
+            "the banner stays above the pinned launcher: {:?}",
+            page.lines
+        );
+        assert_eq!(page.links[0].line, dock);
+        page.validate().unwrap();
+        // Only a launcher is pinned; a bottom-left control, a banner or a plain page are not.
+        for html in [
+            "<style>.b{position:fixed;left:0;bottom:0}</style><p>Body</p><div class=b><a href='/x'>Up</a></div>",
+            "<style>.b{position:fixed;right:0;bottom:0}</style><p>Body</p><div class=b><p>We use cookies to improve this site and measure how you use it every day.</p><p>Accept</p><p>Decline</p></div>",
+            "<p>Body</p>",
+        ] {
+            let page = render(html.as_bytes(), 60).unwrap();
+            assert!(page.dock.is_none() || page.lines.len() - page.dock.unwrap() <= MAX_DOCK_ROWS, "{:?}", page.dock);
+        }
+        let plain = render(b"<p>Body</p>", 60).unwrap();
+        assert!(plain.dock.is_none());
+        // Blank rows removed after layout keep the dock on its row.
+        let gaps = render(
+            b"<style>.chat{position:fixed;right:0;bottom:0}</style><div class=chat><a href='/ask'>Ask</a></div><p>One</p><div style='height:900px'></div><p>Two</p>",
+            60,
+        )
+        .unwrap();
+        let dock = gaps.dock.unwrap();
+        assert!(
+            gaps.lines[dock].contains("Ask") && dock == gaps.lines.len() - 1,
+            "{:?}",
+            gaps.lines
         );
     }
     #[test]

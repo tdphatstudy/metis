@@ -134,7 +134,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let page = metis_engine::engine::render_with_policy(&dom, columns, &resources, &args[2], &[])?;
     std::fs::write(format!("{}.txt", args[4]), page.text())?;
     colour_report(&page);
-    println!("{} resources, {} lines", resources.len(), page.lines.len());
+    println!(
+        "{} resources, {} lines, dock {:?}",
+        resources.len(),
+        page.lines.len(),
+        page.dock
+    );
     Ok(())
 }
 

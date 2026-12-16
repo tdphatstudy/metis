@@ -577,6 +577,9 @@ pub fn run<B: Backend<Error = std::io::Error>>(
                                     .find(|warning| warning.starts_with("Navigation blocked:"))
                                 {
                                     warning.clone()
+                                } else if view::player_refused(&page.lines) {
+                                    "The page's own video player cannot run in Metis · p plays this page in mpv, t in this terminal"
+                                        .into()
                                 } else if page.warnings.is_empty() {
                                     "Loaded".into()
                                 } else if effective_limits.mode
@@ -618,11 +621,12 @@ pub fn run<B: Backend<Error = std::io::Error>>(
                                 }) {
                                     t.link = index;
                                     // Keep the field below its form entry on screen too.
-                                    t.scroll = link_scroll(
+                                    t.scroll = focus_scroll(
+                                        &t.page,
                                         t.scroll,
-                                        line.saturating_add(FOCUS_CONTEXT),
+                                        line,
+                                        FOCUS_CONTEXT,
                                         terminal.size()?.height.saturating_sub(6),
-                                        t.page.lines.len(),
                                     );
                                 }
                             }
@@ -1047,22 +1051,47 @@ pub fn run<B: Backend<Error = std::io::Error>>(
                 canvas = canvas.bg(c);
             }
             f.render_widget(Block::default().style(canvas),areas[2]);
-            f.render_widget(crate::page_background::Backgrounds{paints:&t.page.backgrounds,scroll:t.scroll as usize,horizontal:t.horizontal as usize,depth:paint_depth},areas[2]);
             let mut foreground=canvas;foreground.bg=None;
-            f.render_widget(
-                Paragraph::new(visible_lines(
-                    &t.page,
-                    t.scroll as usize,
-                    areas[2].height as usize,
-                    paint_depth,
-                    if mode == Mode::Browse && t.image.is_none() { view::marker(&t.page, t.link) } else { None },
-                    if mode == Mode::Browse && t.image.is_none() { query.as_str() } else { "" },
-                ))
-                .style(foreground)
-                .scroll((0, t.horizontal)),
-                areas[2],
-            );
-            f.render_widget(crate::page_background::Borders{paints:&t.page.borders,scroll:t.scroll as usize,horizontal:t.horizontal as usize,depth:paint_depth,ascii:settings.ascii_borders||crate::chrome::ascii()},areas[2]);
+            // A launcher pinned to the corner of the page is drawn at the bottom of the screen
+            // whatever the scroll position; the page scrolls in the rows above it.
+            let dock = view::dock_rows(&t.page, areas[2].height as usize);
+            let flow_height = if dock == 0 {
+                areas[2].height
+            } else {
+                (areas[2].height as usize - dock)
+                    .min((t.page.lines.len() - dock).saturating_sub(t.scroll as usize)) as u16
+            };
+            let mut regions = vec![(ratatui::layout::Rect { height: flow_height, ..areas[2] }, t.scroll as usize)];
+            if dock > 0 {
+                regions.push((
+                    ratatui::layout::Rect {
+                        y: areas[2].y + areas[2].height - dock as u16,
+                        height: dock as u16,
+                        ..areas[2]
+                    },
+                    t.page.lines.len() - dock,
+                ));
+            }
+            for (region, scroll) in regions {
+                if region.height == 0 {
+                    continue;
+                }
+                f.render_widget(crate::page_background::Backgrounds{paints:&t.page.backgrounds,scroll,horizontal:t.horizontal as usize,depth:paint_depth},region);
+                f.render_widget(
+                    Paragraph::new(visible_lines(
+                        &t.page,
+                        scroll,
+                        region.height as usize,
+                        paint_depth,
+                        if mode == Mode::Browse && t.image.is_none() { view::marker(&t.page, t.link) } else { None },
+                        if mode == Mode::Browse && t.image.is_none() { query.as_str() } else { "" },
+                    ))
+                    .style(foreground)
+                    .scroll((0, t.horizontal)),
+                    region,
+                );
+                f.render_widget(crate::page_background::Borders{paints:&t.page.borders,scroll,horizontal:t.horizontal as usize,depth:paint_depth,ascii:settings.ascii_borders||crate::chrome::ascii()},region);
+            }
             page_depth.settle(f.buffer_mut(),areas[2]);
             if let Some(frame)=&t.image {
                 let mut image_area=areas[2];
@@ -1363,7 +1392,14 @@ pub fn run<B: Backend<Error = std::io::Error>>(
                         t.horizontal = t.horizontal.saturating_sub(4)
                     }
                     MouseEventKind::Down(MouseButton::Left) if inside => {
-                        let line = usize::from(t.scroll) + usize::from(pointer.row - top);
+                        let row = usize::from(pointer.row - top);
+                        let viewport = usize::from(bottom - top);
+                        let dock = view::dock_rows(&t.page, viewport);
+                        let line = if dock > 0 && row >= viewport - dock {
+                            t.page.lines.len() - dock + (row - (viewport - dock))
+                        } else {
+                            usize::from(t.scroll) + row
+                        };
                         let column = usize::from(pointer.column) + usize::from(t.horizontal);
                         if let Some(index) = view::link_at(&t.page, line, column) {
                             t.link = index;
@@ -2212,11 +2248,12 @@ pub fn run<B: Backend<Error = std::io::Error>>(
                 } else {
                     (t.link + t.page.links.len() - 1) % t.page.links.len()
                 };
-                t.scroll = link_scroll(
+                t.scroll = focus_scroll(
+                    &t.page,
                     t.scroll,
                     t.page.links[t.link].line,
+                    0,
                     terminal.size()?.height.saturating_sub(6),
-                    t.page.lines.len(),
                 );
             }
             KeyCode::Enter if !t.page.links.is_empty() => activation = Some(t.link),
@@ -2301,6 +2338,20 @@ fn play<B: Backend<Error = std::io::Error>>(
 /// Rows shown after the control a page moved the focus to.
 const FOCUS_CONTEXT: usize = 6;
 
+/// The scroll that keeps a focused link in view. A link in the pinned dock is always on screen,
+/// and the page above it scrolls in the rows the dock leaves free.
+fn focus_scroll(page: &Page, current: u16, line: usize, context: usize, viewport: u16) -> u16 {
+    let dock = view::dock_rows(page, viewport as usize);
+    if dock > 0 && line >= page.lines.len() - dock {
+        return current;
+    }
+    link_scroll(
+        current,
+        line.saturating_add(context),
+        viewport.saturating_sub(dock as u16),
+        page.lines.len() - dock,
+    )
+}
 fn link_scroll(current: u16, line: usize, viewport: u16, total: usize) -> u16 {
     let height = usize::from(viewport.max(1));
     let maximum = total.saturating_sub(height).min(u16::MAX as usize);
@@ -2772,6 +2823,33 @@ mod tests {
         );
     }
     use super::*;
+    #[test]
+    fn focusing_a_docked_link_never_scrolls_and_the_page_above_keeps_clear_of_the_dock() {
+        let lines: Vec<String> = (0..100).map(|n| format!("row {n}")).collect();
+        let mut page = Page {
+            lines,
+            ..Default::default()
+        };
+        page.dock = Some(99);
+        assert_eq!(
+            focus_scroll(&page, 10, 99, 0, 24),
+            10,
+            "the dock is always on screen"
+        );
+        // A link on the row just above the dock is scrolled to clear it: 23 rows are free.
+        let free = focus_scroll(&page, 0, 23, 0, 24);
+        assert!(
+            free >= 1,
+            "row 23 sits under the dock without scrolling: {free}"
+        );
+        assert_eq!(focus_scroll(&page, 0, 5, 0, 24), 0);
+        page.dock = None;
+        assert_eq!(
+            focus_scroll(&page, 0, 23, 0, 24),
+            0,
+            "without a dock row 23 fits"
+        );
+    }
     #[test]
     fn link_focus_scroll_preserves_visible_context_and_moves_only_past_viewport_edges() {
         assert_eq!(link_scroll(0, 7, 24, 10), 0, "short page stays at top");

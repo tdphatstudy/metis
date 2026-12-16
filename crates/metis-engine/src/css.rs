@@ -10,6 +10,9 @@ pub struct Style {
     pub invisible: bool,
     pub block: Option<bool>,
     pub white_space: WhiteSpace,
+    /// `white-space: nowrap` (inherited): a flex or grid item keeps its text on one line when
+    /// the row has room, instead of being squeezed until its words wrap.
+    pub nowrap: bool,
     pub color: Option<String>,
     pub background: Option<String>,
     pub bold: bool,
@@ -298,7 +301,7 @@ fn has_visible_twin(element: ElementRef<'_>) -> bool {
 
 /// A control with at most a short line of visible text (a chat launcher, "back to top"), as opposed
 /// to a banner or panel. Subtrees marked `hidden` and non-rendered elements do not count.
-fn is_launcher(element: ElementRef<'_>) -> bool {
+pub(crate) fn is_launcher(element: ElementRef<'_>) -> bool {
     let mut letters = 0usize;
     let mut stack: Vec<ego_tree::NodeRef<'_, scraper::Node>> = element.children().collect();
     while let Some(node) = stack.pop() {
@@ -1364,6 +1367,7 @@ impl Sheet {
             } else {
                 parent.white_space
             },
+            nowrap: parent.nowrap,
             background: parent.background.clone(),
             ..Style::default()
         };
@@ -1602,6 +1606,13 @@ impl Sheet {
                         "pre-line" => WhiteSpace::PreserveLines,
                         "normal" | "nowrap" | "initial" => WhiteSpace::Normal,
                         _ => parent.white_space,
+                    };
+                    style.nowrap = match value.as_str() {
+                        "nowrap" => true,
+                        "normal" | "initial" | "pre" | "pre-wrap" | "break-spaces" | "pre-line" => {
+                            false
+                        }
+                        _ => parent.nowrap,
                     };
                 }
                 "font-weight" => {

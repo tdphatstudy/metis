@@ -27,6 +27,12 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path == '/':
             body = home()
+        elif self.path == '/dock':
+            rows = ''.join(f'<p>Dock row {n} of the long article</p>' for n in range(80))
+            body = page("<style>.chat{position:fixed;right:20px;bottom:20px}</style>"
+                        "<div class=chat><a href='/ask'>Ask the assistant</a></div>" + rows)
+        elif self.path == '/player':
+            body = page("<p>Clip title</p><div><p>Your browser can't play this video.</p><a href='/x'>Learn more</a></div>")
         elif self.path == '/big':
             body = page("<p id='r'>big script pending</p><script src='/big.js'></script>")
         elif self.path == '/big.js':
@@ -287,6 +293,34 @@ def main():
             session.send(b'?')
             session.wait_until(lambda: 'Metis keys' not in session.screen_text(), 10, 'help toggled')
             assert 'Hello Metis' in session.screen_text()
+
+            # A launcher fixed to the bottom-right corner stays on the last row of the screen
+            # while the page scrolls above it, and is still a link.
+            session.send(('\x0c' + url + 'dock\r').encode())
+            session.wait_for('Dock row 0')
+            def dock_row():
+                return [i for i, l in enumerate(session.screen_lines()) if 'Ask the assistant' in l]
+            session.wait_until(lambda: dock_row() == [27], 10, 'launcher on the last page row at the top')
+            session.send(b'\x04')
+            session.wait_until(lambda: 'Dock row 0 ' not in session.screen_text(), 10, 'scrolled down')
+            assert dock_row() == [27], dock_row()
+            session.send(b'G')
+            session.wait_until(lambda: 'Dock row 79' in session.screen_text(), 10, 'bottom of the article')
+            assert dock_row() == [27] and 'Dock row 79' in session.screen_lines()[26], session.screen_lines()[24:28]
+            assert 'Ask the assistant' in session.screen_lines()[27].replace('\u2588', ' ')
+            assert session.screen_lines()[27].rstrip().endswith('Ask the assistant'), 'right aligned'
+            session.send(b'g')
+            session.send(b'\t')
+            time.sleep(0.3)
+            session.send(b'\r')
+            session.wait_for('/ask')
+            session.send(b'\x1b[1;3D')
+            session.wait_for('Dock row 0')
+
+            # A player that refuses to run says that mpv can play the page, not only "update your browser".
+            session.send(('\x0c' + url + 'player\r').encode())
+            session.wait_for("The page's own video player cannot run in Metis")
+            session.wait_for('p plays this page in mpv')
 
             # A page that lost a script to the Standard budget says so, and E reopens it in Expanded mode.
             session.send(('\x0c' + url + 'big\r').encode())

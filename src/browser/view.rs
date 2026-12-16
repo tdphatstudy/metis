@@ -323,6 +323,41 @@ pub(super) fn load_failure(error: &str) -> String {
     }
 }
 
+/// Rows at the bottom of the screen held by the page's pinned launcher (`Page::dock`). The dock
+/// needs a viewport at least three times its height, so that the page above it stays readable.
+pub(super) fn dock_rows(page: &Page, viewport: usize) -> usize {
+    match page.dock {
+        Some(start) if start < page.lines.len() => {
+            let rows = page.lines.len() - start;
+            if rows * 3 <= viewport {
+                rows
+            } else {
+                0
+            }
+        }
+        _ => 0,
+    }
+}
+
+/// True when the page itself says its video player cannot run here ("Your browser can't play this
+/// video", "update your browser"). Metis has no media pipeline for a page's own player, but `p`
+/// and `t` hand the address to mpv, so the status line says so instead of leaving a message that
+/// reads like a browser problem.
+pub(super) fn player_refused(lines: &[String]) -> bool {
+    const PHRASES: [&str; 6] = [
+        "can't play this video",
+        "cannot play this video",
+        "can\u{2019}t play this video",
+        "browser is not supported",
+        "browser isn't supported",
+        "update your browser",
+    ];
+    lines.iter().any(|line| {
+        let line = line.to_lowercase();
+        PHRASES.iter().any(|phrase| line.contains(phrase))
+    })
+}
+
 /// True when the page lost a script or stylesheet to the Standard mode byte budget, so that
 /// Expanded mode (a larger budget) could show more of it.
 pub(super) fn needs_more_resources(warnings: &[String]) -> bool {
@@ -384,6 +419,43 @@ select text, or turn the mouse off in Settings.";
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_dock_needs_a_viewport_with_room_for_the_page_above_it() {
+        let mut docked = page(&["a", "b", "c", "d", "e", "f", "g", "Ask"], &[7]);
+        assert_eq!(dock_rows(&docked, 24), 0, "no dock when the page has none");
+        docked.dock = Some(7);
+        assert_eq!(dock_rows(&docked, 24), 1);
+        assert_eq!(
+            dock_rows(&docked, 2),
+            0,
+            "a tiny screen keeps the page in flow"
+        );
+        docked.dock = Some(3);
+        assert_eq!(dock_rows(&docked, 24), 5);
+        assert_eq!(
+            dock_rows(&docked, 12),
+            0,
+            "five rows of twelve is too much to pin"
+        );
+        docked.dock = Some(99);
+        assert_eq!(dock_rows(&docked, 24), 0, "a stale row never panics");
+    }
+
+    #[test]
+    fn a_player_refusal_message_is_recognised() {
+        let lines = |text: &str| vec!["Title".to_string(), text.to_string()];
+        assert!(player_refused(&lines(
+            "Your browser can't play this video."
+        )));
+        assert!(player_refused(&lines(
+            "Please UPDATE YOUR BROWSER to continue"
+        )));
+        assert!(!player_refused(&lines(
+            "A tutorial on how to play this video game"
+        )));
+        assert!(!player_refused(&[]));
+    }
 
     #[test]
     fn only_standard_budget_losses_suggest_expanded_mode() {
