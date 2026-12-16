@@ -409,7 +409,11 @@ impl Document {
             &self.request.base_url,
             &self.request.csp,
         )?;
-        self.parsed = parsed.cacheable().then_some(parsed);
+        let static_reflow = !self.request.javascript
+            && self.request.limits.worker_memory_mb >= 192
+            && self.last_page_end.is_some()
+            && parsed.cacheable_for_static_reflow();
+        self.parsed = (parsed.cacheable() || static_reflow).then_some(parsed);
         self.last_html = html;
         self.last_warnings = warnings.clone();
         self.last_pending = pending;
@@ -872,14 +876,19 @@ mod tests {
     }
 
     #[test]
-    fn static_reflow_does_not_retain_large_or_dense_trees() {
+    fn static_reflow_only_retains_bounded_larger_trees_after_a_second_layout() {
         for (html, parses) in [
             ("<p>Stable</p>".to_owned(), 1),
             (format!("<p>Stable</p><!--{}-->", "x".repeat(512 * 1024)), 2),
             (format!("<p>Stable</p>{}", "<!---->".repeat(6000)), 2),
+            (
+                format!("<p>Stable</p><!--{}-->", "x".repeat(1536 * 1024)),
+                3,
+            ),
+            (format!("<p>Stable</p>{}", "<!---->".repeat(32_000)), 3),
         ] {
             let mut document = reflow_document(&html, false);
-            for width in [60, 100] {
+            for width in [60, 100, 70] {
                 assert!(document
                     .page(width, false)
                     .unwrap()
@@ -889,6 +898,24 @@ mod tests {
             }
             assert_eq!(document.parses, parses);
             assert!(document.last_html.is_none());
+        }
+    }
+
+    #[test]
+    fn larger_tree_reuse_preserves_responsive_layout_and_respects_worker_memory() {
+        let html = format!(
+            "<style>@media (max-width:640px){{a{{display:none}}}}</style><a href='/a'>Action</a>{}",
+            "<!---->".repeat(6000)
+        );
+        for (budget, parses) in [(192, 2), (128, 3)] {
+            let mut doc = reflow_document(&html, false);
+            doc.request.limits.worker_memory_mb = budget;
+            for (width, links) in [(60, 0), (100, 1), (64, 0)] {
+                let page = doc.page(width, false).unwrap().unwrap();
+                assert_eq!(page.links.len(), links);
+                assert_eq!(page.text().contains("Action"), links == 1);
+            }
+            assert_eq!(doc.parses, parses);
         }
     }
 

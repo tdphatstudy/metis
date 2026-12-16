@@ -2724,7 +2724,8 @@ pub struct ParsedDocument {
     document: Html,
     link_index: std::rc::Rc<links::Index>,
     may_have_fixed: bool,
-    cacheable: bool,
+    bytes: usize,
+    nodes: usize,
 }
 
 impl ParsedDocument {
@@ -2743,12 +2744,19 @@ impl ParsedDocument {
             document,
             may_have_fixed: text.contains("fixed"),
             // Limit both markup size and expansion from many small elements.
-            cacheable: html.len() <= 512 * 1024 && nodes <= 6000,
+            bytes: html.len(),
+            nodes,
         })
     }
 
     pub fn cacheable(&self) -> bool {
-        self.cacheable
+        self.bytes <= 512 * 1024 && self.nodes <= 6000
+    }
+
+    /// Larger trees are only retained after the worker sees repeated layout
+    /// requests for a static document with no JavaScript heap to compete with.
+    pub fn cacheable_for_static_reflow(&self) -> bool {
+        self.bytes <= 1536 * 1024 && self.nodes <= 32_000
     }
 }
 

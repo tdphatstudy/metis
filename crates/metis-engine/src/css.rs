@@ -1266,30 +1266,38 @@ impl Sheet {
                 }
             }
         };
-        let mut candidates: Vec<usize> = self.index.other.clone();
-        if let Some(id) = element.value().id() {
-            candidates.extend(self.index.ids.get(id).into_iter().flatten());
-        }
-        for class in element.value().classes() {
-            candidates.extend(self.index.classes.get(class).into_iter().flatten());
-        }
-        candidates.extend(
-            self.index
-                .tags
-                .get(&element.value().name().to_ascii_lowercase())
-                .into_iter()
-                .flatten(),
-        );
-        candidates.sort_unstable();
-        candidates.dedup();
-        for order in candidates {
-            let rule = &self.rules[order];
-            if rule.selector.matches(&element) {
-                apply(&rule.declarations, rule.specificity, order, rule.layered);
+        if !self.rules.is_empty() {
+            let mut candidates: Vec<usize> = self.index.other.clone();
+            if let Some(id) = element.value().id() {
+                candidates.extend(self.index.ids.get(id).into_iter().flatten());
+            }
+            for class in element.value().classes() {
+                candidates.extend(self.index.classes.get(class).into_iter().flatten());
+            }
+            candidates.extend(
+                self.index
+                    .tags
+                    .get(&element.value().name().to_ascii_lowercase())
+                    .into_iter()
+                    .flatten(),
+            );
+            candidates.sort_unstable();
+            candidates.dedup();
+            for order in candidates {
+                let rule = &self.rules[order];
+                if rule.selector.matches(&element) {
+                    apply(&rule.declarations, rule.specificity, order, rule.layered);
+                }
             }
         }
         if let Some(inline) = element.value().attr("style").filter(|_| inline_allowed) {
             apply(&declarations(inline), 1 << 24, self.rules.len(), false);
+        }
+        // Most elements on a long article have no matching declarations.
+        // Inheritance and HTML presentation hints still apply to these nodes.
+        if values.is_empty() {
+            style.variables = parent.variables.clone();
+            return Self::finish_style(element, style, false);
         }
         let own = values
             .iter()
@@ -1653,6 +1661,10 @@ impl Sheet {
         if column {
             style.flex = false;
         }
+        Self::finish_style(element, style, collapsed || visually_hidden_duplicate)
+    }
+
+    fn finish_style(element: ElementRef<'_>, mut style: Style, hide: bool) -> Style {
         if style.width.is_none() {
             if let Some(value) = element.value().attr("width") {
                 style.width = length(value, false).or_else(|| {
@@ -1762,10 +1774,7 @@ impl Sheet {
             style.margin[2] = 0;
             style.height = style.height.map(|h| h.min(1));
         }
-        if collapsed
-            || visually_hidden_duplicate
-            || (style.positioned_outside_flow && style.invisible)
-        {
+        if hide || (style.positioned_outside_flow && style.invisible) {
             style.hidden = true;
         }
         style
@@ -1774,6 +1783,31 @@ impl Sheet {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn unmatched_rules_preserve_inheritance_and_html_hints() {
+        let html = scraper::Html::parse_document(
+            "<b style='--ink:blue;color:red'><span><img width=80><i style='color:var(--ink)'>x</i></span></b><div hidden></div>",
+        );
+        let node = |tag: &str| html.select(&Selector::parse(tag).unwrap()).next().unwrap();
+        let mut sheet = Sheet::default();
+        for _ in 0..2 {
+            let parent = sheet.style(node("b"), &Style::default());
+            let middle = sheet.style(node("span"), &parent);
+            assert!(middle.bold);
+            assert_eq!(middle.color.as_deref(), Some("red"));
+            assert_eq!(
+                sheet.style(node("i"), &middle).color.as_deref(),
+                Some("blue")
+            );
+            assert_eq!(
+                sheet.style(node("img"), &middle).width,
+                Some(Length::Cells(10))
+            );
+            assert!(sheet.style(node("div"), &parent).hidden);
+            sheet.add(".unrelated { display: none }");
+        }
+    }
+
     #[test]
     fn borders_expand_cascade_reset_and_keep_variable_components_pending() {
         let html = scraper::Html::parse_document("<div id='parent' style='border:3ch dotted red;color:blue'><p id='child' style='--frame:2px solid rgb(10, 20, 30);border:var(--frame);border-left-width:12ch;border-top:none;border-bottom-color:transparent'></p></div><p id='invalid' style='border:solid red;border-style:nonsense;border-left-width:-1px'></p>");
