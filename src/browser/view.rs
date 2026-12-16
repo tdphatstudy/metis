@@ -324,12 +324,12 @@ pub(super) fn load_failure(error: &str) -> String {
 }
 
 /// Rows at the bottom of the screen held by the page's pinned launcher (`Page::dock`). The dock
-/// needs a viewport at least three times its height, so that the page above it stays readable.
+/// needs a viewport at least twice its height, so that the page above it stays readable.
 pub(super) fn dock_rows(page: &Page, viewport: usize) -> usize {
     match page.dock {
         Some(start) if start < page.lines.len() => {
             let rows = page.lines.len() - start;
-            if rows * 3 <= viewport {
+            if rows * 2 <= viewport {
                 rows
             } else {
                 0
@@ -427,17 +427,18 @@ mod tests {
         docked.dock = Some(7);
         assert_eq!(dock_rows(&docked, 24), 1);
         assert_eq!(
-            dock_rows(&docked, 2),
+            dock_rows(&docked, 1),
             0,
             "a tiny screen keeps the page in flow"
         );
         docked.dock = Some(3);
         assert_eq!(dock_rows(&docked, 24), 5);
         assert_eq!(
-            dock_rows(&docked, 12),
+            dock_rows(&docked, 9),
             0,
-            "five rows of twelve is too much to pin"
+            "five rows of nine is too much to pin"
         );
+        assert_eq!(dock_rows(&docked, 10), 5);
         docked.dock = Some(99);
         assert_eq!(dock_rows(&docked, 24), 0, "a stale row never panics");
     }
