@@ -83,6 +83,18 @@
       else dom.set(this,'hidden','');
     },
   });
+  for(const [name,types] of [
+    ['HTMLButtonElement',['submit','reset','button']],
+    ['HTMLInputElement','text hidden search tel url email password date month week time datetime-local number range color checkbox radio file submit image reset button'.split(' ')],
+  ])define(classes[name].prototype,'type',{
+    enumerable:true,configurable:true,
+    get(){
+      check(this,name);
+      const type=apply(lower,dom.get(this,'type')??'',[]);
+      return types.includes(type)?type:types[0];
+    },
+    set(value){check(this,name);dom.set(this,'type',dom.domString(value));},
+  });
   const strings={
     HTMLAnchorElement:'target download rel hreflang type name',HTMLAreaElement:'alt coords target download rel',
     HTMLBaseElement:'target',HTMLBodyElement:'text link vLink aLink bgColor',HTMLBRElement:'clear',

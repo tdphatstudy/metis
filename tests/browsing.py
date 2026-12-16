@@ -446,7 +446,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == '/script-form':
             page=b"""<p id='feedback'>No input yet</p><form id='live-form' action='/should-not-load' method='post'><input id='live-input' name='name'><button>Send</button></form><script>
             const field=document.getElementById('live-input');field.addEventListener('input',()=>document.getElementById('feedback').textContent='Input event '+field.value);
-            document.getElementById('live-form').addEventListener('submit',event=>{event.preventDefault();document.getElementById('feedback').textContent='Submit prevented '+field.value;});
+            document.getElementById('live-form').addEventListener('submit',event=>{event.preventDefault();const data=new FormData(event.target,event.submitter);document.getElementById('feedback').textContent='Submit prevented '+data.get('name');});
             </script>"""
         if self.path == '/strict-check':
             page=b'<p>Strict cookie present</p>' if 'strict_test=1' in self.headers.get('Cookie','') else b'<p>Strict cookie absent</p>'

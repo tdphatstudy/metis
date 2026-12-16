@@ -20,7 +20,89 @@ fn form_data_supports_ordered_text_entries_and_branded_receivers() {
         reject(()=>data.append('missing'),'TypeError');
         reject(()=>data.append('file','text','name.txt'),'TypeError');
         reject(()=>FormData.prototype.get.call({},'name'),'TypeError');
-        reject(()=>new FormData(document.getElementById('form')),'TypeError');
+        reject(()=>new FormData(document.body),'TypeError');
+        "#,
+    );
+}
+
+#[test]
+fn form_data_snapshots_successful_controls_in_tree_order() {
+    verify(
+        r#"<input form=f name=q value=before><form id=f>
+            <input name=q value=old><input name=empty readonly>
+            <input type=hidden name=c value=hidden><input type=checkbox checked name=c>
+            <input type=checkbox name=c value=off><input type=radio name=r checked value=yes>
+            <select name=m multiple><option selected>  Hello   world </option><option selected disabled>no</option>
+              <optgroup disabled><option selected>no</option></optgroup><option value=b>b</option></select>
+            <select name=one><option disabled>no</option><option>first</option></select>
+            <textarea name=notes>initial</textarea>
+            <fieldset disabled><legend><input name=legend value=ok></legend><legend><input name=no></legend><input name=no></fieldset>
+            <datalist><input name=no></datalist><input disabled name=no><input form=other name=no>
+            <button name=action value=send>Send</button><input type=reset name=no>
+          </form><input form=f name=q value=after>"#,
+        r#"
+        const f=document.getElementById('f');
+        f.querySelector('input').value='new';
+        f.querySelector('textarea').value='edited';
+        f.querySelector('option[value=b]').selected=true;
+        const data=new FormData(f);
+        check(new URLSearchParams(data).toString()==='q=before&q=new&empty=&c=hidden&c=on&r=yes&m=Hello+world&m=b&one=first&notes=edited&legend=ok&q=after','entry list '+JSON.stringify([...data]));
+        f.querySelector('input').value='later';
+        check(data.getAll('q')[1]==='new' && new FormData(f).getAll('q')[1]==='later','snapshot');
+        "#,
+    );
+}
+
+#[test]
+fn form_data_respects_submitter_ownership_and_listener_changes() {
+    verify(
+        r#"<form id=f><button name=op value=save>Save</button><input type=image name=pos>
+          <button type=button>Other</button></form><form id=g><input type=submit></form>"#,
+        r#"
+        const f=document.getElementById('f'),button=f.querySelector('button');
+        reject(()=>new FormData(f,document.querySelector('#g input')),'NotFoundError');
+        reject(()=>new FormData(f,f.querySelector('button[type=button]')),'TypeError');
+        reject(()=>new FormData(f,{}),'TypeError');
+        check(new FormData(f,f.querySelector('input')).get('pos.x')==='0','image coordinates');
+        let retained,submitted;
+        f.addEventListener('formdata',event=>{
+          check(event instanceof FormDataEvent && event.bubbles && !event.cancelable,'formdata event');
+          reject(()=>new FormData(f),'InvalidStateError');
+          retained=event.formData;
+          retained.append('listener','ok');
+        });
+        f.addEventListener('submit',event=>{
+          event.preventDefault();
+          check(event instanceof SubmitEvent && event.submitter===button,'submit event');
+          submitted=new FormData(event.target,event.submitter);
+        });
+        button.click();
+        retained.set('listener','late');
+        check(submitted.get('op')==='save' && submitted.get('listener')==='ok','event data');
+        check(!new FormData(f).has('op'),'no implicit button');
+        const detached=document.createElement('form'),input=document.createElement('input');
+        input.type='file';input.name='attachment';detached.appendChild(input);
+        reject(()=>new FormData(detached),'TypeError');
+        input.disabled=true;
+        check(!new FormData(detached).has('attachment'),'recover after rejected file');
+        "#,
+    );
+}
+
+#[test]
+fn form_data_tracks_single_selection_and_missing_values() {
+    verify(
+        "<form><select name=s><option> A  B </option><option selected value=c>C</option></select></form>",
+        r#"
+        const f=document.querySelector('form'),select=f.querySelector('select');
+        const [first,second]=select.querySelectorAll('option');
+        first.selected=true;
+        check(!second.selected && first.selected && select.value==='A B','single selection');
+        check(new FormData(f).get('s')==='A B','option text');
+        select.value='missing';
+        check(!new FormData(f).has('s') && select.value==='','no matching option');
+        select.value='c';
+        check(new FormData(f).get('s')==='c' && second.selected,'selection restored');
         "#,
     );
 }

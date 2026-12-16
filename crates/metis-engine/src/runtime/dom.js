@@ -457,8 +457,27 @@
     set id(value) { this.setAttribute('id',value); }
     get className() { return this.getAttribute('class') || ''; }
     set className(value) { this.setAttribute('class',value); }
-    get value() { if(this.tag==='textarea')return this.textContent;if(this.tag==='select'){const options=this.querySelectorAll('option');const option=options.find(o=>o.hasAttribute('selected'))||options[0];return option?.getAttribute('value') ?? option?.textContent ?? '';}return this.getAttribute('value') || ''; }
-    set value(value) { value=String(value);if(this.tag==='textarea')this.textContent=value;else if(this.tag==='select'){for(const option of this.querySelectorAll('option')){if((option.getAttribute('value') ?? option.textContent)===value)option.setAttribute('selected','');else option.removeAttribute('selected');}}else this.setAttribute('value',value); }
+    get value() {
+      if(this.tag==='textarea')return this.textContent;
+      if(this.tag==='option')return optionValue(this);
+      if(this.tag==='select'){
+        const option=selectedOptions(this)[0];
+        return option ? optionValue(option) : '';
+      }
+      return this.getAttribute('value') || '';
+    }
+    set value(value) {
+      value=String(value);
+      if(this.tag==='textarea')this.textContent=value;
+      else if(this.tag==='select'){
+        let found=false;
+        for(const option of collectElements(this,node=>isHTML(node,'option'))){
+          if(!found && optionValue(option)===value){option.setAttribute('selected','');found=true;}
+          else option.removeAttribute('selected');
+        }
+        noSelection.set(this,!found);
+      }else this.setAttribute('value',value);
+    }
     get checked() { return this.hasAttribute('checked'); }
     set checked(value) { if(value)this.setAttribute('checked','');else this.removeAttribute('checked'); }
     appendChild(node) { return apply(insertNode,this,[node,null]); }
@@ -1351,7 +1370,7 @@
     Object.defineProperty(Node,name,{value,enumerable:true});
     Object.defineProperty(Node.prototype,name,{value,enumerable:true});
   }
-  const handlerTypes='click dblclick submit input change keydown keyup keypress focus blur focusin focusout load error DOMContentLoaded mouseover mouseout mousemove mousedown mouseup wheel resize scroll hashchange popstate animationstart animationend animationiteration animationcancel transitionrun transitionstart transitionend transitioncancel'.split(' ');
+  const handlerTypes='click dblclick submit formdata input change keydown keyup keypress focus blur focusin focusout load error DOMContentLoaded mouseover mouseout mousemove mousedown mouseup wheel resize scroll hashchange popstate animationstart animationend animationiteration animationcancel transitionrun transitionstart transitionend transitioncancel'.split(' ');
   events.defineHandlers(Node.prototype,handlerTypes);
   events.defineHandlers(Document.prototype,['visibilitychange']);
   defineProperty(Document.prototype,'styleSheets',{get(){
@@ -1393,7 +1412,108 @@
   const clickStates=new PrivateWeakMap();
   const isHTML=(node,...names)=>{const name=elementNames.get(node);return name?.namespaceURI===HTML_NS && names.includes(name.localName);};
   const inputType=node=>selectors.lower(node.attrs.type??'');
-  const formOf=node=>{const id=node.attrs.form;if(id!==undefined)return findId(node.getRootNode(),id);for(let at=parentOf(node);at;at=parentOf(at))if(isHTML(at,'form'))return at;return null;};
+  function formOf(node){
+    const id=node.attrs.form;
+    if(id!==undefined){
+      const owner=findId(node.getRootNode(),id);
+      return isHTML(owner,'form') ? owner : null;
+    }
+    for(let at=parentOf(node);at;at=parentOf(at))if(isHTML(at,'form'))return at;
+    return null;
+  }
+  function isSubmitter(node){
+    if(isHTML(node,'button'))return !['button','reset'].includes(inputType(node));
+    return isHTML(node,'input') && ['submit','image'].includes(inputType(node));
+  }
+  function excludedControl(node){
+    if(ownProperty(node.attrs,'disabled'))return true;
+    let child=node;
+    for(let at=parentOf(node);at;child=at,at=parentOf(at)){
+      if(isHTML(at,'datalist'))return true;
+      if(isHTML(at,'fieldset') && ownProperty(at.attrs,'disabled')){
+        // The first legend is exempt from its own fieldset's disabled state.
+        if(!isHTML(child,'legend') || childrenOf(at).find(item=>isHTML(item,'legend'))!==child)return true;
+      }
+    }
+    return false;
+  }
+  const noSelection=new PrivateWeakMap();
+  const optionValue=option=>option.attrs.value??option.textContent.replace(/[\t\n\f\r ]+/g,' ').replace(/^ | $/g,'');
+  const enabledOption=option=>!ownProperty(option.attrs,'disabled') &&
+    !(isHTML(parentOf(option),'optgroup') && ownProperty(parentOf(option).attrs,'disabled'));
+  function selectedOptions(select){
+    const options=collectElements(select,node=>isHTML(node,'option'));
+    const selected=options.filter(option=>ownProperty(option.attrs,'selected'));
+    if(ownProperty(select.attrs,'multiple'))return selected;
+    if(selected.length)return selected.slice(-1);
+    if(Number(select.attrs.size)>1 || noSelection.get(select))return [];
+    const first=options.find(enabledOption);
+    return first ? [first] : [];
+  }
+  defineProperty(htmlElements.classes.HTMLOptionElement.prototype,'selected',{
+    enumerable:true,configurable:true,
+    get(){
+      elementName(this);
+      const select=this.closest('select');
+      return select ? selectedOptions(select).includes(this) : ownProperty(this.attrs,'selected');
+    },
+    set(value){
+      elementName(this);
+      const select=this.closest('select');
+      if(select && !ownProperty(select.attrs,'multiple')){
+        if(value)for(const option of collectElements(select,node=>isHTML(node,'option') && node!==this))option.removeAttribute('selected');
+        if(value || this.selected)noSelection.set(select,!value);
+      }
+      if(value)this.setAttribute('selected','');else this.removeAttribute('selected');
+    },
+  });
+  function collectFormEntries(form,submitter,append){
+    if(!isHTML(form,'form'))throw new TypeError('Expected an HTML form');
+    if(submitter!=null){
+      if(!isSubmitter(submitter))throw new TypeError('Expected a submit button');
+      if(formOf(submitter)!==form)fail('NotFoundError');
+    }
+    // Include controls outside the form in document order. Resolve the form ID
+    // once, including the case where another element has the same ID.
+    const root=form.getRootNode(),id=form.attrs.id;
+    const explicit=id && findId(root,id)===form;
+    const controls=collectElements(root,node=>isHTML(node,'input','textarea','select','button'));
+    for(const node of controls){
+      const attrs=node.attrs;
+      if(attrs.form===undefined ? formOf(node)!==form : !explicit || attrs.form!==id)continue;
+      if(excludedControl(node))continue;
+      const name=attrs.name,type=isHTML(node,'input') ? inputType(node) : '';
+      if(isHTML(node,'button') || type==='submit' || type==='image'){
+        if(node!==submitter)continue;
+        if(type==='image'){
+          const prefix=name ? name+'.' : '';
+          append(prefix+'x','0');append(prefix+'y','0');continue;
+        }
+      }
+      if(!name || type==='reset' || type==='button')continue;
+      if(type==='file')throw new TypeError('FormData file values are unsupported');
+      if(type==='checkbox' || type==='radio'){
+        if(ownProperty(attrs,'checked'))append(name,attrs.value??'on');
+      }else if(isHTML(node,'select')){
+        for(const option of selectedOptions(node))if(enabledOption(option))append(name,optionValue(option));
+      }else append(name,isHTML(node,'textarea') ? node.textContent : attrs.value??'');
+    }
+  }
+  const submitters=new PrivateWeakMap();
+  class SubmitEvent extends Event {
+    constructor(type,options={}){
+      if(!arguments.length)throw new TypeError('SubmitEvent requires a type');
+      super(type,options);
+      const submitter=options?.submitter??null;
+      if(submitter!==null && elementNames.get(submitter)?.namespaceURI!==HTML_NS)throw new TypeError('Expected an HTMLElement');
+      submitters.set(this,submitter);
+    }
+    get submitter(){
+      if(!submitters.has(this))throw new TypeError('Illegal SubmitEvent invocation');
+      return submitters.get(this);
+    }
+  }
+  globalThis.SubmitEvent=SubmitEvent;
   function activate(node,origin){
     if(isHTML(node,'a') && node.attrs.href!==undefined){
       if(node.attrs.download!==undefined)events.reportError(new TypeError('Scripted downloads are not supported; use the download key'),'reportError');
@@ -1402,8 +1522,8 @@
       const form=formOf(node),type=inputType(node)||(isHTML(node,'button')?'submit':'text');
       if(type==='checkbox' || type==='radio'){
         for(const name of ['input','change'])events.dispatchTrusted(node,new Event(name,{bubbles:true}));
-      }else if(form && ['submit','image'].includes(type)){
-        if(events.dispatchTrusted(form,new Event('submit',{bubbles:true,cancelable:true})))events.reportError(new TypeError('Scripted form submission is not supported; submit the form with the keyboard'),'reportError');
+      }else if(form && isSubmitter(node)){
+        if(events.dispatchTrusted(form,new SubmitEvent('submit',{bubbles:true,cancelable:true,submitter:node})))events.reportError(new TypeError('Scripted form submission is not supported; submit the form with the keyboard'),'reportError');
       }
     }else if(isHTML(node,'label')){
       const id=node.attrs.for,control=id===undefined?collectElements(node,child=>isHTML(child,'input','button','select','textarea'))[0]:findId(node.getRootNode(),id);
@@ -1546,9 +1666,10 @@
     if(options?.transfer?.length)throw new DOMException('Transferable objects are unsupported','DataCloneError');
     return cloneMessage(value).value;
   },writable:true,enumerable:true,configurable:true});
-  const queryParams=urlSearchParamsFactory(domString,fetchPlatform.decodeUtf8);
+  const queryParams=urlSearchParamsFactory(domString,fetchPlatform.decodeUtf8,collectFormEntries,events,DOMException);
   globalThis.URLSearchParams=queryParams.URLSearchParams;
   globalThis.FormData=queryParams.FormData;
+  globalThis.FormDataEvent=queryParams.FormDataEvent;
   const urlCore=urlParserFactory(
     class {encode(value){return fetchPlatform.encodeUtf8(value);}},
     class {decode(bytes){return fetchPlatform.decodeUtf8(bytes.buffer,false);}},
@@ -1937,7 +2058,8 @@
       if(type==='click' && focusable(node))changeFocus(node);
       const event=type==='click'
         ? new MouseEvent(type,{bubbles:true,cancelable:true,composed:true,view:globalThis,detail:0})
-        : new Event(type,{bubbles:true,cancelable:type==='submit'});
+        : type==='submit' ? new SubmitEvent(type,{bubbles:true,cancelable:true})
+        : new Event(type,{bubbles:true});
       return !events.dispatchTrusted(node,event);
     },
     contentLoaded(){

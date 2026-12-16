@@ -1,4 +1,4 @@
-((domString, decodeUtf8) => {
+((domString, decodeUtf8, collectFormEntries, events, DOMException) => {
   'use strict';
   const states = new WeakMap(), updates = new WeakMap();
   const MAX_PAIRS = 4096, MAX_INPUT = 262144;
@@ -133,10 +133,38 @@
     if(!entries)throw new TypeError('Illegal FormData invocation');
     return entries;
   }
+  const constructing=new WeakMap(), eventData=new WeakMap();
+  class FormDataEvent extends events.Event {
+    constructor(type,options) {
+      const data=options?.formData;
+      formEntries(data);
+      super(type,options);
+      apply(setForm,eventData,[this,data]);
+    }
+    get formData() {
+      const data=apply(getForm,eventData,[this]);
+      if(!data)throw new TypeError('Illegal FormDataEvent invocation');
+      return data;
+    }
+  }
   class FormData {
-    constructor(form) {
-      if(form!==undefined)throw new TypeError('FormData form initialization is unsupported');
-      apply(setForm,forms,[this,new URLSearchParams()]);
+    constructor(form,submitter) {
+      const entries=new URLSearchParams();
+      apply(setForm,forms,[this,entries]);
+      if(form===undefined)return;
+      if(!form || typeof form!=='object')throw new TypeError('Expected an HTML form');
+      if(apply(getForm,constructing,[form]))throw new DOMException('Already constructing form data','InvalidStateError');
+      apply(setForm,constructing,[form,true]);
+      try {
+        const data=new FormData(), pairs=state(formEntries(data));
+        collectFormEntries(form,submitter,(name,value)=>append(pairs,string(name),string(value)));
+        events.dispatchTrusted(form,new FormDataEvent('formdata',{bubbles:true,formData:data}));
+        // A listener can edit the data during dispatch. Later edits to its
+        // retained object must not affect the constructor's result.
+        states.set(entries,pairs.map(pair=>pair.slice()));
+      } finally {
+        apply(setForm,constructing,[form,false]);
+      }
     }
     forEach(callback,thisArg) {
       const entries=formEntries(this);
@@ -168,6 +196,7 @@
   return {
     URLSearchParams,
     FormData,
+    FormDataEvent,
     link(query,update) {
       const params=new URLSearchParams('?'+(query ?? ''));
       updates.set(params,update);
