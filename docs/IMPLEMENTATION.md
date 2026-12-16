@@ -1,3 +1,25 @@
+## Reflow and DOM form data (2026-12-16)
+
+The worker reuses a parsed tree and its link index while the HTML stays identical. It retains at most one tree per document, for snapshots up to 512 KiB and 6,000 nodes. Resize still evaluates media rules, rebuilds layout and validates the resulting page. A changed snapshot replaces the tree. A background failure keeps the last successfully rendered snapshot. Static pages reuse the request body, and the worker and VM share immutable snapshot bytes.
+
+The local diagnostic uses `python3 tests/reflow_benchmark.py --baseline /path/to/old/metis ~/.cache/metis-render-corpus/{python,github,mdn,reactdev,wikipedia}`. Each directory holds `page.html` and `url.txt`. The script sends the captured HTML to a sandboxed worker without network requests, external resources or JavaScript. It compares every resize with a fresh render at that width, then checks the full page digests across builds.
+
+Median worker CPU time in milliseconds for ten resizes alternating 80 and 120 columns after one warm-up pair, debug builds on one machine.
+
+| Capture | Before (0c73f4f) | After (53058ee) | Change |
+| --- | ---: | ---: | ---: |
+| Python | 44.10 | 23.76 | -46.1% |
+| GitHub | 151.65 | 76.82 | -49.3% |
+| MDN | 265.32 | 255.01 | -3.9% |
+| React | 92.41 | 44.09 | -52.3% |
+| Wikipedia | 1264.09 | 1225.85 | -3.0% |
+
+All five page digests matched. Python, GitHub and React used less CPU across the repeated local runs. The differences on MDN and Wikipedia changed direction between runs. These measurements do not establish an improvement on large trees, reduced peak memory, live-site compatibility or faster first paint. Incremental layout after DOM mutations remains open.
+
+The form fixtures cover ordered text entries, an optional submitter, detached and externally associated controls, disabled fieldsets, selection changes, listener edits and failures for invalid submitters, reentrancy and file inputs. The browsing fixture reads a value edited in the terminal from `new FormData(event.target, event.submitter)` and prevents navigation. File submission, multipart transport, full form reset and validation semantics, Shadow DOM and general SPA acceptance remain open.
+
+Formatting and Clippy with warnings denied passed. The first Rust run hit the JS bootstrap deadline in the CDATA validation fixture. That test passed alone, then all 479 regular tests passed on a full rerun with unchanged limits. The separate FFmpeg test passed with the cached Fedora runtime. The startup, browsing, events, security_browser, resize_input, capacity, limits and modules Python suites passed. The resize test ran 100 input and resize batches. The capacity fixture sampled peak process-tree PSS of 41,585 KiB in Standard and 133,620 KiB in Expanded with at most one worker. This debug run leaves release memory, terminal, distribution, SSH and console checks open.
+
 ## Document transfers, cookie clears and interactive links (2026-12-16)
 
 - `tests/navigation.py` holds a response body open until another tab has rendered and handled a click. It checks that the foreground VM retains its counter, the background page opens without a second GET, and superseded or closed tabs ignore late redirects and cookies.

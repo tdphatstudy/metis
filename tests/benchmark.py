@@ -11,13 +11,13 @@ from process_memory import processes, pss
 from startup import BINARY
 
 
-def spawn():
+def spawn(binary=BINARY):
     flags = ['bwrap', '--unshare-all', '--die-with-parent', '--new-session', '--clearenv']
     for directory in ['/usr', '/lib', '/lib64']:
         if Path(directory).exists():
             flags += ['--ro-bind', directory, directory]
     flags += ['--proc', '/proc', '--dev', '/dev', '--tmpfs', '/tmp',
-              '--ro-bind', str(BINARY.resolve()), '/metis', '--', '/metis', '--worker']
+              '--ro-bind', str(binary.resolve()), '/metis', '--', '/metis', '--worker']
     return subprocess.Popen(flags, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
 
 
