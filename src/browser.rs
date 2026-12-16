@@ -1,4 +1,5 @@
 mod loader;
+mod view;
 use crate::{
     clean,
     engine::{Link, Page},
@@ -154,6 +155,7 @@ enum Mode {
     Form,
     Hints,
     Diagnostics,
+    Help,
     History,
     Downloads,
     Images,
@@ -270,6 +272,7 @@ pub fn run<B: Backend<Error = std::io::Error>>(
     let depth = crate::terminal::Depth::detect();
     let config_path = crate::config::path(profile)?;
     let mut settings = crate::config::load(&config_path)?;
+    crate::terminal::set_mouse(settings.mouse);
     let mut effective_limits = resource_mode
         .map(crate::limits::Limits::for_mode)
         .unwrap_or_else(|| settings.limits.clone());
@@ -315,6 +318,7 @@ pub fn run<B: Backend<Error = std::io::Error>>(
     let mut preview_frame = None::<metis_engine::media::Frame>;
     let mut preview_loading = false;
     let mut diagnostic_scroll = 0u16;
+    let mut help_scroll = 0u16;
     let mut history = HistoryView::default();
     let mut history_return = Mode::Browse;
     let remote_suggestions = crate::suggestions::Suggestions::new();
@@ -888,6 +892,7 @@ pub fn run<B: Backend<Error = std::io::Error>>(
                     t.scroll as usize,
                     areas[2].height as usize,
                     paint_depth,
+                    if mode == Mode::Browse && t.image.is_none() { view::marker(&t.page, t.link) } else { None },
                 ))
                 .style(foreground)
                 .scroll((0, t.horizontal)),
@@ -954,6 +959,9 @@ pub fn run<B: Backend<Error = std::io::Error>>(
                 lines.extend(t.page.warnings.iter().enumerate().map(|(i,w)|format!("{}. {w}",i+1)));
                 if t.page.warnings.is_empty(){lines.push("No document warnings".into());}
                 f.render_widget(NativeNotice{text:&lines.join("\n"),base,scroll:diagnostic_scroll},areas[2]);
+            }
+            if mode == Mode::Help {
+                f.render_widget(NativeNotice{text:view::HELP,base,scroll:help_scroll},areas[2]);
             }
             if t.image.is_none()&&t.page.lines.iter().all(|line|line.trim().is_empty()) && !t.loading && mode==Mode::Browse && !t.url.is_empty() {
                 f.render_widget(NativeNotice{text:&empty_page_notice(&t.page),base,scroll:0},areas[2]);
@@ -1044,6 +1052,7 @@ pub fn run<B: Backend<Error = std::io::Error>>(
                     } else {
                         "Clear all cookies".to_owned()
                     },
+                    format!("Mouse: {} (Shift selects text while on)", settings.mouse),
                 ];
                 let text = if mode == Mode::SettingValue {
                     format!("Edit setting\n\n{input}\n\nEnter saves | Esc cancels")
@@ -1081,12 +1090,21 @@ pub fn run<B: Backend<Error = std::io::Error>>(
                     format!("Type to filter · Up/Down select · Enter opens · Delete removes URL visits\n{}",history.notice)
                 } else {
                     format!(
-                        "Tab links | i images | v videos | p mpv | F4 history | F7 downloads | {link}\n{}",
+                        "? help | Tab links | i images | v videos | p mpv | F4 history | F7 downloads | {link}\n{}",
                         if t.loading { &loading_status } else { &status }
                     )
                 }),
                 areas[3],
             );
+            // The reading position sits on the second status row, right aligned.
+            if mode == Mode::Browse && t.image.is_none() && t.video.is_none() && !t.page.lines.is_empty() && areas[3].height > 1 {
+                let place = view::position(t.scroll as usize, t.page.lines.len(), areas[2].height as usize);
+                let width = unicode_width::UnicodeWidthStr::width(place.as_str()) as u16;
+                if areas[3].width > width + 24 {
+                    let slot = ratatui::layout::Rect { x: areas[3].x + areas[3].width - width, y: areas[3].y + 1, width, height: 1 };
+                    f.render_widget(Paragraph::new(place).style(Style::default().add_modifier(Modifier::DIM)), slot);
+                }
+            }
             if mode == Mode::Address && areas[1].width > 2 {
                 f.set_cursor_position((
                     areas[1].x
@@ -1135,6 +1153,51 @@ pub fn run<B: Backend<Error = std::io::Error>>(
             }
             continue;
         }
+        if let Event::Mouse(pointer) = event {
+            use crossterm::event::{MouseButton, MouseEventKind};
+            // Rows: tab strip, three address rows, then the page, then two status rows.
+            let height = terminal.size()?.height;
+            let (top, bottom) = (4u16, height.saturating_sub(2));
+            let inside = pointer.row >= top && pointer.row < bottom;
+            let wheel: isize = match pointer.kind {
+                MouseEventKind::ScrollDown => 3,
+                MouseEventKind::ScrollUp => -3,
+                _ => 0,
+            };
+            let t = &mut tabs[active];
+            match mode {
+                Mode::Help => help_scroll = view::scrolled(help_scroll, wheel, usize::MAX),
+                Mode::Diagnostics => {
+                    diagnostic_scroll = view::scrolled(diagnostic_scroll, wheel, usize::MAX)
+                }
+                Mode::Browse if t.image.is_none() && t.video.is_none() => match pointer.kind {
+                    MouseEventKind::ScrollDown | MouseEventKind::ScrollUp if inside => {
+                        t.scroll = view::scrolled(t.scroll, wheel, t.page.lines.len());
+                    }
+                    MouseEventKind::ScrollRight if inside => {
+                        t.horizontal = t.horizontal.saturating_add(4)
+                    }
+                    MouseEventKind::ScrollLeft if inside => {
+                        t.horizontal = t.horizontal.saturating_sub(4)
+                    }
+                    MouseEventKind::Down(MouseButton::Left) if inside => {
+                        let line = usize::from(t.scroll) + usize::from(pointer.row - top);
+                        let column = usize::from(pointer.column) + usize::from(t.horizontal);
+                        if let Some(index) = view::link_at(&t.page, line, column) {
+                            t.link = index;
+                            activation = Some(index);
+                        }
+                    }
+                    MouseEventKind::Down(MouseButton::Left) if (1..top).contains(&pointer.row) => {
+                        mode = Mode::Address;
+                        input.clear();
+                    }
+                    _ => {}
+                },
+                _ => {}
+            }
+            continue;
+        }
         let Event::Key(key) = event else {
             continue;
         };
@@ -1163,6 +1226,24 @@ pub fn run<B: Backend<Error = std::io::Error>>(
                 Mode::Diagnostics
             };
             diagnostic_scroll = 0;
+            continue;
+        }
+        if key.code == KeyCode::F(1) && matches!(mode, Mode::Browse | Mode::Help) {
+            mode = if mode == Mode::Help {
+                Mode::Browse
+            } else {
+                Mode::Help
+            };
+            help_scroll = 0;
+            continue;
+        }
+        if mode == Mode::Help {
+            match key.code {
+                KeyCode::Esc | KeyCode::Char('q' | '?') => mode = Mode::Browse,
+                KeyCode::Down | KeyCode::Char('j') => help_scroll = help_scroll.saturating_add(1),
+                KeyCode::Up | KeyCode::Char('k') => help_scroll = help_scroll.saturating_sub(1),
+                _ => {}
+            }
             continue;
         }
         if mode == Mode::Diagnostics {
@@ -1621,7 +1702,7 @@ pub fn run<B: Backend<Error = std::io::Error>>(
                 }
                 KeyCode::Esc => mode = Mode::Browse,
                 KeyCode::Up | KeyCode::Char('k') => setting_index = setting_index.saturating_sub(1),
-                KeyCode::Down | KeyCode::Char('j') => setting_index = (setting_index + 1).min(8),
+                KeyCode::Down | KeyCode::Char('j') => setting_index = (setting_index + 1).min(9),
                 KeyCode::Enter => {
                     match setting_index {
                         0 | 1 | 6 => {
@@ -1655,6 +1736,10 @@ pub fn run<B: Backend<Error = std::io::Error>>(
                             let tabs = settings.limits.max_tabs;
                             settings.limits = crate::limits::Limits::for_mode(next);
                             settings.limits.max_tabs = tabs;
+                        }
+                        9 => {
+                            settings.mouse = !settings.mouse;
+                            crate::terminal::set_mouse(settings.mouse);
                         }
                         _ => {}
                     }
@@ -1788,7 +1873,7 @@ pub fn run<B: Backend<Error = std::io::Error>>(
                 image_selected = 0;
                 mode = Mode::Images;
             }
-            KeyCode::Char('d') | KeyCode::Char('D') if !t.url.is_empty() => {
+            KeyCode::Char('d') | KeyCode::Char('D') if !ctrl && !t.url.is_empty() => {
                 let target = if key.code == KeyCode::Char('d') {
                     t.page
                         .links
@@ -1858,18 +1943,24 @@ pub fn run<B: Backend<Error = std::io::Error>>(
             KeyCode::Up | KeyCode::Char('k') => t.scroll = t.scroll.saturating_sub(1),
             KeyCode::Right => t.horizontal = t.horizontal.saturating_add(4),
             KeyCode::Left => t.horizontal = t.horizontal.saturating_sub(4),
-            KeyCode::PageDown => {
-                t.scroll = t
-                    .scroll
-                    .saturating_add(terminal.size()?.height.saturating_sub(6))
+            KeyCode::PageDown | KeyCode::Char(' ') => {
+                let rows = view::page_rows(terminal.size()?.height.saturating_sub(6), false);
+                t.scroll = view::scrolled(t.scroll, rows, t.page.lines.len());
             }
             KeyCode::PageUp => {
-                t.scroll = t
-                    .scroll
-                    .saturating_sub(terminal.size()?.height.saturating_sub(6))
+                let rows = view::page_rows(terminal.size()?.height.saturating_sub(6), false);
+                t.scroll = view::scrolled(t.scroll, -rows, t.page.lines.len());
             }
-            KeyCode::Char('g') => t.scroll = 0,
-            KeyCode::Char('G') => {
+            KeyCode::Char('d') if ctrl => {
+                let rows = view::page_rows(terminal.size()?.height.saturating_sub(6), true);
+                t.scroll = view::scrolled(t.scroll, rows, t.page.lines.len());
+            }
+            KeyCode::Char('u') if ctrl => {
+                let rows = view::page_rows(terminal.size()?.height.saturating_sub(6), true);
+                t.scroll = view::scrolled(t.scroll, -rows, t.page.lines.len());
+            }
+            KeyCode::Char('g') | KeyCode::Home => t.scroll = 0,
+            KeyCode::Char('G') | KeyCode::End => {
                 t.scroll = t.page.lines.len().saturating_sub(1).min(u16::MAX as usize) as u16
             }
             KeyCode::Tab | KeyCode::BackTab if !t.page.links.is_empty() => {
@@ -1914,6 +2005,10 @@ pub fn run<B: Backend<Error = std::io::Error>>(
                 }
             }
             KeyCode::Char('?') => {
+                mode = Mode::Help;
+                help_scroll = 0;
+            }
+            KeyCode::Char('H') => {
                 t.image = None;
                 t.video = None;
                 t.generation += 1;
@@ -2267,6 +2362,7 @@ fn visible_lines(
     start: usize,
     height: usize,
     depth: crate::terminal::Depth,
+    focus: Option<(usize, usize, usize)>,
 ) -> Vec<Line<'_>> {
     page.lines
         .iter()
@@ -2274,12 +2370,12 @@ fn visible_lines(
         .skip(start)
         .take(height)
         .map(|(index, text)| {
-            let mut spans = Vec::new();
+            let mut segments: Vec<(usize, usize, Style)> = Vec::new();
             let mut offset = 0;
             let first = page.runs.partition_point(|r| r.line < index);
             for run in page.runs[first..].iter().take_while(|r| r.line == index) {
                 if offset < run.start {
-                    spans.push(Span::raw(&text[offset..run.start]));
+                    segments.push((offset, run.start, Style::default()));
                 }
                 let mut style = Style::default();
                 let run_fg = color(&run.style.color)
@@ -2293,13 +2389,42 @@ fn visible_lines(
                 if run.style.bold {
                     style = style.add_modifier(Modifier::BOLD);
                 }
-                spans.push(Span::styled(&text[run.start..run.end], style));
+                segments.push((run.start, run.end, style));
                 offset = run.end;
             }
             if offset < text.len() {
-                spans.push(Span::raw(&text[offset..]));
+                segments.push((offset, text.len(), Style::default()));
             }
-            Line::from(spans)
+            // The selected link is drawn in reverse video, whatever colors the page gave it.
+            if let Some((_, from, to)) = focus.filter(|(line, ..)| *line == index) {
+                segments = segments
+                    .into_iter()
+                    .flat_map(|(a, b, style)| {
+                        if b <= from || a >= to {
+                            return vec![(a, b, style)];
+                        }
+                        let mut parts = Vec::with_capacity(3);
+                        if a < from {
+                            parts.push((a, from, style));
+                        }
+                        parts.push((
+                            a.max(from),
+                            b.min(to),
+                            style.add_modifier(Modifier::REVERSED),
+                        ));
+                        if b > to {
+                            parts.push((to, b, style));
+                        }
+                        parts
+                    })
+                    .collect();
+            }
+            Line::from(
+                segments
+                    .into_iter()
+                    .map(|(a, b, style)| Span::styled(&text[a..b], style))
+                    .collect::<Vec<_>>(),
+            )
         })
         .collect()
 }

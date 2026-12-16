@@ -226,9 +226,57 @@ struct Interaction {
     target: usize,
     focused: Option<usize>,
 }
+/// Whether anything in the markup could ever run script: a script or noscript element, an
+/// inline event handler attribute or a `javascript:` address. A button also counts: the page
+/// lists it as an action only when the VM has numbered it. Deliberately generous; a false
+/// positive only costs the VM start, a false negative would silence a page.
+fn may_run_script(html: &str) -> bool {
+    let bytes = html.as_bytes();
+    let at = |index: usize, word: &[u8]| {
+        bytes
+            .get(index..index + word.len())
+            .is_some_and(|part| part.eq_ignore_ascii_case(word))
+    };
+    for (index, byte) in bytes.iter().enumerate() {
+        match byte {
+            b'<' if at(index, b"<script") || at(index, b"<noscript") || at(index, b"<button") => {
+                return true
+            }
+            b'j' | b'J' if at(index, b"javascript:") => return true,
+            // ` onclick=`, `"onload =`, `/onerror=`: a name of at least two letters after `on`.
+            b'o' | b'O'
+                if at(index, b"on")
+                    && index > 0
+                    && matches!(
+                        bytes[index - 1],
+                        b' ' | b'\t' | b'\n' | b'\r' | b'"' | b'\'' | b'/'
+                    )
+                    && {
+                        let rest = &bytes[index + 2..];
+                        let letters = rest.iter().take_while(|b| b.is_ascii_alphabetic()).count();
+                        letters >= 2
+                            && rest[letters..]
+                                .iter()
+                                .find(|b| !b.is_ascii_whitespace())
+                                .is_some_and(|b| *b == b'=')
+                    } =>
+            {
+                return true
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
 impl Document {
     fn new(mut request: RenderRequest) -> Result<Self> {
         request.validate()?;
+        // A page with nothing that can run script has no use for a JavaScript realm. The static
+        // path starts about 70 ms and 10 MiB sooner and can retain its tree across resizes.
+        if request.javascript && !may_run_script(&request.html) {
+            request.javascript = false;
+        }
         let expanded = metis_engine::css_import::prepare(&request);
         request.style_imports = Default::default();
         let mut warnings = Vec::new();
@@ -859,6 +907,63 @@ mod tests {
             limits: Default::default(),
         })
         .unwrap()
+    }
+
+    #[test]
+    fn markup_that_cannot_run_script_is_recognised_conservatively() {
+        for quiet in [
+            "<p>Turn on = off</p>",
+            "<p>Python=3 and icon=2</p>",
+            "<a href='/javascripture'>x</a><p class=on>y</p>",
+            "<p data-on=1 title='on'>z</p>",
+            "<p>ok <style>p{color:red}</style></p>",
+            "",
+        ] {
+            assert!(!may_run_script(quiet), "{quiet}");
+        }
+        for scripted in [
+            "<script>1</script>",
+            "<SCRIPT src=a.js></SCRIPT>",
+            "<svg><script>1</script></svg>",
+            "<noscript>x</noscript>",
+            "<form><BUTTON>Go</BUTTON></form>",
+            "<body onload=init()>",
+            "<a href='#' ONCLICK = 'go()'>x</a>",
+            "<img src=x onerror\n=boom()>",
+            "<div title=a/onmouseover=boom()>",
+            "<a href='JavaScript:void(0)'>x</a>",
+            "<a href=\"x\"onfocus=a()>x</a>",
+        ] {
+            assert!(may_run_script(scripted), "{scripted}");
+        }
+    }
+
+    #[test]
+    fn script_free_pages_skip_the_vm_and_render_like_the_static_path() {
+        let html = "<h1>Title</h1><p>Plain <a href='/x'>link</a> text</p><ul><li>One</li><li>Two</li></ul><form action='/s'><input name=q><input type=submit value=Go></form>";
+        let mut quiet = reflow_document(html, true);
+        assert!(quiet.vm.is_none() && !quiet.request.javascript);
+        let page = quiet.page(60, false).unwrap().unwrap();
+        let mut off = reflow_document(html, false);
+        let expected = off.page(60, false).unwrap().unwrap();
+        assert_eq!(page.lines, expected.lines);
+        assert_eq!(page.links.len(), 2, "the link and the form");
+        assert!(page.warnings.is_empty() && !page.has_timers);
+        // Resizing still works without a VM.
+        let wide = quiet.page(100, true).unwrap().unwrap();
+        assert!(wide.text().contains("Plain"));
+        for scripted in [
+            "<p>Hi</p><script>document.title='t'</script>",
+            "<button onclick=\"document.title='t'\">Go</button>",
+            "<p>Hi</p><noscript>Enable JavaScript</noscript>",
+            "<form><button>Go</button></form>",
+        ] {
+            let document = reflow_document(scripted, true);
+            assert!(
+                document.vm.is_some() && document.request.javascript,
+                "{scripted}"
+            );
+        }
     }
 
     #[test]

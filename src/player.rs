@@ -171,6 +171,11 @@ impl Player {
             .any(|name| std::env::var_os(name).is_some());
         let mut player = command(address, place, remote);
         let mut screen = std::io::stdout();
+        // mpv reads the terminal too: it must not receive this browser's mouse reports.
+        let mouse = crate::terminal::mouse();
+        if mouse {
+            execute!(screen, crossterm::event::DisableMouseCapture)?;
+        }
         execute!(
             screen,
             DisableBracketedPaste,
@@ -188,6 +193,9 @@ impl Player {
             Clear(ClearType::All),
             EnableBracketedPaste
         )?;
+        if mouse {
+            execute!(screen, crossterm::event::EnableMouseCapture)?;
+        }
         // Keys pressed while mpv was closing are not meant for the page: `q` quits Metis.
         while event::poll(Duration::from_millis(30))? {
             event::read()?;

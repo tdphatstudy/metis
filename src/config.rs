@@ -26,6 +26,8 @@ pub struct Settings {
     pub theme: Theme,
     pub ascii_borders: bool,
     pub javascript: bool,
+    /// Report mouse clicks and wheel to the browser. Shift selects text while on.
+    pub mouse: bool,
     pub limits: crate::limits::Limits,
 }
 impl Default for Settings {
@@ -38,6 +40,7 @@ impl Default for Settings {
             theme: Theme::Auto,
             ascii_borders: false,
             javascript: true,
+            mouse: true,
             limits: Default::default(),
         }
     }

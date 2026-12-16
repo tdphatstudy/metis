@@ -1,4 +1,24 @@
 use ratatui::{buffer::Buffer, layout::Rect, style::Color};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+static MOUSE: AtomicBool = AtomicBool::new(false);
+/// Ask the terminal to report mouse clicks and the wheel, or stop. While it is on,
+/// the terminal's own text selection needs Shift. Returns whether anything changed.
+pub fn set_mouse(on: bool) -> bool {
+    if MOUSE.swap(on, Ordering::Relaxed) == on {
+        return false;
+    }
+    let mut out = std::io::stdout();
+    let _ = if on {
+        crossterm::execute!(out, crossterm::event::EnableMouseCapture)
+    } else {
+        crossterm::execute!(out, crossterm::event::DisableMouseCapture)
+    };
+    true
+}
+pub fn mouse() -> bool {
+    MOUSE.load(Ordering::Relaxed)
+}
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Depth {
     Mono,

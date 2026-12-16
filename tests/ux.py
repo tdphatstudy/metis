@@ -1,0 +1,156 @@
+"""Reading, pointer and help behavior through the real TUI, sandbox and a local origin."""
+import tempfile
+import threading
+import tomllib
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+from startup import Session
+
+PARAGRAPHS = 70
+
+
+def page(body, title='Reading fixture'):
+    return f'<html><head><title>{title}</title></head><body>{body}</body></html>'.encode()
+
+
+def home():
+    rows = ''.join(
+        f"<p>Paragraph {n} with a <a href='/p{n}'>link {n}</a> and enough words to stay on one row.</p>"
+        for n in range(PARAGRAPHS))
+    return page('<h1>Hello Metis</h1>' + rows)
+
+
+class Handler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        if self.path == '/':
+            body = home()
+        elif self.path.startswith('/p'):
+            body = page(f'<p>Target page {self.path[2:]} opened</p>', 'Target')
+        else:
+            self.send_error(404)
+            return
+        self.send_response(200)
+        self.send_header('Content-Type', 'text/html')
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *args):
+        pass
+
+
+def status(session):
+    """The second status row, where the reading position is drawn."""
+    return session.screen_lines()[29]
+
+
+def mouse(button, column, row, press=True):
+    # SGR reports are 1-based; the browser converts them to cells.
+    return f'\x1b[<{button};{column};{row}{"M" if press else "m"}'.encode()
+
+
+def main():
+    server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    url = f'http://127.0.0.1:{server.server_port}/'
+    with tempfile.TemporaryDirectory(prefix='metis-ux-') as data:
+        session = Session(data)
+        try:
+            session.wait_for('Create profile')
+            session.send(b'ux\r')
+            session.wait_for('Welcome to Metis')
+            assert b'\x1b[?1000h' in session.screen_bytes, 'mouse reporting is on by default'
+            session.send((url + '\r').encode())
+            session.wait_loaded(url)
+
+            # The key reference is announced, and the reading position starts at the top.
+            assert '? help' in session.screen_lines()[28], session.screen_lines()[28]
+            session.wait_until(lambda: 'Top ·' in status(session), 10, 'top position')
+            assert f'/{PARAGRAPHS + 1}' in status(session), status(session)
+
+            session.send(b'\x1b[6~')
+            session.wait_until(lambda: '%' in status(session), 10, 'page down percentage')
+            page_down = status(session)
+            session.send(b'\x1b[5~')
+            session.wait_until(lambda: 'Top ·' in status(session), 10, 'page up')
+
+            session.send(b'\x04')
+            session.wait_until(lambda: status(session) != page_down and '%' in status(session), 10, 'half page')
+            assert 'Download' not in session.screen_text(), 'Ctrl+D must not save the page'
+            session.send(b'\x15')
+            session.wait_until(lambda: 'Top ·' in status(session), 10, 'Ctrl+U back to top')
+
+            session.send(b' ')
+            session.wait_until(lambda: '%' in status(session), 10, 'Space pages down')
+            session.send(b'G')
+            session.wait_until(lambda: 'Bot ·' in status(session), 10, 'bottom')
+            session.send(b'g')
+            session.wait_until(lambda: 'Top ·' in status(session), 10, 'top again')
+            session.send(b'\x1b[F')
+            session.wait_until(lambda: 'Bot ·' in status(session), 10, 'End key')
+            session.send(b'\x1b[H')
+            session.wait_until(lambda: 'Top ·' in status(session), 10, 'Home key')
+
+            # Selecting a link draws it in reverse video: the diff must repaint two links.
+            session.send(b'\t')
+            session.wait_until(lambda: '[2] /p1' in session.screen_lines()[28], 10, 'second link focused')
+            assert b'\x1b[7m' in session.output, 'focused link is reversed'
+            session.send(b'\x1b[Z')
+            session.wait_until(lambda: '[1] /p0' in session.screen_lines()[28], 10, 'first link focused')
+
+            # The wheel scrolls three rows per notch and stays inside the page.
+            session.send(mouse(65, 10, 12) * 4)
+            session.wait_until(lambda: '%' in status(session), 10, 'wheel down')
+            session.send(mouse(64, 10, 12) * 8)
+            session.wait_until(lambda: 'Top ·' in status(session), 10, 'wheel up')
+
+            # A click follows the link under the pointer. "Paragraph 0 with a " is 19 cells,
+            # so the marker starts at 1-based column 20; line 1 is the first paragraph.
+            session.send(mouse(0, 22, 6) + mouse(0, 22, 6, press=False))
+            session.wait_for('Target page 0 opened')
+            session.send(b'\x1b[1;3D')
+            session.wait_for('Hello Metis')
+
+            # A click on the address box starts editing instead of following anything.
+            session.send(mouse(0, 5, 3) + mouse(0, 5, 3, press=False))
+            session.wait_for('Address — Enter opens')
+            session.send(b'\x1b')
+            # A lone Esc and the next escape sequence must not arrive in one read.
+            session.wait_until(lambda: 'Address — Enter opens' not in session.screen_text(), 10, 'address closed')
+
+            # Help opens from F1 and from ?, scrolls and closes without leaving the page.
+            session.send(b'\x1bOP')
+            session.wait_for('Metis keys')
+            assert 'Ctrl+D/U' in session.screen_text()
+            session.send(b'\x1b')
+            session.wait_until(lambda: 'Metis keys' not in session.screen_text(), 10, 'help closed')
+            session.send(b'?')
+            session.wait_for('Metis keys')
+            session.send(b'?')
+            session.wait_until(lambda: 'Metis keys' not in session.screen_text(), 10, 'help toggled')
+            assert 'Hello Metis' in session.screen_text()
+
+            # H returns to the built-in home page.
+            session.send(b'H')
+            session.wait_for('Welcome to Metis')
+
+            # The mouse can be switched off, and the choice is saved with the profile.
+            session.send(b's')
+            session.wait_for('Settings')
+            session.send(b'j' * 9 + b'\r')
+            session.wait_for('Mouse: false')
+            assert b'\x1b[?1000l' in session.output, 'mouse reporting is released'
+            config = next(Path(data).rglob('config.toml'))
+            assert tomllib.loads(config.read_text())['mouse'] is False
+            session.send(b'\x1b')
+            session.wait_until(lambda: 'Up/Down selects' not in session.screen_text(), 10, 'settings closed')
+            session.send(b'q')
+            assert session.wait_exit() == 0
+            assert b'\x1b[?1000l' in session.output + session.screen_bytes
+        finally:
+            session.close()
+    print('PASS: scroll position, paging keys, link focus, wheel, click, help and mouse setting')
+
+
+if __name__ == '__main__':
+    main()

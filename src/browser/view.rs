@@ -1,0 +1,251 @@
+//! Pure helpers for reading a page: scroll position, link focus, pointer hit
+//! testing and the key reference. Nothing here touches the terminal, so the
+//! behavior is covered by unit tests rather than only by PTY runs.
+use crate::engine::Page;
+use unicode_width::UnicodeWidthStr;
+
+/// How many rows below its recorded line a link marker may have wrapped.
+const MARKER_SLACK: usize = 3;
+/// Longest label, in characters, drawn in reverse video after a marker.
+const LABEL_CHARS: usize = 40;
+
+/// Where the viewport sits in the page, for the status line: `Top`, `Bot`,
+/// `All` or a percentage, followed by the last visible line and the total.
+pub(super) fn position(scroll: usize, total: usize, height: usize) -> String {
+    let height = height.max(1);
+    if total <= height {
+        return format!("All · {total} lines");
+    }
+    let scroll = scroll.min(total - 1);
+    let last = (scroll + height).min(total);
+    let place = if scroll == 0 {
+        "Top".to_owned()
+    } else if scroll + height >= total {
+        "Bot".to_owned()
+    } else {
+        format!("{}%", scroll * 100 / (total - height))
+    };
+    format!("{place} · {last}/{total}")
+}
+
+/// The scroll offset after moving `delta` rows, never past the last line.
+pub(super) fn scrolled(scroll: u16, delta: isize, total: usize) -> u16 {
+    let last = total.saturating_sub(1).min(usize::from(u16::MAX));
+    let next = (scroll as isize).saturating_add(delta);
+    next.clamp(0, last as isize) as u16
+}
+
+/// The rows of one page for Page Down, Space and Ctrl+D (`half`).
+pub(super) fn page_rows(viewport: u16, half: bool) -> isize {
+    let rows = viewport.max(1) as isize;
+    if half {
+        (rows / 2).max(1)
+    } else {
+        (rows - 1).max(1)
+    }
+}
+
+/// Byte range of a link's visible marker and label: `(line, start, end)`.
+/// The engine writes `[N]` (or `[N: open form]`) where the link begins, on
+/// the line recorded for the link or on one of the few below it when the
+/// text wrapped first.
+pub(super) fn marker(page: &Page, index: usize) -> Option<(usize, usize, usize)> {
+    let link = page.links.get(index)?;
+    let number = index + 1;
+    let plain = format!("[{number}]");
+    let form = format!("[{number}:");
+    let last = (link.line + MARKER_SLACK).min(page.lines.len().saturating_sub(1));
+    for line in link.line..=last {
+        let text = page.lines.get(line)?;
+        let Some(start) = text.find(&plain).or_else(|| text.find(&form)) else {
+            continue;
+        };
+        let mut end = start + plain.len();
+        if text[start..].starts_with(&form) {
+            end = text[start..]
+                .find(']')
+                .map_or(text.len(), |at| start + at + 1);
+        } else {
+            let label: String = text[end..]
+                .chars()
+                .take_while(|c| !c.is_whitespace())
+                .take(LABEL_CHARS)
+                .collect();
+            end += label.len();
+        }
+        return Some((line, start, end));
+    }
+    None
+}
+
+/// The link under a click at page row `line` and display column `column`.
+/// A click right of a marker belongs to that marker's link until the next
+/// marker starts; with no marker to the left the first one on the row wins.
+pub(super) fn link_at(page: &Page, line: usize, column: usize) -> Option<usize> {
+    let first = page
+        .links
+        .partition_point(|link| link.line + MARKER_SLACK < line);
+    let mut best: Option<(usize, usize)> = None;
+    let mut leftmost: Option<(usize, usize)> = None;
+    for index in first..page.links.len() {
+        if page.links[index].line > line {
+            break;
+        }
+        let Some((row, start, _)) = marker(page, index) else {
+            continue;
+        };
+        if row != line {
+            continue;
+        }
+        let at = UnicodeWidthStr::width(&page.lines[row][..start]);
+        if leftmost.is_none_or(|(_, old)| at < old) {
+            leftmost = Some((index, at));
+        }
+        if at <= column && best.is_none_or(|(_, old)| at >= old) {
+            best = Some((index, at));
+        }
+    }
+    best.or(leftmost).map(|(index, _)| index)
+}
+
+/// Keys that work on a page. Shown by `?` and F1.
+pub(super) const HELP: &str = "\
+Metis keys · Esc, q, ? or F1 closes · Up/Down scroll
+
+Reading
+  j/k Up/Down      scroll a line          Space PgDn   a page down
+  PgUp             a page up              Ctrl+D/U     half a page
+  g / Home         top                    G / End      bottom
+  Left/Right       scroll sideways        / and n      find, find next
+Links
+  Tab / Shift+Tab  next / previous link   Enter        follow the link
+  1-9, l           open a link by number  Mouse click  follow the link
+  d / D            save link / page       p / t        play in mpv / here
+Pages and tabs
+  Ctrl+L or o      address or search      r            reload
+  Alt+Left/Right   back / forward         H            home
+  Ctrl+T / Ctrl+W  new / close tab        F6           next tab
+Tools
+  b / B            add / list bookmarks   h or F4      history
+  F7               downloads              i / v        images / videos
+  f                forms                  F8           page diagnostics
+  s or F2          settings               q or Ctrl+C  quit
+Mouse: wheel scrolls, a click follows a link. Hold Shift to select text, or
+turn the mouse off in Settings.";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::Link;
+
+    fn link(line: usize) -> Link {
+        Link {
+            target: String::new(),
+            line,
+            form: None,
+            node_id: None,
+            click_only: false,
+            download: None,
+        }
+    }
+    fn page(lines: &[&str], links: &[usize]) -> Page {
+        Page {
+            lines: lines.iter().map(|s| (*s).to_owned()).collect(),
+            links: links.iter().map(|line| link(*line)).collect(),
+            ..Page::default()
+        }
+    }
+
+    #[test]
+    fn position_names_the_ends_and_a_percentage_between_them() {
+        assert_eq!(position(0, 10, 20), "All · 10 lines");
+        assert_eq!(position(0, 100, 20), "Top · 20/100");
+        assert_eq!(position(40, 100, 20), "50% · 60/100");
+        assert_eq!(position(80, 100, 20), "Bot · 100/100");
+        // `G` puts the final line at the top; that is still the bottom.
+        assert_eq!(position(99, 100, 20), "Bot · 100/100");
+        assert_eq!(position(5000, 100, 20), "Bot · 100/100");
+        assert_eq!(position(0, 0, 0), "All · 0 lines");
+    }
+
+    #[test]
+    fn scrolling_stays_inside_the_page() {
+        assert_eq!(scrolled(0, -5, 100), 0);
+        assert_eq!(scrolled(90, 20, 100), 99);
+        assert_eq!(scrolled(10, 3, 100), 13);
+        assert_eq!(scrolled(0, 5, 0), 0);
+        assert_eq!(scrolled(u16::MAX, 10, 200_000), u16::MAX);
+        assert_eq!(page_rows(24, false), 23);
+        assert_eq!(page_rows(24, true), 12);
+        assert_eq!(page_rows(0, false), 1);
+        assert_eq!(page_rows(1, true), 1);
+    }
+
+    #[test]
+    fn marker_covers_the_number_and_first_word_of_the_label() {
+        let p = page(&["Read [1]docs now and [2]code"], &[0, 0]);
+        assert_eq!(marker(&p, 0), Some((0, 5, 12)));
+        assert_eq!(&p.lines[0][5..12], "[1]docs");
+        assert_eq!(
+            &p.lines[0][marker(&p, 1).unwrap().1..marker(&p, 1).unwrap().2],
+            "[2]code"
+        );
+    }
+
+    #[test]
+    fn marker_follows_text_that_wrapped_and_ignores_other_numbers() {
+        let p = page(&["intro [12] is not a link", "[2]second"], &[0, 0]);
+        // Link 2's marker is on the next row, and `[12]` does not match `[1]`.
+        assert_eq!(marker(&p, 1), Some((1, 0, 9)));
+        assert_eq!(marker(&p, 0), None);
+        let wrapped = page(&["a", "b", "c", "d", "[1]far"], &[0]);
+        assert_eq!(marker(&wrapped, 0), None, "beyond the allowed wrap slack");
+    }
+
+    #[test]
+    fn form_markers_end_at_the_bracket() {
+        let p = page(&["[1: open form] Search"], &[0]);
+        assert_eq!(marker(&p, 0), Some((0, 0, 14)));
+    }
+
+    #[test]
+    fn unicode_labels_are_cut_on_character_boundaries() {
+        let long = format!("[1]{}", "界".repeat(60));
+        let p = page(&[&long], &[0]);
+        let (_, start, end) = marker(&p, 0).unwrap();
+        assert!(p.lines[0].is_char_boundary(end));
+        assert_eq!(p.lines[0][start..end].chars().count(), 3 + LABEL_CHARS);
+    }
+
+    #[test]
+    fn a_click_picks_the_link_whose_marker_is_left_of_it() {
+        let p = page(&["[1]one and [2]two [3]three"], &[0, 0, 0]);
+        assert_eq!(link_at(&p, 0, 0), Some(0));
+        assert_eq!(link_at(&p, 0, 5), Some(0));
+        assert_eq!(link_at(&p, 0, 12), Some(1));
+        assert_eq!(link_at(&p, 0, 25), Some(2));
+        assert_eq!(link_at(&p, 0, 200), Some(2));
+        assert_eq!(link_at(&p, 3, 0), None);
+    }
+
+    #[test]
+    fn a_click_left_of_every_marker_takes_the_first_and_wide_text_counts_cells() {
+        let p = page(&["界界 [1]a", "plain"], &[0]);
+        // Two wide characters and a space put the marker at column 5.
+        assert_eq!(link_at(&p, 0, 1), Some(0));
+        assert_eq!(link_at(&p, 0, 6), Some(0));
+        assert_eq!(link_at(&p, 1, 0), None);
+    }
+
+    #[test]
+    fn help_lists_every_key_this_module_promises() {
+        for key in ["Ctrl+D/U", "Space", "Mouse click", "F1", "H ", "Shift"] {
+            assert!(HELP.contains(key), "{key}");
+        }
+        assert!(
+            HELP.lines().count() <= 24,
+            "help must fit a 24 row terminal"
+        );
+        assert!(HELP.lines().all(|line| line.chars().count() <= 78));
+    }
+}
