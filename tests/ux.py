@@ -174,6 +174,29 @@ def main():
             session.send(b'\x1b')
             session.wait_until(lambda: 'Address — Enter opens' not in session.screen_text(), 10, 'address closed again')
 
+            # The caret edits inside the address: Left/Right, Home/End, Delete and Backspace.
+            def address():
+                return session.screen_lines()[2].strip(' │')
+            session.send(b'\x0c')
+            session.wait_for('Address — Enter opens')
+            session.send(b'xyz')
+            session.wait_until(lambda: address() == 'xyz', 10, 'typed over the selection')
+            session.send(b'\x1b[D\x1b[D')
+            session.send(b'Q')
+            session.wait_until(lambda: address() == 'xQyz', 10, 'inserted before y')
+            session.send(b'\x1b[3~')
+            session.wait_until(lambda: address() == 'xQz', 10, 'Delete removed y')
+            session.send(b'\x7f')
+            session.wait_until(lambda: address() == 'xz', 10, 'Backspace removed Q')
+            session.send(b'\x1b[F!')
+            session.wait_until(lambda: address() == 'xz!', 10, 'End then type')
+            session.send(b'\x1b[H>')
+            session.wait_until(lambda: address() == '>xz!', 10, 'Home then type')
+            session.send(b'\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C\x1b[3~\x1b[3~')
+            session.wait_until(lambda: address() == '>xz!', 10, 'Right and Delete stop at the end')
+            session.send(b'\x1b')
+            session.wait_until(lambda: 'Address — Enter opens' not in session.screen_text(), 10, 'address closed after editing')
+
             # The tab strip marks the active tab; a click or Shift+F6 changes it.
             assert '> 1: Reading fixture' in session.screen_lines()[0], session.screen_lines()[0]
             session.send(b'\x14')
@@ -244,7 +267,7 @@ def main():
             assert b'\x1b[?1000l' in session.output + session.screen_bytes
         finally:
             session.close()
-    print('PASS: scroll position, paging keys, link focus, search highlight and counts, wheel, click, tabs, help, window title, address copy, open in new tab, editable address and mouse setting')
+    print('PASS: scroll position, paging keys, link focus, search highlight and counts, wheel, click, tabs, help, window title, address copy, open in new tab, editable address with a caret and mouse setting')
 
 
 if __name__ == '__main__':

@@ -345,6 +345,8 @@ pub fn run<B: Backend<Error = std::io::Error>>(
     // The address box was filled with the page's own address and is all selected: the next
     // character replaces it, Backspace clears it, Right or End keeps it for editing.
     let mut address_selected = false;
+    // Bytes of the address after the caret, so that typing leaves it where it is.
+    let mut caret = 0usize;
     let mut status = String::new();
     let mut pending =
         initial.or_else(|| (!settings.homepage.is_empty()).then(|| settings.homepage.clone()));
@@ -854,6 +856,7 @@ pub fn run<B: Backend<Error = std::io::Error>>(
         );
         if mode != Mode::Address {
             address_selected = false;
+            caret = 0;
         }
         // A prefilled address was not typed, so it is not looked up and is never sent anywhere.
         let typed = if address_selected { "" } else { input.as_str() };
@@ -939,10 +942,14 @@ pub fn run<B: Backend<Error = std::io::Error>>(
             f.render_widget(Paragraph::new(Line::from(header)), areas[0]);
             let monochrome = settings.theme == crate::config::Theme::Monochrome
                 || std::env::var_os("NO_COLOR").is_some();
-            let address = if mode == Mode::Address {
-                crate::input::tail(&input, areas[1].width.saturating_sub(3) as usize)
+            let cells = areas[1].width.saturating_sub(3) as usize;
+            let (address, caret_cells) = if mode == Mode::Address && !address_selected {
+                crate::input::window(&input, caret, cells)
+            } else if mode == Mode::Address {
+                let shown = crate::input::tail(&input, cells);
+                (shown, unicode_width::UnicodeWidthStr::width(shown))
             } else {
-                t.url.as_str()
+                (t.url.as_str(), 0)
             };
             f.render_widget(
                 Paragraph::new(address)
@@ -1213,8 +1220,7 @@ pub fn run<B: Backend<Error = std::io::Error>>(
                 f.set_cursor_position((
                     areas[1].x
                         + 1
-                        + (unicode_width::UnicodeWidthStr::width(address) as u16)
-                            .min(areas[1].width - 3),
+                        + (caret_cells as u16).min(areas[1].width - 3),
                     areas[1].y + 1,
                 ));
             } else if mode == Mode::History && areas[2].width > 9 && areas[2].height > 1 {
@@ -1248,10 +1254,15 @@ pub fn run<B: Backend<Error = std::io::Error>>(
                 mode,
                 Mode::Address | Mode::Find | Mode::SettingValue | Mode::Hints
             ) {
-                if mode == Mode::Address && std::mem::take(&mut address_selected) {
-                    input.clear();
+                if mode == Mode::Address {
+                    if std::mem::take(&mut address_selected) {
+                        input.clear();
+                        caret = 0;
+                    }
+                    caret = crate::input::insert(&mut input, caret, text);
+                } else {
+                    crate::input::append(&mut input, text, 8192);
                 }
-                crate::input::append(&mut input, text, 8192);
             } else if mode == Mode::Form {
                 editor.paste(text);
             } else if mode == Mode::History {
@@ -1308,7 +1319,7 @@ pub fn run<B: Backend<Error = std::io::Error>>(
                     }
                     MouseEventKind::Down(MouseButton::Left) if (1..top).contains(&pointer.row) => {
                         mode = Mode::Address;
-                        open_address(&mut input, &mut address_selected, &tabs[active]);
+                        open_address(&mut input, &mut address_selected, &mut caret, &tabs[active]);
                     }
                     _ => {}
                 },
@@ -1406,7 +1417,7 @@ pub fn run<B: Backend<Error = std::io::Error>>(
         }
         if ctrl && key.code == KeyCode::Char('l') {
             mode = Mode::Address;
-            open_address(&mut input, &mut address_selected, &tabs[active]);
+            open_address(&mut input, &mut address_selected, &mut caret, &tabs[active]);
             continue;
         }
         if ctrl && key.code == KeyCode::Char('t') {
@@ -1427,6 +1438,7 @@ pub fn run<B: Backend<Error = std::io::Error>>(
             mode = Mode::Address;
             input.clear();
             address_selected = false;
+            caret = 0;
             continue;
         }
         if ctrl && key.code == KeyCode::Char('w') {
@@ -1441,6 +1453,7 @@ pub fn run<B: Backend<Error = std::io::Error>>(
                 mode = Mode::Address;
                 input.clear();
                 address_selected = false;
+                caret = 0;
             } else {
                 let next = if active + 1 < tabs.len() {
                     active + 1
@@ -1884,6 +1897,7 @@ pub fn run<B: Backend<Error = std::io::Error>>(
                     if let Some((_, target)) = suggestion_selected.and_then(|i| suggestions.get(i))
                     {
                         input = target.clone();
+                        caret = 0;
                     }
                 }
                 KeyCode::Esc => {
@@ -1893,19 +1907,58 @@ pub fn run<B: Backend<Error = std::io::Error>>(
                         Mode::Browse
                     }
                 }
-                KeyCode::Right | KeyCode::End if mode == Mode::Address => address_selected = false,
-                KeyCode::Backspace => {
-                    if mode == Mode::Address && std::mem::take(&mut address_selected) {
+                KeyCode::Left if mode == Mode::Address && !alt => {
+                    caret = if std::mem::take(&mut address_selected) {
+                        input.len()
+                    } else {
+                        crate::input::left(&input, caret)
+                    };
+                }
+                KeyCode::Right if mode == Mode::Address && !alt => {
+                    caret = if std::mem::take(&mut address_selected) {
+                        0
+                    } else {
+                        crate::input::right(&input, caret)
+                    };
+                }
+                KeyCode::Home if mode == Mode::Address => {
+                    address_selected = false;
+                    caret = input.len();
+                }
+                KeyCode::End if mode == Mode::Address => {
+                    address_selected = false;
+                    caret = 0;
+                }
+                KeyCode::Delete if mode == Mode::Address => {
+                    if std::mem::take(&mut address_selected) {
                         input.clear();
+                        caret = 0;
+                    } else {
+                        caret = crate::input::delete_at(&mut input, caret);
+                    }
+                }
+                KeyCode::Backspace => {
+                    if mode == Mode::Address {
+                        if std::mem::take(&mut address_selected) {
+                            input.clear();
+                            caret = 0;
+                        } else {
+                            caret = crate::input::backspace_at(&mut input, caret);
+                        }
                     } else {
                         crate::input::backspace(&mut input);
                     }
                 }
                 KeyCode::Char(c) if !ctrl && !alt => {
-                    if mode == Mode::Address && std::mem::take(&mut address_selected) {
-                        input.clear();
+                    if mode == Mode::Address {
+                        if std::mem::take(&mut address_selected) {
+                            input.clear();
+                            caret = 0;
+                        }
+                        caret = crate::input::insert(&mut input, caret, c.encode_utf8(&mut [0; 4]));
+                    } else {
+                        crate::input::append(&mut input, c.encode_utf8(&mut [0; 4]), 8192);
                     }
-                    crate::input::append(&mut input, c.encode_utf8(&mut [0; 4]), 8192);
                 }
                 KeyCode::Enter => {
                     if mode == Mode::Hints {
@@ -2041,7 +2094,7 @@ pub fn run<B: Backend<Error = std::io::Error>>(
             KeyCode::Char('q') => break,
             KeyCode::Char('o') => {
                 mode = Mode::Address;
-                open_address(&mut input, &mut address_selected, t);
+                open_address(&mut input, &mut address_selected, &mut caret, t);
             }
             KeyCode::Left if alt => {
                 if t.position > 0 {
@@ -2418,7 +2471,8 @@ impl HistoryView {
     }
 }
 /// Start editing the address: the tab's own address, selected, or an empty box on a blank tab.
-fn open_address(input: &mut String, selected: &mut bool, tab: &Tab) {
+fn open_address(input: &mut String, selected: &mut bool, caret: &mut usize, tab: &Tab) {
+    *caret = 0;
     let shown = tab.url.as_str();
     if shown.is_empty() || tab.page.title == "Metis home" && tab.page.url.is_empty() {
         input.clear();
