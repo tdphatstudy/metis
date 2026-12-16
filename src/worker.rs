@@ -79,6 +79,13 @@ impl Worker {
     pub fn render_reply(&mut self, request: &RenderRequest) -> Result<Reply> {
         self.send(Command::<&RenderRequest>::Render { request })
     }
+    /// Have the worker compile its built-in libraries ahead of a render that uses `limits`.
+    pub fn prepare(&mut self, limits: &crate::limits::Limits) -> Result<()> {
+        self.send(Command::<Box<RenderRequest>, &str>::Prepare {
+            limits: limits.clone(),
+        })?;
+        Ok(())
+    }
     pub fn scan_stylesheet(&mut self, css: &str) -> Result<Vec<String>> {
         Ok(self
             .send(Command::<Box<RenderRequest>, &str>::ScanStylesheet { css })?
@@ -230,7 +237,7 @@ struct Interaction {
 /// inline event handler attribute or a `javascript:` address. A button also counts: the page
 /// lists it as an action only when the VM has numbered it. Deliberately generous; a false
 /// positive only costs the VM start, a false negative would silence a page.
-fn may_run_script(html: &str) -> bool {
+pub(crate) fn may_run_script(html: &str) -> bool {
     let bytes = html.as_bytes();
     let at = |index: usize, word: &[u8]| {
         bytes
@@ -307,6 +314,10 @@ impl Document {
         } else {
             None
         };
+        if vm.is_none() {
+            // A runtime prepared for this document is of no use to one that runs no script.
+            runtime::discard_prepared();
+        }
         Ok(Self {
             request,
             expanded,
@@ -539,6 +550,16 @@ pub fn run(memory_mb: usize, mode: crate::limits::ResourceMode) -> Result<()> {
         let operation = operation_label(&envelope.payload);
         let result = (|| -> Result<(Option<Page>, bool)> {
             match envelope.payload {
+                Command::Prepare { limits } => {
+                    if document.is_some()
+                        || limits.mode != mode
+                        || limits.worker_memory_mb > memory_mb
+                    {
+                        bail!("Invalid renderer preparation request");
+                    }
+                    runtime::prepare(&limits)?;
+                    Ok((None, false))
+                }
                 Command::ScanStylesheet { css } => {
                     if document.is_some()
                         || css.len() > crate::limits::Limits::for_mode(mode).resource_bytes
@@ -733,6 +754,7 @@ fn take_requests(vm: &mut runtime::Session) -> Result<Vec<protocol::ScriptHttpRe
 
 fn operation_label(command: &Command) -> &'static str {
     match command {
+        Command::Prepare { .. } => "preparation",
         Command::ScanStylesheet { .. } => "stylesheet discovery",
         Command::CompleteScriptHttp { .. } => "script resource",
         Command::CommitLocation { .. } => "location commit",

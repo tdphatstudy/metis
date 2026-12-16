@@ -24,6 +24,7 @@ type BuildContext = (
     Option<crate::protocol::NavigationTiming>,
     Option<(String, url::Url)>,
     Rc<modules::Shared>,
+    Option<Warm>,
 );
 
 /// Ticks that count as the page starting up: a framework renders its first screen in a handful of
@@ -458,6 +459,109 @@ pub fn execute_resources(
 type PersistentValue = rquickjs::Persistent<rquickjs::Value<'static>>;
 type PromiseRejections = RefCell<Vec<(PersistentValue, PersistentValue, bool)>>;
 
+/// A runtime with the built-in libraries already compiled, made before the document it will
+/// serve is known. Nothing from a page goes in: the libraries are fixed build-time sources, and
+/// the document's own data, limits check and scripts are admitted afterwards exactly as for a
+/// cold start. It is used only when the limits that shaped it equal the document's.
+struct Warm {
+    build_dom: rquickjs::Persistent<rquickjs::Function<'static>>,
+    context: rquickjs::Context,
+    runtime: rquickjs::Runtime,
+    deadline: Rc<Cell<Instant>>,
+    promise_rejections: Rc<PromiseRejections>,
+    modules: Rc<modules::Shared>,
+    key: (crate::limits::ResourceMode, usize, u64),
+}
+fn warm_key(limits: &crate::limits::Limits) -> (crate::limits::ResourceMode, usize, u64) {
+    (
+        limits.mode,
+        limits.javascript_memory_mb,
+        limits.javascript_timeout_ms,
+    )
+}
+thread_local! {
+    static WARM: RefCell<Option<Warm>> = const { RefCell::new(None) };
+    #[cfg(test)]
+    static WARM_HITS: Cell<usize> = const { Cell::new(0) };
+}
+/// Compile the built-in libraries now so that the next document on this thread starts without
+/// doing it. A second call replaces the first; a failure leaves nothing behind.
+pub fn prepare(limits: &crate::limits::Limits) -> Result<()> {
+    limits.validate()?;
+    #[cfg(test)]
+    let _test_vm = isolate_test_vm();
+    let warm = Warm::new(limits, Rc::new(modules::Shared::default()))?;
+    WARM.with(|slot| *slot.borrow_mut() = Some(warm));
+    Ok(())
+}
+/// Drop a prepared runtime that no document will use, so that it does not hold its memory.
+pub fn discard_prepared() {
+    WARM.with(|slot| slot.borrow_mut().take());
+}
+/// The prepared runtime, if there is one made under the same limits. Anything else is dropped.
+fn take_warm(limits: &crate::limits::Limits) -> Option<Warm> {
+    let warm = WARM.with(|slot| slot.borrow_mut().take())?;
+    let hit = warm.key == warm_key(limits);
+    #[cfg(test)]
+    if hit {
+        WARM_HITS.with(|hits| hits.set(hits.get() + 1));
+    }
+    hit.then_some(warm)
+}
+impl Warm {
+    fn new(limits: &crate::limits::Limits, modules: Rc<modules::Shared>) -> Result<Self> {
+        let runtime = rquickjs::Runtime::new().context("JavaScript runtime allocation failed")?;
+        let heap_limit = limits.javascript_memory_mb * 1024 * 1024;
+        runtime.set_memory_limit(heap_limit);
+        let promise_rejections = Rc::new(PromiseRejections::default());
+        let tracker = Rc::downgrade(&promise_rejections);
+        runtime.set_host_promise_rejection_tracker(Some(Box::new(
+            move |ctx, promise, reason, handled| {
+                let Some(rejections) = tracker.upgrade() else {
+                    return;
+                };
+                let promise = rquickjs::Persistent::save(&ctx, promise);
+                let mut pending = rejections.borrow_mut();
+                if handled {
+                    if let Some(index) = pending
+                        .iter()
+                        .position(|(queued, _, handled)| !*handled && *queued == promise)
+                    {
+                        pending.remove(index);
+                        return;
+                    }
+                }
+                if pending.len() < 64 {
+                    pending.push((promise, rquickjs::Persistent::save(&ctx, reason), handled));
+                }
+            },
+        )));
+        // The stack ceiling, module loader and CPU interrupt belong to the runtime, not to a page.
+        runtime.set_max_stack_size(limits.mode.javascript_stack_bytes());
+        runtime.set_loader(ModuleResolver(modules.clone()), ModuleSet(modules.clone()));
+        let deadline = Rc::new(Cell::new(Instant::now()));
+        let budget = Duration::from_millis(limits.javascript_timeout_ms);
+        cpu_budget::arm(&deadline, budget);
+        let interrupt = deadline.clone();
+        runtime.set_interrupt_handler(Some(Box::new(move || cpu_budget::overdue(&interrupt))));
+        let context =
+            rquickjs::Context::full(&runtime).context("JavaScript context allocation failed")?;
+        let build_dom = context.with(|ctx| -> Result<_> {
+            let build_dom = bootstrap::install(&ctx, &deadline, budget)?;
+            Ok(rquickjs::Persistent::save(&ctx, build_dom))
+        })?;
+        Ok(Self {
+            build_dom,
+            context,
+            runtime,
+            deadline,
+            promise_rejections,
+            modules,
+            key: warm_key(limits),
+        })
+    }
+}
+
 /// Owns the VM and bridge across events. Persistent values drop before context/runtime.
 pub struct Session {
     bridge: rquickjs::Persistent<rquickjs::Object<'static>>,
@@ -573,7 +677,11 @@ impl Session {
         let mut warnings = Vec::new();
         let (mut executable, mut unavailable) = (0, 0);
         let mut inline_modules = 0usize;
-        let modules = Rc::new(modules::Shared::default());
+        let warm = take_warm(limits);
+        let modules = warm.as_ref().map_or_else(
+            || Rc::new(modules::Shared::default()),
+            |warm| warm.modules.clone(),
+        );
         // The first inline import map, under the same CSP rule as any other inline script.
         if let Some(node) = document
             .select(&Selector::parse("script[type=importmap]").expect("static selector"))
@@ -728,7 +836,7 @@ impl Session {
             policy,
             limits,
             base,
-            (columns, timing, admitted_base, modules),
+            (columns, timing, admitted_base, modules, warm),
         )
     }
 
@@ -739,7 +847,7 @@ impl Session {
         policy: crate::csp::Policy,
         limits: &crate::limits::Limits,
         document_url: &str,
-        (columns, timing, admitted_base, modules): BuildContext,
+        (columns, timing, admitted_base, modules, warm): BuildContext,
     ) -> Result<Self> {
         fn strip_handlers(node: &mut DomNode, policy: &crate::csp::Policy) {
             node.attrs.retain(|key, value| {
@@ -753,39 +861,11 @@ impl Session {
             }
         }
         strip_handlers(&mut dom, &policy);
-        let runtime = rquickjs::Runtime::new().context("JavaScript runtime allocation failed")?;
         let heap_limit = limits.javascript_memory_mb * 1024 * 1024;
-        runtime.set_memory_limit(heap_limit);
-        let promise_rejections = Rc::new(PromiseRejections::default());
-        let tracker = Rc::downgrade(&promise_rejections);
-        runtime.set_host_promise_rejection_tracker(Some(Box::new(
-            move |ctx, promise, reason, handled| {
-                let Some(rejections) = tracker.upgrade() else {
-                    return;
-                };
-                let promise = rquickjs::Persistent::save(&ctx, promise);
-                let mut pending = rejections.borrow_mut();
-                if handled {
-                    if let Some(index) = pending
-                        .iter()
-                        .position(|(queued, _, handled)| !*handled && *queued == promise)
-                    {
-                        pending.remove(index);
-                        return;
-                    }
-                }
-                if pending.len() < 64 {
-                    pending.push((promise, rquickjs::Persistent::save(&ctx, reason), handled));
-                }
-            },
-        )));
-
         // QuickJS can grow its automatic GC threshold above the heap cap.
         // Re-arm collection at task boundaries for large-document profiles.
         let gc_threshold =
             (limits.mode == crate::limits::ResourceMode::Expanded).then_some(heap_limit * 2 / 3);
-        runtime.set_max_stack_size(limits.mode.javascript_stack_bytes());
-        runtime.set_loader(ModuleResolver(modules.clone()), ModuleSet(modules.clone()));
         let mut graph = modules::Graph::new(modules.clone());
         let large_script_budget =
             Duration::from_millis(limits.javascript_large_script_timeout_ms());
@@ -801,15 +881,19 @@ impl Session {
         } else {
             Duration::from_millis(limits.javascript_startup_timeout_ms())
         };
-        let deadline = Rc::new(Cell::new(Instant::now()));
         let budget = Duration::from_millis(limits.javascript_timeout_ms);
-        cpu_budget::arm(&deadline, budget);
-        let interrupt = deadline.clone();
-        runtime.set_interrupt_handler(Some(Box::new(move || cpu_budget::overdue(&interrupt))));
-        let context =
-            rquickjs::Context::full(&runtime).context("JavaScript context allocation failed")?;
+        let Warm {
+            build_dom,
+            context,
+            runtime,
+            deadline,
+            promise_rejections,
+            ..
+        } = warm.map_or_else(|| Warm::new(limits, modules.clone()), Ok)?;
         let bridge = context.with(|ctx| -> Result<_> {
-            let build_dom = bootstrap::install(&ctx, &deadline, budget)?;
+            let build_dom = build_dom
+                .restore(&ctx)
+                .context("Prepared DOM bridge unavailable")?;
             // One uninterrupted budget covers all document input, DOM construction,
             // admitted scripts, microtasks and initial events. No per-script reset.
             cpu_budget::arm(&deadline, startup_tick_budget);
@@ -1789,6 +1873,8 @@ mod style_tests;
 mod template_tests;
 #[cfg(test)]
 mod traversal_tests;
+#[cfg(test)]
+mod warm_tests;
 
 #[cfg(test)]
 mod tests {

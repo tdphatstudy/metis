@@ -1004,6 +1004,25 @@ impl Broker {
         // discovery pass so the broker never owns two live renderer processes.
         self.suspend();
         let mut page = crate::render_request(&request)?;
+        // Standard mode only: start the script worker now and let it compile its libraries
+        // while the subresources download. The discovery worker has already exited, so at
+        // most one renderer is alive. Expanded mode keeps its memory peak as it was. Any
+        // failure here only means the worker is started later, as before. The process is
+        // started on this thread: the sandbox ends it when the thread that started it exits,
+        // so only the compiling, which waits for the worker, runs on another thread.
+        let prewarm = (javascript
+            && is_html
+            && self.limits.mode == crate::limits::ResourceMode::Standard
+            && crate::worker::may_run_script(&request.html))
+        .then(|| crate::worker::Worker::spawn(&self.limits).ok())
+        .flatten()
+        .map(|mut worker| {
+            let limits = self.limits.clone();
+            std::thread::spawn(move || -> Result<crate::worker::Worker> {
+                worker.prepare(&limits)?;
+                Ok(worker)
+            })
+        });
         append_document_policies(&mut request.csp, &page.policies)?;
         let policy = crate::csp::Policy::new(final_url.as_str(), &request.csp);
         let resource_base = url::Url::parse(&page.base_url)?;
@@ -1360,7 +1379,13 @@ impl Broker {
             }
         }
         drop(outputs);
-        let mut worker = crate::worker::Worker::spawn(&request.limits)?;
+        let mut worker = match prewarm
+            .and_then(|thread| thread.join().ok())
+            .and_then(Result::ok)
+        {
+            Some(worker) if worker.healthy() => worker,
+            _ => crate::worker::Worker::spawn(&request.limits)?,
+        };
         {
             let mut budget = resource_bytes.saturating_sub(total);
             let sheets: Vec<(String, url::Url)> = page

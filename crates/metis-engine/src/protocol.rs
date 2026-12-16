@@ -421,6 +421,11 @@ impl ScriptHttpResult {
 /// The broker can borrow cached render requests and CSS during serialization.
 /// Deserialization always uses the owned defaults in the worker.
 pub enum Command<R = Box<RenderRequest>, S = String> {
+    /// Compile the built-in libraries now, before the document is known. The reply carries
+    /// no page. A worker that already has a document refuses it.
+    Prepare {
+        limits: crate::limits::Limits,
+    },
     ScanStylesheet {
         css: S,
     },
