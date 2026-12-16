@@ -73,6 +73,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         while let Some(request) = session.take_script_http()? {
             let known = resources.get(&request.target);
+            if std::env::var_os("DUMP_BODIES").is_some() {
+                eprintln!("headers {:?} cors {}", request.headers, request.allow_cors);
+                if let Some(body) = &request.body {
+                    eprintln!("body {body}");
+                }
+            }
             eprintln!(
                 "http {} {} -> {}",
                 request.method,

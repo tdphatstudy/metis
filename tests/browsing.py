@@ -106,6 +106,18 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(bytes([255,128,192]))
             return
+        elif self.path.startswith('/cors-preflight'):
+            # Cookies never cross origins, even when the page asks for credentials.
+            if self.headers.get('Cookie') or self.headers.get('X-Locale')!='vi':
+                self.send_error(400)
+                return
+            self.send_response(200)
+            self.send_header('Content-Type','text/plain')
+            self.cors_answer()
+            self.send_header('Set-Cookie','cors_write=1; Path=/')
+            self.end_headers()
+            self.wfile.write(b'preflighted')
+            return
         elif self.path == '/cors-seed':
             page=b'<p>CORS cookie seeded</p>'
         elif self.path == '/cors-cookie':
@@ -198,6 +210,15 @@ class Handler(BaseHTTPRequestHandler):
                         throw Error('invalid CORS response');
                     for(const options of [{mode:'same-origin'},{headers:{'X-Unsafe':'1'}},{method:'POST'}]){
                         try{await fetch(cross+'/xhr-forbidden',options);throw Error('unsafe request accepted')}
+                        catch(e){if(!(e instanceof TypeError))throw e}
+                    }
+                    const locale={headers:{'X-Locale':'vi'}},include={...locale,credentials:'include'};
+                    if(await (await fetch(cross+'/cors-preflight-any',locale)).text()!=='preflighted' ||
+                       await (await fetch(cross+'/cors-preflight-credentials',include)).text()!=='preflighted')
+                        throw Error('preflight');
+                    // A wildcard grant is not enough for credentials, nor is a missing header grant.
+                    for(const [path,options] of [['any',include],['refused',locale],['redirect',locale]]){
+                        try{await fetch(cross+'/cors-preflight-'+path,options);throw Error('preflight ignored '+path)}
                         catch(e){if(!(e instanceof TypeError))throw e}
                     }
                     const probe=new XMLHttpRequest();probe.open('GET','/binary-range');
@@ -365,6 +386,7 @@ class Handler(BaseHTTPRequestHandler):
                 }
                 </script>"""
         elif self.path == '/navigator':
+            assert self.headers.get('Accept','').startswith('text/html,'),dict(self.headers)
             page=('''<p id="identity">Navigator pending</p><script>
                 if(window.navigator!==navigator || clientInformation!==navigator || !(navigator instanceof Navigator))throw new Error('navigator object');
                 if(navigator.userAgent!=='''+json.dumps(self.headers.get('User-Agent'))+''' || navigator.language!=='''+json.dumps(self.headers.get('Accept-Language'))+''')throw new Error('HTTP/JS identity mismatch');
@@ -446,6 +468,20 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header('Content-Security-Policy',"script-src 'none'")
         self.end_headers()
         self.wfile.write(page)
+    def cors_answer(self):
+        if self.path.endswith('credentials'):
+            self.send_header('Access-Control-Allow-Origin',f'http://127.0.0.1:{self.server.server_port}')
+            self.send_header('Access-Control-Allow-Credentials','true')
+        else:self.send_header('Access-Control-Allow-Origin','*')
+    def do_OPTIONS(self):
+        assert self.headers.get('Origin')==f'http://127.0.0.1:{self.server.server_port}' and not self.headers.get('Cookie'),dict(self.headers)
+        assert self.headers.get('Access-Control-Request-Method')=='GET' and self.headers.get('Access-Control-Request-Headers').lower() in ('x-locale','x-unsafe'),dict(self.headers)
+        redirect=self.path.endswith('redirect')
+        self.send_response(307 if redirect else 204)
+        if redirect:self.send_header('Location','/cors-preflight-any')
+        self.cors_answer()
+        if not self.path.endswith('refused'):self.send_header('Access-Control-Allow-Headers','X-Locale')
+        self.end_headers()
     def do_POST(self):
         length=int(self.headers.get('Content-Length',0))
         received=self.rfile.read(min(length,65536)).decode()

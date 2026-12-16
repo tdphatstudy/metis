@@ -236,6 +236,8 @@ pub struct ScriptLoad {
 }
 /// Request ids 1..=SCRIPT_HTTP_IDS belong to XHR, fetch, dynamic scripts and media probes.
 pub const SCRIPT_HTTP_IDS: u32 = 64;
+/// Requests one worker reply may carry. More wait for the next one.
+pub const SCRIPT_HTTP_BATCH: usize = 16;
 /// Ids above that, up to this value, belong to module loads.
 pub const MODULE_HTTP_LAST_ID: u32 = SCRIPT_HTTP_IDS + MODULE_LOADS_PER_DOCUMENT as u32;
 pub const MODULE_LOADS_PER_DOCUMENT: usize = 128;
@@ -256,6 +258,10 @@ pub struct ScriptHttpRequest {
     pub allow_cors: bool,
     #[serde(default)]
     pub omit_credentials: bool,
+    /// The page asked for credentials. They are never sent to another origin,
+    /// but that origin must still answer as for a credentialed request.
+    #[serde(default)]
+    pub include_credentials: bool,
     #[serde(default)]
     pub script: Option<ScriptLoad>,
     #[serde(default)]
@@ -468,8 +474,8 @@ pub struct Reply {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub import_targets: Vec<String>,
     pub id: u64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub script_http: Option<ScriptHttpRequest>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub script_http: Vec<ScriptHttpRequest>,
     #[serde(default)]
     pub navigation: Option<NavigationRequest>,
     #[serde(default)]
@@ -758,6 +764,7 @@ mod tests {
             binary: false,
             allow_cors: false,
             omit_credentials: false,
+            include_credentials: false,
             script: None,
             media_probe: false,
         };

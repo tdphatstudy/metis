@@ -78,6 +78,7 @@
     }
     const label = context === 'Timer callback' || context === 'Microtask callback' ? context :
       context === 'Mutation observer callback' ? 'Mutation observer callback' :
+      context === 'Custom element constructor' || context === 'Custom element reaction' ? context :
       context === 'reportError' ? 'Reported error' : 'Event listener';
     errors.push(label + ': ' + text);
   }

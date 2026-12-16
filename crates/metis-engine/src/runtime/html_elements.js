@@ -45,13 +45,14 @@
   for(let index=0;index<generic.length;index++)byTag[generic[index]]=HTMLElement;
   const reserved='annotation-xml color-profile font-face font-face-src font-face-uri font-face-format font-face-name missing-glyph'.split(' ');
   const custom=/^[a-z][.0-9_a-z\-\u00B7\u00C0-\u00D6\u00D8-\u00F6\u00F8-\u037D\u037F-\u1FFF\u200C-\u200D\u203F-\u2040\u2070-\u218F\u2C00-\u2FEF\u3001-\uD7FF\uF900-\uFDCF\uFDF0-\uFFFD\u{10000}-\u{EFFFF}]*$/u;
+  function validName(name){
+    if(name.indexOf('-')===-1 || apply(exec,custom,[name])===null)return false;
+    for(let index=0;index<reserved.length;index++)if(name===reserved[index])return false;
+    return true;
+  }
   function type(name){
     if(byTag[name])return byTag[name];
-    if(name.indexOf('-')!==-1 && apply(exec,custom,[name])!==null){
-      let allowed=true;for(let index=0;index<reserved.length;index++)if(name===reserved[index])allowed=false;
-      if(allowed)return HTMLElement;
-    }
-    return classes.HTMLUnknownElement;
+    return validName(name)?HTMLElement:classes.HTMLUnknownElement;
   }
   function check(node,name){
     const data=dom.name(node);if(data.namespaceURI!==HTML)throw new TypeErrorClass('Illegal '+name+' invocation');
@@ -194,5 +195,5 @@
     get(){check(this,'HTMLAnchorElement');return apply(dom.textGet,this,[]);},
     set(value){check(this,'HTMLAnchorElement');apply(dom.textSet,this,[dom.domString(value)]);},
   });
-  return {classes,type};
+  return {classes,type,validName};
 })

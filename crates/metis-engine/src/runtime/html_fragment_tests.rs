@@ -116,7 +116,8 @@ fn fragment_scripts_and_event_attributes_never_compile_or_execute_during_inserti
 fn embedded_parser_does_not_install_file_or_network_module_loading() {
     verify(
         r#"
-      Promise.all(['file:///etc/passwd','https://fixture.invalid/code.js','/etc/passwd'].map(name=>import(name).then(()=>{throw new Error('External module was loaded');},()=>true))).then(values=>{
+      // An https import is a broker request; see dynamic_imports_* in mod.rs.
+      Promise.all(['file:///etc/passwd','data:text/javascript,1','/etc/passwd'].map(name=>import(name).then(()=>{throw new Error('External module was loaded');},()=>true))).then(values=>{
         check(values.every(Boolean),'external module imports denied');
         const element=document.createElement('div');element.innerHTML='<p>Still usable</p>';
         check(element.firstChild.textContent==='Still usable','parser survives failed imports');

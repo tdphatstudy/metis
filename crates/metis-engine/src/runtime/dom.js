@@ -3,6 +3,8 @@
   const computedStyleFactory=globalThis.__metisComputedStyleFactory;delete globalThis.__metisComputedStyleFactory;
   const styleAttributesAllowed=globalThis.__metisStyleAttributesAllowed;delete globalThis.__metisStyleAttributesAllowed;
   const fetchFactory=globalThis.__metisFetchFactory;delete globalThis.__metisFetchFactory;
+  const styleSheetFactory=globalThis.__metisStyleSheetFactory;delete globalThis.__metisStyleSheetFactory;
+  const blobFactory=globalThis.__metisBlobFactory;delete globalThis.__metisBlobFactory;
   const urlSearchParamsFactory=globalThis.__metisURLSearchParamsFactory;delete globalThis.__metisURLSearchParamsFactory;
   const urlParserFactory=globalThis.__metisURLParserFactory;delete globalThis.__metisURLParserFactory;
   const urlMappingTable=globalThis.__metisURLMappingTable;delete globalThis.__metisURLMappingTable;
@@ -13,6 +15,7 @@
   const canvasFactory=globalThis.__metisCanvasFactory;delete globalThis.__metisCanvasFactory;
   const canvasColors=JSON.parse(globalThis.__metisCanvasColors);delete globalThis.__metisCanvasColors;
   const htmlElementFactory=globalThis.__metisHTMLElementFactory;delete globalThis.__metisHTMLElementFactory;
+  const customElementsFactory=globalThis.__metisCustomElementsFactory;delete globalThis.__metisCustomElementsFactory;
   const htmlFragmentFactory=globalThis.__metisHTMLFragmentFactory;delete globalThis.__metisHTMLFragmentFactory;
   const htmlParser=globalThis.__metisHTMLParser;delete globalThis.__metisHTMLParser;
   const mediaFactory=globalThis.__metisMediaFactory;delete globalThis.__metisMediaFactory;
@@ -117,14 +120,17 @@
   const initialScripts=new PrivateMap(),scriptState=createObject(null);
   scriptState.index=0;
   const createdScripts=new PrivateMap();
-  let scriptCandidate=null, activeDynamicScript=null, runningDynamicScript=null;
+  // Scripts being downloaded. They run as they arrive, except those a page
+  // marked async=false: one of these is requested only after the previous one ran.
+  const activeDynamicScripts=new PrivateMap(),orderedScripts=new PrivateWeakMap();
+  let scriptCandidate=null, orderedScript=null, runningDynamicScript=null;
   let scannedScriptTree=-1, scannedScriptAttributes=-1;
   const textValues=new PrivateWeakMap(), parents=new PrivateWeakMap(), childLists=new PrivateWeakMap();
   const parentOf=node=>parents.get(node)??null;
   const childrenOf=node=>childLists.get(node);
   const owners=new PrivateWeakMap(),documents=new PrivateWeakMap(),implementations=new PrivateWeakMap(),inlineHandlers=new PrivateWeakMap();
   const templates=new PrivateWeakMap(),templateHosts=new PrivateWeakMap();
-  let document=null,focusedElement=null,focusGeneration=0,hasLiveRanges=false,buildingInitialTree=true,styleVersion=0;
+  let document=null,focusedElement=null,focusGeneration=0,hasLiveRanges=false,buildingInitialTree=true,styleVersion=0,customs=null;
   function nodeCheck(node){if(!ids.has(node))throw new TypeError('Expected Node');return node;}
   function documentData(node){const state=documents.get(node);if(!state)throw new TypeError('Illegal Document invocation');return state;}
   function nodeDocument(node){nodeCheck(node);return node.nodeType===9?node:owners.get(node);}
@@ -132,7 +138,8 @@
     if(owners.get(node)===owner)return;
     const pending=[[node,owner]];
     while(pending.length){
-      const [current,target]=pending.pop();owners.set(current,target);
+      const [current,target]=pending.pop(),previous=owners.get(current);owners.set(current,target);
+      if(customs?.active() && elementNames.has(current))customs.adopted(current,previous,target);
       for(const child of childrenOf(current))pending.push([child,target]);
       if(current.tag==='template'){const content=templates.get(current);if(content)pending.push([content,templateDocument(target)]);}
     }
@@ -168,7 +175,7 @@
   }
   Object.defineProperty(DOMException.prototype,Symbol.toStringTag,{value:'DOMException',configurable:true});
   const readSelectorAttribute=(node,name)=>apply(elementGetAttribute,node,[name]);
-  const selectors=selectorFactory(DOMException,readSelectorAttribute);
+  const selectors=selectorFactory(DOMException,readSelectorAttribute,node=>customs.defined(node));
   const fail=name=>{throw new DOMException(name,name);};
   function validInsertion(parent,node,child,excluded=[]) {
     nodeCheck(parent);nodeCheck(node);
@@ -195,7 +202,18 @@
   function childChange(target,addedNodes,removedNodes,previousSibling=null,nextSibling=null){
     if(mutations.active())mutations.queue({type:'childList',target,addedNodes,removedNodes,previousSibling,nextSibling});
   }
+  // Once a page defines a custom element, every tree change is one reaction
+  // scope: callbacks run after the operation, when the tree is consistent.
+  function reacting(operation,values){
+    customs.hold();try{return apply(operation,undefined,values);}finally{customs.release();}
+  }
+  const connected=node=>{while(parentOf(node))node=parentOf(node);return documents.has(node);};
   function detachNode(node,suppress=false){
+    if(!customs?.active() || !parentOf(node))return detachTree(node,suppress);
+    const live=connected(node);
+    return reacting(()=>{detachTree(node,suppress);if(live)customs.removed(node);},[]);
+  }
+  function detachTree(node,suppress){
     const parent=parentOf(node);if(!parent)return;nodeCheck(parent);
     const index=apply(arrayIndexOf,childrenOf(parent),[node]);if(index<0)fail('NotFoundError');
     const previous=childrenOf(parent)[index-1]||null,next=childrenOf(parent)[index+1]||null;
@@ -207,6 +225,15 @@
     if(!suppress)childChange(parent,[],[node],previous,next);
   }
   function insertInternal(parent,node,ref,suppress=false,validate=true){
+    if(!customs?.active())return insertTree(parent,node,ref,suppress,validate);
+    return reacting(()=>{
+      const added=ids.has(node) && node.nodeType===11?apply(arraySlice,childrenOf(node),[]):[node];
+      const result=insertTree(parent,node,ref,suppress,validate);
+      if(connected(parent))for(let index=0;index<added.length;index++)customs.inserted(added[index]);
+      return result;
+    },[]);
+  }
+  function insertTree(parent,node,ref,suppress,validate){
     if(validate)validInsertion(parent,node,ref);
     if(node===ref)ref=node.nextSibling;
     if(node.nodeType===11){
@@ -240,6 +267,14 @@
     if(!suppress)childChange(parent,[node],[],previous,ref);return node;
   }
   function replaceAll(parent,node){
+    if(!customs?.active())return replaceTree(parent,node);
+    const removed=connected(parent)?apply(arraySlice,childrenOf(parent),[]):[];
+    return reacting(()=>{
+      for(let index=0;index<removed.length;index++)customs.removed(removed[index]);
+      replaceTree(parent,node);
+    },[]);
+  }
+  function replaceTree(parent,node){
     const added=node===null?[]:node.nodeType===11?apply(arraySlice,childrenOf(node),[]):[node];
     // Remove the batch once. Repeated splice(0,1) shifts every remaining child
     // for each removal and makes large reactive replacements quadratic.
@@ -400,7 +435,7 @@
     get isConnected() { nodeCheck(this);return this.getRootNode().nodeType===9; }
     get nodeValue() {nodeCheck(this);return [3,4,7,8].includes(this.nodeType)?this.text:null;}
     set nodeValue(value) {nodeCheck(this);if([3,4,7,8].includes(this.nodeType))this.text=value==null?'':domString(value);}
-    cloneNode(deep=false){nodeCheck(this);return clone(this,owners.get(this),!!deep);}
+    cloneNode(deep=false){nodeCheck(this);return cloneTree(this,owners.get(this),!!deep);}
     getRootNode() { let node=this;while(parentOf(node))node=parentOf(node);return node; }
     isSameNode(other){nodeCheck(this);if(other!=null && !(other instanceof Node))throw new TypeError('Expected Node');return other===this;}
     isEqualNode(other){nodeCheck(this);if(other==null)return false;if(!(other instanceof Node))throw new TypeError('Expected Node');return equalNodes(this,other);}
@@ -436,12 +471,15 @@
       if(arguments.length<2)throw new TypeError('replaceChild requires two arguments');
       nodeCheck(old);validInsertion(this,node,old,[old]);
       let reference=old.nextSibling;if(reference===node)reference=node.nextSibling;
+      const replace=()=>{
       const previous=old.previousSibling;
       detachNode(node);changeOwner(node,nodeDocument(this));
       const removed=parentOf(old)?[old]:[];if(parentOf(old))detachNode(old,true);
       const added=node.nodeType===11?apply(arraySlice,childrenOf(node),[]):[node];
       insertInternal(this,node,reference,true,false);
       childChange(this,added,removed,previous,reference);return old;
+      };
+      return customs?.active()?reacting(replace,[]):replace();
     }
     remove() {nodeCheck(this);detachNode(this);}
     replaceChildren(...values) {
@@ -486,6 +524,7 @@
     if(namespace===null && name==='id')invalidateDocumentIds(element);
     if(namespace===null && (name==='width'||name==='height'))canvas.reset(element);
     if(mutations.active())mutations.queue({type:'attributes',target:element,attributeName:metadata?.[1] ?? name,attributeNamespace:namespace,oldValue});
+    if(customs?.active())reacting(customs.attribute,[element,metadata?.[1] ?? name,oldValue,ownProperty(element.attrs,name)?element.attrs[name]:null,namespace]);
   }
   const normalizeAttributeNamespace=value=>value==null?null:domString(value)||null;
   function attributeKey(element,namespace,local){
@@ -584,7 +623,7 @@
     getElementsByTagName(tag){elementName(this);if(!arguments.length)throw new TypeError('getElementsByTagName requires a name');return elementsByTag(this,tag);}
     getElementsByClassName(value){elementName(this);if(!arguments.length)throw new TypeError('getElementsByClassName requires names');return elementsByClass(this,value);}
   }
-  class HTMLElement extends Element {constructor(){throw new TypeError('Illegal constructor');}}
+  class HTMLElement extends Element {constructor(){return customs.constructElement(new.target);}}
   class HTMLTemplateElement extends HTMLElement {
     constructor(){throw new TypeError('Illegal constructor');}
     get content(){const content=templates.get(this);if(!content)throw new TypeError('Illegal HTMLTemplateElement invocation');return content;}
@@ -886,6 +925,12 @@
     textSet:Object.getOwnPropertyDescriptor(Node.prototype,'textContent').set,
     children:childrenOf,type:node=>apply(nativeNodeType,node,[]),text:node=>textValues.get(node),
   });
+  const styleSheets=styleSheetFactory(DOMException,{
+    text:node=>apply(nativeTextContent,node,[]),string:domString,changed:()=>{styleVersion++;},
+    connected(node){while(parentOf(node))node=parentOf(node);return node===document;},
+  });
+  globalThis.CSSStyleSheet=styleSheets.CSSStyleSheet;globalThis.CSSRule=styleSheets.CSSRule;
+  defineProperty(htmlElements.classes.HTMLStyleElement.prototype,'sheet',{get(){nodeCheck(this);return styleSheets.sheet(this);},enumerable:true,configurable:true});
   const canvas=canvasFactory(DOMException,htmlElements.classes.HTMLCanvasElement,{
     name:elementName,namespace:HTML_NS,string:domString,create:createObject,
     get:(node,name)=>apply(elementGetAttribute,node,[name]),
@@ -1094,6 +1139,11 @@
     }
     return true;
   }
+  function cloneTree(node,owner,deep){
+    const copy=clone(node,owner,deep);
+    if(customs.active())reacting(customs.cloned,[copy]);
+    return copy;
+  }
   function clone(node,owner,deep,depth=0){
     if(depth>256)throw new RangeError('DOM clone depth limit');
     let copy;
@@ -1221,7 +1271,9 @@
     createElement(tag,options){
       const state=documentData(this);if(arguments.length<1)throw new TypeError('createElement requires a name');
       tag=domString(tag);if(state.html)tag=selectors.lower(tag);creationOptions(options);
-      const data=elementData(state.html?HTML_NS:null,tag);return rememberScript(makeNode(data,this));
+      const data=elementData(state.html?HTML_NS:null,tag);
+      const custom=state.html && customs.createElement(data.tag,this);if(custom)return custom;
+      return rememberScript(makeNode(data,this));
     }
     createElementNS(namespace,qualifiedName,options){
       documentData(this);if(arguments.length<2)throw new TypeError('createElementNS requires namespace and qualified name');
@@ -1273,7 +1325,7 @@
       if(options===null || typeof options==='object' || typeof options==='function'){
         if(options?.customElementRegistry!==undefined)fail('NotSupportedError');deep=!options?.selfOnly;
       }else deep=!!options;
-      return clone(node,this,deep);
+      return cloneTree(node,this,deep);
     }
     adoptNode(node){documentData(this);if(arguments.length<1)throw new TypeError('adoptNode requires a node');nodeCheck(node);if(node.nodeType===9)fail('NotSupportedError');detachNode(node);changeOwner(node,this);return node;}
   }
@@ -1302,12 +1354,24 @@
   const handlerTypes='click dblclick submit input change keydown keyup keypress focus blur focusin focusout load error DOMContentLoaded mouseover mouseout mousemove mousedown mouseup wheel resize scroll hashchange popstate animationstart animationend animationiteration animationcancel transitionrun transitionstart transitionend transitioncancel'.split(' ');
   events.defineHandlers(Node.prototype,handlerTypes);
   events.defineHandlers(Document.prototype,['visibilitychange']);
+  defineProperty(Document.prototype,'styleSheets',{get(){
+    if(this!==document)return [];
+    return this.querySelectorAll('style').map(node=>styleSheets.sheet(node));
+  },enumerable:true,configurable:true});
   const fragments=htmlFragmentFactory(htmlParser,DOMException,{
     name:elementName,type:node=>apply(nativeNodeType,node,[]),text:node=>textValues.get(node),
     children:childrenOf,parent:parentOf,attrs:node=>node.attrs,
     content:node=>templates.get(node),owner:nodeDocument,isHTML:node=>documentData(nodeDocument(node)).html,
     make:makeNode,createFragment:owner=>allocateNode(DocumentFragment,{tag:'#document-fragment'},owner),
     append:(parent,node)=>apply(insertNode,parent,[node,null]),replace:replaceAll,allocated:()=>count,
+  });
+  customs=customElementsFactory(HTMLElement,DOMException,{
+    HTML:HTML_NS,map:PrivateMap,weakMap:PrivateWeakMap,domString,validName:htmlElements.validName,reportError:events.reportError,
+    document:()=>document,owner:node=>owners.get(node),name:elementName,isElement:node=>elementNames.has(node),check:nodeCheck,
+    parent:parentOf,children:childrenOf,connected,hasContent:node=>childrenOf(node).length!==0 || attributeNames(node.attrs).length!==0,
+    attributes:(node,visit)=>{for(const key of attributeNames(node.attrs)){const metadata=attributeNamespaces.get(node)?.[key];visit(metadata?.[1]??key,node.attrs[key],metadata?.[0]??null);}},
+    allocate:(tag,prototype)=>allocateNode({prototype},{tag},document),
+    allocateUnknown:tag=>allocateNode(htmlElements.classes.HTMLUnknownElement,{tag},document),
   });
   document=createDocument({tree:initial,html:true,view:globalThis});
   buildingInitialTree=false;
@@ -1318,6 +1382,80 @@
     apply(urlProperties[key].set,url,[key==='hash' && value===''?'#':value]);
     return apply(urlProperties.href.get,url,[]);
   });
+  // Scripts made by a script are async unless the page says otherwise.
+  defineProperty(htmlElements.classes.HTMLScriptElement.prototype,'async',{
+    get(){elementName(this);return ownProperty(this.attrs,'async') || createdScripts.has(this) && !orderedScripts.get(this);},
+    set(value){elementName(this);orderedScripts.set(this,!value);if(value)this.setAttribute('async','');else this.removeAttribute('async');},
+    enumerable:true,configurable:true,
+  });
+  // element.click(): a synthetic click and its default action. Form submission
+  // needs the broker's form checks, so only the submit event is available here.
+  const clickStates=new PrivateWeakMap();
+  const isHTML=(node,...names)=>{const name=elementNames.get(node);return name?.namespaceURI===HTML_NS && names.includes(name.localName);};
+  const inputType=node=>selectors.lower(node.attrs.type??'');
+  const formOf=node=>{const id=node.attrs.form;if(id!==undefined)return findId(node.getRootNode(),id);for(let at=parentOf(node);at;at=parentOf(at))if(isHTML(at,'form'))return at;return null;};
+  function activate(node,origin){
+    if(isHTML(node,'a') && node.attrs.href!==undefined){
+      if(node.attrs.download!==undefined)events.reportError(new TypeError('Scripted downloads are not supported; use the download key'),'reportError');
+      else locations.location.assign(readLinkHref(node));
+    }else if(isHTML(node,'button','input')){
+      const form=formOf(node),type=inputType(node)||(isHTML(node,'button')?'submit':'text');
+      if(type==='checkbox' || type==='radio'){
+        for(const name of ['input','change'])events.dispatchTrusted(node,new Event(name,{bubbles:true}));
+      }else if(form && ['submit','image'].includes(type)){
+        if(events.dispatchTrusted(form,new Event('submit',{bubbles:true,cancelable:true})))events.reportError(new TypeError('Scripted form submission is not supported; submit the form with the keyboard'),'reportError');
+      }
+    }else if(isHTML(node,'label')){
+      const id=node.attrs.for,control=id===undefined?collectElements(node,child=>isHTML(child,'input','button','select','textarea'))[0]:findId(node.getRootNode(),id);
+      // Reached from inside the control itself, the click has already happened.
+      if(control && !control.contains(origin) && isHTML(control,'input','button','select','textarea'))control.click();
+    }else if(isHTML(node,'summary')){
+      const details=parentOf(node);
+      if(details && isHTML(details,'details') && details.querySelector('summary')===node)details.toggleAttribute('open');
+    }
+  }
+  const readLinkHref=node=>resolveReflectedURL(node,node.attrs.href,false);
+  defineProperty(HTMLElement.prototype,'click',{value:function click(){
+    elementName(this);
+    if(isHTML(this,'button','input','select','textarea') && ownProperty(this.attrs,'disabled') || clickStates.get(this))return;
+    clickStates.set(this,true);
+    try{
+      const toggles=isHTML(this,'input') && ['checkbox','radio'].includes(inputType(this)),before=toggles && this.checked;
+      let previous=null;
+      if(toggles){
+        if(inputType(this)==='radio'){
+          const form=formOf(this),name=this.attrs.name;
+          if(name)previous=collectElements(this.getRootNode(),other=>other!==this && isHTML(other,'input') && inputType(other)==='radio' && other.attrs.name===name && other.checked && formOf(other)===form)[0]??null;
+          if(previous)previous.checked=false;
+          this.checked=true;
+        }else this.checked=!before;
+      }
+      const allowed=events.dispatchTrusted(this,new MouseEvent('click',{bubbles:true,cancelable:true,composed:true,view:globalThis}));
+      if(!allowed){if(toggles){this.checked=before;if(previous)previous.checked=true;}return;}
+      if(toggles && this.checked===before)return;
+      for(let node=this;node;node=parentOf(node)){
+        if(isHTML(node,'a','button','input','label') && (!isHTML(node,'a') || node.attrs.href!==undefined) || isHTML(node,'summary')){activate(node,this);return;}
+      }
+    }finally{clickStates.set(this,false);}
+  },configurable:true,writable:true,enumerable:true});
+  // import() of a module the broker still has to deliver. The loader hands QuickJS
+  // a stub whose namespace is thenable; the call's promise settles through it.
+  const imports=(()=>{
+    const pending=new PrivateMap(),then=Promise.prototype.then,NativeTypeError=TypeError;
+    function settle(id,promise){
+      const entry=pending.get(id);if(!entry)return;
+      entry.promise=promise;
+      if(entry.resolve){pending.delete(id);apply(then,promise,[entry.resolve,entry.reject]);}
+    }
+    return {
+      stub(id){
+        const entry={promise:null,resolve:null,reject:null};pending.set(id,entry);
+        return (resolve,reject)=>{entry.resolve=resolve;entry.reject=reject;if(entry.promise)settle(id,entry.promise);};
+      },
+      settle,
+      fail(id,address,error){settle(id,new Promise((_,reject)=>{reject(error===undefined?new NativeTypeError('Failed to load module '+address):error);}));},
+    };
+  })();
   const xhr=xhrFactory(DOMException,events,{string:domString,base:readBase});
   const mediaStates=new PrivateWeakMap(), pendingMedia=new PrivateMap();
   let activeMedia=null;
@@ -1403,6 +1541,11 @@
   globalThis.XMLHttpRequest=xhr.XMLHttpRequest;
   const fetchPlatform=fetchFactory(xhr.XMLHttpRequest,xhr.wasRedirected,xhr.isCors,xhr.restrictOrigin,xhr.omitCredentials,domString,DOMException,events);
   assignObject(globalThis,fetchPlatform.globals);
+  assignObject(globalThis,blobFactory(DOMException,events,{encodeUtf8:fetchPlatform.encodeUtf8,decodeUtf8:fetchPlatform.decodeUtf8,string:domString}));
+  defineProperty(globalThis,'structuredClone',{value:function structuredClone(value,options){
+    if(options?.transfer?.length)throw new DOMException('Transferable objects are unsupported','DataCloneError');
+    return cloneMessage(value).value;
+  },writable:true,enumerable:true,configurable:true});
   const queryParams=urlSearchParamsFactory(domString,fetchPlatform.decodeUtf8);
   globalThis.URLSearchParams=queryParams.URLSearchParams;
   globalThis.FormData=queryParams.FormData;
@@ -1469,9 +1612,12 @@
   Object.defineProperty(globalThis,Symbol.toStringTag,{value:'Window',configurable:true});
   globalThis.Window=Window;
   globalThis.document=document;globalThis.window=globalThis;globalThis.self=globalThis;
+  // Frames are not supported, so this window is always the top one.
+  for(const name of ['top','parent','frames'])defineProperty(globalThis,name,{get:()=>globalThis,enumerable:true,configurable:true});
   globalThis.Node=Node;globalThis.Element=Element;globalThis.HTMLElement=HTMLElement;globalThis.HTMLTemplateElement=HTMLTemplateElement;globalThis.SVGElement=SVGElement;globalThis.MathMLElement=MathMLElement;globalThis.Event=Event;
   Object.assign(globalThis,htmlElements.classes);
   globalThis.DOMStringMap=DOMStringMap;
+  globalThis.CustomElementRegistry=customs.CustomElementRegistry;defineProperty(globalThis,'customElements',{get:()=>customs.customElements,enumerable:true,configurable:true});
   globalThis.Image=Image;globalThis.Audio=Audio;globalThis.CanvasRenderingContext2D=canvas.CanvasRenderingContext2D;
   globalThis.Document=Document;globalThis.DocumentType=DocumentType;globalThis.DOMImplementation=DOMImplementation;
   globalThis.CharacterData=CharacterData;globalThis.Text=Text;globalThis.CDATASection=CDATASection;globalThis.Comment=Comment;globalThis.ProcessingInstruction=ProcessingInstruction;
@@ -1651,6 +1797,7 @@
     if(scannedScriptTree===treeVersion && scannedScriptAttributes===styleVersion)return scriptCandidate;
     scannedScriptTree=treeVersion;scannedScriptAttributes=styleVersion;scriptCandidate=null;
     for(const [node] of createdScripts){
+      if(orderedScript!==null && orderedScripts.get(node))continue;
       const src=apply(elementGetAttribute,node,['src']);
       const type=apply(elementGetAttribute,node,['type'])??'';
       if(!src || !['','text/javascript','application/javascript'].includes(type))continue;
@@ -1673,7 +1820,7 @@
     }
     const attr=name=>apply(elementGetAttribute,node,[name]);
     const crossOrigin=attr('crossorigin');
-    activeDynamicScript={id,node};
+    activeDynamicScripts.set(id,node);if(orderedScripts.get(node))orderedScript=node;
     return {id,method:'GET',target:attr('src'),base:readBase(),headers:{},body:null,
       timeout_ms:0,interactive:false,
       allow_cors:crossOrigin!==null && selectors.lower(crossOrigin)!=='use-credentials',
@@ -1707,17 +1854,22 @@
     while(snapshotDepth && visited<batchSize){
       const frame=snapshotFrames[snapshotDepth-1],node=frame.node;
       const children=childrenOf(node),content=templates.get(node);
-      const hiddenChildren=frame.hidden || node.tag==='script';
+      const inserted=node.tag==='style' && !frame.hidden?styleSheets.override(node):null;
+      const hiddenChildren=frame.hidden || node.tag==='script' || inserted!==null;
       if(frame.nextChild===0){
         visited++;
         if(snapshotDepth>257 || ++snapshotRows>50000)throw new RangeError('Mutated DOM exceeds limits');
         if(!frame.hidden){
           const name=elementNames.get(node),row=createObject(null),data=createObject(null);
-          row.child_count=hiddenChildren?0:children.length;row.node=data;
+          row.child_count=inserted!==null?1:hiddenChildren?0:children.length;row.node=data;
           data.node_id=ids.get(node);data.tag=node.tag;data.namespace=name?.namespaceURI??null;data.prefix=name?.prefix??null;
           data.text=name?'':node.text;
           data.attrs=node.attrs;data.attribute_namespaces=attributeNamespaces.get(node);
           push(rows,row);
+          if(inserted!==null){
+            snapshotRows++;
+            push(rows,{node:{tag:'#text',text:inserted},child_count:0});
+          }
         }
       }
       const index=frame.nextChild++;
@@ -1754,17 +1906,20 @@
     },
     interactive,
     viewport(columns){return media.update(columns);},
+    focused(){return focusedElement && focusable(focusedElement)?ids.get(focusedElement):null;},
+    importStub:imports.stub,settleImport:imports.settle,failImport:imports.fail,
     takeScriptHttp(){
       outboundScriptHttp??=xhr.take()??takeDynamicScript()??takeMediaProbe();
       return stringify(outboundScriptHttp);
     },
     acknowledgeScriptHttp(){outboundScriptHttp=null;},
     startDynamicScript(id){
-      if(activeDynamicScript?.id!==id)return false;
-      runningDynamicScript=activeDynamicScript.node;activeDynamicScript=null;return true;
+      const node=activeDynamicScripts.get(id);if(!node)return false;
+      runningDynamicScript=node;activeDynamicScripts.delete(id);return true;
     },
     finishDynamicScript(type){
       const node=runningDynamicScript;runningDynamicScript=null;
+      if(orderedScript===node){orderedScript=null;scannedScriptTree=-1;}
       events.dispatchTrusted(node,new Event(type));
     },
     completeScriptHttp(encoded){const result=JSON.parse(encoded);if(!completeMediaProbe(result))xhr.complete(result);},
@@ -1806,7 +1961,7 @@
     promiseRejection:events.promiseRejection,
     emitScriptError(error,message){return events.emitError(error,message);},
     takeErrors(){return stringify(events.takeErrors());},
-    pending(){return timers.size>0 || mutations.pending() || locations.pending() || xhr.pending() || !!nextDynamicScript() || pendingMedia.size>0 || sessionHistory.pending() || scheduling.pending() || messaging.pending();},
+    pending(){return timers.size>0 || mutations.pending() || locations.pending() || xhr.pending() || activeDynamicScripts.size>0 || !!nextDynamicScript() || pendingMedia.size>0 || !!activeMedia || sessionHistory.pending() || scheduling.pending() || messaging.pending();},
     domVersion:()=>treeVersion+styleVersion,
     serialize:serializeSnapshot
   };

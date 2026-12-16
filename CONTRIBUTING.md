@@ -17,6 +17,7 @@ python3 tests/events.py
 python3 tests/borders.py
 python3 tests/experience.py
 python3 tests/history.py
+python3 tests/cookies.py
 python3 tests/downloads.py
 python3 tests/images.py
 python3 tests/videos.py
@@ -27,6 +28,8 @@ python3 tests/worker_clock.py
 python3 tests/terminals.py
 python3 tests/limits.py
 python3 tests/resources.py
+python3 tests/script_http.py
+python3 tests/player.py
 python3 tests/css_import.py
 python3 tests/modules.py
 python3 tests/resource_cache.py

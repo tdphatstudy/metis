@@ -1,0 +1,278 @@
+//! Hands an address to the user's own mpv. This happens only on a key press, never
+//! because a page asked. mpv does its own networking and gets no cookies from Metis.
+use crate::terminal::Depth;
+use anyhow::{bail, Context, Result};
+use crossterm::{
+    cursor::MoveTo,
+    event::{self, DisableBracketedPaste, EnableBracketedPaste},
+    execute,
+    style::{Print, ResetColor},
+    terminal::{Clear, ClearType, EnterAlternateScreen},
+};
+use std::{
+    process::{Child, Command, Stdio},
+    time::{Duration, Instant},
+};
+
+#[derive(Default)]
+pub struct Player {
+    running: Option<(Child, String)>,
+    started: Option<Instant>,
+}
+
+/// The address to play: the chosen target, or the page itself when a script feeds the
+/// video (`blob:`) and there is nothing to open directly.
+pub fn address(page: &str, base: &str, target: Option<&str>) -> Result<url::Url> {
+    let page = url::Url::parse(page).context("This page has no address to play")?;
+    let chosen = target.and_then(|target| {
+        url::Url::parse(base)
+            .unwrap_or_else(|_| page.clone())
+            .join(target)
+            .ok()
+            .filter(|url| !matches!(url.scheme(), "blob" | "data"))
+    });
+    let address = chosen.unwrap_or(page);
+    crate::network::http_url(&address)?;
+    Ok(address)
+}
+
+fn installed(name: &str) -> bool {
+    std::env::var_os("PATH")
+        .is_some_and(|path| std::env::split_paths(&path).any(|dir| dir.join(name).is_file()))
+}
+
+/// Where the picture goes.
+#[derive(Clone, Copy)]
+pub enum Place {
+    Window,
+    /// Drawn with characters in Metis's own terminal, for sessions without a desktop.
+    Terminal {
+        depth: Depth,
+        ascii: bool,
+    },
+}
+impl Place {
+    /// A window when there is a desktop to put it on.
+    pub fn choose(depth: Depth, ascii: bool) -> Self {
+        let desktop = ["DISPLAY", "WAYLAND_DISPLAY"]
+            .iter()
+            .any(|name| std::env::var_os(name).is_some_and(|value| !value.is_empty()));
+        if desktop {
+            Self::Window
+        } else {
+            Self::Terminal { depth, ascii }
+        }
+    }
+}
+
+fn command(address: &url::Url, place: Place, remote: bool) -> Command {
+    let mut command = Command::new("mpv");
+    // Errors are reported by exit status; text would land in the middle of the screen.
+    command.stderr(Stdio::null());
+    match place {
+        Place::Window => {
+            command
+                .args(["--no-terminal", "--force-window=immediate"])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null());
+            // Signals meant for Metis's terminal must not reach the player.
+            std::os::unix::process::CommandExt::process_group(&mut command, 0);
+        }
+        Place::Terminal { depth, ascii } => {
+            // mpv redraws every cell of every frame, so keep the rate low, more so over
+            // SSH. A video's own title must not reach the terminal as control codes.
+            let rate = if remote { 10 } else { 15 };
+            command.args(["--really-quiet", "--title=Metis"]);
+            command.arg(format!("--vf-append=fps={rate}"));
+            // A character picture needs no more; ask sites for a small stream.
+            command.arg("--ytdl-raw-options-append=format-sort=res:360");
+            if depth == Depth::Mono {
+                command
+                    .arg("--vo=caca")
+                    .env("CACA_DRIVER", "ncurses")
+                    .env("TERM", "vt100");
+            } else {
+                command.arg("--vo=tct");
+                if depth != Depth::TrueColor {
+                    command.arg("--vo-tct-256=yes");
+                }
+                if ascii {
+                    command.arg("--vo-tct-algo=plain");
+                }
+            }
+        }
+    }
+    // Everything after `--` is an address, whatever it starts with.
+    command.arg("--").arg(address.as_str());
+    command
+}
+
+/// What a failed player means for the user. Quitting it (0, or 4 for Ctrl+C) is no failure.
+fn explain(status: std::process::ExitStatus, elapsed: Duration) -> Option<String> {
+    if matches!(status.code(), Some(0 | 4)) {
+        return None;
+    }
+    let early = elapsed < Duration::from_secs(60);
+    Some(
+        if early && !installed("yt-dlp") && !installed("youtube-dl") {
+            "mpv could not play this address; sites like YouTube also need yt-dlp".into()
+        } else if early {
+            "mpv could not play this address; an outdated yt-dlp is a common cause".into()
+        } else {
+            "mpv stopped with an error".into()
+        },
+    )
+}
+
+fn spawn(command: &mut Command) -> Result<Child> {
+    command.spawn().map_err(|error| {
+        if error.kind() == std::io::ErrorKind::NotFound {
+            anyhow::anyhow!("mpv is not installed; install the mpv and yt-dlp packages")
+        } else {
+            anyhow::Error::new(error).context("Cannot start mpv")
+        }
+    })
+}
+
+impl Player {
+    /// Play an address, replacing what this session was playing.
+    pub fn play(&mut self, address: &url::Url) -> Result<String> {
+        if let Some((child, playing)) = &mut self.running {
+            // Key repeat must not restart the same video.
+            if playing == address.as_str() && child.try_wait()?.is_none() {
+                bail!("mpv is already playing this address");
+            }
+        }
+        self.stop()?;
+        let child = spawn(&mut command(address, Place::Window, false))?;
+        self.running = Some((child, address.to_string()));
+        self.started = Some(Instant::now());
+        Ok(format!(
+            "Opening in mpv: {}",
+            address.host_str().unwrap_or_default()
+        ))
+    }
+    /// A message when the player has just failed. Closing it normally says nothing.
+    pub fn failure(&mut self) -> Option<String> {
+        let (child, _) = self.running.as_mut()?;
+        let status = child.try_wait().ok()??;
+        self.running = None;
+        explain(
+            status,
+            self.started.map(|at| at.elapsed()).unwrap_or_default(),
+        )
+    }
+    /// Play in this terminal and return when the user quits. The terminal stays in raw
+    /// mode: Ctrl+C then reaches mpv as a key instead of a signal that would end Metis.
+    pub fn play_here(&mut self, address: &url::Url, place: Place) -> Result<Option<String>> {
+        self.stop()?;
+        let remote = ["SSH_CONNECTION", "SSH_TTY"]
+            .iter()
+            .any(|name| std::env::var_os(name).is_some());
+        let mut player = command(address, place, remote);
+        let mut screen = std::io::stdout();
+        execute!(
+            screen,
+            DisableBracketedPaste,
+            ResetColor,
+            Clear(ClearType::All),
+            MoveTo(0, 0),
+            Print("Loading video in mpv...\r\n\r\nSpace pause | Left/Right seek | 9/0 volume | q return to Metis\r\n")
+        )?;
+        let started = Instant::now();
+        let result = spawn(&mut player).and_then(|mut child| Ok(child.wait()?));
+        execute!(
+            screen,
+            ResetColor,
+            EnterAlternateScreen,
+            Clear(ClearType::All),
+            EnableBracketedPaste
+        )?;
+        // Keys pressed while mpv was closing are not meant for the page: `q` quits Metis.
+        while event::poll(Duration::from_millis(30))? {
+            event::read()?;
+        }
+        Ok(explain(result?, started.elapsed()))
+    }
+    fn stop(&mut self) -> Result<()> {
+        if let Some((mut child, _)) = self.running.take() {
+            if child.try_wait()?.is_none() {
+                child.kill().context("Cannot stop the previous player")?;
+                child.wait()?;
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_web_addresses_reach_the_player() {
+        let page = "https://site.test/watch?v=1";
+        let chosen = |target| address(page, "https://cdn.test/dir/", target).map(String::from);
+        assert_eq!(chosen(None).unwrap(), page);
+        assert_eq!(
+            chosen(Some("a.webm")).unwrap(),
+            "https://cdn.test/dir/a.webm"
+        );
+        // Nothing to open directly: let the player work from the page.
+        for target in ["blob:https://site.test/1", "data:video/mp4,x"] {
+            assert_eq!(chosen(Some(target)).unwrap(), page);
+        }
+        assert_eq!(
+            chosen(Some("--script=/tmp/x")).unwrap(),
+            "https://cdn.test/dir/--script=/tmp/x"
+        );
+        for target in [
+            "https://user:secret@site.test/",
+            "file:///etc/passwd",
+            "mailto:a@site.test",
+        ] {
+            assert!(chosen(Some(target)).is_err(), "{target}");
+        }
+        for page in ["", "about:blank", "file:///etc/passwd"] {
+            assert!(address(page, "", None).is_err(), "{page}");
+        }
+    }
+
+    #[test]
+    fn the_address_is_a_single_argument_after_the_option_terminator() {
+        let url = url::Url::parse("https://site.test/?a=1&b=$(id);c").unwrap();
+        let terminal = |depth, ascii| Place::Terminal { depth, ascii };
+        for place in [
+            Place::Window,
+            terminal(Depth::TrueColor, false),
+            terminal(Depth::Mono, true),
+        ] {
+            let command = command(&url, place, false);
+            let arguments: Vec<_> = command.get_args().collect();
+            assert_eq!(
+                arguments[arguments.len() - 2..],
+                ["--", "https://site.test/?a=1&b=$(id);c"]
+            );
+        }
+    }
+
+    #[test]
+    fn the_terminal_picture_matches_what_the_terminal_can_show() {
+        let url = url::Url::parse("https://site.test/").unwrap();
+        let arguments = |depth, ascii, remote| {
+            command(&url, Place::Terminal { depth, ascii }, remote)
+                .get_args()
+                .map(|value| value.to_string_lossy().into_owned())
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        let full = arguments(Depth::TrueColor, false, false);
+        assert!(full.contains("--vo=tct") && !full.contains("256") && full.contains("fps=15"));
+        for depth in [Depth::Ansi16, Depth::Ansi256] {
+            assert!(arguments(depth, false, false).contains("--vo-tct-256=yes"));
+        }
+        assert!(arguments(Depth::Ansi16, true, true).contains("--vo-tct-algo=plain"));
+        assert!(arguments(Depth::TrueColor, false, true).contains("fps=10"));
+        assert!(arguments(Depth::Mono, false, false).contains("--vo=caca"));
+    }
+}

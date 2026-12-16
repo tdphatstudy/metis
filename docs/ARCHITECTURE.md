@@ -15,7 +15,7 @@ flowchart LR
     Page --> TUI
 ```
 
-The executable owns trusted operations. `main.rs` selects a profile and sets up the terminal; `profiles.rs` manages creation and locks; `browser.rs` manages UI modes and tab state. `network.rs` is the serial broker, `cookies.rs` applies cookie policy, `config.rs` manages TOML settings, and `forms.rs` presents form controls. `worker.rs` owns child lifetime and IPC; `security.rs` applies syscall restrictions. The `terminal.rs` module selects color capability independently of page content.
+The executable owns trusted operations. `main.rs` selects a profile and sets up the terminal; `profiles.rs` manages creation and locks; `browser.rs` manages UI modes and tab state. `network.rs` is the serial broker, `network/exchange.rs` sends one HTTP exchange over shared connections, `network/script_http.rs` admits script requests and runs them on their own threads, `cookies.rs` applies cookie policy, `config.rs` manages TOML settings, and `forms.rs` presents form controls. `worker.rs` owns child lifetime and IPC; `security.rs` applies syscall restrictions. The `terminal.rs` module selects color capability independently of page content.
 
 The `metis-engine` library owns document processing. `engine.rs` parses HTML and produces bounded lines, style runs, links and form metadata. `css.rs` implements the supported cascade and layout properties. `runtime/` holds the persistent QuickJS VM and its JavaScript DOM bridge. `csp.rs` evaluates the supported policy subset. `limits.rs` validates resource budgets and `protocol.rs` defines messages and frame limits. This library has no profile, network client or terminal backend dependency.
 

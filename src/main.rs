@@ -10,6 +10,7 @@ mod input;
 mod media_view;
 mod network;
 mod page_background;
+mod player;
 mod profiles;
 mod resource_cache;
 mod security;

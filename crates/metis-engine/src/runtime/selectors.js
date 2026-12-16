@@ -1,4 +1,4 @@
-((DOMException, attribute) => {
+((DOMException, attribute, defined) => {
   'use strict';
   const lower = text => text.replace(/[A-Z]/g, c => c.toLowerCase());
   const space = c => c !== undefined && /[\t\n\f\r ]/.test(c);
@@ -214,6 +214,7 @@
         syntax();
       }
       if (name === 'scope') return {virtual: true, match: (node, scope) => node === scope};
+      if (name === 'defined') return {match: node => defined(node)};
       if (name === 'root') return {match: node => node.parentNode?.nodeType === 9};
       // Keep interoperable :empty behavior: nonempty text, including whitespace,
       // affects emptiness, while comments and processing instructions do not.

@@ -35,12 +35,19 @@ pub(super) fn install<'js>(
         .set("__metisCanvasColors", serde_json::to_string(&named_colors)?)?;
     let elements: rquickjs::Function = ctx.eval(include_str!("html_elements.js"))?;
     ctx.globals().set("__metisHTMLElementFactory", elements)?;
+    let custom_elements: rquickjs::Function = ctx.eval(include_str!("custom_elements.js"))?;
+    ctx.globals()
+        .set("__metisCustomElementsFactory", custom_elements)?;
     let media: rquickjs::Function = ctx.eval(include_str!("media_queries.js"))?;
     ctx.globals().set("__metisMediaFactory", media)?;
     let scheduling: rquickjs::Function = ctx.eval(include_str!("scheduling.js"))?;
     ctx.globals().set("__metisSchedulingFactory", scheduling)?;
     let fetch: rquickjs::Function = ctx.eval(include_str!("fetch.js"))?;
     ctx.globals().set("__metisFetchFactory", fetch)?;
+    let blob: rquickjs::Function = ctx.eval(include_str!("blob.js"))?;
+    ctx.globals().set("__metisBlobFactory", blob)?;
+    let style_sheet: rquickjs::Function = ctx.eval(include_str!("style_sheet.js"))?;
+    ctx.globals().set("__metisStyleSheetFactory", style_sheet)?;
     let url_search_params: rquickjs::Function = ctx.eval(include_str!("url_search_params.js"))?;
     ctx.globals()
         .set("__metisURLSearchParamsFactory", url_search_params)?;
@@ -54,6 +61,12 @@ pub(super) fn install<'js>(
     ctx.globals().set("__metisHistoryFactory", history)?;
     let locations: rquickjs::Function = ctx.eval(include_str!("location.js"))?;
     ctx.globals().set("__metisLocationFactory", locations)?;
+    ctx.eval::<(), _>(include_str!("intl.js"))
+        .context("Intl bootstrap failed")?;
+    let crypto: rquickjs::Function = ctx.eval(include_str!("crypto.js"))?;
+    crypto
+        .call::<_, ()>((random_seed()?,))
+        .context("Crypto bootstrap failed")?;
     Session::ensure_budget(deadline).context("Web API factory bootstrap failed")?;
 
     cpu_budget::arm(deadline, budget);
@@ -88,4 +101,16 @@ pub(super) fn install<'js>(
         .context("DOM bridge compilation failed")?;
     Session::ensure_budget(deadline).context("DOM bridge compilation failed")?;
     Ok(factory)
+}
+
+/// Operating-system entropy for `crypto.js`, as hexadecimal text. Uses the
+/// `getrandom` system call, which the renderer's filter already permits.
+fn random_seed() -> Result<String> {
+    let mut seed = [0u8; 32];
+    // SAFETY: the pointer and length describe a live, writable buffer.
+    let read = unsafe { libc::getrandom(seed.as_mut_ptr().cast(), seed.len(), 0) };
+    if read != seed.len() as isize {
+        anyhow::bail!("Operating system random source unavailable");
+    }
+    Ok(seed.iter().map(|byte| format!("{byte:02x}")).collect())
 }

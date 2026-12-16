@@ -36,6 +36,21 @@ pub struct Page {
     pub videos: Vec<Video>,
     #[serde(default)]
     pub borders: Vec<Border>,
+    /// Link entry of the control a page script focused while handling a user action.
+    #[serde(default)]
+    pub focus: Option<usize>,
+}
+impl Page {
+    /// The link entry that opens or activates a DOM node, directly or through its form.
+    pub fn link_for_node(&self, node: usize) -> Option<usize> {
+        self.links.iter().position(|link| {
+            link.node_id == Some(node)
+                || link
+                    .form
+                    .and_then(|form| self.forms.get(form))
+                    .is_some_and(|form| form.fields.iter().any(|f| f.node_id == Some(node)))
+        })
+    }
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -84,6 +99,9 @@ pub struct Resource {
     pub integrity: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub use_credentials: bool,
+    /// The element has a `crossorigin` attribute, so the response must grant access.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cors: bool,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Link {
@@ -435,6 +453,82 @@ fn painted_label(label: &str, node: NodeRef<'_, Node>) -> String {
     label.chars().take(160).collect()
 }
 
+/// Whether following this address loads something, rather than running a page script.
+fn navigates(href: &str) -> bool {
+    let href = href.trim();
+    !href.is_empty()
+        && !href.starts_with('#')
+        && !href.to_ascii_lowercase().starts_with("javascript:")
+}
+/// An image with a description (or a labelled icon) says something of its own.
+/// Many neighbours with one address (a wall of sponsors, all leading to the donation page) are
+/// separate entries, unlike the two or three links that make up one search result.
+fn in_link_list(node: NodeRef<'_, Node>, href: &str) -> bool {
+    node.ancestors()
+        .take(8)
+        .map(|parent| {
+            parent
+                .descendants()
+                .take(512)
+                .filter_map(|child| child.value().as_element())
+                .filter(|e| e.name() == "a" && e.attr("href") == Some(href))
+                .take(5)
+                .count()
+        })
+        .find(|&count| count > 1)
+        .is_some_and(|count| count > 4)
+}
+fn has_named_child(element: ElementRef<'_>) -> bool {
+    element
+        .descendants()
+        .filter_map(|d| d.value().as_element())
+        .any(|e| {
+            ["alt", "aria-label", "title"]
+                .iter()
+                .any(|name| e.attr(name).is_some_and(|v| !v.trim().is_empty()))
+        })
+}
+/// What a closed drop-down shows: its current choice, not every option it offers.
+fn select_text(element: ElementRef<'_>) -> String {
+    let options = || {
+        element
+            .descendants()
+            .filter_map(ElementRef::wrap)
+            .filter(|e| e.value().name() == "option")
+    };
+    let chosen: Vec<_> = options()
+        .filter(|e| e.value().attr("selected").is_some())
+        .collect();
+    let multiple = element.value().attr("multiple").is_some();
+    let label = |option: ElementRef<'_>| {
+        option.value().attr("label").map_or_else(
+            || {
+                crate::html_tree::text(option)
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            },
+            str::to_owned,
+        )
+    };
+    let text = if multiple {
+        chosen
+            .into_iter()
+            .take(8)
+            .map(label)
+            .collect::<Vec<_>>()
+            .join(", ")
+    } else {
+        chosen
+            .last()
+            .copied()
+            .or_else(|| options().next())
+            .map(label)
+            .unwrap_or_default()
+    };
+    safe_text(&text.chars().take(80).collect::<String>())
+}
+
 struct Layout {
     page: Page,
     line: String,
@@ -463,7 +557,7 @@ struct Layout {
     hoisted: Vec<ego_tree::NodeId>,
     hoisting: Option<ego_tree::NodeId>,
 }
-fn is_block_tag(tag: &str) -> bool {
+pub(crate) fn is_block_tag(tag: &str) -> bool {
     matches!(
         tag,
         "address"
@@ -605,9 +699,9 @@ impl Layout {
         self.space = false;
         Ok(())
     }
-    /// An anchor with nothing to show (no text, no element, no title or label) that points where the
-    /// link just before it already did: a magnify or overlay icon painted by CSS next to its own
-    /// thumbnail. Numbering it would strand a bare `[n]` row, and the earlier link reaches the same page.
+    /// An anchor that points where the link just before it already did, such as the title, address
+    /// and snippet of one search result. It keeps its text; a second number for the same page would
+    /// only add noise and lengthen Tab navigation. Script-driven anchors ("#") are never merged.
     #[inline(never)]
     fn repeats_previous_link(&self, node: NodeRef<'_, Node>) -> bool {
         let Some(previous) = self.page.links.last() else {
@@ -616,25 +710,97 @@ impl Layout {
         let href = ElementRef::wrap(node)
             .and_then(|e| e.value().attr("href"))
             .unwrap_or_default();
-        if href.is_empty()
-            || previous.click_only
-            || previous.form.is_some()
-            || previous.target != safe_text(href).replace(['\n', '\t'], "")
-            || self.page.lines.len().saturating_sub(previous.line) > 3
+        !previous.click_only
+            && previous.form.is_none()
+            && previous.download.is_none()
+            && navigates(href)
+            && previous.target == safe_text(href).replace(['\n', '\t'], "")
+            && self.page.lines.len().saturating_sub(previous.line) <= 4
+            && ElementRef::wrap(node).is_some_and(|e| {
+                e.value().attr("download").is_none()
+                    && action_label_for(e).is_none()
+                    && !has_named_child(e)
+            })
+            && !in_link_list(node, href)
+    }
+    /// An unnamed icon link (a site logo beside a result) whose text link to the same address is
+    /// close by in the document. The text link is the one worth numbering.
+    #[inline(never)]
+    fn icon_twin(&self, node: NodeRef<'_, Node>) -> bool {
+        let Some(element) = ElementRef::wrap(node) else {
+            return false;
+        };
+        let href = element.value().attr("href").unwrap_or_default();
+        if !navigates(href)
+            || action_label_for(element).is_some()
+            || !crate::html_tree::text(element).trim().is_empty()
+            || has_named_child(element)
         {
             return false;
         }
-        let named = ElementRef::wrap(node).is_some_and(|e| {
-            ["title", "aria-label", "alt"]
-                .iter()
-                .any(|name| e.value().attr(name).is_some_and(|v| !v.trim().is_empty()))
-        });
-        !named
-            && node.children().all(|child| match child.value() {
-                Node::Text(text) => text.trim().is_empty(),
-                Node::Comment(_) => true,
-                _ => false,
-            })
+        let near = |parent: &NodeRef<'_, Node>| {
+            parent
+                .value()
+                .as_element()
+                .is_some_and(|e| !matches!(e.name(), "body" | "html"))
+        };
+        node.ancestors().take(2).take_while(near).any(|parent| {
+            parent
+                .descendants()
+                .take(64)
+                .filter_map(ElementRef::wrap)
+                .any(|e| {
+                    e.value().name() == "a"
+                        && e.id() != node.id()
+                        && e.value().attr("href") == Some(href)
+                        && !crate::html_tree::text(e).trim().is_empty()
+                })
+        })
+    }
+    /// Kept out of `walk` so deep documents do not pay for it in stack per level.
+    #[inline(never)]
+    fn paint_control(&mut self, node: NodeRef<'_, Node>) -> Result<()> {
+        let Some(element) = ElementRef::wrap(node) else {
+            return Ok(());
+        };
+        let el = element.value();
+        if el.name() == "select" {
+            return self.normal(&format!("[{} ▾]", select_text(element)));
+        }
+        if el.attr("type") == Some("hidden") {
+            return Ok(());
+        }
+
+        let kind = el.attr("type").unwrap_or("text");
+        let value = el.attr("value").unwrap_or("");
+        let display = match kind {
+            "password" => "••••••••",
+            "checkbox" | "radio" => {
+                if el.attr("checked").is_some() {
+                    "x"
+                } else {
+                    " "
+                }
+            }
+            "submit" | "button" | "reset" => {
+                if value.is_empty() {
+                    "Submit"
+                } else {
+                    value
+                }
+            }
+            _ => {
+                if value.is_empty() {
+                    el.attr("placeholder")
+                        .or_else(|| el.attr("aria-label"))
+                        .unwrap_or("____________")
+                } else {
+                    value
+                }
+            }
+        };
+        self.normal(&format!("[{display}]"))?;
+        Ok(())
     }
     /// True when the row so far holds only numbered link markers, as when a link's
     /// first child is a block: the label should join the marker, not follow it.
@@ -719,6 +885,31 @@ impl Layout {
             self.cells += cw;
         }
         self.space = false;
+        Ok(())
+    }
+    /// Keeps spaces and line breaks, and moves a word that does not fit to the next row. Spaces at
+    /// the end of a full row hang there instead of starting the next one.
+    fn pre_wrap(&mut self, text: &str) -> Result<()> {
+        let mut word = String::new();
+        for grapheme in text.graphemes(true) {
+            let space = matches!(grapheme, " " | "\t");
+            if !space && !matches!(grapheme, "\n" | "\r\n") {
+                word.push_str(grapheme);
+                continue;
+            }
+            self.kept_word(&mut word)?;
+            if !space || self.cells < self.width {
+                self.pre(grapheme)?;
+            }
+        }
+        self.kept_word(&mut word)
+    }
+    fn kept_word(&mut self, word: &mut String) -> Result<()> {
+        word.retain(|c| !c.is_control());
+        if !word.is_empty() {
+            self.word(word)?;
+            word.clear();
+        }
         Ok(())
     }
     fn pre(&mut self, text: &str) -> Result<()> {
@@ -1228,7 +1419,11 @@ impl Layout {
                 (longest.min(12), word_width(alt).min(48))
             }
             "input" if element.value().attr("type") == Some("hidden") => (0, 0),
-            "input" | "select" | "textarea" => (8, 24),
+            "select" => {
+                let width = word_width(&select_text(element)) + 4;
+                (width.min(12), width)
+            }
+            "input" | "textarea" => (8, 24),
             _ if style.flex || style.grid => {
                 let mut min = 0;
                 let mut max = 0;
@@ -1350,7 +1545,11 @@ impl Layout {
                 min = min.max(longest + 5);
             }
         }
-        (min + outer_edges, max + outer_edges, block)
+        (
+            min + outer_edges,
+            max + outer_edges,
+            block && !style.inline_box,
+        )
     }
     /// Widens a narrow explicit block width so no word (or image alt text) is chopped.
     /// The text an image paints. Kept out of `walk` so deep documents do not pay for it in stack
@@ -1700,8 +1899,8 @@ impl Layout {
         }
         Ok(())
     }
-    /// Consecutive `float` siblings (navigation lists, card rows, image strips)
-    /// sit side by side and wrap like a flex row; everything else flows as usual.
+    /// Consecutive `float` or `inline-flex` siblings (navigation lists, card rows, filter
+    /// chips, image strips) sit side by side and wrap like a flex row; everything else flows as usual.
     /// Mixed text and floats (a picture inside a paragraph) is left to inline flow.
     fn float_runs(
         &mut self,
@@ -1735,7 +1934,10 @@ impl Layout {
             }
             kids.push((child, child_style));
         }
-        let floated = |s: &crate::css::Style| s.float_side != 0 && !s.positioned_outside_flow;
+        let floated = |s: &crate::css::Style| {
+            (s.float_side != 0 || s.inline_box && s.block == Some(true))
+                && !s.positioned_outside_flow
+        };
         let has_run = kids
             .windows(2)
             .any(|pair| floated(&pair[0].1) && floated(&pair[1].1));
@@ -2125,6 +2327,7 @@ impl Layout {
                 match inherited.white_space {
                     crate::css::WhiteSpace::Normal => self.normal(t)?,
                     crate::css::WhiteSpace::Preserve => self.pre(t)?,
+                    crate::css::WhiteSpace::PreserveWrap => self.pre_wrap(t)?,
                     crate::css::WhiteSpace::PreserveLines => self.flow(t, true)?,
                 }
                 return Ok(());
@@ -2437,36 +2640,8 @@ impl Layout {
                     }
                     self.normal(&self.image_text(el, &style))?;
                 }
-                if tag == "input" && el.attr("type") != Some("hidden") {
-                    let kind = el.attr("type").unwrap_or("text");
-                    let value = el.attr("value").unwrap_or("");
-                    let display = match kind {
-                        "password" => "••••••••",
-                        "checkbox" | "radio" => {
-                            if el.attr("checked").is_some() {
-                                "x"
-                            } else {
-                                " "
-                            }
-                        }
-                        "submit" | "button" | "reset" => {
-                            if value.is_empty() {
-                                "Submit"
-                            } else {
-                                value
-                            }
-                        }
-                        _ => {
-                            if value.is_empty() {
-                                el.attr("placeholder")
-                                    .or_else(|| el.attr("aria-label"))
-                                    .unwrap_or("____________")
-                            } else {
-                                value
-                            }
-                        }
-                    };
-                    self.normal(&format!("[{display}]"))?;
+                if matches!(tag, "input" | "select") {
+                    self.paint_control(node)?;
                 }
                 if tag == "button" && !style.invisible && el.attr("disabled").is_none() {
                     if let Some(id) = el.attr("data-metis-node-id").and_then(|s| s.parse().ok()) {
@@ -2483,7 +2658,11 @@ impl Layout {
                             action_label_for(element).map(|label| (label, self.visible_glyphs));
                     }
                 }
-                if tag == "a" && !style.invisible && !self.repeats_previous_link(node) {
+                if tag == "a"
+                    && !style.invisible
+                    && !self.repeats_previous_link(node)
+                    && !self.icon_twin(node)
+                {
                     if let Some(target) = el.attr("href").filter(|s| s.len() <= 8192) {
                         self.page.links.push(Link {
                             target: safe_text(target).replace(['\n', '\t'], ""),
@@ -2513,9 +2692,11 @@ impl Layout {
             }
             _ => {}
         }
-        let table = ElementRef::wrap(node).is_some_and(|e| e.value().name() == "table");
-        if !(table && self.table(node, &style, depth + 1)?
-            || !table && !terminal_icon_action && self.grid(node, &style, depth + 1)?)
+        let name = ElementRef::wrap(node).map_or("", |e| e.value().name());
+        let table = name == "table";
+        if name != "select"
+            && !(table && self.table(node, &style, depth + 1)?
+                || !table && !terminal_icon_action && self.grid(node, &style, depth + 1)?)
         {
             for child in node.children() {
                 self.walk(child, depth + 1, &style)?;
@@ -2704,6 +2885,7 @@ pub fn render_with_styles(
                             .value()
                             .attr("crossorigin")
                             .is_some_and(|value| value.eq_ignore_ascii_case("use-credentials")),
+                        cors: node.value().attr("crossorigin").is_some(),
                     });
                 }
             }
@@ -2739,6 +2921,7 @@ pub fn render_with_styles(
                                 .value()
                                 .attr("crossorigin")
                                 .is_some_and(|value| value.eq_ignore_ascii_case("use-credentials")),
+                            cors: node.value().attr("crossorigin").is_some(),
                         });
                     }
                 }
@@ -2752,6 +2935,7 @@ pub fn render_with_styles(
                             nonce: node.value().attr("nonce").map(str::to_owned),
                             integrity: node.value().attr("integrity").map(str::to_owned),
                             use_credentials: false,
+                            cors: node.value().attr("crossorigin").is_some(),
                         });
                     }
                 }
@@ -3134,11 +3318,14 @@ mod tests {
         let page = render(html.as_bytes(), 80).unwrap();
         assert_eq!(page.links.len(), 1, "{:?}", page.text());
         assert!(!page.text().contains("[2]"), "{}", page.text());
-        // A different destination, a name, or content keeps its own marker.
+        // Text that repeats the destination is painted without a second number.
+        let page = render(b"<a href=\"/a\">go</a> <a href=\"/a\">again</a>", 80).unwrap();
+        assert_eq!(page.text().trim(), "[1]go again");
+        // A different destination, a name, or a described image keeps its own marker.
         for other in [
             "<a href=\"/a\">go</a><a href=\"/b\"></a>",
             "<a href=\"/a\">go</a><a href=\"/a\" title=\"Enlarge\"></a>",
-            "<a href=\"/a\">go</a><a href=\"/a\">again</a>",
+            "<a href=\"#\">go</a><a href=\"#\">again</a>",
             "<a href=\"/a\">go</a><a href=\"/a\"><img src=\"/i.png\" alt=\"pic\"></a>",
         ] {
             let page = render(other.as_bytes(), 80).unwrap();
@@ -3150,6 +3337,41 @@ mod tests {
             "<p>filler line</p>".repeat(8)
         );
         assert_eq!(render(far.as_bytes(), 80).unwrap().links.len(), 2);
+    }
+    #[test]
+    fn a_search_result_is_numbered_once_and_its_logo_is_not_named_from_the_address() {
+        let html = "<div><h2><a href=\"/l/?u=1\">Rust Language</a></h2>\
+            <div><span><a href=\"/l/?u=1\"><img src=i alt=\"\"></a></span> \
+            <a href=\"/l/?u=1\">rust-lang.org</a></div>\
+            <a href=\"/l/?u=1\">A language for everyone.</a></div>\
+            <div><span><a href=\"/l/?u=2\"><img src=i alt=\"\"></a></span>\
+            <a href=\"/l/?u=2\">Second</a></div>";
+        let page = render(html.as_bytes(), 80).unwrap();
+        assert_eq!(page.links.len(), 2, "{}", page.text());
+        assert!(page.text().contains("[1]Rust Language"), "{}", page.text());
+        assert!(page.text().contains("[2]Second"), "{}", page.text());
+        assert!(page.text().contains("rust-lang.org"));
+        assert!(!page.text().contains(" l "), "{}", page.text());
+    }
+    #[test]
+    fn a_list_of_links_to_one_address_keeps_every_number() {
+        let items = (0..6)
+            .map(|n| format!("<li><a href='/donate'>Sponsor {n}</a></li>"))
+            .collect::<String>();
+        let page = render(format!("<ul>{items}</ul>").as_bytes(), 80).unwrap();
+        assert_eq!(page.links.len(), 6, "{}", page.text());
+    }
+    #[test]
+    fn closed_selects_show_only_their_current_choice() {
+        let show = |html: &str| render(html.as_bytes(), 80).unwrap().text();
+        let html = "<select><option>All regions</option><option>Austria</option></select>";
+        assert_eq!(show(html).trim(), "[All regions ▾]");
+        let html = "<select><option>A</option><option selected>B</option></select>";
+        assert_eq!(show(html).trim(), "[B ▾]");
+        let html = "<select multiple><option selected>A</option><option>B</option>\
+            <option selected>C</option></select>";
+        assert_eq!(show(html).trim(), "[A, C ▾]");
+        assert_eq!(show("<select></select>").trim(), "[ ▾]");
     }
     #[test]
     fn module_preload_hints_never_crowd_out_stylesheets_and_scripts() {
@@ -4152,6 +4374,45 @@ mod tests {
         assert_eq!(lines[0].trim_end(), "OneTwo");
     }
     #[test]
+    fn a_flex_shorthand_resets_an_earlier_flex_basis() {
+        // YouTube search: the basis left over from the first rule squeezed the page to one column.
+        let lines = flex_columns(
+            "<style>.c{flex:1;flex-basis:0.000001px;min-width:0}.c.c{width:100%;flex:none}</style>
+             <div style='display:flex;justify-content:center'><div class='c'>One two three</div></div>",
+            60,
+        );
+        assert_eq!(lines, ["One two three"]);
+        // The other order still lets the longhand win.
+        let lines = flex_columns(
+            "<div style='display:flex'><div style='flex:none;flex-basis:20ch'>A</div><div>B</div></div>",
+            60,
+        );
+        assert_eq!(lines[0].find('B'), Some(20), "{lines:?}");
+    }
+    #[test]
+    fn inline_flex_neighbours_share_a_row_and_wrap() {
+        let html = "<style>.chip{display:inline-flex;margin-right:1ch}.chip div{display:block}</style>
+            <div><i class='chip'><div>Alpha</div></i><i class='chip'><div>Beta</div></i><i class='chip'><div>Gamma</div></i></div>";
+        assert_eq!(flex_columns(html, 60)[0].trim_end(), "Alpha Beta Gamma");
+        let narrow = flex_columns(html, 12);
+        assert_eq!(narrow.len(), 2, "{narrow:?}");
+    }
+    #[test]
+    fn a_label_row_inside_a_card_link_keeps_its_layout() {
+        let row = "<div style='display:flex;gap:2ch'><div>Hanoi</div><div>Full time</div></div>";
+        let lines = flex_columns(&format!("<a href='/job'><h6>Engineer</h6>{row}</a>"), 60);
+        assert!(
+            lines.iter().any(|line| line.contains("Hanoi  Full time")),
+            "{lines:?}"
+        );
+        // Right after the number, a short flex label still stays beside it.
+        let lines = flex_columns(
+            "<a href='/x'><span style='display:flex'>Label</span></a>",
+            60,
+        );
+        assert_eq!(lines[0].trim_end(), "[1]Label");
+    }
+    #[test]
     fn flex_percentage_items_do_not_compound_in_nested_containers() {
         // MUI-style Grid: container > item(50%) > container > item(50%).
         let html = "<div style='display:flex;flex-wrap:wrap;width:100%'>
@@ -4420,6 +4681,38 @@ mod tests {
         .unwrap();
         assert_eq!(page.lines, ["Lead", "Restored", "Start middle end"]);
         assert!(page.links.is_empty());
+    }
+
+    #[test]
+    fn white_space_pre_wrap_keeps_spaces_and_breaks_but_wraps_long_lines() {
+        let style = "<style>div{white-space:pre-wrap}</style>";
+        let page = |body: &str| render(format!("{style}{body}").as_bytes(), 20).unwrap();
+        let wrapped = page("<div>alpha  beta gamma delta epsilon\n  next <b>bold</b>word</div>");
+        assert_eq!(
+            wrapped.lines,
+            ["alpha  beta gamma ", "delta epsilon", "  next boldword"]
+        );
+        // Spaces at the end of a full row do not indent the next one.
+        assert_eq!(
+            page("<div>abcdefghijklmnopqrst   next</div>").lines,
+            ["abcdefghijklmnopqrst", "next"]
+        );
+        let long = page(&format!("<div>{}</div>", "x".repeat(50)));
+        assert_eq!(long.lines.len(), 3, "{:?}", long.lines);
+        // `pre` itself never wraps.
+        let pre = render(b"<pre>one two three four five six</pre>", 20).unwrap();
+        assert_eq!(pre.lines, ["one two three four five six"]);
+        // A bubble inside a panel wraps within its own box.
+        let bubble = render(b"<style>.log{display:flex;flex-direction:column}p{white-space:pre-wrap;max-width:80%;border:1px solid #999;padding:0 8px;align-self:flex-start}</style><div class=log><p>one two three four five six seven eight nine ten eleven twelve</p></div>", 40).unwrap();
+        assert!(
+            bubble
+                .lines
+                .iter()
+                .all(|line| UnicodeWidthStr::width(line.trim_end()) <= 32),
+            "{:?}",
+            bubble.lines
+        );
+        assert!(bubble.text().contains("twelve"), "{:?}", bubble.lines);
     }
 
     #[test]

@@ -74,6 +74,7 @@ impl rquickjs::loader::Resolver for ModuleResolver {
         }
         self.0
             .resolve(base, name)
+            .map(|address| self.0.name_for_import(address))
             .ok_or_else(|| rquickjs::Error::new_resolving(base, name))
     }
 }
@@ -91,13 +92,7 @@ impl rquickjs::loader::Loader for ModuleSet {
         _attributes: Option<rquickjs::loader::ImportAttributes<'js>>,
     ) -> rquickjs::Result<rquickjs::Module<'js, rquickjs::module::Declared>> {
         if self.0.armed.get() {
-            let source = self.0.sources.borrow().get(name).cloned();
-            if let Some(source) = source {
-                return rquickjs::Module::declare(ctx.clone(), name, source.into_bytes());
-            }
-            if !self.0.failed.borrow().contains(name) {
-                self.0.missing.borrow_mut().push(name.to_owned());
-            }
+            return self.0.load(ctx, name);
         }
         Err(rquickjs::Error::new_loading(name))
     }
@@ -862,6 +857,8 @@ impl Session {
                 }
                 Self::ensure_budget(&deadline)
             };
+            ctx.store_userdata(modules::ImportBridge(bridge.get("importStub")?))
+                .map_err(|_| anyhow::anyhow!("Module bridge unavailable"))?;
             // The embedded parser modules above were declared before the page's graph was reachable.
             modules.armed.set(true);
             let interactive: rquickjs::Function = bridge.get("interactive")?;
@@ -893,10 +890,10 @@ impl Session {
                     // missing import defers this module until the broker answers for it.
                     let source = source.into_owned();
                     modules.missing.borrow_mut().clear();
-                    let outcome =
-                        rquickjs::Module::declare(ctx.clone(), name, source.as_bytes().to_vec())
-                            .and_then(|module| module.eval())
-                            .map(|_| ());
+                    let outcome = modules
+                        .declare(&ctx, name, &source)
+                        .and_then(|module| module.eval())
+                        .map(|_| ());
                     let miss = modules.missing.borrow_mut().pop();
                     match (outcome, miss) {
                         (Err(_), Some(needs)) => {
@@ -1178,7 +1175,9 @@ impl Session {
             Some(request) => Ok(Some(request)),
             // Module loads wait behind everything the page itself asked for.
             None => {
+                self.graph.collect_imports();
                 self.run_ready_waiting()?;
+                self.graph.collect_imports();
                 Ok(self.graph.next_request())
             }
         }
@@ -1237,12 +1236,7 @@ impl Session {
     }
     /// Declare again every waiting entry whose missing import has arrived or been refused.
     fn run_ready_waiting(&mut self) -> Result<()> {
-        if !self
-            .graph
-            .waiting
-            .iter()
-            .any(|entry| self.graph.ready(entry))
-        {
+        if !self.graph.runnable() {
             return Ok(());
         }
         // Declaring and running an application-sized module is the same work as its script chunk.
@@ -1250,7 +1244,7 @@ impl Session {
         self.rearm_collection();
         let (ready, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut self.graph.waiting)
             .into_iter()
-            .partition(|entry| self.graph.ready(entry));
+            .partition(|entry| self.graph.ready(&entry.needs));
         self.graph.waiting = rest;
         let deadline = self.deadline.clone();
         let shared = self.graph.shared.clone();
@@ -1259,13 +1253,10 @@ impl Session {
             let graph = &mut self.graph;
             let warnings = &mut self.warnings;
             self.context.with(|ctx| -> Result<()> {
-                let outcome = rquickjs::Module::declare(
-                    ctx.clone(),
-                    entry.name.as_str(),
-                    entry.source.as_bytes().to_vec(),
-                )
-                .and_then(|module| module.eval())
-                .map(|_| ());
+                let outcome = shared
+                    .declare(&ctx, &entry.name, &entry.source)
+                    .and_then(|module| module.eval())
+                    .map(|_| ());
                 if outcome.is_err() {
                     let error = ctx.catch();
                     if cpu_budget::overdue(&deadline) {
@@ -1300,6 +1291,58 @@ impl Session {
             })?;
             Self::ensure_budget(&self.deadline)?;
         }
+        self.run_ready_imports()
+    }
+    /// Settle every `import()` whose module can now be linked, or never will be.
+    fn run_ready_imports(&mut self) -> Result<()> {
+        let (ready, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut self.graph.imports)
+            .into_iter()
+            .partition(|entry| self.graph.ready(&entry.needs));
+        self.graph.imports = rest;
+        let shared = self.graph.shared.clone();
+        for mut entry in ready {
+            shared.missing.borrow_mut().clear();
+            let graph = &mut self.graph;
+            self.context.with(|ctx| -> Result<()> {
+                let bridge = self.bridge.clone().restore(&ctx)?;
+                let settle: rquickjs::Function = bridge.get("settleImport")?;
+                let known = shared.declared.borrow().contains(&entry.address);
+                let linked = if known {
+                    Ok(())
+                } else {
+                    shared.load(&ctx, &entry.address).map(|_| ())
+                };
+                let outcome =
+                    linked.and_then(|()| rquickjs::Module::import(&ctx, entry.address.as_str()));
+                Self::ensure_budget(&self.deadline).context("dynamic import")?;
+                match outcome {
+                    Ok(promise) => settle.call::<_, ()>((entry.id, promise))?,
+                    Err(error) => {
+                        let value = if matches!(error, rquickjs::Error::Exception) {
+                            ctx.catch()
+                        } else {
+                            rquickjs::Value::new_undefined(ctx.clone())
+                        };
+                        let miss = shared.missing.borrow_mut().pop();
+                        if let Some(needs) = miss {
+                            graph.want(needs.clone());
+                            entry.needs = needs;
+                            graph.imports.push(entry);
+                        } else {
+                            let fail: rquickjs::Function = bridge.get("failImport")?;
+                            fail.call::<_, ()>((entry.id, entry.address.as_str(), value))?;
+                        }
+                    }
+                }
+                for _ in 0..100 {
+                    if !ctx.execute_pending_job() {
+                        break;
+                    }
+                }
+                Self::drain_errors(&bridge, &mut self.warnings)
+            })?;
+            Self::ensure_budget(&self.deadline)?;
+        }
         Ok(())
     }
     pub fn complete_script_http(
@@ -1331,7 +1374,8 @@ impl Session {
         // XHR, fetch and media completions always run under the normal deadline.
         self.reset_deadline();
         self.rearm_collection();
-        self.context.with(|ctx| -> Result<()> {
+        let mut heap_pressure = false;
+        let completed = self.context.with(|ctx| -> Result<()> {
             let bridge = self.bridge.clone().restore(&ctx)?;
             let start_script: rquickjs::Function = bridge.get("startDynamicScript")?;
             let call = if start_script.call::<_, bool>((result.id,))? {
@@ -1378,8 +1422,8 @@ impl Session {
                 let complete: rquickjs::Function = bridge.get("completeScriptHttp")?;
                 complete.call::<_, ()>((serde_json::to_string(result)?,))
             };
-            if call.is_err() {
-                ctx.catch();
+            if let Err(error) = &call {
+                heap_pressure = Self::is_heap_pressure(&ctx, error);
             }
             Self::ensure_budget(&self.deadline)?;
             call?;
@@ -1390,7 +1434,11 @@ impl Session {
             }
             Self::ensure_budget(&self.deadline)?;
             Self::drain_errors(&bridge, &mut self.warnings)
-        })
+        });
+        if completed.is_err() && heap_pressure && !self.background_heap_recovered {
+            return self.recover_heap();
+        }
+        completed
     }
     pub fn take_navigation(&self) -> Result<Option<crate::protocol::NavigationRequest>> {
         #[cfg(test)]
@@ -1458,6 +1506,17 @@ impl Session {
             Self::ensure_budget(&self.deadline)?;
             Self::drain_errors(&bridge, &mut self.warnings)?;
             Ok(prevented)
+        })
+    }
+    /// The node the document currently has focused, if any.
+    pub fn focused(&self) -> Result<Option<usize>> {
+        #[cfg(test)]
+        let _test_vm = isolate_test_vm();
+        self.reset_deadline();
+        self.context.with(|ctx| -> Result<_> {
+            let bridge = self.bridge.clone().restore(&ctx)?;
+            let focused: rquickjs::Function = bridge.get("focused")?;
+            Ok(focused.call(())?)
         })
     }
     pub fn has_timers(&self) -> Result<bool> {
@@ -1655,23 +1714,28 @@ impl Session {
         if result.is_ok() {
             self.background_heap_recovered = false;
         } else if heap_pressure && !self.background_heap_recovered {
-            self.background_heap_recovered = true;
-            self._runtime.run_gc();
-            Self::ensure_budget(&self.deadline).context("Background heap recovery deadline")?;
-            let warning = "JavaScript background heap pressure; deferred remaining tasks";
-            if self.warnings.len() < 100 && !self.warnings.iter().any(|entry| entry == warning) {
-                self.warnings.push(warning.into());
-            }
-            // A callback may already have changed the DOM. Never re-run it
-            // during recovery; the next tick can continue pending work.
-            return Ok(());
+            return self.recover_heap();
         }
         result
+    }
+    /// A callback may already have changed the DOM. Never re-run it during
+    /// recovery; the next tick can continue pending work.
+    fn recover_heap(&mut self) -> Result<()> {
+        self.background_heap_recovered = true;
+        self._runtime.run_gc();
+        Self::ensure_budget(&self.deadline).context("Background heap recovery deadline")?;
+        let warning = "JavaScript background heap pressure; deferred remaining tasks";
+        if self.warnings.len() < 100 && !self.warnings.iter().any(|entry| entry == warning) {
+            self.warnings.push(warning.into());
+        }
+        Ok(())
     }
 }
 
 #[cfg(test)]
 mod character_data_tests;
+#[cfg(test)]
+mod custom_element_tests;
 #[cfg(test)]
 mod document_tests;
 #[cfg(test)]
@@ -1692,6 +1756,8 @@ mod messaging_tests;
 mod mutation_tests;
 #[cfg(test)]
 mod namespace_tests;
+#[cfg(test)]
+mod platform_tests;
 #[cfg(test)]
 mod scheduling_tests;
 #[cfg(test)]
@@ -2302,6 +2368,88 @@ mod tests {
         assert!(requested
             .iter()
             .all(|r| r.target.starts_with("https://example.test/vendor/")));
+    }
+
+    #[test]
+    fn dynamic_imports_wait_for_the_broker_and_resolve_to_one_shared_namespace() {
+        let html = br#"
+            <base href="https://example.test/app/">
+            <script type="importmap">{"imports":{"panel":"/lib/panel.js"}}</script>
+            <p id="r">waiting</p>
+            <script type="module">
+                const out=document.getElementById('r');
+                const name='pan'+'el';
+                setTimeout(async()=>{
+                    const [a,b]=await Promise.all([import(name),import('https://example.test/lib/panel.js')]);
+                    const c=await import(name);
+                    out.textContent='loaded:'+a.label+':'+(a===b && b===c)+':'+a.runs()+':'+a.address+':'+('then' in a);
+                },0);
+            </script>
+        "#;
+        let lazy = BTreeMap::from([
+            (
+                "https://example.test/lib/panel.js".into(),
+                "import {deep} from './deep.js';globalThis.count=(globalThis.count||0)+1;export const label='L'+deep,runs=()=>count,address=import.meta.url;".into(),
+            ),
+            (
+                "https://example.test/lib/deep.js".into(),
+                "export const deep='D';".into(),
+            ),
+        ]);
+        let (out, warnings, requested) = execute_with_broker(html, &BTreeMap::new(), &lazy);
+        assert!(
+            out.contains("loaded:LD:true:1:https://example.test/lib/panel.js:false"),
+            "{out} {warnings:?}"
+        );
+        assert_eq!(requested.len(), 2, "each address is asked for once");
+        assert!(warnings.is_empty(), "{warnings:?}");
+    }
+
+    #[test]
+    fn dynamic_imports_reject_for_refused_broken_and_unmapped_modules() {
+        let html = br#"
+            <base href="https://example.test/">
+            <p id="r">waiting</p>
+            <script type="module">
+                const seen=[];
+                const attempt=name=>import(name).then(()=>seen.push('LEAKED'),error=>seen.push(error.name));
+                // Sequential, so the order below is the order of the calls.
+                for(const name of ['./missing.js','./missing.js','./needs-missing.js','./syntax.js','./throws.js','bare','file:///etc/passwd'])await attempt(name);
+                document.getElementById('r').textContent=seen.join('|');
+            </script>
+        "#;
+        let lazy = BTreeMap::from([
+            (
+                "https://example.test/needs-missing.js".into(),
+                "import './gone.js'; document.body.textContent='LEAKED';".into(),
+            ),
+            (
+                "https://example.test/syntax.js".into(),
+                "export const = 1;".into(),
+            ),
+            (
+                "https://example.test/throws.js".into(),
+                "throw new RangeError('module failed');".into(),
+            ),
+        ]);
+        let (out, warnings, requested) = execute_with_broker(html, &BTreeMap::new(), &lazy);
+        assert!(!out.contains("LEAKED"), "{out}");
+        assert!(
+            out.contains("SyntaxError|RangeError|"),
+            "{out} {warnings:?}"
+        );
+        assert_eq!(
+            out.split("<p").nth(1).unwrap().matches('|').count(),
+            6,
+            "{out}"
+        );
+        assert!(
+            requested
+                .iter()
+                .all(|request| request.target.starts_with("https://example.test/")),
+            "{requested:?}"
+        );
+        assert!(warnings.is_empty(), "{warnings:?}");
     }
 
     #[test]

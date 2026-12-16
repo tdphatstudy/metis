@@ -6,6 +6,18 @@ Experimental Rust terminal browser for Linux without a desktop. The alpha implem
 
 The current development branch improves rendering and TUI behavior, including width-based screen media queries, inherited CSS variables and padded block backgrounds. Google and YouTube compatibility is still being developed; the published alpha does not establish those capabilities. Downloads are available in the development TUI via F7 (`d` saves a link, `D` saves the page), with per-profile storage and progress/cancel. Direct raster image URLs open a character preview; `i` lists images in an HTML page for preview. PNG/JPEG/GIF/WebP/BMP/ICO decode inside the sandbox, with ASCII fallback on monochrome terminals. With the optional system `ffmpeg` package, direct video URLs open a silent character preview; `v` lists embedded videos, Space pauses/plays and Left/Right seeks. Previews cover the first 30 seconds at 6 fps, within a 16 MiB input limit. HLS/DASH/MSE/DRM and YouTube playback are not supported. Online search suggestions can be enabled in Settings; they use a configurable OpenSearch JSON endpoint, defaulting to DuckDuckGo, and send search text without profile cookies. See [the active acceptance ledger](docs/EXPERIENCE_UPGRADE.md). Run the current source with `cargo run --locked`.
 
+### Playing videos in mpv
+
+Metis cannot play YouTube and similar sites itself. With `mpv` installed, `p` opens the current page, or the video selected in the `v` list, in mpv; `P` opens the selected link. With a desktop, mpv opens a window. Without one, such as over SSH or on a server, the video plays in the terminal as colored Unicode half blocks, with sound if the machine has audio; `t` always plays there. Space pauses, Left/Right seek and `q` returns to Metis. Terminals without color get a rough ASCII picture. Over SSH the sound plays on the remote machine. Sites such as YouTube also need a recent `yt-dlp`. mpv connects on its own, without the profile's cookies, so videos that need a sign-in do not play.
+
+If YouTube refuses the stream (HTTP 403), prefer its HLS streams in `~/.config/mpv/mpv.conf`:
+
+```
+ytdl-format=bv*[protocol^=m3u8][height<=1080]+ba[protocol^=m3u8]/b[protocol^=m3u8]/bv*[height<=1080]+ba/b
+```
+
+yt-dlp also wants a JavaScript runtime for YouTube; with Node.js installed, put `--js-runtimes node` in `~/.config/yt-dlp/config`.
+
 ## Run
 
 The normal entry point is **`metis` with no arguments**:

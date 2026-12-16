@@ -417,6 +417,44 @@ fn background_heap_recovery_preserves_later_timers_without_repeating_a_callback(
 }
 
 #[test]
+fn heap_pressure_while_completing_a_request_is_recovered_once() {
+    let mut session = Session::new(
+        br#"<script>
+        for(let i=0;i<3;i++){const x=new XMLHttpRequest();x.open('GET','/'+i);
+          x.onload=()=>{document.title=x.responseText;};x.send();}
+        </script>"#,
+        &Default::default(),
+    )
+    .unwrap();
+    session.context.with(|ctx| {
+        let bridge = session.bridge.clone().restore(&ctx).unwrap();
+        let original: rquickjs::Function = bridge.get("completeScriptHttp").unwrap();
+        let wrap: rquickjs::Function = ctx
+            .eval("run=>{let calls=0;return value=>{run(value);if(++calls!==1)throw null;};}")
+            .unwrap();
+        let wrapped: rquickjs::Function = wrap.call((original,)).unwrap();
+        bridge.set("completeScriptHttp", wrapped).unwrap();
+    });
+    let mut outcomes = Vec::new();
+    for name in ["first", "second", "third"] {
+        let request = session.take_script_http().unwrap().unwrap();
+        let result = crate::protocol::ScriptHttpResult {
+            id: request.id,
+            status: 200,
+            url: "https://example.test/".into(),
+            text: name.into(),
+            ..Default::default()
+        };
+        outcomes.push(session.complete_script_http(&result).is_ok());
+    }
+    // The second completion runs out of memory and is tolerated; failing again is reported.
+    assert_eq!(outcomes, [true, true, false]);
+    let page = crate::engine::render(&session.snapshot().unwrap(), 80).unwrap();
+    assert_eq!(page.title, "third");
+    assert!(session.warnings[0].contains("background heap pressure"));
+}
+
+#[test]
 fn native_promise_rejection_events_preserve_identity_and_skip_early_handlers() {
     let source = br#"<script>
       const reason={detail:'original'}, promise=Promise.reject(reason);

@@ -267,8 +267,10 @@ pub fn run<B: Backend<Error = std::io::Error>>(
     let mut setting_index = 0usize;
     let mut broker =
         crate::network::Broker::new(&crate::root()?.join(profile), effective_limits.clone())?;
+    let cookies = broker.cookies();
+    let mut confirm_clear_cookies = false;
     let download_manager =
-        crate::downloads::Manager::new(&crate::root()?.join(profile), broker.cookies())?;
+        crate::downloads::Manager::new(&crate::root()?.join(profile), cookies.clone())?;
     let downloads = download_manager.handle.clone();
     let loader_downloads = downloads.clone();
     let (tx, rx) = mpsc::sync_channel::<Request>(8);
@@ -327,7 +329,7 @@ pub fn run<B: Backend<Error = std::io::Error>>(
                         Ok(crate::protocol::Reply {
                             id: 0,
                             navigation: None,
-                            script_http: None,
+                            script_http: Vec::new(),
                             import_targets: Vec::new(),
                             commits: broker.take_commits(),
                             page,
@@ -398,6 +400,7 @@ pub fn run<B: Backend<Error = std::io::Error>>(
     let mut downloads_return = Mode::Browse;
     let mut image_selected = 0usize;
     let mut video_selected = 0usize;
+    let mut player = crate::player::Player::default();
     let mut preview_video = None::<crate::video::Playback>;
     let mut preview_video_url = String::new();
     let mut preview_token = 0u64;
@@ -417,6 +420,9 @@ pub fn run<B: Backend<Error = std::io::Error>>(
     let mut last_size = crossterm::terminal::size().ok();
     loop {
         video_selected = video_selected.min(tabs[active].page.videos.len().saturating_sub(1));
+        if let Some(message) = player.failure() {
+            status = message;
+        }
         if mode != Mode::VideoView {
             preview_video = None;
         }
@@ -606,6 +612,18 @@ pub fn run<B: Backend<Error = std::io::Error>>(
                                 }
                                 t.page = page;
                                 t.link = t.link.min(t.page.links.len().saturating_sub(1));
+                                if let Some((index, line)) = t.page.focus.and_then(|index| {
+                                    t.page.links.get(index).map(|link| (index, link.line))
+                                }) {
+                                    t.link = index;
+                                    // Keep the field below its form entry on screen too.
+                                    t.scroll = link_scroll(
+                                        t.scroll,
+                                        line.saturating_add(FOCUS_CONTEXT),
+                                        terminal.size()?.height.saturating_sub(6),
+                                        t.page.lines.len(),
+                                    );
+                                }
                             }
                         }
                         if !reply.prevented && after.is_some() {
@@ -938,35 +956,37 @@ pub fn run<B: Backend<Error = std::io::Error>>(
             } else {
                 depth
             };
+            // Paint in RGB first. Only the finished cell knows both its text and its
+            // backdrop, so reduction to the terminal palette happens afterwards.
+            let paint_depth = if page_depth == crate::terminal::Depth::Mono {
+                page_depth
+            } else {
+                crate::terminal::Depth::TrueColor
+            };
             let mut canvas = Style::default();
-            let canvas_fg = color(&t.page.canvas.color).or_else(|| {
-                color(&t.page.canvas.background).map(readable_on)
-            });
-            if let Some(c) = canvas_fg.and_then(|c| page_depth.color(c)) {
+            let (canvas_fg, canvas_bg) = canvas_colors(&t.page);
+            if let Some(c) = canvas_fg.and_then(|c| paint_depth.color(c)) {
                 canvas = canvas.fg(c);
             }
-            if let Some(c) = color(&t.page.canvas.background).and_then(|c| page_depth.color(c)) {
+            if let Some(c) = canvas_bg.and_then(|c| paint_depth.color(c)) {
                 canvas = canvas.bg(c);
             }
             f.render_widget(Block::default().style(canvas),areas[2]);
-            f.render_widget(crate::page_background::Backgrounds{paints:&t.page.backgrounds,scroll:t.scroll as usize,horizontal:t.horizontal as usize,depth:page_depth},areas[2]);
+            f.render_widget(crate::page_background::Backgrounds{paints:&t.page.backgrounds,scroll:t.scroll as usize,horizontal:t.horizontal as usize,depth:paint_depth},areas[2]);
             let mut foreground=canvas;foreground.bg=None;
             f.render_widget(
                 Paragraph::new(visible_lines(
                     &t.page,
                     t.scroll as usize,
                     areas[2].height as usize,
-                    if monochrome {
-                        crate::terminal::Depth::Mono
-                    } else {
-                        depth
-                    },
+                    paint_depth,
                 ))
                 .style(foreground)
                 .scroll((0, t.horizontal)),
                 areas[2],
             );
-            f.render_widget(crate::page_background::Borders{paints:&t.page.borders,scroll:t.scroll as usize,horizontal:t.horizontal as usize,depth:page_depth,ascii:settings.ascii_borders||crate::chrome::ascii()},areas[2]);
+            f.render_widget(crate::page_background::Borders{paints:&t.page.borders,scroll:t.scroll as usize,horizontal:t.horizontal as usize,depth:paint_depth,ascii:settings.ascii_borders||crate::chrome::ascii()},areas[2]);
+            page_depth.settle(f.buffer_mut(),areas[2]);
             if let Some(frame)=&t.image {
                 let mut image_area=areas[2];
                 f.render_widget(Clear,image_area);
@@ -1044,7 +1064,7 @@ pub fn run<B: Backend<Error = std::io::Error>>(
             }
             if mode==Mode::Videos {
                 f.render_widget(Clear,areas[2]);
-                let mut lines=vec![Line::raw("Videos in this page · Up/Down select · Enter preview · Esc back"),Line::raw("")];
+                let mut lines=vec![Line::raw("Videos in this page · Up/Down select · Enter preview · p mpv · t here · Esc back"),Line::raw("")];
                 let count=areas[2].height.saturating_sub(2)as usize/2;
                 let start=video_selected.saturating_sub(count.saturating_sub(1));
                 for (index,image)in t.page.videos.iter().enumerate().skip(start).take(count.max(1)) {
@@ -1111,6 +1131,11 @@ pub fn run<B: Backend<Error = std::io::Error>>(
                     format!("Online search suggestions: {} (sends typed searches to provider)", settings.search_suggestions),
                     format!("Suggestion URL: {}", settings.suggestion_url),
                     format!("Resource preset: {} (active: {})",settings.limits.mode,effective_limits.mode),
+                    if confirm_clear_cookies {
+                        "Clear all cookies: sites will sign you out. Enter confirms".into()
+                    } else {
+                        "Clear all cookies".to_owned()
+                    },
                 ];
                 let text = if mode == Mode::SettingValue {
                     format!("Edit setting\n\n{input}\n\nEnter saves | Esc cancels")
@@ -1148,7 +1173,7 @@ pub fn run<B: Backend<Error = std::io::Error>>(
                     format!("Type to filter · Up/Down select · Enter opens · Delete removes URL visits\n{}",history.notice)
                 } else {
                     format!(
-                        "Tab links | i images | v videos | F4 history | F7 downloads | {link}\n{}",
+                        "Tab links | i images | v videos | p mpv | F4 history | F7 downloads | {link}\n{}",
                         if t.loading { &loading_status } else { &status }
                     )
                 }),
@@ -1380,6 +1405,21 @@ pub fn run<B: Backend<Error = std::io::Error>>(
             }
             continue;
         }
+        // `t` always plays here; the other keys prefer a window when there is a desktop.
+        let ascii = settings.ascii_borders || crate::chrome::ascii();
+        let page_depth = if settings.theme == crate::config::Theme::Monochrome {
+            crate::terminal::Depth::Mono
+        } else {
+            depth
+        };
+        let place = if key.code == KeyCode::Char('t') {
+            crate::player::Place::Terminal {
+                depth: page_depth,
+                ascii,
+            }
+        } else {
+            crate::player::Place::choose(page_depth, ascii)
+        };
         if mode == Mode::Videos {
             match key.code {
                 KeyCode::Esc | KeyCode::Char('q') => mode = Mode::Browse,
@@ -1423,12 +1463,34 @@ pub fn run<B: Backend<Error = std::io::Error>>(
                         }
                     }
                 }
+                KeyCode::Char('p' | 't') => {
+                    let tab = &tabs[active];
+                    let target = tab
+                        .page
+                        .videos
+                        .get(video_selected)
+                        .map(|v| v.target.as_str());
+                    status = play(terminal, &mut player, place, tab, target)?;
+                }
                 _ => {}
             }
             continue;
         }
         if mode == Mode::VideoView {
             match key.code {
+                KeyCode::Char('p' | 't') if !preview_video_url.is_empty() => {
+                    // One player at a time: the silent preview stops.
+                    if let Some(video) = &mut preview_video {
+                        video.pause();
+                    }
+                    status = play(
+                        terminal,
+                        &mut player,
+                        place,
+                        &tabs[active],
+                        Some(&preview_video_url),
+                    )?;
+                }
                 KeyCode::Esc | KeyCode::Char('q') => {
                     preview_token = preview_token.wrapping_add(1);
                     preview_loading = false;
@@ -1619,11 +1681,22 @@ pub fn run<B: Backend<Error = std::io::Error>>(
             }
             continue;
         }
+        let confirmed_clear = std::mem::take(&mut confirm_clear_cookies);
         if mode == Mode::Settings {
             match key.code {
+                KeyCode::Enter if setting_index == 8 => {
+                    if confirmed_clear {
+                        status = match cookies.clear(db) {
+                            Ok(()) => "Cookies cleared".into(),
+                            Err(e) => format!("Cookies were not cleared: {e:#}"),
+                        };
+                    } else {
+                        confirm_clear_cookies = true;
+                    }
+                }
                 KeyCode::Esc => mode = Mode::Browse,
                 KeyCode::Up | KeyCode::Char('k') => setting_index = setting_index.saturating_sub(1),
-                KeyCode::Down | KeyCode::Char('j') => setting_index = (setting_index + 1).min(7),
+                KeyCode::Down | KeyCode::Char('j') => setting_index = (setting_index + 1).min(8),
                 KeyCode::Enter => {
                     match setting_index {
                         0 | 1 | 6 => {
@@ -1771,6 +1844,21 @@ pub fn run<B: Backend<Error = std::io::Error>>(
                 video_selected = 0;
                 mode = Mode::Videos;
             }
+            KeyCode::Char('p' | 't') if !ctrl => {
+                status = play(terminal, &mut player, place, t, None)?
+            }
+            KeyCode::Char('P') if !ctrl => {
+                let link = t
+                    .page
+                    .links
+                    .get(t.link)
+                    .filter(|link| link.form.is_none() && !link.click_only)
+                    .map(|link| link.target.clone());
+                status = match link {
+                    Some(link) => play(terminal, &mut player, place, t, Some(&link))?,
+                    None => "Select a link with Tab before playing it in mpv".into(),
+                };
+            }
             KeyCode::Char('i') => {
                 image_selected = 0;
                 mode = Mode::Images;
@@ -1914,6 +2002,31 @@ pub fn run<B: Backend<Error = std::io::Error>>(
     }
     Ok(())
 }
+/// Play in the chosen place. Playing in this terminal returns when the user quits mpv.
+fn play<B: Backend<Error = std::io::Error>>(
+    terminal: &mut Terminal<B>,
+    player: &mut crate::player::Player,
+    place: crate::player::Place,
+    tab: &Tab,
+    target: Option<&str>,
+) -> Result<String> {
+    let played = crate::player::address(&tab.url, &tab.page.base_url, target).and_then(|address| {
+        match place {
+            crate::player::Place::Window => player.play(&address),
+            crate::player::Place::Terminal { .. } => {
+                let outcome = player.play_here(&address, place);
+                // The screen was cleared: forget what was drawn last, so that all of it is
+                // drawn again. `Terminal::clear` would ask the terminal for its cursor.
+                terminal.swap_buffers();
+                Ok(outcome?.unwrap_or_else(|| "Back from mpv".into()))
+            }
+        }
+    });
+    Ok(played.unwrap_or_else(|error| format!("Cannot play: {error:#}")))
+}
+/// Rows shown after the control a page moved the focus to.
+const FOCUS_CONTEXT: usize = 6;
+
 fn link_scroll(current: u16, line: usize, viewport: u16, total: usize) -> u16 {
     let height = usize::from(viewport.max(1));
     let maximum = total.saturating_sub(height).min(u16::MAX as usize);
@@ -1952,7 +2065,7 @@ fn image_reply_none() -> crate::protocol::Reply {
     crate::protocol::Reply {
         id: 0,
         navigation: None,
-        script_http: None,
+        script_http: Vec::new(),
         import_targets: Vec::new(),
         commits: Vec::new(),
         page: None,
@@ -1965,7 +2078,7 @@ fn image_reply(frame: metis_engine::media::Frame) -> crate::protocol::Reply {
     crate::protocol::Reply {
         id: 0,
         navigation: None,
-        script_http: None,
+        script_http: Vec::new(),
         import_targets: Vec::new(),
         commits: Vec::new(),
         page: None,
@@ -2207,6 +2320,19 @@ fn readable_on(background: Color) -> Color {
         Color::Rgb(255, 255, 255)
     }
 }
+/// Page text and backdrop. A page that sets text colors but no background relies
+/// on the web's white default; on a dark terminal its dark text would vanish. A
+/// page without any colors keeps the terminal's own.
+fn canvas_colors(page: &Page) -> (Option<Color>, Option<Color>) {
+    let text = color(&page.canvas.color);
+    let background = color(&page.canvas.background).or_else(|| {
+        // Only pages from the web: Metis's own home page has no address.
+        (!page.url.is_empty()
+            && (text.is_some() || page.runs.iter().any(|run| run.style.color.is_some())))
+        .then_some(Color::Rgb(255, 255, 255))
+    });
+    (text.or_else(|| background.map(readable_on)), background)
+}
 fn color(value: &Option<String>) -> Option<Color> {
     let (r, g, b) = metis_engine::colors::rgb(value.as_deref()?)?;
     Some(Color::Rgb(r, g, b))
@@ -2271,6 +2397,28 @@ fn find(tab: &mut Tab, query: &str, next: bool, status: &mut String) {
 }
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn colored_pages_without_a_background_use_the_web_default() {
+        let mut page = Page::default();
+        assert_eq!(canvas_colors(&page), (None, None));
+        page.canvas.color = Some("#333".into());
+        // The built-in home page keeps the terminal's background.
+        assert_eq!(canvas_colors(&page).1, None);
+        page.url = "https://example.com/".into();
+        assert_eq!(
+            canvas_colors(&page),
+            (
+                Some(Color::Rgb(51, 51, 51)),
+                Some(Color::Rgb(255, 255, 255))
+            )
+        );
+        page.canvas.background = Some("#000".into());
+        page.canvas.color = None;
+        assert_eq!(
+            canvas_colors(&page),
+            (Some(Color::Rgb(255, 255, 255)), Some(Color::Rgb(0, 0, 0)))
+        );
+    }
     #[test]
     fn colorless_text_gets_a_readable_foreground_on_its_background() {
         use ratatui::style::Color;

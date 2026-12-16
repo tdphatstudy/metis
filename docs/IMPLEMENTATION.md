@@ -1,3 +1,22 @@
+## Cookies, colors and application pages (2026-12-15)
+
+- The cookie jar now has per-site and total limits checked before saving, so one site can no longer stop navigation or block other sites' sign-ins. A full jar still rejects new cookies; Settings can clear all cookies.
+- Page colors map to the terminal palette with a contrast floor. DuckDuckGo results load their stylesheet and show one number per result.
+- Adding Intl, crypto random values, Blob and style sheet insertion lets uctalent.io/jobs start. Its job list also needed CORS preflight. YouTube search results lay out in rows after fixing the `flex` shorthand and `inline-flex`.
+- Live checks of these three sites were manual screenshots from one machine and are not regression evidence. The uctalent.io job list and YouTube search need expanded mode. YouTube search can still exhaust the 192 MiB JavaScript heap and show an empty page; the previous build did the same in one of three runs. YouTube playback remains unsupported: its player needs Media Source Extensions, which Metis does not have. In a check of 14 sites, a `Mozilla/5.0` style User-Agent opened no additional site, so the identity stays `Metis/<version>`.
+
+## Shared connections, parallel script requests and Custom Elements (2026-12-15)
+
+- The broker keeps two HTTP clients, with HTTP/2, for its lifetime: one for requests that may carry cookies, one for requests that never do. Before, every page, resource batch and script request opened its own TLS connection. Cookies and redirects are now decided per request in `src/network/exchange.rs`.
+- Script requests run on their own threads, at most eight per document, instead of one per 100 ms tick on the broker thread. Their limit is 30 s; it was 5 s, which cut off slow APIs.
+- Custom Elements, lazy `import()` and `element.click()` let the chat popup on tdphat.io.vn open, send a message and show the answer. Its answers also needed wrapping for `white-space: pre-wrap`.
+- Evidence: `tests/script_http.py` covers parallel, slow, stale, redirected and ordered requests, connection reuse, and a popup opened by a custom element after `import()`. Unit tests cover Custom Elements, imports, `click()` and `pre-wrap`.
+- Faster answers made long Wikipedia pages run out of JavaScript memory while a request was being delivered, which showed a renderer error. Delivery now recovers the way timers already did; a second failure keeps the last page readable.
+- Live timings, standard mode, median of four alternating runs on one unstable connection, before and after: tdphat.io.vn 3.2 s and 2.6 s, its second page 1.6 s and 0.8 s, Wikipedia "Go" 1.5 s and 0.7 s, Wikipedia "Rust" 1.7 s and 1.5 s, GitHub 4.2 s and 3.8 s. These are not regression evidence. One earlier run took 34.6 s for GitHub; a shared connection that died silently is the suspected cause. Connections now close after about 6 s without acknowledgement, but that failure was not reproduced.
+- YouTube still cannot play video. For the tested video every stream came without an address, with or without a browser-like User-Agent; only the segment protocol (SABR) used through Media Source Extensions was offered.
+- `p` and `P` hand a page, video or link to the user's mpv (`src/player.rs`). `tests/player.py` checks the started command with a stand-in for mpv. A manual run on one WSL2 machine (2026-12-16, mpv 0.37.0, yt-dlp 2026.12.12 with Node 22) opened the tested YouTube video with `p`: 1080p with sound, about 20 s from the key press to the sixth second of video, 11 of 300 frames dropped with software rendering. With default settings the same video failed because YouTube refused its direct streams (HTTP 403); preferring HLS in `mpv.conf` fixed it. Without a desktop the same video played inside a 130 x 50 pseudo-terminal in 24-bit and 256 colors: picture after 21 to 30 s, about 1 MB/s of terminal output, pause and quit worked and Metis redrew its page. The monochrome picture (libcaca) was hard to recognize. A real SSH session and a physical console were not tested.
+- Still open: one slow page load blocks loads in other tabs, because the broker thread is shared.
+
 ## Renderer deadlines, CSS imports and resource memory (2026-12-15)
 
 This checkpoint covers code through `935ca7b` on top of `99f1c26`. Earlier entries describe the builds tested at the time.
@@ -417,7 +436,12 @@ on top of it and the replay stayed at 26 lines. The offline request list then sh
 YouTube loads its `...base_module_set...es5` bundle, while with it the page asks for nothing beyond the player,
 which most likely means the modern path loads its application through ES module scripts (`type=module` or `import()`),
 which the runtime does not execute (this inference was not verified against YouTube's loader). Custom Elements, Shadow DOM and ES module scripts therefore have to arrive together for modern sites;
-`customElements`, `attachShadow`, `ElementInternals` and `<script type=module>` remain unsupported.
+`attachShadow` and `ElementInternals` remain unsupported.
+
+Update (2026-12-15): Custom Elements are now enabled, together with module scripts and imports fetched on demand. The `youtube@js`
+replay did not regress this time (439 words before, 432 after), and live pages in expanded mode, three alternating runs of 35 s each, showed:
+watch page 25, 25, 25 lines before and 24, 115, 113 after; search page 319, 229, 202 before and 371, 5, 383 after. The
+5-line run carried one warning and looks like the known heap exhaustion; its cause was not checked.
 
 ## ES module scripts: design notes (not implemented)
 

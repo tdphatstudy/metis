@@ -1,7 +1,10 @@
 //! Network broker: workers never receive sockets or cookie/database access.
+mod exchange;
 mod imports;
+mod script_http;
 use crate::{engine::Page, protocol::RenderRequest};
 use anyhow::{bail, Context, Result};
+use exchange::Exchange;
 use rusqlite::{Connection, OptionalExtension};
 use std::io::Read;
 use std::{path::Path, sync::Arc};
@@ -32,6 +35,50 @@ fn cors_grants_origin(headers: &reqwest::header::HeaderMap, origin: &str) -> boo
         .iter();
     let allowed = values.next().and_then(|value| value.to_str().ok());
     values.next().is_none() && allowed.is_some_and(|value| value == "*" || value == origin)
+}
+/// Credentialed requests need an exact origin and an explicit opt-in.
+fn cors_grants(headers: &reqwest::header::HeaderMap, origin: &str, credentialed: bool) -> bool {
+    if !cors_grants_origin(headers, origin) {
+        return false;
+    }
+    let single = |name| {
+        let mut values = headers.get_all(name).iter();
+        let value = values.next().and_then(|value| value.to_str().ok());
+        values.next().is_none().then_some(value).flatten()
+    };
+    !credentialed
+        || (single(reqwest::header::ACCESS_CONTROL_ALLOW_ORIGIN) == Some(origin)
+            && single(reqwest::header::ACCESS_CONTROL_ALLOW_CREDENTIALS) == Some("true"))
+}
+/// Headers another origin must approve before they are sent to it.
+fn needs_preflight(name: &str, value: &str) -> bool {
+    match name {
+        "range" => false,
+        "accept" => {
+            value.len() > 128 || value.bytes().any(|byte| b"\"():<>?@[\\]{}".contains(&byte))
+        }
+        _ => true,
+    }
+}
+fn preflight_grants(
+    headers: &reqwest::header::HeaderMap,
+    origin: &str,
+    credentialed: bool,
+    requested: &[&str],
+) -> bool {
+    let allowed = headers
+        .get_all(reqwest::header::ACCESS_CONTROL_ALLOW_HEADERS)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(','))
+        .map(str::trim)
+        .collect::<Vec<_>>();
+    cors_grants(headers, origin, credentialed)
+        && requested.iter().all(|name| {
+            allowed
+                .iter()
+                .any(|entry| entry.eq_ignore_ascii_case(name) || (!credentialed && *entry == "*"))
+        })
 }
 fn transport_failure(error: &anyhow::Error) -> Option<String> {
     let mut transport = false;
@@ -110,91 +157,6 @@ fn resource_encoding(content_type: &str) -> &'static encoding_rs::Encoding {
         })
         .unwrap_or(encoding_rs::UTF_8)
 }
-fn script_data_response(
-    target: &url::Url,
-    request: &crate::protocol::ScriptHttpRequest,
-    limit: usize,
-    consumed: &mut usize,
-) -> Result<crate::protocol::ScriptHttpResult> {
-    use base64::Engine as _;
-    let Some((metadata, encoded)) = target
-        .as_str()
-        .strip_prefix("data:")
-        .and_then(|s| s.split_once(','))
-    else {
-        bail!("Invalid data URL");
-    };
-    let (metadata, is_base64) = match metadata.rsplit_once(';') {
-        Some((mime, flag)) if flag.trim().eq_ignore_ascii_case("base64") => (mime.trim(), true),
-        _ => (metadata.trim(), false),
-    };
-    let mime = if metadata.len() <= 1024 && reqwest::header::HeaderValue::from_str(metadata).is_ok()
-    {
-        if metadata.starts_with(';') {
-            format!("text/plain{metadata}")
-        } else if metadata.contains('/') {
-            metadata.to_owned()
-        } else {
-            "text/plain;charset=US-ASCII".into()
-        }
-    } else {
-        "text/plain;charset=US-ASCII".into()
-    };
-    let mut bytes = Vec::with_capacity(encoded.len());
-    let mut input = encoded.as_bytes();
-    while let Some((&byte, rest)) = input.split_first() {
-        if byte == b'%' && rest.len() >= 2 {
-            let (high, low) = (
-                char::from(rest[0]).to_digit(16),
-                char::from(rest[1]).to_digit(16),
-            );
-            if let (Some(high), Some(low)) = (high, low) {
-                bytes.push((high * 16 + low) as u8);
-                input = &rest[2..];
-                continue;
-            }
-        }
-        bytes.push(byte);
-        input = rest;
-    }
-    if is_base64 {
-        bytes.retain(|byte| !byte.is_ascii_whitespace());
-        let decoder = base64::engine::GeneralPurpose::new(
-            &base64::alphabet::STANDARD,
-            base64::engine::GeneralPurposeConfig::new()
-                .with_decode_padding_mode(base64::engine::DecodePaddingMode::Indifferent)
-                .with_decode_allow_trailing_bits(true),
-        );
-        bytes = decoder.decode(bytes)?;
-    }
-    *consumed = bytes.len().min(limit);
-    if bytes.len() > limit {
-        bail!("Data URL response exceeds byte limit");
-    }
-    let (text, bytes_base64) = if request.binary {
-        (
-            String::new(),
-            Some(base64::engine::general_purpose::STANDARD.encode(bytes)),
-        )
-    } else {
-        let (text, _, _) = resource_encoding(&mime).decode(&bytes);
-        *consumed = (*consumed).max(text.len().min(limit));
-        if text.len() > limit {
-            bail!("Decoded data URL response exceeds byte limit");
-        }
-        (text.into_owned(), None)
-    };
-    Ok(crate::protocol::ScriptHttpResult {
-        id: request.id,
-        status: 200,
-        status_text: "OK".into(),
-        url: target.to_string(),
-        headers: [("content-type".into(), mime)].into(),
-        text,
-        bytes_base64,
-        ..Default::default()
-    })
-}
 /// Marks that a transfer is making progress; a transfer that stays silent for
 /// `STALL` is abandoned even though its own request ceiling is much longer.
 #[derive(Clone)]
@@ -248,13 +210,6 @@ fn guarded<T: Send + 'static>(
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => bail!("Request failed"),
         }
     }
-}
-fn read_counted_bytes(
-    response: reqwest::blocking::Response,
-    limit: usize,
-    consumed: &mut usize,
-) -> Result<Vec<u8>> {
-    read_active_bytes(response, limit, consumed, None)
 }
 fn read_active_bytes(
     response: reqwest::blocking::Response,
@@ -333,8 +288,10 @@ struct Cached {
     warnings: Vec<String>,
     script_http_requests: usize,
     module_requests: usize,
-    script_http_bytes: usize,
-    dynamic_script_bytes: usize,
+    script_http_bytes: Arc<std::sync::atomic::AtomicUsize>,
+    dynamic_script_bytes: Arc<std::sync::atomic::AtomicUsize>,
+    /// Tells documents apart when a tab or address is used again.
+    document: u64,
     script_realm: u64,
     script_posts: std::collections::BTreeMap<ScriptPost, u64>,
 }
@@ -368,6 +325,9 @@ pub struct Broker {
     download: Option<reqwest::blocking::Response>,
     chains: std::collections::BTreeMap<u64, (usize, std::time::Instant)>,
     resource_cache: crate::resource_cache::Cache,
+    clients: exchange::Clients,
+    transfers: script_http::Transfers,
+    documents: u64,
 }
 pub enum Outcome {
     Page(Box<Page>),
@@ -393,7 +353,7 @@ impl Broker {
             .query_row("SELECT data FROM cookie_store WHERE id=1", [], |r| r.get(0))
             .optional()?;
         let store = if let Some(data) = data {
-            if data.len() > 1_000_000 {
+            if data.len() > crate::cookies::MAX_BYTES {
                 bail!("Stored cookie data exceeds limit");
             }
             cookie_store::serde::json::load(&data[..])
@@ -401,7 +361,7 @@ impl Broker {
         } else {
             cookie_store::CookieStore::default()
         };
-        if store.iter_unexpired().count() > 512 {
+        if store.iter_unexpired().count() > crate::cookies::MAX_COOKIES {
             bail!("Stored cookie count exceeds quota");
         }
         Ok(Self {
@@ -417,6 +377,9 @@ impl Broker {
             download: None,
             chains: Default::default(),
             resource_cache: crate::resource_cache::Cache::open(profile),
+            clients: exchange::Clients::new()?,
+            transfers: Default::default(),
+            documents: 0,
         })
     }
     pub fn select(&mut self, key: (u64, u64)) {
@@ -440,6 +403,7 @@ impl Broker {
         self.download.take()
     }
     pub fn command(&mut self, command: crate::protocol::Command) -> Result<crate::protocol::Reply> {
+        let tick = matches!(&command, crate::protocol::Command::Tick { .. });
         let (width, user) = match &command {
             crate::protocol::Command::Event { width, .. }
             | crate::protocol::Command::Fields { width, .. } => (*width, true),
@@ -453,12 +417,9 @@ impl Broker {
                 .insert(self.key.0, (0, std::time::Instant::now()));
         }
         let mut reply = self.worker_command(command)?;
-        if let Some(request) = reply.script_http.take() {
-            let result = self.script_http(request);
-            let completed = self
-                .worker_command(crate::protocol::Command::CompleteScriptHttp { result, width })?;
-            reply.page = completed.page.or(reply.page);
-            reply.navigation = completed.navigation.or(reply.navigation);
+        self.start_script_http(std::mem::take(&mut reply.script_http));
+        if tick {
+            self.deliver_script_http(&mut reply, width)?;
         }
         self.follow_navigation(reply, width, 24)
     }
@@ -514,337 +475,6 @@ impl Broker {
             current.script_realm = current.script_realm.saturating_add(1);
         }
         Ok(reply)
-    }
-    fn script_http(
-        &mut self,
-        request: crate::protocol::ScriptHttpRequest,
-    ) -> crate::protocol::ScriptHttpResult {
-        use crate::protocol::{ScriptHttpResult, SCRIPT_HTTP_RESPONSE_LIMIT, SCRIPT_LOAD_LIMIT};
-        use reqwest::header::{HeaderName, HeaderValue};
-        let mut consumed = 0;
-        let id = request.id;
-        let loading_script = request.script.is_some();
-        let media_probe = request.media_probe;
-        let attempt = (|| -> Result<ScriptHttpResult> {
-            let cached = self
-                .cache
-                .get_mut(&self.key)
-                .context("No active script document")?;
-            let module_load = request.script.as_ref().is_some_and(|script| script.module);
-            if !cached.request.javascript
-                || (module_load
-                    && cached.module_requests >= crate::protocol::MODULE_LOADS_PER_DOCUMENT)
-                || (!module_load && cached.script_http_requests >= 64)
-            {
-                bail!("Script HTTP request limit");
-            }
-            if module_load {
-                cached.module_requests += 1;
-            } else {
-                cached.script_http_requests += 1;
-            }
-            request.validate()?;
-            let mut remaining =
-                (16 * SCRIPT_HTTP_RESPONSE_LIMIT).saturating_sub(cached.script_http_bytes);
-            if loading_script {
-                let initial = cached.request.resource_size();
-                let available = cached
-                    .request
-                    .limits
-                    .resource_bytes
-                    .saturating_sub(initial + cached.dynamic_script_bytes);
-                // Script chunks are bounded by the document's script budget
-                // rather than the smaller fetch/XHR allowance.
-                remaining = available;
-            }
-            if remaining == 0 {
-                bail!("Script HTTP response budget exceeded");
-            }
-            let document = url::Url::parse(&cached.url)?;
-            let policy = crate::csp::Policy::new(&cached.url, &cached.request.csp);
-            let base = request
-                .base
-                .as_ref()
-                .and_then(|value| document.join(value).ok())
-                .filter(|url| http_url(url).is_ok() && policy.base(url))
-                .unwrap_or_else(|| document.clone());
-            let mut target = base.join(&request.target)?;
-            target.set_fragment(None);
-            if target.scheme() == "data" {
-                if request.method != "GET" || loading_script || !policy.connect(&target) {
-                    bail!("Script data URL blocked");
-                }
-                return script_data_response(
-                    &target,
-                    &request,
-                    remaining.min(SCRIPT_HTTP_RESPONSE_LIMIT),
-                    &mut consumed,
-                );
-            }
-            http_url(&target)?;
-            if crate::blocklist::blocked(&target) {
-                bail!("Tracker request blocked");
-            }
-            let origin = document.origin();
-            let target_origin = target.origin();
-            let cross_origin = target_origin != origin;
-            let embedding = cross_origin
-                && request.script.as_ref().is_some_and(|script| {
-                    script.allow_embedding && script.integrity.is_none() && !request.allow_cors
-                });
-            let cors = cross_origin && !embedding;
-            let admit = |url: &url::Url| match &request.script {
-                Some(script) => policy.resource_integrity(
-                    url,
-                    true,
-                    script.nonce.as_deref(),
-                    script.integrity.as_deref(),
-                ),
-                None if media_probe => policy.media(url),
-                None => policy.connect(url),
-            };
-            if !admit(&target)
-                || (cross_origin
-                    && ((!request.allow_cors && !embedding)
-                        || !matches!(request.method.as_str(), "GET" | "HEAD")
-                        || (document.scheme() == "https" && target.scheme() != "https")
-                        || request.headers.iter().any(|(name, value)| {
-                            value.len() > 128
-                                || match name.as_str() {
-                                    "range" => false,
-                                    "accept" => {
-                                        value.bytes().any(|byte| b"\"():<>?@[\\]{}".contains(&byte))
-                                    }
-                                    _ => true,
-                                }
-                        })))
-            {
-                bail!("Script HTTP target blocked");
-            }
-            let timeout = if request.timeout_ms == 0 {
-                5000
-            } else {
-                request.timeout_ms.min(5000)
-            };
-            let allowed = origin.clone();
-            let redirected = Arc::new(std::sync::atomic::AtomicBool::new(false));
-            let followed = redirected.clone();
-            let mut client = http_client()
-                .timeout(std::time::Duration::from_millis(timeout.into()))
-                .redirect(reqwest::redirect::Policy::custom(move |attempt| {
-                    if cross_origin
-                        || loading_script
-                        || media_probe
-                        || attempt.previous().len() >= 5
-                        || http_url(attempt.url()).is_err()
-                        || attempt.url().origin() != allowed
-                        || !policy.connect(attempt.url())
-                    {
-                        attempt.error("Script HTTP redirect blocked")
-                    } else {
-                        followed.store(true, std::sync::atomic::Ordering::Relaxed);
-                        attempt.follow()
-                    }
-                }));
-            if !cross_origin && !request.omit_credentials {
-                client =
-                    client.cookie_provider(Arc::new(self.cookies.fork(Some(&cached.url), false)));
-            }
-            let client = client.build()?;
-            let target_url = target.to_string();
-            let mut outgoing = client.request(
-                reqwest::Method::from_bytes(request.method.as_bytes())?,
-                target,
-            );
-            for (name, value) in &request.headers {
-                outgoing = outgoing.header(
-                    HeaderName::from_bytes(name.as_bytes())?,
-                    HeaderValue::from_str(value)?,
-                );
-            }
-            if cors || request.method == "POST" {
-                outgoing = outgoing.header(reqwest::header::ORIGIN, origin.ascii_serialization());
-            }
-            if request.method == "POST" {
-                let fingerprint = ScriptPost {
-                    url: target_url,
-                    headers: request.headers.clone(),
-                    body: request.body.clone(),
-                };
-                if !request.interactive
-                    && cached
-                        .script_posts
-                        .get(&fingerprint)
-                        .is_some_and(|realm| *realm != cached.script_realm)
-                {
-                    bail!("Script POST already attempted before rebuilding the realm");
-                }
-                // Record the attempt before transmitting. A timeout cannot tell
-                // us whether the remote endpoint committed the request.
-                cached.script_posts.insert(fingerprint, cached.script_realm);
-            }
-            if let Some(body) = request.body {
-                if !request.headers.contains_key("content-type") {
-                    outgoing =
-                        outgoing.header(reqwest::header::CONTENT_TYPE, "text/plain;charset=UTF-8");
-                }
-                outgoing = outgoing.body(body);
-            }
-            let response = outgoing.send()?;
-            http_url(response.url())?;
-            if response.url().origin() != target_origin {
-                bail!("Script HTTP response origin mismatch");
-            }
-            if cors && !cors_grants_origin(response.headers(), &origin.ascii_serialization()) {
-                bail!("CORS response denied");
-            }
-            if embedding {
-                let mut policy = response
-                    .headers()
-                    .get_all("cross-origin-resource-policy")
-                    .iter();
-                if !policy.next().is_some_and(|value| value == "cross-origin")
-                    || policy.next().is_some()
-                {
-                    bail!("Script response did not grant cross-origin embedding");
-                }
-            }
-            let status = response.status();
-            if media_probe {
-                let mime = response
-                    .headers()
-                    .get(reqwest::header::CONTENT_TYPE)
-                    .and_then(|value| value.to_str().ok())
-                    .and_then(|value| value.split(';').next())
-                    .map(|value| value.trim().to_ascii_lowercase())
-                    .unwrap_or_default();
-                if !status.is_success()
-                    || !(mime.starts_with("audio/")
-                        || mime.starts_with("video/")
-                        || mime == "application/ogg")
-                {
-                    bail!("Media response rejected");
-                }
-            }
-            if loading_script {
-                let mime = response
-                    .headers()
-                    .get(reqwest::header::CONTENT_TYPE)
-                    .and_then(|value| value.to_str().ok())
-                    .and_then(|value| value.split(';').next())
-                    .unwrap_or("");
-                if !status.is_success()
-                    || !matches!(
-                        mime,
-                        "text/javascript"
-                            | "application/javascript"
-                            | "text/ecmascript"
-                            | "application/ecmascript"
-                    )
-                {
-                    bail!("Dynamic script response rejected");
-                }
-            }
-            let url = response.url().to_string();
-            let mut headers = std::collections::BTreeMap::<String, String>::new();
-            for (name, value) in response.headers() {
-                let name = name.as_str();
-                if name.len() > 64 || matches!(name, "set-cookie" | "set-cookie2") {
-                    continue;
-                }
-                if cors
-                    && !matches!(
-                        name,
-                        "cache-control"
-                            | "content-language"
-                            | "content-length"
-                            | "content-type"
-                            | "expires"
-                            | "last-modified"
-                            | "pragma"
-                    )
-                    && !response
-                        .headers()
-                        .get_all(reqwest::header::ACCESS_CONTROL_EXPOSE_HEADERS)
-                        .iter()
-                        .filter_map(|value| value.to_str().ok())
-                        .flat_map(|value| value.split(','))
-                        .any(|header| {
-                            header.trim() == "*" || header.trim().eq_ignore_ascii_case(name)
-                        })
-                {
-                    continue;
-                }
-                let Ok(value) = value.to_str() else { continue };
-                if value.len() > 2048 {
-                    continue;
-                }
-                if let Some(previous) = headers.get_mut(name) {
-                    if previous.len() + value.len() + 2 <= 2048 {
-                        previous.push_str(", ");
-                        previous.push_str(value);
-                    }
-                } else if headers.len() < 32 {
-                    headers.insert(name.to_owned(), value.to_owned());
-                }
-            }
-            let limit = remaining.min(if loading_script {
-                SCRIPT_LOAD_LIMIT
-            } else {
-                SCRIPT_HTTP_RESPONSE_LIMIT
-            });
-            let (text, bytes_base64) = if request.binary {
-                use base64::Engine as _;
-                let bytes = read_counted_bytes(response, limit, &mut consumed)?;
-                (
-                    String::new(),
-                    Some(base64::engine::general_purpose::STANDARD.encode(bytes)),
-                )
-            } else {
-                (read_counted(response, limit, &mut consumed)?, None)
-            };
-            if request
-                .script
-                .as_ref()
-                .and_then(|script| script.integrity.as_deref())
-                .is_some_and(|integrity| !crate::csp::integrity_matches(integrity, &text))
-            {
-                bail!("Dynamic script integrity mismatch");
-            }
-            Ok(ScriptHttpResult {
-                id: request.id,
-                status: status.as_u16(),
-                status_text: status.canonical_reason().unwrap_or_default().into(),
-                url,
-                headers,
-                text,
-                bytes_base64,
-                timed_out: false,
-                redirected: redirected.load(std::sync::atomic::Ordering::Relaxed),
-                cors,
-                muted_script_errors: embedding,
-            })
-        })();
-        if let Some(cached) = self.cache.get_mut(&self.key) {
-            cached.script_http_bytes += consumed;
-            if loading_script {
-                cached.dynamic_script_bytes += consumed;
-            }
-        }
-        let attempt = attempt.and_then(|result| {
-            result.validate()?;
-            Ok(result)
-        });
-        attempt.unwrap_or_else(|error| ScriptHttpResult {
-            id,
-            timed_out: error
-                .downcast_ref::<reqwest::Error>()
-                .is_some_and(reqwest::Error::is_timeout)
-                || error
-                    .downcast_ref::<std::io::Error>()
-                    .is_some_and(|err| err.kind() == std::io::ErrorKind::TimedOut),
-            ..Default::default()
-        })
     }
     fn navigation_target(
         cached: &Cached,
@@ -939,7 +569,7 @@ impl Broker {
                             prevented: true,
                             error: None,
                             navigation: self.navigation.take(),
-                            script_http: None,
+                            script_http: Vec::new(),
                             import_targets: Vec::new(),
                             commits: Vec::new(),
                         },
@@ -991,7 +621,7 @@ impl Broker {
         }
         reply.prevented |= !self.commits.is_empty();
         reply.commits = self.take_commits();
-        self.save_cookies()?;
+        self.save_cookies(reply.page.as_mut());
         Ok(reply)
     }
     pub fn load(
@@ -1086,7 +716,7 @@ impl Broker {
                 }
             }
         }
-        let result = match result {
+        match result {
             Ok(Outcome::Page(page)) => {
                 let reply = crate::protocol::Reply {
                     id: 0,
@@ -1095,7 +725,7 @@ impl Broker {
                     prevented: false,
                     error: None,
                     navigation: self.navigation.take(),
-                    script_http: None,
+                    script_http: Vec::new(),
                     import_targets: Vec::new(),
                     commits: Vec::new(),
                 };
@@ -1105,25 +735,20 @@ impl Broker {
                     reply.page.context("Missing navigation page")?,
                 )))
             }
-            other => other,
-        };
-        self.save_cookies()?;
-        result
-    }
-    fn save_cookies(&self) -> Result<()> {
-        let store = self
-            .cookies
-            .store
-            .lock()
-            .map_err(|_| anyhow::anyhow!("Cookie store lock failed"))?;
-        let mut data = Vec::new();
-        cookie_store::serde::json::save(&store, &mut data)
-            .map_err(|_| anyhow::anyhow!("Cannot serialize cookies"))?;
-        if data.len() > 1_000_000 {
-            bail!("Cookie storage quota exceeded");
+            other => {
+                self.save_cookies(None);
+                other
+            }
         }
-        self.db.execute("INSERT INTO cookie_store(id,data) VALUES(1,?1) ON CONFLICT(id) DO UPDATE SET data=excluded.data",rusqlite::params![data]).context("Cannot save profile cookies")?;
-        Ok(())
+    }
+    /// Failing to save cookies must not take away the page that set them.
+    fn save_cookies(&self, page: Option<&mut Page>) {
+        if let (Err(error), Some(page)) = (self.cookies.persist(&self.db), page) {
+            page.warnings.push(format!(
+                "Cookies were not saved and may be lost on exit: {}",
+                crate::clean(&error.to_string())
+            ));
+        }
     }
     fn image_frame(
         &mut self,
@@ -1202,23 +827,22 @@ impl Broker {
             http_url(&target)?;
             let jar = Arc::new(self.cookies.fork(Some(&cached.url), false));
             let redirect_policy = policy.clone();
-            let client = http_client()
-                .cookie_provider(jar)
-                .timeout(std::time::Duration::from_secs(10))
-                .redirect(reqwest::redirect::Policy::custom(move |attempt| {
-                    if attempt.previous().len() >= 5
-                        || http_url(attempt.url()).is_err()
-                        || !redirect_policy.image(attempt.url())
-                    {
-                        attempt.error("Image redirect blocked")
-                    } else {
-                        attempt.follow()
-                    }
-                }))
-                .build()?;
-            let result = client.get(target).send();
-            self.save_cookies()?;
-            read_image(result?.error_for_status()?)?
+            let result = Exchange::new(
+                &self.clients.site,
+                reqwest::Method::GET,
+                target,
+                std::time::Duration::from_secs(10),
+            )
+            .cookies(jar)
+            .follow(move |next| {
+                if http_url(next).is_err() || !redirect_policy.image(next) {
+                    bail!("Image redirect blocked");
+                }
+                Ok(())
+            })
+            .send();
+            self.save_cookies(None);
+            read_image(result?.response.error_for_status()?)?
         };
         self.remember_image(bytes, address.into(), columns, rows)
     }
@@ -1240,23 +864,22 @@ impl Broker {
         }
         let redirects = policy.clone();
         let jar = Arc::new(self.cookies.fork(Some(&cached.url), false));
-        let client = http_client()
-            .cookie_provider(jar)
-            .timeout(std::time::Duration::from_secs(10))
-            .redirect(reqwest::redirect::Policy::custom(move |attempt| {
-                if attempt.previous().len() >= 5
-                    || http_url(attempt.url()).is_err()
-                    || !redirects.media(attempt.url())
-                {
-                    attempt.error("Video redirect blocked")
-                } else {
-                    attempt.follow()
-                }
-            }))
-            .build()?;
-        let result = client.get(target).send();
-        self.save_cookies()?;
-        let response = result?.error_for_status()?;
+        let result = Exchange::new(
+            &self.clients.site,
+            reqwest::Method::GET,
+            target,
+            std::time::Duration::from_secs(10),
+        )
+        .cookies(jar)
+        .follow(move |next| {
+            if http_url(next).is_err() || !redirects.media(next) {
+                bail!("Video redirect blocked");
+            }
+            Ok(())
+        })
+        .send();
+        self.save_cookies(None);
+        let response = result?.response.error_for_status()?;
         let mime = response
             .headers()
             .get("content-type")
@@ -1316,10 +939,6 @@ impl Broker {
         };
         // HTTP requests omit fragments, but the committed document URL retains
         // the initiating fragment (or an explicit redirect fragment).
-        let fragment = Arc::new(std::sync::Mutex::new(url.fragment().map(str::to_owned)));
-        let redirects_fragment = fragment.clone();
-        let redirected = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let redirect_signal = redirected.clone();
         let timeout = self
             .chains
             .get(&self.key.0)
@@ -1329,55 +948,59 @@ impl Broker {
         if timeout.is_zero() {
             bail!("Automatic navigation deadline exceeded");
         }
-        let client = http_client()
-            .cookie_provider(self.cookies.clone())
-            .timeout(timeout)
-            .redirect(reqwest::redirect::Policy::custom(move |attempt| {
-                redirect_signal.store(true, std::sync::atomic::Ordering::Relaxed);
-                if let Some(value) = attempt.url().fragment() {
-                    if let Ok(mut fragment) = redirects_fragment.lock() {
-                        *fragment = Some(value.to_owned());
-                    }
-                }
-                if attempt.previous().len() >= 5 {
-                    attempt.error("Redirect limit exceeded")
-                } else if http_url(attempt.url()).is_err()
-                    || form_origin
-                        .as_ref()
-                        .is_some_and(|origin| *origin != attempt.url().origin())
-                {
-                    attempt.error("Disallowed redirect")
+        let (method, body) = match &submission {
+            Some(form) => {
+                let encoded = url::form_urlencoded::Serializer::new(String::new())
+                    .extend_pairs(&form.fields)
+                    .finish();
+                if form.method == "POST" {
+                    (reqwest::Method::POST, Some(encoded))
                 } else {
-                    attempt.follow()
+                    url.set_query(Some(&encoded));
+                    (reqwest::Method::GET, None)
                 }
-            }))
-            .build()?;
-        let request = if let Some(form) = &submission {
-            if form.method == "POST" {
-                client
-                    .post(url)
-                    .header(
-                        "Origin",
-                        url::Url::parse(&form.source)?
-                            .origin()
-                            .ascii_serialization(),
-                    )
-                    .form(&form.fields)
-            } else {
-                url.set_query(None);
-                url.query_pairs_mut().extend_pairs(&form.fields);
-                client.get(url)
             }
-        } else {
-            client.get(url)
+            None => (reqwest::Method::GET, None),
         };
+        let mut exchange = Exchange::new(&self.clients.site, method, url, timeout)
+            .cookies(self.cookies.clone())
+            .header(
+                reqwest::header::ACCEPT,
+                "text/html,application/xhtml+xml,*/*;q=0.8",
+            )?;
+        if let Some(body) = body {
+            if let Some(origin) = &form_origin {
+                exchange =
+                    exchange.header(reqwest::header::ORIGIN, &origin.ascii_serialization())?;
+            }
+            exchange = exchange
+                .header(
+                    reqwest::header::CONTENT_TYPE,
+                    "application/x-www-form-urlencoded",
+                )?
+                .body(body.into_bytes());
+        }
+        let exchange = exchange.follow(move |next| {
+            if http_url(next).is_err()
+                || form_origin
+                    .as_ref()
+                    .is_some_and(|origin| *origin != next.origin())
+            {
+                bail!("Disallowed redirect");
+            }
+            Ok(())
+        });
         let navigation_start = std::time::Instant::now();
         let time_origin_ms = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .ok()
             .and_then(|duration| u64::try_from(duration.as_millis()).ok());
         let elapsed_ms = || navigation_start.elapsed().as_millis().min(120_000) as u32;
-        let response = request.send()?;
+        let exchange::Answer {
+            response,
+            redirected,
+            fragment,
+        } = exchange.send()?;
         let response_start_ms = elapsed_ms();
         let status = response.status();
         if response
@@ -1389,9 +1012,7 @@ impl Broker {
             return Ok(Outcome::Download(response.error_for_status()?));
         }
         let mut final_url = response.url().clone();
-        if let Ok(fragment) = fragment.lock() {
-            final_url.set_fragment(fragment.as_deref());
-        }
+        final_url.set_fragment(fragment.as_deref());
         http_url(&final_url)?;
         let headers: Vec<String> = response
             .headers()
@@ -1491,20 +1112,6 @@ impl Broker {
         };
         self.cookies.context(Some(final_url.as_str()), false, true);
         let allowed_origin = final_url.origin();
-        let resource_client = http_client()
-            .cookie_provider(self.cookies.clone())
-            .connect_timeout(std::time::Duration::from_secs(10))
-            .redirect(reqwest::redirect::Policy::custom(move |attempt| {
-                if attempt.previous().len() >= 5
-                    || http_url(attempt.url()).is_err()
-                    || attempt.url().origin() != allowed_origin
-                {
-                    attempt.error("Resource redirect blocked")
-                } else {
-                    attempt.follow()
-                }
-            }))
-            .build()?;
         let start = std::time::Instant::now();
         let mut total = 0;
         let mut warnings = Vec::new();
@@ -1570,16 +1177,7 @@ impl Broker {
             steps.push(Step::Fetch(jobs.len()));
             jobs.push((index, target, cross_origin));
         }
-        let anonymous_client = if jobs.iter().any(|job| job.2) {
-            Some(
-                http_client()
-                    .connect_timeout(std::time::Duration::from_secs(10))
-                    .redirect(reqwest::redirect::Policy::none())
-                    .build()?,
-            )
-        } else {
-            None
-        };
+        let (clients, cookies) = (&self.clients, &self.cookies);
         let resource_cache = &self.resource_cache;
         let resource_bytes = self.limits.resource_bytes;
         let limit_mode = self.limits.mode;
@@ -1616,7 +1214,18 @@ impl Broker {
                             bail!("Document resource deadline exceeded");
                         }
                         let now = crate::resource_cache::unix_now();
-                        let cache_key = target.as_str();
+                        // Stylesheets linked without `crossorigin` load as on the web:
+                        // no cookies, no Origin, and no permission needed, because page
+                        // scripts cannot read them. They are cached apart from responses
+                        // that did grant access.
+                        let needs_grant =
+                            cross_origin && (resource.cors || resource.integrity.is_some());
+                        let cache_key = if cross_origin && !needs_grant {
+                            format!("no-cors {target}")
+                        } else {
+                            target.to_string()
+                        };
+                        let cache_key = cache_key.as_str();
                         let looked_up = resource_cache.lookup(&document_origin, cache_key, now);
                         let check_mime = |mime: &str| -> Result<()> {
                             if resource.script
@@ -1667,34 +1276,37 @@ impl Broker {
                             crate::resource_cache::Lookup::Miss => None,
                         };
                         let expected_origin = target.origin();
-                        let outgoing = if cross_origin {
-                            anonymous_client
-                                .as_ref()
-                                .expect("client initialized")
-                                .get(target.clone())
-                                .header(reqwest::header::ORIGIN, &document_origin)
+                        let client = if cross_origin {
+                            &clients.anonymous
                         } else {
-                            resource_client.get(target.clone())
+                            &clients.site
                         };
-                        let outgoing = match &stale {
-                            Some(entry) => {
-                                let mut outgoing = outgoing;
-                                if let Some(etag) = &entry.meta.etag {
-                                    outgoing =
-                                        outgoing.header(reqwest::header::IF_NONE_MATCH, etag);
-                                }
-                                if let Some(modified) = &entry.meta.last_modified {
-                                    outgoing = outgoing
-                                        .header(reqwest::header::IF_MODIFIED_SINCE, modified);
-                                }
-                                outgoing
+                        let mut outgoing =
+                            Exchange::new(client, reqwest::Method::GET, target.clone(), remaining);
+                        if needs_grant {
+                            outgoing =
+                                outgoing.header(reqwest::header::ORIGIN, &document_origin)?;
+                        }
+                        // Another origin's redirect is never followed.
+                        if !cross_origin {
+                            outgoing = outgoing
+                                .cookies(cookies.clone())
+                                .follow(same_origin_redirects(&allowed_origin));
+                        }
+                        if let Some(entry) = &stale {
+                            if let Some(etag) = &entry.meta.etag {
+                                outgoing = outgoing.header(reqwest::header::IF_NONE_MATCH, etag)?;
                             }
-                            None => outgoing,
-                        };
+                            if let Some(modified) = &entry.meta.last_modified {
+                                outgoing = outgoing
+                                    .header(reqwest::header::IF_MODIFIED_SINCE, modified)?;
+                            }
+                        }
                         let response = guarded(STALL, move |activity| {
                             activity.touch();
-                            outgoing.timeout(remaining).send()
-                        })??;
+                            outgoing.send()
+                        })??
+                        .response;
                         if let (Some(entry), reqwest::StatusCode::NOT_MODIFIED) =
                             (stale, response.status())
                         {
@@ -1730,7 +1342,9 @@ impl Broker {
                             if response.status().is_redirection() {
                                 bail!("Cross-origin stylesheet redirect blocked");
                             }
-                            if !cors_grants_origin(response.headers(), &document_origin) {
+                            if needs_grant
+                                && !cors_grants_origin(response.headers(), &document_origin)
+                            {
                                 bail!("CORS stylesheet response denied");
                             }
                         }
@@ -1853,7 +1467,8 @@ impl Broker {
                 .filter_map(|r| Some((r.target.clone(), resource_base.join(&r.target).ok()?)))
                 .collect();
             let mut fetcher = imports::ImportFetcher {
-                client: &resource_client,
+                client: &self.clients.site,
+                cookies: &self.cookies,
                 policy: &policy,
                 cache: &self.resource_cache,
                 partition: &document_origin,
@@ -1880,9 +1495,7 @@ impl Broker {
             }
         }
         request.javascript = javascript && is_html;
-        if let Some(time_origin_ms) = time_origin_ms.filter(|_| {
-            request.javascript && !redirected.load(std::sync::atomic::Ordering::Relaxed)
-        }) {
+        if let Some(time_origin_ms) = time_origin_ms.filter(|_| request.javascript && !redirected) {
             request.navigation_timing = Some(crate::protocol::NavigationTiming {
                 time_origin_ms,
                 response_start_ms,
@@ -1903,6 +1516,7 @@ impl Broker {
             }
         }
         self.active = Some((self.key, worker));
+        self.documents += 1;
         self.cache.retain(|(id, _), _| *id != self.key.0);
         self.images.retain(|(id, _), _| *id != self.key.0);
         self.cache.insert(
@@ -1913,8 +1527,9 @@ impl Broker {
                 warnings: warnings.clone(),
                 script_http_requests: 0,
                 module_requests: 0,
-                script_http_bytes: 0,
-                dynamic_script_bytes: 0,
+                script_http_bytes: Default::default(),
+                dynamic_script_bytes: Default::default(),
+                document: self.documents,
                 script_realm: 0,
                 script_posts: Default::default(),
             },
@@ -1926,6 +1541,16 @@ impl Broker {
         page.url = final_url.into();
         page.validate()?;
         Ok(Outcome::Page(Box::new(page)))
+    }
+}
+
+fn same_origin_redirects(origin: &url::Origin) -> impl Fn(&url::Url) -> Result<()> + Send {
+    let origin = origin.clone();
+    move |next| {
+        if http_url(next).is_err() || next.origin() != origin {
+            bail!("Resource redirect blocked");
+        }
+        Ok(())
     }
 }
 
@@ -2020,8 +1645,9 @@ mod navigation_tests {
             warnings: vec![],
             script_http_requests: 0,
             module_requests: 0,
-            script_http_bytes: 0,
-            dynamic_script_bytes: 0,
+            script_http_bytes: Default::default(),
+            dynamic_script_bytes: Default::default(),
+            document: 0,
             script_realm: 0,
             script_posts: Default::default(),
         }

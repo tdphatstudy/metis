@@ -146,7 +146,7 @@
       define(queue,queue.length,{value:{
         id,method:state.method,target:state.target,base,headers:state.requestHeaders,body,
         timeout_ms:state.timeout,interactive,binary:state.type==='arraybuffer',
-        allow_cors:!state.credentials && !state.sameOrigin,omit_credentials:state.omitCredentials===true
+        allow_cors:!state.sameOrigin,omit_credentials:state.omitCredentials===true,include_credentials:state.credentials
       },writable:true,configurable:true});
       fire(this,'loadstart');
     }
@@ -215,6 +215,6 @@
       apply(sendRequest,request,[body]);
     },
     reserveRequest:()=>sequence<64 ? ++sequence : null,
-    take,complete,activate:()=>{interactive=true;},pending:()=>queue.length>0
+    take,complete,activate:()=>{interactive=true;},pending:()=>queue.length>0 || apply(size,active,[])>0
   };
 })

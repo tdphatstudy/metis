@@ -1,4 +1,4 @@
-use ratatui::style::Color;
+use ratatui::{buffer::Buffer, layout::Rect, style::Color};
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Depth {
     Mono,
@@ -12,14 +12,19 @@ impl Depth {
             &std::env::var("TERM").unwrap_or_default(),
             &std::env::var("COLORTERM").unwrap_or_default(),
             std::env::var_os("NO_COLOR").is_some(),
+            std::env::var_os("WT_SESSION").is_some(),
         )
     }
-    fn from_values(term: &str, colorterm: &str, no_color: bool) -> Self {
+    fn from_values(term: &str, colorterm: &str, no_color: bool, windows_terminal: bool) -> Self {
         if no_color || term == "dumb" || term.starts_with("vt") {
             Self::Mono
         } else if term == "linux" {
             Self::Ansi16
-        } else if matches!(colorterm, "truecolor" | "24bit") || term.ends_with("-direct") {
+        } else if matches!(colorterm, "truecolor" | "24bit") || term.ends_with("-direct")
+            // Windows Terminal supports RGB but does not set COLORTERM. Inside
+            // tmux or screen TERM differs and RGB may not pass through.
+            || (windows_terminal && term.starts_with("xterm"))
+        {
             Self::TrueColor
         } else if term.contains("256color") {
             Self::Ansi256
@@ -37,57 +42,216 @@ impl Depth {
         if self == Self::TrueColor {
             return Some(color);
         }
-        if self == Self::Ansi256 {
-            let cube = |v: u8| ((v as u32 * 5 + 127) / 255) as u8;
-            return Some(Color::Indexed(16 + 36 * cube(r) + 6 * cube(g) + cube(b)));
-        }
-        let palette = [
-            (Color::Black, (0, 0, 0)),
-            (Color::Red, (128, 0, 0)),
-            (Color::Green, (0, 128, 0)),
-            (Color::Yellow, (128, 128, 0)),
-            (Color::Blue, (0, 0, 128)),
-            (Color::Magenta, (128, 0, 128)),
-            (Color::Cyan, (0, 128, 128)),
-            (Color::Gray, (192, 192, 192)),
-            (Color::DarkGray, (128, 128, 128)),
-            (Color::LightRed, (255, 0, 0)),
-            (Color::LightGreen, (0, 255, 0)),
-            (Color::LightYellow, (255, 255, 0)),
-            (Color::LightBlue, (0, 0, 255)),
-            (Color::LightMagenta, (255, 0, 255)),
-            (Color::LightCyan, (0, 255, 255)),
-            (Color::White, (255, 255, 255)),
-        ];
-        palette
-            .into_iter()
-            .min_by_key(|(_, (pr, pg, pb))| {
-                let dr = r as i32 - pr;
-                let dg = g as i32 - pg;
-                let db = b as i32 - pb;
-                dr * dr + dg * dg + db * db
-            })
-            .map(|(color, _)| color)
+        Some(self.nearest((r, g, b)).0)
     }
+    /// The closest color this terminal can show, and the RGB value it shows.
+    fn nearest(self, color: Rgb) -> (Color, Rgb) {
+        let (r, g, b) = color;
+        match self {
+            Self::Ansi256 => {
+                let level = |v: u8| {
+                    (0..6)
+                        .min_by_key(|&i| CUBE[i].abs_diff(v))
+                        .unwrap_or_default()
+                };
+                let (ri, gi, bi) = (level(r), level(g), level(b));
+                let cube = (CUBE[ri], CUBE[gi], CUBE[bi]);
+                let mean = (u16::from(r) + u16::from(g) + u16::from(b)) / 3;
+                let step = (mean.saturating_sub(3) / 10).min(23) as u8;
+                let gray = (8 + 10 * step, 8 + 10 * step, 8 + 10 * step);
+                if distance(color, gray) < distance(color, cube) {
+                    (Color::Indexed(232 + step), gray)
+                } else {
+                    (Color::Indexed((16 + 36 * ri + 6 * gi + bi) as u8), cube)
+                }
+            }
+            Self::Ansi16 => ANSI16
+                .into_iter()
+                .min_by_key(|(_, shown)| distance(color, *shown))
+                .unwrap_or((Color::White, (255, 255, 255))),
+            Self::Mono | Self::TrueColor => (Color::Rgb(r, g, b), color),
+        }
+    }
+    /// Text color for a backdrop, after both were reduced to what the terminal
+    /// shows. Reduction may merge two distinct colors, and some pages choose
+    /// faint text, so the color moves toward black or white until it is legible.
+    fn readable(self, text: Rgb, backdrop: Rgb, shown: Rgb) -> Color {
+        use metis_engine::colors::contrast;
+        let wanted = contrast(text, backdrop).clamp(MIN_CONTRAST, GOOD_CONTRAST);
+        let black = contrast((0, 0, 0), shown) > contrast((255, 255, 255), shown);
+        let end = if black { 0.0 } else { 255.0 };
+        for step in 0..=10 {
+            let mix = |v: u8| (f32::from(v) + (end - f32::from(v)) * step as f32 / 10.0) as u8;
+            let (color, value) = self.nearest((mix(text.0), mix(text.1), mix(text.2)));
+            if contrast(value, shown) >= wanted {
+                return color;
+            }
+        }
+        self.nearest(if black { (0, 0, 0) } else { (255, 255, 255) })
+            .0
+    }
+    /// Reduces a painted page area from RGB to this terminal's colors.
+    pub fn settle(self, buffer: &mut Buffer, area: Rect) {
+        if self == Self::Mono {
+            return;
+        }
+        // A screen repeats few color pairs; blank cells need no text color.
+        let mut seen = std::collections::HashMap::new();
+        for position in area.intersection(buffer.area).positions() {
+            let cell = &mut buffer[position];
+            let decoration = cell
+                .symbol()
+                .chars()
+                .all(|c| c.is_whitespace() || ('\u{2500}'..='\u{259f}').contains(&c));
+            let key = (cell.fg, cell.bg, decoration);
+            let (fg, bg) = *seen.entry(key).or_insert_with(|| {
+                let shown = match key.1 {
+                    Color::Rgb(r, g, b) => Some(((r, g, b), self.nearest((r, g, b)))),
+                    _ => None,
+                };
+                let fg = match (key.0, shown) {
+                    (Color::Rgb(r, g, b), Some((backdrop, (_, shown)))) if !decoration => {
+                        self.readable((r, g, b), backdrop, shown)
+                    }
+                    (Color::Rgb(r, g, b), _) => self.nearest((r, g, b)).0,
+                    (other, _) => other,
+                };
+                (fg, shown.map_or(key.1, |(_, (color, _))| color))
+            });
+            cell.fg = fg;
+            cell.bg = bg;
+        }
+    }
+}
+type Rgb = (u8, u8, u8);
+/// Faint page text is raised to the first ratio; contrast a page did provide is
+/// kept up to the second. They are the WCAG minimums for large and body text.
+const MIN_CONTRAST: f32 = 3.0;
+const GOOD_CONTRAST: f32 = 4.5;
+/// Channel levels of the xterm 6x6x6 color cube. They are not evenly spaced.
+const CUBE: [u8; 6] = [0, 95, 135, 175, 215, 255];
+const ANSI16: [(Color, Rgb); 16] = [
+    (Color::Black, (0, 0, 0)),
+    (Color::Red, (128, 0, 0)),
+    (Color::Green, (0, 128, 0)),
+    (Color::Yellow, (128, 128, 0)),
+    (Color::Blue, (0, 0, 128)),
+    (Color::Magenta, (128, 0, 128)),
+    (Color::Cyan, (0, 128, 128)),
+    (Color::Gray, (192, 192, 192)),
+    (Color::DarkGray, (128, 128, 128)),
+    (Color::LightRed, (255, 0, 0)),
+    (Color::LightGreen, (0, 255, 0)),
+    (Color::LightYellow, (255, 255, 0)),
+    (Color::LightBlue, (0, 0, 255)),
+    (Color::LightMagenta, (255, 0, 255)),
+    (Color::LightCyan, (0, 255, 255)),
+    (Color::White, (255, 255, 255)),
+];
+/// "Redmean" distance: close to perceived difference without leaving integers.
+fn distance(a: Rgb, b: Rgb) -> i32 {
+    let mean = (i32::from(a.0) + i32::from(b.0)) / 2;
+    let d = |x: u8, y: u8| (i32::from(x) - i32::from(y)).pow(2);
+    (((512 + mean) * d(a.0, b.0)) >> 8) + 4 * d(a.1, b.1) + (((767 - mean) * d(a.2, b.2)) >> 8)
 }
 #[cfg(test)]
 mod tests {
     use super::*;
     #[test]
     fn capabilities_and_quantization() {
-        assert_eq!(Depth::from_values("linux", "", false), Depth::Ansi16);
+        assert_eq!(Depth::from_values("linux", "", false, false), Depth::Ansi16);
         assert_eq!(
-            Depth::from_values("xterm-256color", "", false),
+            Depth::from_values("xterm-256color", "", false, false),
             Depth::Ansi256
         );
         assert_eq!(
-            Depth::from_values("xterm", "truecolor", false),
+            Depth::from_values("xterm", "truecolor", false, false),
             Depth::TrueColor
         );
-        assert_eq!(Depth::from_values("xterm", "truecolor", true), Depth::Mono);
+        assert_eq!(
+            Depth::from_values("xterm", "truecolor", true, false),
+            Depth::Mono
+        );
         assert_eq!(Depth::Mono.color(Color::Red), None);
         assert!(
             matches!(Depth::Ansi16.color(Color::Rgb(20,40,60)),Some(c) if !matches!(c,Color::Rgb(..)|Color::Indexed(..)))
+        );
+    }
+    #[test]
+    fn windows_terminal_shows_rgb_except_inside_multiplexers() {
+        let depth = |term| Depth::from_values(term, "", false, true);
+        assert_eq!(depth("xterm-256color"), Depth::TrueColor);
+        assert_eq!(depth("tmux-256color"), Depth::Ansi256);
+        assert_eq!(
+            Depth::from_values("xterm-256color", "", true, true),
+            Depth::Mono
+        );
+    }
+    #[test]
+    fn palette_reduction_uses_the_real_cube_levels_and_gray_ramp() {
+        let shown = |color| Depth::Ansi256.nearest(color).1;
+        // Even spacing mapped #333 to level one, which is displayed as #5f5f5f.
+        assert_eq!(shown((51, 51, 51)), (48, 48, 48));
+        assert_eq!(shown((245, 245, 245)), (238, 238, 238));
+        assert_eq!(shown((255, 255, 255)), (255, 255, 255));
+        assert_eq!(shown((0, 95, 215)), (0, 95, 215));
+        for value in 0..=255u8 {
+            let gray = shown((value, value, value)).0;
+            assert!(gray.abs_diff(value) <= 11, "{value} {gray}");
+        }
+    }
+    fn settled(depth: Depth, symbol: &str, fg: Rgb, bg: Rgb) -> (Color, Color) {
+        let area = Rect::new(0, 0, 1, 1);
+        let mut buffer = Buffer::empty(area);
+        buffer[(0, 0)]
+            .set_symbol(symbol)
+            .set_fg(Color::Rgb(fg.0, fg.1, fg.2))
+            .set_bg(Color::Rgb(bg.0, bg.1, bg.2));
+        depth.settle(&mut buffer, area);
+        (buffer[(0, 0)].fg, buffer[(0, 0)].bg)
+    }
+    fn value(color: Color) -> Rgb {
+        match color {
+            Color::Rgb(r, g, b) => (r, g, b),
+            Color::Indexed(n) if n >= 232 => {
+                let v = 8 + 10 * (n - 232);
+                (v, v, v)
+            }
+            Color::Indexed(n) => {
+                let n = usize::from(n - 16);
+                (CUBE[n / 36], CUBE[n / 6 % 6], CUBE[n % 6])
+            }
+            named => ANSI16.iter().find(|(color, _)| *color == named).unwrap().1,
+        }
+    }
+    #[test]
+    fn text_stays_readable_on_every_color_depth() {
+        let samples = [0, 40, 90, 128, 170, 215, 255];
+        for depth in [Depth::Ansi16, Depth::Ansi256, Depth::TrueColor] {
+            for r in samples {
+                for g in samples {
+                    for b in samples {
+                        let backdrop = (r, g, b);
+                        for text in [(r, g, b), (b, r, g), (120, 120, 120), (255, 255, 255)] {
+                            let (fg, bg) = settled(depth, "x", text, backdrop);
+                            let ratio = metis_engine::colors::contrast(value(fg), value(bg));
+                            assert!(ratio >= MIN_CONTRAST, "{depth:?} {text:?} {backdrop:?}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+    #[test]
+    fn readable_text_and_border_colors_are_not_changed() {
+        let blue = (26, 13, 171);
+        assert_eq!(
+            settled(Depth::TrueColor, "x", blue, (255, 255, 255)).0,
+            Color::Rgb(26, 13, 171)
+        );
+        assert_eq!(
+            settled(Depth::TrueColor, "─", (238, 238, 238), (255, 255, 255)).0,
+            Color::Rgb(238, 238, 238)
         );
     }
 }

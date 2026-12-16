@@ -1,11 +1,14 @@
 //! Request only the stylesheet references discovered in the sandbox.
-use super::{guarded, http_url, read_active, RESOURCE_CEILING, STALL};
+use super::{
+    guarded, http_url, read_active, same_origin_redirects, Exchange, RESOURCE_CEILING, STALL,
+};
 use crate::protocol::{MAX_IMPORT_DEPTH, MAX_STYLE_IMPORTS};
 use anyhow::Result;
 use std::collections::BTreeMap;
 
 pub(super) struct ImportFetcher<'a> {
     pub(super) client: &'a reqwest::blocking::Client,
+    pub(super) cookies: &'a std::sync::Arc<crate::cookies::Jar>,
     pub(super) policy: &'a crate::csp::Policy,
     pub(super) cache: &'a crate::resource_cache::Cache,
     pub(super) partition: &'a str,
@@ -78,11 +81,13 @@ impl ImportFetcher<'_> {
                 return Some(entry.body);
             }
         }
-        let request = self.client.get(target.clone());
+        let request = Exchange::new(self.client, reqwest::Method::GET, target.clone(), remaining)
+            .cookies(self.cookies.clone())
+            .follow(same_origin_redirects(&self.origin));
         let limit = *self.budget;
         let fetched = guarded(STALL, move |activity| -> Result<_> {
             activity.touch();
-            let response = request.timeout(remaining).send()?.error_for_status()?;
+            let response = request.send()?.response.error_for_status()?;
             let mime = response
                 .headers()
                 .get("content-type")

@@ -31,6 +31,29 @@ pub(super) struct Shared {
     pub armed: Cell<bool>,
     /// The page's import map, empty when it has none.
     pub map: RefCell<ImportMap>,
+    /// Addresses QuickJS already has a module for.
+    pub declared: RefCell<HashSet<String>>,
+    /// Above zero while a module is being declared. Its static imports must link at once, unlike
+    /// `import()`, whose promise can wait for the broker.
+    declaring: Cell<u32>,
+    /// `import()` calls seen by the resolver and not yet picked up by the session.
+    dynamic: RefCell<Vec<(u32, String)>>,
+    dynamic_calls: Cell<u32>,
+}
+
+/// Every pending `import()` costs one tiny module in the VM, so a page cannot create them forever.
+const MAX_DYNAMIC_IMPORTS: u32 = 1024;
+const STUB_MARK: &str = "#metis-import-";
+/// Its namespace is a thenable: the promise of `import()` adopts it and settles with the real
+/// module's namespace once the session has loaded that module.
+const STUB_SOURCE: &str = "export const {then} = import.meta;";
+
+/// The page-side half of pending imports. Kept as runtime user data, which rquickjs drops before
+/// the runtime, so page scripts never see it as a global.
+pub(super) struct ImportBridge<'js>(pub rquickjs::Function<'js>);
+// SAFETY: the only `'js` value is a Function, and `Changed` is the same type with its lifetime replaced.
+unsafe impl<'js> rquickjs::JsLifetime<'js> for ImportBridge<'js> {
+    type Changed<'to> = ImportBridge<'to>;
 }
 
 /// The import map is read from the document before any script runs and never changes afterwards.
@@ -98,6 +121,67 @@ impl ImportMap {
 }
 
 impl Shared {
+    /// The name QuickJS should load for an import. A dynamic import of a module that is not in the
+    /// VM yet gets a stub, because the loader is synchronous and cannot wait for the broker.
+    pub fn name_for_import(&self, address: String) -> String {
+        if self.declaring.get() > 0
+            || self.declared.borrow().contains(&address)
+            || self.failed.borrow().contains(&address)
+            || self.dynamic_calls.get() >= MAX_DYNAMIC_IMPORTS
+        {
+            return address;
+        }
+        let id = self.dynamic_calls.get() + 1;
+        self.dynamic_calls.set(id);
+        let stub = format!("{address}{STUB_MARK}{id}");
+        self.dynamic.borrow_mut().push((id, address));
+        stub
+    }
+
+    /// Declare a module under its address. Fails without registering it when a static import is
+    /// missing, which the loader records in `missing`.
+    pub fn declare<'js>(
+        &self,
+        ctx: &rquickjs::Ctx<'js>,
+        name: &str,
+        source: &str,
+    ) -> rquickjs::Result<rquickjs::Module<'js, rquickjs::module::Declared>> {
+        self.declaring.set(self.declaring.get() + 1);
+        let module = rquickjs::Module::declare(ctx.clone(), name, source.as_bytes().to_vec());
+        self.declaring.set(self.declaring.get() - 1);
+        let module = module?;
+        let address = name.split('#').next().unwrap_or(name);
+        module.meta()?.set("url", address)?;
+        self.declared.borrow_mut().insert(name.to_owned());
+        Ok(module)
+    }
+
+    pub fn load<'js>(
+        &self,
+        ctx: &rquickjs::Ctx<'js>,
+        name: &str,
+    ) -> rquickjs::Result<rquickjs::Module<'js, rquickjs::module::Declared>> {
+        if let Some((_, id)) = name.rsplit_once(STUB_MARK) {
+            let id: u32 = id.parse().map_err(|_| rquickjs::Error::new_loading(name))?;
+            let then: rquickjs::Function = ctx
+                .userdata::<ImportBridge>()
+                .ok_or_else(|| rquickjs::Error::new_loading(name))?
+                .0
+                .call((id,))?;
+            let module = rquickjs::Module::declare(ctx.clone(), name, STUB_SOURCE)?;
+            module.meta()?.set("then", then)?;
+            return Ok(module);
+        }
+        let source = self.sources.borrow().get(name).cloned();
+        if let Some(source) = source {
+            return self.declare(ctx, name, &source);
+        }
+        if !self.failed.borrow().contains(name) {
+            self.missing.borrow_mut().push(name.to_owned());
+        }
+        Err(rquickjs::Error::new_loading(name))
+    }
+
     /// The one place a specifier becomes an address: relative ones against the importing module,
     /// absolute ones as written, bare ones through the import map. Anything else is refused.
     pub fn resolve(&self, base: &str, name: &str) -> Option<String> {
@@ -129,6 +213,13 @@ pub(super) struct Waiting {
     pub needs: String,
 }
 
+/// An `import()` whose module, or one of its static imports, has not arrived.
+pub(super) struct PendingImport {
+    pub id: u32,
+    pub address: String,
+    pub needs: String,
+}
+
 pub(super) struct Graph {
     pub shared: Rc<Shared>,
     queue: VecDeque<String>,
@@ -138,6 +229,7 @@ pub(super) struct Graph {
     requested: usize,
     next_id: u32,
     pub waiting: Vec<Waiting>,
+    pub imports: Vec<PendingImport>,
 }
 
 impl Graph {
@@ -151,6 +243,7 @@ impl Graph {
             requested: 0,
             next_id: SCRIPT_HTTP_IDS + 1,
             waiting: Vec::new(),
+            imports: Vec::new(),
         }
     }
 
@@ -167,6 +260,19 @@ impl Graph {
         self.known.insert(address.clone());
         self.queue.push_back(address);
         true
+    }
+
+    /// Request the modules that `import()` calls made since the last look are waiting for.
+    pub fn collect_imports(&mut self) {
+        let calls = std::mem::take(&mut *self.shared.dynamic.borrow_mut());
+        for (id, address) in calls {
+            self.want(address.clone());
+            self.imports.push(PendingImport {
+                id,
+                needs: address.clone(),
+                address,
+            });
+        }
     }
 
     /// Prefetch the literal specifiers a source mentions so siblings load in parallel rounds.
@@ -200,6 +306,7 @@ impl Graph {
             // Module requests are CORS-mode: a cross-origin module must opt in.
             allow_cors: true,
             omit_credentials: false,
+            include_credentials: false,
             script: Some(ScriptLoad {
                 nonce: None,
                 integrity: None,
@@ -219,12 +326,19 @@ impl Graph {
     pub fn busy(&self) -> bool {
         !self.queue.is_empty()
             || !self.in_flight.is_empty()
-            || self.waiting.iter().any(|entry| self.ready(entry))
+            || !self.shared.dynamic.borrow().is_empty()
+            || self.runnable()
     }
 
-    pub fn ready(&self, entry: &Waiting) -> bool {
-        self.shared.sources.borrow().contains_key(&entry.needs)
-            || self.shared.failed.borrow().contains(&entry.needs)
+    pub fn runnable(&self) -> bool {
+        self.waiting.iter().any(|entry| self.ready(&entry.needs))
+            || self.imports.iter().any(|entry| self.ready(&entry.needs))
+    }
+
+    pub fn ready(&self, needs: &str) -> bool {
+        self.shared.sources.borrow().contains_key(needs)
+            || self.shared.failed.borrow().contains(needs)
+            || self.shared.declared.borrow().contains(needs)
     }
 }
 

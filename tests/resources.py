@@ -130,8 +130,12 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == '/other-origin':
             origin = f'http://localhost:{self.server.server_port}'.encode()
             body += b'<script src="' + origin + b'/other.js"></script>'
-            body += b'<link rel="stylesheet" href="' + origin + b'/denied.css">'
-            body += b'<link rel="stylesheet" href="' + origin + b'/allowed.css">'
+            body += b'<link rel="stylesheet" crossorigin href="' + origin + b'/denied.css">'
+            body += b'<link rel="stylesheet" crossorigin="anonymous" href="' + origin + b'/allowed.css">'
+            # Without `crossorigin` no grant is needed, but the type must still be CSS.
+            body += b'<link rel="stylesheet" href="' + origin + b'/open.css">'
+            body += b'<link rel="stylesheet" href="' + origin + b'/mislabeled.css">'
+            body += b'<p class="open-hide">Ungranted stylesheet should hide this</p>'
             body += b'<link rel="stylesheet" crossorigin="use-credentials" href="' + origin + b'/credentialed.css">'
             body += b'<p class="cross-hide">Cross-origin stylesheet should hide this</p>'
         if self.path == '/other-style-csp':
@@ -142,6 +146,10 @@ class Handler(BaseHTTPRequestHandler):
             assert self.headers.get('Origin') == origin and not self.headers.get('Cookie')
             mime='text/css'
             body=b'.cross-hide {display:none}' if self.path == '/allowed.css' else b'h1 {display:none}'
+        if self.path in ['/open.css','/mislabeled.css']:
+            assert not self.headers.get('Cookie') and not self.headers.get('Origin')
+            mime='text/css' if self.path == '/open.css' else 'text/plain'
+            body=b'.open-hide {display:none}' if self.path == '/open.css' else b'h1 {display:none}'
         if self.path == '/template-inert':
             body += b'''<template id="inert"><base href="/wrong-base/"><meta http-equiv="Content-Security-Policy" content="script-src 'none'; style-src 'none'"><style>h1{display:none}</style><link rel="stylesheet" href="/inert-template.css"><script src="/inert-template.js"></script><script>throw new Error('Inert template script ran');</script><p>Invisible template content</p></template><script src="/template-active.js"></script>'''
         if self.path == '/huge.css':
@@ -255,11 +263,13 @@ try:
                         assert server.requests[before:] == ['/dynamic-embed', '/embeddable.js'], server.requests[before:]
                     if path == '/other-origin':
                         assert 'Cross-origin stylesheet should hide this' not in s.screen_text()
+                        assert 'Ungranted stylesheet should hide this' not in s.screen_text()
                         s.send(b'\x1b[19~')
                         s.wait_for('Cross-origin script blocked')
                         s.wait_for('CORS stylesheet response denied')
                         s.wait_for('Cross-origin stylesheet blocked')
-                        assert server.requests[before] == '/other-origin' and sorted(server.requests[before + 1:]) == ['/allowed.css', '/denied.css'], server.requests[before:]
+                        s.wait_for('Stylesheet MIME type blocked')
+                        assert server.requests[before] == '/other-origin' and sorted(server.requests[before + 1:]) == ['/allowed.css', '/denied.css', '/mislabeled.css', '/open.css'], server.requests[before:]
                         s.send(b'\x1b')
                         s.wait_for(expected)
                     if path == '/other-style-csp':

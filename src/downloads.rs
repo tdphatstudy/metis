@@ -119,28 +119,35 @@ impl Manager {
             database: database.clone(),
             directory: directory.clone(),
         };
-        std::thread::Builder::new().name("metis-downloads".into()).spawn(move||{
-            let Ok(db)=connect(&database)else{return};
-            while let Ok(work)=receiver.recv(){
-                let result=transfer(&db,&shared,&directory,&cookies,work.id,work.source);
-                update(&db,&shared,work.id,|job|{
-                    match result {
-                        Ok(path)=>{job.state="Completed".into();job.path=path.to_string_lossy().into_owned();}
-                        Err(error)=>{
-                            job.state=if job.cancel.load(Ordering::Relaxed){"Cancelled"}else{"Failed"}.into();
-                            job.error=crate::engine::safe_text(&format!("{error:#}")).replace(['\n','\t']," ").chars().take(512).collect();
+        std::thread::Builder::new()
+            .name("metis-downloads".into())
+            .spawn(move || {
+                let Ok(db) = connect(&database) else { return };
+                while let Ok(work) = receiver.recv() {
+                    let result = transfer(&db, &shared, &directory, &cookies, work.id, work.source);
+                    update(&db, &shared, work.id, |job| match result {
+                        Ok(path) => {
+                            job.state = "Completed".into();
+                            job.path = path.to_string_lossy().into_owned();
                         }
-                    }
-                });
-                // New download cookies persist with this profile, not another context.
-                if let Ok(store)=cookies.store.lock(){
-                    let mut bytes=Vec::new();
-                    if cookie_store::serde::json::save(&store,&mut bytes).is_ok()&&bytes.len()<=1_000_000 {
-                        let _=db.execute("INSERT INTO cookie_store(id,data) VALUES(1,?1) ON CONFLICT(id) DO UPDATE SET data=excluded.data",params![bytes]);
-                    }
+                        Err(error) => {
+                            job.state = if job.cancel.load(Ordering::Relaxed) {
+                                "Cancelled"
+                            } else {
+                                "Failed"
+                            }
+                            .into();
+                            job.error = crate::engine::safe_text(&format!("{error:#}"))
+                                .replace(['\n', '\t'], " ")
+                                .chars()
+                                .take(512)
+                                .collect();
+                        }
+                    });
+                    // New download cookies persist with this profile, not another context.
+                    let _ = cookies.persist(&db);
                 }
-            }
-        })?;
+            })?;
         Ok(Self { handle })
     }
 }

@@ -277,7 +277,7 @@
       const mode = init.mode ?? source?.mode ?? 'cors';
       const credentials = init.credentials ?? source?.credentials ?? 'same-origin';
       const redirect = init.redirect ?? source?.redirect ?? 'follow';
-      if (!['cors','same-origin'].includes(mode) || !['same-origin','omit'].includes(credentials) || redirect !== 'follow')
+      if (!['cors','same-origin'].includes(mode) || !['same-origin','omit','include'].includes(credentials) || redirect !== 'follow')
         throw new TypeError('Unsupported request options');
       const signal=init.signal===null ? new AbortSignal(signalToken)
         : init.signal ?? source?.signal ?? new AbortSignal(signalToken);
@@ -348,6 +348,7 @@
       xhr.open(state.method,state.url);
       if(state.mode==='same-origin')restrictOrigin(xhr);
       if(state.credentials==='omit')omitCredentials(xhr);
+      if(state.credentials==='include')xhr.withCredentials=true;
       xhr.responseType='arraybuffer';
       for (const [name,value] of headers.get(state.headers).values) xhr.setRequestHeader(name,value);
       xhr.onload=()=>{

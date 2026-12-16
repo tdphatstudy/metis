@@ -303,3 +303,26 @@ fn geometry_apis_answer_with_an_empty_box_instead_of_throwing() {
         "#,
     );
 }
+
+#[test]
+fn scripted_clicks_dispatch_once_and_run_supported_default_actions() {
+    verify(
+        "<details id='d'><summary><b id='s'>More</b></summary>Text</details><label id='l'>Agree <input id='c' type='checkbox'></label><form id='f'><input type='radio' name='r' id='r1' checked><input type='radio' name='r' id='r2'><button id='go'>Go</button></form><button id='off' disabled>Off</button>",
+        r#"
+        const at=id=>document.getElementById(id),log=[];
+        const note=name=>event=>log.push(name+':'+event.type+':'+event.detail+':'+(event instanceof MouseEvent));
+        at('off').addEventListener('click',note('off'));at('off').click();check(log.length===0,'disabled controls do not click');
+        document.body.addEventListener('click',note('body'));
+        at('go').addEventListener('click',note('go'));at('f').addEventListener('submit',event=>{log.push('submit');event.preventDefault();});
+        at('go').click();check(log.join()==='go:click:0:true,body:click:0:true,submit','bubbling and submit event: '+log.join());
+        at('s').click();check(at('d').hasAttribute('open'),'summary toggles details');
+        at('c').addEventListener('change',()=>log.push('change '+at('c').checked));log.length=0;
+        at('c').click();check(at('c').checked && log.filter(x=>x==='change true').length===1,'checkbox toggles once');
+        at('l').click();check(!at('c').checked,'label forwards to its control');
+        at('r2').click();check(at('r2').checked && !at('r1').checked,'radio group');
+        at('c').addEventListener('click',event=>event.preventDefault());at('c').click();check(!at('c').checked,'a canceled click restores the state');
+        let depth=0;const loop=document.createElement('button');loop.addEventListener('click',()=>{depth++;loop.click();});loop.click();check(depth===1,'nested clicks on one element do not recurse');
+        reject(()=>HTMLElement.prototype.click.call({}),'TypeError');
+        "#,
+    );
+}

@@ -92,7 +92,10 @@ impl Worker {
         }
         let scanning = matches!(&payload, Command::ScanStylesheet { .. });
         let image_operation = matches!(&payload, Command::Image { .. });
-        let script_http_allowed = matches!(&payload, Command::Tick { .. });
+        let script_http_allowed = matches!(
+            &payload,
+            Command::Tick { .. } | Command::CompleteScriptHttp { .. }
+        );
         let mut recoverable = false;
         self.sequence += 1;
         let encoded = protocol::encode_request(
@@ -157,10 +160,9 @@ impl Worker {
             if !reply.commits.is_empty() {
                 bail!("Renderer forged broker navigation commits");
             }
-            if reply
-                .script_http
-                .as_ref()
-                .is_some_and(|request| !script_http_allowed || !request.id_valid())
+            if reply.script_http.len() > protocol::SCRIPT_HTTP_BATCH
+                || (!script_http_allowed && !reply.script_http.is_empty())
+                || reply.script_http.iter().any(|request| !request.id_valid())
             {
                 bail!("Invalid script HTTP request ID");
             }
@@ -209,6 +211,15 @@ struct Document {
     /// changing is re-sent no more often than twice its own cost.
     last_page_end: Option<Instant>,
     last_page_cost: Duration,
+    interaction: Option<Interaction>,
+}
+/// How long after a user action a script may still move the view to what it opened,
+/// as long as browsers keep transient activation.
+const ACTIVATION: Duration = Duration::from_secs(5);
+struct Interaction {
+    at: Instant,
+    target: usize,
+    focused: Option<usize>,
 }
 impl Document {
     fn new(mut request: RenderRequest) -> Result<Self> {
@@ -255,7 +266,53 @@ impl Document {
             last_pending: false,
             last_page_end: None,
             last_page_cost: Duration::ZERO,
+            interaction: None,
         })
+    }
+    /// Run background script work and collect the requests it made. A realm that fails is
+    /// dropped and the page stays readable.
+    fn advance(
+        &mut self,
+        work: impl FnOnce(&mut runtime::Session) -> Result<()>,
+    ) -> Vec<protocol::ScriptHttpRequest> {
+        let Some(vm) = &mut self.vm else {
+            return Vec::new();
+        };
+        match work(vm).and_then(|()| take_requests(vm).context("resource handoff")) {
+            Ok(requests) => requests,
+            Err(stage) => {
+                self.vm = None;
+                self.keep_last_html = !self.last_html.is_empty();
+                let view = if self.keep_last_html {
+                    "last rendered page"
+                } else {
+                    "original HTML"
+                };
+                self.warnings.push(format!(
+                    "JavaScript background task failed or reached its limit; showing {view} ({stage})"
+                ));
+                Vec::new()
+            }
+        }
+    }
+    /// Opening a panel usually focuses its first field, at once or after loading code for it.
+    /// The action itself focuses its own target, which the user is already looking at.
+    fn follow_focus(&mut self, page: &mut Option<Page>) -> Result<()> {
+        let (Some(page), Some(vm), Some(interaction)) = (page, &self.vm, &self.interaction) else {
+            return Ok(());
+        };
+        if interaction.at.elapsed() > ACTIVATION {
+            self.interaction = None;
+            return Ok(());
+        }
+        let moved = vm
+            .focused()?
+            .filter(|&node| Some(node) != interaction.focused && node != interaction.target);
+        page.focus = moved.and_then(|node| page.link_for_node(node));
+        if page.focus.is_some() {
+            self.interaction = None;
+        }
+        Ok(())
     }
     fn page(&mut self, width: usize, only_if_changed: bool) -> Result<Option<Page>> {
         // Background churn (an application still mounting) would otherwise spend
@@ -380,7 +437,7 @@ pub fn run(memory_mb: usize, mode: crate::limits::ResourceMode) -> Result<()> {
         drop(frame);
         let mut output_frame = None;
         let mut import_targets = Vec::new();
-        let mut script_http = None;
+        let mut script_http = Vec::new();
         let operation = operation_label(&envelope.payload);
         let result = (|| -> Result<(Option<Page>, bool)> {
             match envelope.payload {
@@ -466,44 +523,28 @@ pub fn run(memory_mb: usize, mode: crate::limits::ResourceMode) -> Result<()> {
                 }
                 Command::CompleteScriptHttp { result, width } => {
                     let doc = document.as_mut().context("No active document")?;
-                    doc.vm
-                        .as_mut()
-                        .context("No active script realm")?
-                        .complete_script_http(&result)?;
+                    // A realm dropped by an earlier failure has nothing to complete.
+                    script_http = doc.advance(|vm| vm.complete_script_http(&result));
                     // A completed request rarely changes what is on screen; let
                     // the throttled path decide instead of laying out the whole
                     // document after every one of them.
-                    Ok((doc.page(width, false)?, false))
+                    let mut page = doc.page(width, true)?;
+                    doc.follow_focus(&mut page)?;
+                    if doc.vm.is_none() {
+                        script_http.clear();
+                    }
+                    Ok((page, false))
                 }
                 Command::Tick { width } => {
                     let doc = document.as_mut().context("No active document")?;
-                    if let Some(vm) = &mut doc.vm {
-                        let elapsed =
-                            doc.started.elapsed().as_millis().min(u32::MAX as u128) as u32;
-                        match vm
-                            .tick(elapsed)
-                            .and_then(|()| vm.take_script_http().context("resource handoff"))
-                        {
-                            Ok(request) => script_http = request,
-                            Err(stage) => {
-                                doc.vm = None;
-                                doc.keep_last_html = !doc.last_html.is_empty();
-                                let view = if doc.keep_last_html {
-                                    "last rendered page"
-                                } else {
-                                    "original HTML"
-                                };
-                                doc.warnings.push(format!(
-                                    "JavaScript background task failed or reached its limit; showing {view} ({stage})"
-                                ));
-                            }
-                        }
-                    }
-                    let page = doc.page(width, true)?;
+                    let elapsed = doc.started.elapsed().as_millis().min(u32::MAX as u128) as u32;
+                    script_http = doc.advance(|vm| vm.tick(elapsed));
+                    let mut page = doc.page(width, true)?;
+                    doc.follow_focus(&mut page)?;
                     // A snapshot failure can discard the realm during this
                     // tick. Do not send a request it can no longer consume.
                     if doc.vm.is_none() {
-                        script_http = None;
+                        script_http.clear();
                     }
                     Ok((page, false))
                 }
@@ -521,11 +562,18 @@ pub fn run(memory_mb: usize, mode: crate::limits::ResourceMode) -> Result<()> {
                     }
                     let doc = document.as_mut().context("No active document")?;
                     let prevented = if let Some(vm) = &mut doc.vm {
+                        doc.interaction = Some(Interaction {
+                            at: Instant::now(),
+                            target,
+                            focused: vm.focused()?,
+                        });
                         vm.event(target, &kind, value.as_deref())?
                     } else {
                         false
                     };
-                    Ok((doc.page(width, false)?, prevented))
+                    let mut page = doc.page(width, false)?;
+                    doc.follow_focus(&mut page)?;
+                    Ok((page, prevented))
                 }
             }
         })();
@@ -554,7 +602,7 @@ pub fn run(memory_mb: usize, mode: crate::limits::ResourceMode) -> Result<()> {
             Err(error) => Reply {
                 id: envelope.id,
                 navigation: None,
-                script_http: None,
+                script_http: Vec::new(),
                 import_targets: Vec::new(),
                 commits: Vec::new(),
                 page: None,
@@ -572,6 +620,17 @@ pub fn run(memory_mb: usize, mode: crate::limits::ResourceMode) -> Result<()> {
         output.flush()?;
     }
     Ok(())
+}
+
+fn take_requests(vm: &mut runtime::Session) -> Result<Vec<protocol::ScriptHttpRequest>> {
+    let mut requests = Vec::new();
+    while requests.len() < protocol::SCRIPT_HTTP_BATCH {
+        let Some(request) = vm.take_script_http()? else {
+            break;
+        };
+        requests.push(request);
+    }
+    Ok(requests)
 }
 
 fn operation_label(command: &Command) -> &'static str {

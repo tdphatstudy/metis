@@ -50,6 +50,8 @@ pub struct Style {
     pub positioned_outside_flow: bool,
     /// `float`: 0 none, 1 left, 2 right. Runs of floats are laid out as a row.
     pub float_side: u8,
+    /// `inline-flex` or `inline-grid`: neighbours share a row while they fit.
+    pub inline_box: bool,
     /// `position: fixed` pinned to the top edge (a `top` offset and no `bottom`).
     pub fixed: bool,
     pub has_top: bool,
@@ -145,6 +147,8 @@ pub enum WhiteSpace {
     #[default]
     Normal,
     Preserve,
+    /// `pre-wrap`: spaces and line breaks are kept, long lines still wrap.
+    PreserveWrap,
     PreserveLines,
 }
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -242,6 +246,33 @@ fn is_decorative_copy(element: ElementRef<'_>) -> bool {
         .prev_siblings()
         .find_map(ElementRef::wrap)
         .is_some_and(|previous| signature(previous) == own)
+}
+
+/// A row of labels further down a card that is one big link (location, job type and salary
+/// under the job title). The link's number is already beside the title, so the row can keep
+/// its layout; as inline content its block children would each take a line.
+fn is_row_in_card(element: ElementRef<'_>) -> bool {
+    let labels = element
+        .children()
+        .filter_map(ElementRef::wrap)
+        .filter(|child| !crate::html_tree::text(*child).trim().is_empty())
+        .take(2)
+        .filter(|child| crate::engine::is_block_tag(child.value().name()))
+        .count();
+    labels == 2
+        && element
+            .ancestors()
+            .filter_map(ElementRef::wrap)
+            .find(|link| matches!(link.value().name(), "a" | "button"))
+            .is_some_and(|link| {
+                link.descendants()
+                    .take_while(|node| node.id() != element.id())
+                    .any(|node| {
+                        node.value()
+                            .as_text()
+                            .is_some_and(|text| !text.trim().is_empty())
+                    })
+            })
 }
 
 /// An `aria-hidden` thumbnail link next to a normal link with the same `href` (a video card's
@@ -535,53 +566,45 @@ fn spacing_capped(value: &str, vertical: bool, cap: usize) -> Option<usize> {
 }
 #[cfg(test)]
 pub fn flex_grow_for_test(value: &str) -> Option<f32> {
-    flex_shorthand(value).map(|(grow, _, _)| grow)
+    flex_parts(value)?[0].parse().ok()
 }
-/// `flex` shorthand: returns (grow, shrink, basis) with `None` for `auto`.
-fn flex_shorthand(value: &str) -> Option<(f32, f32, Option<Length>)> {
+/// The `flex` shorthand as its grow, shrink and basis longhands.
+fn flex_parts(value: &str) -> Option<[String; 3]> {
+    let parts = |grow: &str, shrink: &str, basis: &str| {
+        Some([grow.to_owned(), shrink.to_owned(), basis.to_owned()])
+    };
     match value.trim() {
-        "none" => return Some((0.0, 0.0, None)),
-        "auto" => return Some((1.0, 1.0, None)),
-        "initial" => return Some((0.0, 1.0, None)),
+        "none" => return parts("0", "0", "auto"),
+        "auto" => return parts("1", "1", "auto"),
+        "initial" => return parts("0", "1", "auto"),
         _ => {}
     }
     let tokens: Vec<&str> = value.split_whitespace().collect();
-    if tokens.is_empty() || tokens.len() > 3 {
-        return None;
-    }
-    let number = |token: &str| {
+    let number = |token: &&&str| {
         token
             .parse::<f32>()
-            .ok()
-            .filter(|n| n.is_finite() && *n >= 0.0)
-            .map(|n| n.min(1000.0))
+            .is_ok_and(|n| n.is_finite() && n >= 0.0)
     };
     // Omitted `flex-grow` and `flex-shrink` default to 1 in the shorthand, so a
     // lone `flex: 300px` is `1 1 300px`.
-    let mut grow = 1.0;
-    let mut shrink = 1.0;
-    // A bare number sets grow and leaves a zero basis, as in `flex: 1`.
-    let mut basis = Some(Length::Cells(0));
-    let mut index = 0;
-    if let Some(n) = number(tokens[0]) {
-        grow = n;
-        index = 1;
-        if let Some(m) = tokens.get(1).and_then(|t| number(t)) {
-            shrink = m;
-            index = 2;
+    let grow = tokens.first().filter(number);
+    let shrink = tokens
+        .get(1)
+        .filter(|token| grow.is_some() && number(token));
+    let used = usize::from(grow.is_some()) + usize::from(shrink.is_some());
+    let basis = match tokens.get(used) {
+        Some(token) if matches!(*token, "auto" | "content") => "auto",
+        Some(token) => {
+            box_length(token)?;
+            token
         }
-    } else {
-        basis = None;
+        // A bare number leaves a zero basis, as in `flex: 1`.
+        None => "0px",
+    };
+    if tokens.is_empty() || tokens.len() > used + 1 {
+        return None;
     }
-    if let Some(token) = tokens.get(index) {
-        basis = if *token == "auto" || *token == "content" {
-            None
-        } else {
-            Some(box_length(token)?)
-        };
-        index += 1;
-    }
-    (index == tokens.len()).then_some((grow, shrink, basis))
+    parts(grow.unwrap_or(&"1"), shrink.unwrap_or(&"1"), basis)
 }
 fn tracks(value: &str) -> Option<Vec<Track>> {
     let value = value.trim();
@@ -753,6 +776,7 @@ enum Value {
     Direct(String),
     Side(String, usize),
     Gap(String, usize),
+    Flex(String, usize),
     Background(String),
     Border(String, usize),
     BorderSides(String, usize, &'static str),
@@ -763,6 +787,7 @@ impl Value {
             Self::Direct(v)
             | Self::Side(v, _)
             | Self::Gap(v, _)
+            | Self::Flex(v, _)
             | Self::Background(v)
             | Self::Border(v, _)
             | Self::BorderSides(v, _, _) => v,
@@ -792,6 +817,7 @@ impl Value {
                 };
                 Some(sides[*side].into())
             }
+            Self::Flex(_, part) => Some(flex_parts(&value)?[*part].clone()),
             Self::Background(_) => crate::colors::first_color(&value),
             Self::Side(_, side) => {
                 let words: Vec<_> = value.split_whitespace().collect();
@@ -987,6 +1013,20 @@ fn declarations(text: &str) -> Vec<(String, Value, bool)> {
                 Value::Background(value),
                 important,
             ));
+        } else if name == "flex" {
+            if !value.to_ascii_lowercase().contains("var(")
+                && flex_parts(&value.to_ascii_lowercase()).is_none()
+            {
+                continue;
+            }
+            // Longhands, so that a later `flex: none` resets an earlier `flex-basis`.
+            for (index, part) in ["grow", "shrink", "basis"].iter().enumerate() {
+                result.push((
+                    format!("flex-{part}"),
+                    Value::Flex(value.clone(), index),
+                    important,
+                ));
+            }
         } else if name == "gap" {
             result.push(("row-gap".into(), Value::Gap(value.clone(), 0), important));
             result.push(("column-gap".into(), Value::Gap(value, 1), important));
@@ -1367,11 +1407,13 @@ impl Sheet {
                         "flex" | "inline-flex" | "block flex" | "inline flex" => {
                             style.flex = true;
                             style.block = Some(true);
+                            style.inline_box = display.starts_with("inline");
                         }
                         "grid" | "inline-grid" | "block grid" | "inline grid" => {
                             style.grid = true;
                             style.columns.get_or_insert(vec![Track::Fraction(1)]);
                             style.block = Some(true);
+                            style.inline_box = display.starts_with("inline");
                         }
                         _ => {}
                     }
@@ -1399,7 +1441,8 @@ impl Sheet {
                 }
                 "white-space" => {
                     style.white_space = match value.as_str() {
-                        "pre" | "pre-wrap" | "break-spaces" => WhiteSpace::Preserve,
+                        "pre" => WhiteSpace::Preserve,
+                        "pre-wrap" | "break-spaces" => WhiteSpace::PreserveWrap,
                         "pre-line" => WhiteSpace::PreserveLines,
                         "normal" | "nowrap" | "initial" => WhiteSpace::Normal,
                         _ => parent.white_space,
@@ -1492,13 +1535,6 @@ impl Sheet {
                 }
                 "flex-direction" if value.starts_with("column") => style.flex = false,
                 "flex-direction" => style.reverse = value == "row-reverse",
-                "flex" => {
-                    if let Some((grow, shrink, basis)) = flex_shorthand(&value) {
-                        style.flex_grow = grow;
-                        style.flex_shrink = Some(shrink);
-                        style.flex_basis = basis;
-                    }
-                }
                 "flex-grow" => {
                     if let Some(n) = value
                         .parse::<f32>()
@@ -1520,7 +1556,7 @@ impl Sheet {
                 "flex-basis" => match value.as_str() {
                     "auto" | "content" => style.flex_basis = None,
                     other => {
-                        if let Some(length) = length(other, false) {
+                        if let Some(length) = box_length(other) {
                             style.flex_basis = Some(length);
                         }
                     }
@@ -1639,9 +1675,14 @@ impl Sheet {
                 .any(|a| matches!(a.value().name(), "a" | "button"))
             && crate::html_tree::text(element).trim().len() <= 80
         {
-            style.flex = false;
-            style.grid = false;
-            style.block = Some(false);
+            if is_row_in_card(element) {
+                // Padding that keeps labels apart in pixels can round to nothing in cells.
+                style.column_gap = style.column_gap.max(1);
+            } else {
+                style.flex = false;
+                style.grid = false;
+                style.block = Some(false);
+            }
         }
         // A link laid out as a grid (title and blurb placed by grid-column) reads as
         // stacked blocks in a terminal, and then its marker can lead the first block.
