@@ -504,7 +504,7 @@ struct Layout {
     page_width: usize,
     /// Cells (table, flex, grid) currently being laid out: boxes inside one must stay in it.
     nested: usize,
-    link_index: links::Index,
+    link_index: std::rc::Rc<links::Index>,
     left: usize,
     space: bool,
     visited: usize,
@@ -2157,10 +2157,7 @@ impl Layout {
     }
     /// Lays out top-fixed elements ahead of the document and records them so
     /// the main walk skips them.
-    fn hoist_top_fixed(&mut self, document: &Html, html: &[u8]) -> Result<()> {
-        if !String::from_utf8_lossy(html).contains("fixed") {
-            return Ok(());
-        }
+    fn hoist_top_fixed(&mut self, document: &Html) -> Result<()> {
         let mut found: Vec<(ego_tree::NodeId, crate::css::Style, usize)> = Vec::new();
         let mut stack = vec![(document.tree.root(), crate::css::Style::default(), 0usize)];
         while let Some((node, parent, depth)) = stack.pop() {
@@ -2717,15 +2714,54 @@ pub fn render_with_styles(
     headers: &[String],
     mode: crate::limits::ResourceMode,
 ) -> Result<Page> {
+    let parsed = ParsedDocument::parse(html, mode)?;
+    render_parsed(&parsed, width, sources, document_url, headers)
+}
+
+/// Immutable input to layout. Keep viewport-dependent CSS and all page state
+/// out of this object so each resize is equivalent to a fresh render.
+pub struct ParsedDocument {
+    document: Html,
+    link_index: std::rc::Rc<links::Index>,
+    may_have_fixed: bool,
+    cacheable: bool,
+}
+
+impl ParsedDocument {
+    pub fn parse(html: &[u8], mode: crate::limits::ResourceMode) -> Result<Self> {
+        if html.len() > mode.page_bytes_ceiling() {
+            bail!("HTML exceeds input limit");
+        }
+        let text = String::from_utf8_lossy(html);
+        let document = Html::parse_document(&text);
+        let nodes = document.tree.nodes().count();
+        if nodes > MAX_NODES {
+            bail!("DOM node limit exceeded");
+        }
+        Ok(Self {
+            link_index: std::rc::Rc::new(links::Index::new(&document)),
+            document,
+            may_have_fixed: text.contains("fixed"),
+            // Limit both markup size and expansion from many small elements.
+            cacheable: html.len() <= 512 * 1024 && nodes <= 6000,
+        })
+    }
+
+    pub fn cacheable(&self) -> bool {
+        self.cacheable
+    }
+}
+
+pub fn render_parsed(
+    parsed: &ParsedDocument,
+    width: usize,
+    sources: crate::css_import::Sources<'_>,
+    document_url: &str,
+    headers: &[String],
+) -> Result<Page> {
+    let document = &parsed.document;
     let resources = sources.raw;
-    if html.len() > mode.page_bytes_ceiling() {
-        bail!("HTML exceeds input limit");
-    }
-    let document = Html::parse_document(&String::from_utf8_lossy(html));
-    if document.tree.nodes().count() > MAX_NODES {
-        bail!("DOM node limit exceeded");
-    }
-    let policies = crate::csp::combined(&document, headers)?;
+    let policies = crate::csp::combined(document, headers)?;
     let policy = crate::csp::Policy::new(document_url, &policies);
     let mut base_url = document_url.to_owned();
     if let Some(base) = document
@@ -2876,7 +2912,7 @@ pub fn render_with_styles(
         width: width.clamp(10, 240),
         page_width: width.clamp(10, 240),
         nested: 0,
-        link_index: links::Index::new(&document),
+        link_index: parsed.link_index.clone(),
         left: 0,
         space: false,
         visited: 0,
@@ -2889,7 +2925,9 @@ pub fn render_with_styles(
         hoisted: Vec::new(),
         hoisting: None,
     };
-    layout.hoist_top_fixed(&document, html)?;
+    if parsed.may_have_fixed {
+        layout.hoist_top_fixed(document)?;
+    }
     layout.walk(document.tree.root(), 0, &crate::css::Style::default())?;
     layout.boundary()?;
     // An empty trailing link can still point to the current line.

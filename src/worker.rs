@@ -9,6 +9,7 @@ use anyhow::{bail, Context, Result};
 use std::{
     io::{self, BufReader, Read, Write},
     process::{Child, ChildStdin, Stdio},
+    rc::Rc,
     sync::mpsc,
     time::{Duration, Instant},
 };
@@ -203,7 +204,11 @@ struct Document {
     vm: Option<runtime::Session>,
     warnings: Vec<String>,
     started: Instant,
-    last_html: Vec<u8>,
+    // None uses the original request HTML directly.
+    last_html: Option<Rc<Vec<u8>>>,
+    parsed: Option<engine::ParsedDocument>,
+    #[cfg(test)]
+    parses: usize,
     keep_last_html: bool,
     last_warnings: Vec<String>,
     last_pending: bool,
@@ -260,7 +265,10 @@ impl Document {
             vm,
             warnings,
             started: Instant::now(),
-            last_html: Vec::new(),
+            last_html: None,
+            parsed: None,
+            #[cfg(test)]
+            parses: 0,
             keep_last_html: false,
             last_warnings: Vec::new(),
             last_pending: false,
@@ -282,7 +290,10 @@ impl Document {
             Ok(requests) => requests,
             Err(stage) => {
                 self.vm = None;
-                self.keep_last_html = !self.last_html.is_empty();
+                self.keep_last_html = self
+                    .last_html
+                    .as_ref()
+                    .is_some_and(|bytes| !bytes.is_empty());
                 let view = if self.keep_last_html {
                     "last rendered page"
                 } else {
@@ -332,20 +343,20 @@ impl Document {
         let page_started = Instant::now();
         let snapshot = self.vm.as_mut().map(|vm| {
             vm.set_viewport(width).context("Viewport update failed")?;
-            vm.snapshot()
+            vm.shared_snapshot()
         });
         let html = match snapshot {
-            Some(Ok(html)) => html,
+            Some(Ok(html)) => Some(html),
             Some(Err(error)) => {
                 self.vm = None;
                 // Display only the fixed stage label. The cause may contain page data.
                 self.warnings.push(format!(
                     "JavaScript DOM exceeded limits; showing original HTML ({error})"
                 ));
-                self.request.html.as_bytes().to_vec()
+                None
             }
             None if self.keep_last_html => self.last_html.clone(),
-            None => self.request.html.as_bytes().to_vec(),
+            None => None,
         };
         let mut warnings = self.warnings.clone();
         if let Some(vm) = &self.vm {
@@ -357,18 +368,39 @@ impl Document {
             .map(|vm| vm.has_timers())
             .transpose()?
             .unwrap_or(false);
+        let unchanged = match (&html, &self.last_html) {
+            (Some(new), Some(old)) => Rc::ptr_eq(new, old) || new == old,
+            (None, None) => true,
+            _ => false,
+        };
         // Return a settled page even when unchanged so the client can stop
         // polling without running another snapshot of this realm.
         if only_if_changed
             && pending
-            && html == self.last_html
+            && unchanged
             && warnings == self.last_warnings
             && pending == self.last_pending
         {
             return Ok(None);
         }
-        let mut page = engine::render_with_styles(
-            &html,
+        if !unchanged {
+            self.parsed = None;
+        }
+        let parsed = match self.parsed.take() {
+            Some(parsed) => parsed,
+            None => {
+                #[cfg(test)]
+                {
+                    self.parses += 1;
+                }
+                let input = html
+                    .as_ref()
+                    .map_or(self.request.html.as_bytes(), |v| v.as_slice());
+                engine::ParsedDocument::parse(input, self.request.limits.mode)?
+            }
+        };
+        let mut page = engine::render_parsed(
+            &parsed,
             width,
             metis_engine::css_import::Sources {
                 raw: &self.request.resources,
@@ -376,8 +408,8 @@ impl Document {
             },
             &self.request.base_url,
             &self.request.csp,
-            self.request.limits.mode,
         )?;
+        self.parsed = parsed.cacheable().then_some(parsed);
         self.last_html = html;
         self.last_warnings = warnings.clone();
         self.last_pending = pending;
@@ -795,6 +827,71 @@ mod tests {
             assert!(!settled.has_timers);
         }
     }
+    fn reflow_document(html: &str, javascript: bool) -> Document {
+        Document::new(RenderRequest {
+            version: 1,
+            html: html.into(),
+            width: 60,
+            javascript,
+            style_imports: Default::default(),
+            resources: Default::default(),
+            base_url: "https://fixture.invalid/".into(),
+            navigation_timing: None,
+            csp: vec![],
+            limits: Default::default(),
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn reflow_reuses_the_parse_but_rechecks_media_and_dom_changes() {
+        let mut document = reflow_document(
+            r#"<style>@media (max-width:640px){.wide{display:none}}</style>
+                <a class=wide href="/a">Wide</a><p id="msg">Original</p>
+                <script>setTimeout(()=>document.getElementById('msg').textContent='Changed',1)</script>"#,
+            true,
+        );
+        let first = document.page(60, false).unwrap().unwrap();
+        assert!(first.links.is_empty());
+        let bytes = document.last_html.clone().unwrap();
+        let wide = document.page(100, false).unwrap().unwrap();
+        assert_eq!(wide.links.len(), 1);
+        assert!(wide.text().contains("Original"));
+        assert!(Rc::ptr_eq(&bytes, document.last_html.as_ref().unwrap()));
+        assert_eq!(document.parses, 1);
+
+        document.vm.as_mut().unwrap().tick(5).unwrap();
+        let changed = document.page(100, true).unwrap().unwrap();
+        assert!(changed.text().contains("Changed"));
+        assert_eq!(document.parses, 2);
+        document.advance(|_| anyhow::bail!("test failure"));
+        let retained = document.page(60, false).unwrap().unwrap();
+        assert!(retained.links.is_empty());
+        assert!(retained.text().contains("Changed"));
+        assert_eq!(document.parses, 2);
+    }
+
+    #[test]
+    fn static_reflow_does_not_retain_large_or_dense_trees() {
+        for (html, parses) in [
+            ("<p>Stable</p>".to_owned(), 1),
+            (format!("<p>Stable</p><!--{}-->", "x".repeat(512 * 1024)), 2),
+            (format!("<p>Stable</p>{}", "<!---->".repeat(6000)), 2),
+        ] {
+            let mut document = reflow_document(&html, false);
+            for width in [60, 100] {
+                assert!(document
+                    .page(width, false)
+                    .unwrap()
+                    .unwrap()
+                    .text()
+                    .contains("Stable"));
+            }
+            assert_eq!(document.parses, parses);
+            assert!(document.last_html.is_none());
+        }
+    }
+
     #[test]
     fn heavy_changing_pages_are_throttled_but_light_ones_are_not() {
         let request = RenderRequest {

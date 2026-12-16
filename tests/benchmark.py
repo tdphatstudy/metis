@@ -27,7 +27,7 @@ def cpu_ms(root):
                for pid in processes(root)) / 1_000_000
 
 
-def exchange(worker, sequence, payload):
+def measure(worker, sequence, payload):
     wire = json.dumps(dict(id=sequence, payload=payload)).encode() + b'\n'
     cpu = cpu_ms(worker.pid)
     start = monotonic()
@@ -46,11 +46,16 @@ def exchange(worker, sequence, payload):
     reply = json.loads(data)
     assert reply['id'] == sequence and not reply['error'], reply.get('error')
     page = reply['page']
+    return page, dict(wall_ms=elapsed, cpu_ms=used, request_bytes=len(wire),
+                      reply_bytes=len(data), settled_pss_kib=pss(worker.pid)[0])
+
+
+def exchange(worker, sequence, payload):
+    page, metrics = measure(worker, sequence, payload)
     assert page and not page['warnings'] and 'Row 199' in ' '.join(page['lines'])
     if payload.get('request', {}).get('javascript') or payload['command'] == 'resize':
         assert page['title'] == 'JS ready'
-    return dict(wall_ms=elapsed, cpu_ms=used, request_bytes=len(wire),
-                reply_bytes=len(data), settled_pss_kib=pss(worker.pid)[0])
+    return metrics
 
 
 def workloads():

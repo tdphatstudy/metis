@@ -472,7 +472,7 @@ pub struct Session {
     graph: modules::Graph,
     /// Serialized DOM and the tree/attribute/text version it was taken at, so
     /// idle background ticks do not re-serialize an unchanged document.
-    snapshot_cache: RefCell<Option<(f64, Vec<u8>)>>,
+    snapshot_cache: RefCell<Option<(f64, Rc<Vec<u8>>)>>,
     #[cfg(test)]
     serializations: Cell<usize>,
 }
@@ -1069,6 +1069,11 @@ impl Session {
         }
     }
     pub fn snapshot(&self) -> Result<Vec<u8>> {
+        Ok((*self.shared_snapshot()?).clone())
+    }
+
+    /// The worker can retain the last good snapshot without copying it on each tick.
+    pub fn shared_snapshot(&self) -> Result<Rc<Vec<u8>>> {
         #[cfg(test)]
         let _test_vm = isolate_test_vm();
         self.reset_deadline();
@@ -1101,7 +1106,7 @@ impl Session {
         if output.len() > self.snapshot_limit {
             bail!("Mutated HTML exceeds limit");
         }
-        let bytes = output.into_bytes();
+        let bytes = Rc::new(output.into_bytes());
         // Serializing may itself run page code (getters), so cache only when the
         // version did not move while we were reading it.
         *self.snapshot_cache.borrow_mut() = match (version, self.dom_version().ok()) {
