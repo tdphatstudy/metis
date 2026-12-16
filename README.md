@@ -87,7 +87,7 @@ Keys: `Ctrl+L` or `o` enters an address/search query, Enter loads/follows a link
 - Development block borders support solid/dashed/dotted/double lines, per-side colors/widths and live CSS variables, with terminal-cell limits and ASCII fallback. Inline borders and full CSS box sizing remain incomplete.
 - Supported CSP directives, script/style nonces and hashes, eval restrictions, form-action/base-uri and SRI are enforced. The development branch also supports bounded CSS imports, module loading and brokered fetch/XHR. Cross-origin forms, uploads and full SPA support remain outside v0.1.
 - Default limits: five tabs, 2 MB HTML, 32 resources / 2 MB total, 192 MiB worker address space, six-second IPC deadline, 24 MiB JS heap and 500 ms per JS operation. Advanced per-profile TOML settings configure validated resource budgets; JS heap accepts 4–32 MiB. JavaScript can be disabled in settings.
-- A single broker handles queued loads and keeps one active sandbox worker. Per-operation failures recover without terminating the browser. No telemetry or automatic updates.
+- The broker can fetch main documents in parallel across tabs. Background documents wait for their tab to become active before rendering. Metis keeps one active sandbox worker. Per-operation failures recover without terminating the browser. No telemetry or automatic updates.
 
 See [the compatibility contract](docs/COMPATIBILITY.md), [security model](SECURITY.md), [completion evidence](docs/IMPLEMENTATION.md) and [release instructions](docs/RELEASE.md). This alpha does not imply compatibility with every modern website.
 

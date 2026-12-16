@@ -15,13 +15,17 @@ flowchart LR
     Page --> TUI
 ```
 
-The executable owns trusted operations. `main.rs` selects a profile and sets up the terminal; `profiles.rs` manages creation and locks; `browser.rs` manages UI modes and tab state. `network.rs` is the serial broker, `network/exchange.rs` sends one HTTP exchange over shared connections, `network/script_http.rs` admits script requests and runs them on their own threads, `cookies.rs` applies cookie policy, `config.rs` manages TOML settings, and `forms.rs` presents form controls. `worker.rs` owns child lifetime and IPC; `security.rs` applies syscall restrictions. The `terminal.rs` module selects color capability independently of page content.
+The executable owns trusted operations. `main.rs` selects a profile and sets up the terminal; `profiles.rs` manages creation and locks; `browser.rs` manages UI modes and tab state. `browser/loader.rs` schedules document transfers and tab activation, `network.rs` owns broker state, `network/document.rs` validates and fetches main documents, `network/exchange.rs` sends one HTTP exchange over shared connections, `network/script_http.rs` admits script requests and runs them on their own threads, `cookies.rs` applies cookie policy, `config.rs` manages TOML settings, and `forms.rs` presents form controls. `worker.rs` owns child lifetime and IPC; `security.rs` applies syscall restrictions. The `terminal.rs` module selects color capability independently of page content.
 
 The `metis-engine` library owns document processing. `engine.rs` parses HTML and produces bounded lines, style runs, links and form metadata. `css.rs` implements the supported cascade and layout properties. `runtime/` holds the persistent QuickJS VM and its JavaScript DOM bridge. `csp.rs` evaluates the supported policy subset. `limits.rs` validates resource budgets and `protocol.rs` defines messages and frame limits. This library has no profile, network client or terminal backend dependency.
 
 ## Navigation and document lifetime
 
 The TUI sends requests to the broker on a background thread, so slow requests do not block keyboard handling. Each tab has a stable ID and navigation generation. Responses update a tab only when both still match, preventing an old request from replacing a newer page.
+
+For user navigation the broker checks the target, form policy and redirect rules before dispatching HTTP work. Each exchange has a private SameSite context and shares the profile cookie store. A successful cookie clear advances the store generation under its lock. Older exchanges cannot set cookies or read newly created cookies on redirects.
+
+The loader permits eight concurrent main-document transfers, including superseded requests still in blocking I/O. A tab may retain one completed response until activation. Superseding a navigation or closing a tab discards that result. A cancelled transfer checks the flag before following a redirect or accepting new headers and between body reads. A slow background transfer cannot replace the foreground VM. Subresource discovery, rendering, preview decoding and script-driven navigation still use the serial broker path.
 
 The broker first renders HTML without JavaScript to discover supported subresources and document policies. It plans resource requests under the document policy and downloads them concurrently. It charges results in admission order and drops completed bodies that cannot fit the remaining shared byte budget. Identical static requests can share a download while each script element still executes separately.
 
@@ -38,6 +42,8 @@ Only one document worker remains active. Other tabs keep bounded source/resource
 Only the broker accesses the network and profile storage. Website HTML/CSS/JavaScript runs in a separate Bubblewrap process with no profile mounts or network namespace access. After startup, seccomp blocks file opens, sockets and new processes. Sandbox failure fails closed.
 
 Both directions of IPC are byte bounded and numbered. The broker validates returned page metadata, ranges and text before displaying it. The trusted launch mode chooses the inbound frame ceiling before JSON parsing (8 MB standard, 40 MB expanded); the broker also bounds frame serialization. Per-request JSON cannot upgrade a worker’s launch mode or actual address-space allocation. Resource limits bound HTML, DOM complexity, scripts, timers, memory and execution time. Errors kill or discard the affected worker/document state and leave the browser able to navigate again.
+
+The worker tracks click listeners along each anchor's event path during snapshot traversal. Registering or removing a click listener invalidates the cached snapshot. The layout link index collects repeated labels and interactive destinations in one pass, keeping separate keyboard targets for anchors that share a URL but have independent actions.
 
 The DOM ID index is rebuilt in tree order after element or ID mutations. Text changes retain the index, avoiding repeated selector scans for scripts that update many nodes. Tests cover duplicate IDs, literal IDs, reordering, removal, renaming and detached elements.
 

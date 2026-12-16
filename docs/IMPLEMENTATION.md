@@ -1,3 +1,12 @@
+## Document transfers, cookie clears and interactive links (2026-12-16)
+
+- `tests/navigation.py` holds a response body open until another tab has rendered and handled a click. It checks that the foreground VM retains its counter, the background page opens without a second GET, and superseded or closed tabs ignore late redirects and cookies.
+- `tests/cookies.py` releases a pending fetch after a confirmed clear and checks the next request and a profile restart. The Rust tests also cover a new sign-in and a failed database deletion.
+- `tests/events.py` checks independent links sharing an address with direct and delegated handlers. Layout tests distinguish ordinary duplicate labels, icon links and downloads. `tests/modules.py` imports empty modules both statically and dynamically and checks rejection of a missing module.
+- Remaining limits include blocking waits for subresources, automatic navigation and renderer work. Cancellation stops at the next I/O boundary. An outstanding blocking read can hold a transfer slot until data arrives or the HTTP timeout expires.
+- On the local debug build of `6f8f164`, formatting, Clippy with warnings denied, 474 Rust tests, the separate FFmpeg test, all 29 Python browser suites and the OCI transport fixture passed. Video tests used the cached Fedora FFmpeg runtime. Five tabs and 25 navigations peaked at 60,212 KiB process-tree RSS with one live renderer. Two earlier PTY runs lost their renderer during a concurrent rebuild. Both passed on the fixed binary, including all 100 resize/input rounds.
+- These local checks cover the debug build. Release memory, distribution, live-site, SSH and console acceptance still require evidence for the new binary.
+
 ## Cookies, colors and application pages (2026-12-15)
 
 - The cookie jar now has per-site and total limits checked before saving, so one site can no longer stop navigation or block other sites' sign-ins. A full jar still rejects new cookies; Settings can clear all cookies.
