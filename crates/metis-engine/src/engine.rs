@@ -1632,6 +1632,11 @@ impl Layout {
             if matches!(child.value().name(), "img" | "video") {
                 min = min.max(intrinsic_min);
             }
+            // A nested row that does not wrap (a navigation bar) and fits the line by itself is
+            // not squeezed until its labels wrap: its neighbours move to the next line instead.
+            if child_style.flex && !child_style.flex_wrap && child_style.width.is_none() {
+                min = min.max(basis.min(available));
+            }
             min = min.min(max).min(available);
             items.push(Item {
                 basis: basis.clamp(min.max(1), max.max(1)).min(available.max(1)),
@@ -4362,6 +4367,34 @@ mod tests {
             gaps.lines[dock].contains("Ask") && dock == gaps.lines.len() - 1,
             "{:?}",
             gaps.lines
+        );
+    }
+    #[test]
+    fn a_navigation_row_that_fits_the_line_is_not_squeezed_by_its_neighbours() {
+        let html = "<style>.bar{display:flex;align-items:center;justify-content:space-between}\
+            .nav{display:flex}.nav a{display:flex;padding:0 2px}p{margin:0}</style>\
+            <div class=bar><div><p>Brand</p></div>\
+            <div class=nav><a href='/a'><p>Jobs</p></a><a href='/b'><p>Refer and earn rewards</p></a>\
+            <a href='/c'><p>Mock interview</p></a></div>\
+            <div><button data-metis-node-id=9>Post a new job today</button> <button data-metis-node-id=10>Sign in</button></div></div>";
+        let page = render(html.as_bytes(), 80).unwrap();
+        let nav = page
+            .lines
+            .iter()
+            .find(|l| l.contains("Jobs"))
+            .unwrap_or_else(|| panic!("{:?}", page.lines));
+        for label in ["Jobs", "Refer and earn rewards", "Mock interview"] {
+            assert!(
+                nav.contains(label),
+                "{label} stays on the nav row: {:?}",
+                page.lines
+            );
+        }
+        // The neighbour gives way (its words wrap) instead of the labels being cut.
+        assert!(
+            page.lines.iter().any(|l| l.contains("Sign in")),
+            "{:?}",
+            page.lines
         );
     }
     #[test]
