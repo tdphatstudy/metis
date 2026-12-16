@@ -81,6 +81,10 @@ struct Tab {
     dirty_fields: std::collections::BTreeMap<usize, crate::protocol::FieldUpdate>,
     deferred: Option<After>,
     before_navigation: Option<Navigation>,
+    /// Where each page of this tab was scrolled to when it was left, by address.
+    left_at: std::collections::HashMap<String, u16>,
+    /// The row to return to when the page being loaded finishes (back, forward and reload).
+    restore: Option<u16>,
 }
 struct Navigation {
     url: String,
@@ -108,6 +112,20 @@ impl Tab {
             self.history.push(url.clone());
             self.position = self.history.len() - 1;
         }
+        // Going back, forward or reloading returns to where the page was left; a new
+        // navigation starts at the top, even to the address already shown.
+        if !self.url.is_empty() {
+            if self.left_at.len() >= 64 {
+                self.left_at.clear();
+            }
+            self.left_at.insert(self.url.clone(), self.scroll);
+        }
+        self.restore = if record {
+            self.left_at.remove(&url);
+            None
+        } else {
+            self.left_at.get(&url).copied()
+        };
         self.url = url;
         if let Some(video) = &mut self.video {
             video.pause();
@@ -126,6 +144,10 @@ impl Tab {
         self.scroll = 0;
         self.horizontal = 0;
         self.link = 0;
+        let restore = self.restore.take();
+        if let (Ok(page), Some(row)) = (&result, restore) {
+            self.scroll = row.min(page.lines.len().saturating_sub(1).min(u16::MAX as usize) as u16);
+        }
         if let Ok(page) = &result {
             if !page.url.is_empty() {
                 self.url = page.url.clone();

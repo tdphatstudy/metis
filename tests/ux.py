@@ -152,6 +152,20 @@ def main():
             # A lone Esc and the next escape sequence must not arrive in one read.
             session.wait_until(lambda: 'Address — Enter opens' not in session.screen_text(), 10, 'address closed')
 
+            # Back returns to where the page was left; a new visit to the same address starts at the top.
+            session.send(b'\x1b[6~')
+            session.wait_until(lambda: '%' in status(session), 10, 'scrolled before leaving')
+            left_at = status(session)
+            session.send(('\x0c' + url + 'p5\r').encode())
+            session.wait_for('Target page 5 opened')
+            session.send(b'\x1b[1;3D')
+            session.wait_for('Paragraph')
+            session.wait_until(lambda: status(session) == left_at, 10, 'back restores the reading position')
+            session.send(b'r')
+            session.wait_until(lambda: status(session) == left_at and 'Loading' not in session.screen_text(), 10, 'reload keeps the position')
+            session.send(('\x0c' + url + '\r').encode())
+            session.wait_until(lambda: 'Top ·' in status(session), 10, 'visiting the address again starts at the top')
+
             # Ctrl+L shows this page's address, selected: typing replaces it, Right keeps it for editing.
             session.send(b'\x0c')
             session.wait_for('Address — Enter opens')
@@ -275,7 +289,7 @@ def main():
             assert b'\x1b[?1000l' in session.output + session.screen_bytes
         finally:
             session.close()
-    print('PASS: scroll position, paging keys, link focus, search highlight and counts, wheel, click, tabs, help, window title, address copy, open in new tab, editable address with a caret, load failures and mouse setting')
+    print('PASS: scroll position, paging keys, link focus, search highlight and counts, wheel, click, tabs, help, window title, address copy, open in new tab, editable address with a caret, load failures, scroll restore and mouse setting')
 
 
 if __name__ == '__main__':
