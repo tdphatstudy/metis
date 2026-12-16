@@ -351,6 +351,8 @@ pub fn run<B: Backend<Error = std::io::Error>>(
     let mut pending_submission = None;
     let mut pending_initiator: Option<String> = None;
     let mut activation: Option<usize> = None;
+    // A link the reader asked to open in a tab of its own, without running the page's click handlers.
+    let mut open_new: Option<usize> = None;
     let mut last_tick = std::time::Instant::now();
     let mut download_selected = 0usize;
     let mut downloads_return = Mode::Browse;
@@ -614,6 +616,49 @@ pub fn run<B: Backend<Error = std::io::Error>>(
                         }
                     }
                 }
+            }
+        }
+        if let Some(index) = open_new.take() {
+            let t = &tabs[active];
+            match t.page.links.get(index) {
+                Some(link)
+                    if link.form.is_none()
+                        && !link.click_only
+                        && link.download.is_none()
+                        && !link.target.is_empty() =>
+                {
+                    let base = if t.page.base_url.is_empty() {
+                        &t.url
+                    } else {
+                        &t.page.base_url
+                    };
+                    let target = url::Url::parse(base)
+                        .and_then(|base| base.join(&link.target))
+                        .ok()
+                        .and_then(|target| crate::normalize_address(target.as_str()).ok());
+                    match target {
+                        None => status = "This link cannot be opened in a tab.".into(),
+                        Some(_) if tabs.len() == effective_limits.max_tabs => {
+                            status = format!(
+                                "Maximum {} tabs for this profile.",
+                                effective_limits.max_tabs
+                            );
+                        }
+                        Some(target) => {
+                            let source = t.url.clone();
+                            let new_tab = Tab::home(next_id, profile);
+                            if activate_tab(&tx, &new_tab, None, &mut status) {
+                                tabs.push(new_tab);
+                                next_id += 1;
+                                active = tabs.len() - 1;
+                                pending = Some(target);
+                                pending_initiator = Some(source);
+                            }
+                        }
+                    }
+                }
+                Some(_) => status = "Only plain links open in a new tab.".into(),
+                None => {}
             }
         }
         if let Some(index) = activation.take() {
@@ -2027,6 +2072,7 @@ pub fn run<B: Backend<Error = std::io::Error>>(
                 );
             }
             KeyCode::Enter if !t.page.links.is_empty() => activation = Some(t.link),
+            KeyCode::Char('O') if !t.page.links.is_empty() => open_new = Some(t.link),
             KeyCode::Char(c) if c.is_ascii_digit() && c != '0' => {
                 mode = Mode::Hints;
                 input = c.to_string();

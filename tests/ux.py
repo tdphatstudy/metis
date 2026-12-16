@@ -26,6 +26,8 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path == '/':
             body = home()
+        elif self.path == '/form':
+            body = page("<p>Search the fixture</p><form action='/p9'><input name='q'><input type='submit' value='Go'></form>")
         elif self.path.startswith('/p'):
             body = page(f'<p>Target page {self.path[2:]} opened</p>', 'Target')
         else:
@@ -164,6 +166,31 @@ def main():
             session.wait_until(lambda: '2:' not in session.screen_lines()[0], 10, 'tab closed')
             session.wait_for('Hello Metis')
 
+            # O opens the focused link in a new tab and leaves this page where it was.
+            session.send(b'\t')
+            session.send(b'O')
+            session.wait_until(lambda: '> 2:' in session.screen_lines()[0], 10, 'link opened in a second tab')
+            session.wait_for('Target page 1 opened')
+            assert '1: Reading fixture' in session.screen_lines()[0], session.screen_lines()[0]
+            session.send(b'\x1b[17;2~')
+            session.wait_until(lambda: '> 1:' in session.screen_lines()[0], 10, 'back to the first tab')
+            session.wait_for('Hello Metis')
+            session.send(b'\x1b[17~')
+            session.wait_until(lambda: '> 2:' in session.screen_lines()[0], 10, 'second tab again')
+            session.send(b'\x17')
+            session.wait_until(lambda: '2:' not in session.screen_lines()[0], 10, 'opened tab closed')
+            session.wait_for('Hello Metis')
+
+            # A form control is not a link: O refuses it and opens nothing.
+            session.send(('\x0c' + url + 'form\r').encode())
+            session.wait_for('Search the fixture')
+            session.send(b'\t')
+            session.send(b'O')
+            session.wait_for('Only plain links open in a new tab')
+            assert '2:' not in session.screen_lines()[0], session.screen_lines()[0]
+            session.send(b'\x1b[1;3D')
+            session.wait_for('Hello Metis')
+
             # Help opens from F1 and from ?, scrolls and closes without leaving the page.
             session.send(b'\x1bOP')
             session.wait_for('Metis keys')
@@ -195,7 +222,7 @@ def main():
             assert b'\x1b[?1000l' in session.output + session.screen_bytes
         finally:
             session.close()
-    print('PASS: scroll position, paging keys, link focus, search highlight and counts, wheel, click, tabs, help, window title, address copy and mouse setting')
+    print('PASS: scroll position, paging keys, link focus, search highlight and counts, wheel, click, tabs, help, window title, address copy, open in new tab and mouse setting')
 
 
 if __name__ == '__main__':
