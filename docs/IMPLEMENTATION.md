@@ -1,6 +1,32 @@
+## Open Shadow DOM and large static page reflow (2026-12-16)
+
+An open shadow root is a separate document fragment in the worker. Queries, ownership, connection state, custom element callbacks and focus follow that tree. The terminal snapshot replaces the host's visible children with shadow content and distributes light children to the first matching slot. The worker checks both physical and projected tree depth, including hidden fallback, unassigned nodes and template contents.
+
+The six shadow tests in `runtime/custom_element_tests.rs` cover separate queries, host cycles, adoption and callback order, slot reassignment, mutation delivery, nested focus, event targets and snapshot limits. The projection test checks that shadow metadata and styles cannot change the page title, base address or stylesheet requests. The terminal fixture in `tests/events.py` clicks a shadow button twice, checks that focus and the event target are retargeted to the host, observes slot fallback and restoration, and checks the server received no shadow stylesheet request.
+
+Open work includes closed and declarative roots, manual slot distribution, focus delegation and full CSS scoping. The renderer omits shadow stylesheets and form fields. Document selectors may still affect projected markup. The slot change check compares assignments at delivery time, so changes that cancel each other before delivery can go unreported.
+
+The renderer skips CSS declaration processing when no rule matches and there is no applicable inline declaration. Inherited values, HTML width hints and visibility checks still apply. The ordinary tree cache remains limited to 512 KiB and 6,000 nodes. A static document with JavaScript disabled and a worker budget of at least 192 MiB can retain one tree up to 1,536 KiB and 32,000 nodes after its second layout. Width changes still rerun media queries and layout. Mutated HTML still requires a new parse.
+
+One local offline replay of a YouTube watch page in the expanded sandbox used the saved HTML and 24 cached resource bodies, 120 columns and 55 timer ticks. The test driver returned cached responses to matching requests and failed other requests without networking. Both `8abd37e` and `d36a134` produced 88 lines, 385 words, 45 links and no warnings. Earlier trials varied between 42 and 45 links on both sides. Those counts do not establish live compatibility, playback or content equivalence.
+
+The timing comparison used `tests/reflow_benchmark.py --baseline` on debug binaries built from the same lockfile. Each row reports median CPU milliseconds for ten alternating resizes between 80 and 120 columns after one warm-up pair. The worker received saved HTML with JavaScript disabled and no external resources.
+
+| Capture | Before (8abd37e) | After (d36a134) | CPU change |
+| --- | ---: | ---: | ---: |
+| Python | 20.90 | 19.04 | -8.9% |
+| GitHub | 68.15 | 60.73 | -10.9% |
+| React | 34.20 | 30.12 | -11.9% |
+| MDN | 229.43 | 116.20 | -49.4% |
+| Wikipedia | 1079.11 | 789.82 | -26.8% |
+
+Every resize matched a fresh render at the same width. The complete page digests also matched across builds on all five captures. The results describe repeated reflow on one machine. They do not measure the first render, incremental layout after mutations or savings in peak memory.
+
+Formatting, Clippy with warnings denied and 487 Rust tests passed on the final code. The separate FFmpeg test passed with the cached Fedora runtime. The Python suites for startup, browsing, events, browser security, modules, CSS imports, borders, capacity and limits passed. The capacity fixture measured peak process-tree PSS of 41,026 KiB in Standard and 135,782 KiB in Expanded, with at most one active worker. Release memory, terminal, distribution, SSH and physical console checks still require fresh evidence.
+
 ## Reflow and DOM form data (2026-12-16)
 
-The worker reuses a parsed tree and its link index while the HTML stays identical. It retains at most one tree per document, for snapshots up to 512 KiB and 6,000 nodes. Resize still evaluates media rules, rebuilds layout and validates the resulting page. A changed snapshot replaces the tree. A background failure keeps the last successfully rendered snapshot. Static pages reuse the request body, and the worker and VM share immutable snapshot bytes.
+The initial cache reused a parsed tree and its link index while the HTML stayed identical. At this checkpoint it retained at most one tree per document, for snapshots up to 512 KiB and 6,000 nodes. Resize still evaluates media rules, rebuilds layout and validates the resulting page. A changed snapshot replaces the tree. A background failure keeps the last successfully rendered snapshot. Static pages reuse the request body, and the worker and VM share immutable snapshot bytes.
 
 The local diagnostic uses `python3 tests/reflow_benchmark.py --baseline /path/to/old/metis ~/.cache/metis-render-corpus/{python,github,mdn,reactdev,wikipedia}`. Each directory holds `page.html` and `url.txt`. The script sends the captured HTML to a sandboxed worker without network requests, external resources or JavaScript. It compares every resize with a fresh render at that width, then checks the full page digests across builds.
 
@@ -467,7 +493,7 @@ on top of it and the replay stayed at 26 lines. The offline request list then sh
 YouTube loads its `...base_module_set...es5` bundle, while with it the page asks for nothing beyond the player,
 which most likely means the modern path loads its application through ES module scripts (`type=module` or `import()`),
 which the runtime does not execute (this inference was not verified against YouTube's loader). Custom Elements, Shadow DOM and ES module scripts therefore have to arrive together for modern sites;
-`attachShadow` and `ElementInternals` remain unsupported.
+At this checkpoint, `attachShadow` and `ElementInternals` were unsupported.
 
 Update (2026-12-15): Custom Elements are now enabled, together with module scripts and imports fetched on demand. The `youtube@js`
 replay did not regress this time (439 words before, 432 after), and live pages in expanded mode, three alternating runs of 35 s each, showed:
