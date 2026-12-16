@@ -70,7 +70,7 @@ class Handler(BaseHTTPRequestHandler):
                     b'<p id="result">Large document static fallback</p><button id="go">Check payload</button>'
                     b'<script>const check=()=>{if(document.getElementById("payload").text.length>2700000)'
                     b'document.getElementById("result").textContent="Large document data retained";};'
-                    b'check();document.getElementById("go").onclick=()=>{check();document.title="Retained data verified";};</script>')
+                    b'check();document.getElementById("go").onclick=()=>{check();document.title="Retained verified";};</script>')
         if self.path == '/large-loop':
             # A distinct marker prevents the prior loop's fallback from satisfying this wait.
             body = b'<p>Large application loop fallback</p>'
@@ -285,7 +285,7 @@ def main():
                         navigate('/large-document', 'Document read failed (2000000 byte limit, standard mode)')
                     else:
                         navigate('/large-document', 'Large document data retained')
-                        session.send(b'\r'); session.wait_for('Retained data verified')
+                        session.send(b'\r'); session.wait_for('Retained verified')
                         navigate('/oversize-document', 'Document read failed (4000000 byte limit, expanded mode)')
                     navigate('/recovery', 'Safe recovery executed')
                     session.send(b'q')
