@@ -152,6 +152,28 @@ def main():
             # A lone Esc and the next escape sequence must not arrive in one read.
             session.wait_until(lambda: 'Address — Enter opens' not in session.screen_text(), 10, 'address closed')
 
+            # Ctrl+L shows this page's address, selected: typing replaces it, Right keeps it for editing.
+            session.send(b'\x0c')
+            session.wait_for('Address — Enter opens')
+            assert url in session.screen_lines()[2], session.screen_lines()[2]
+            assert b'\x1b[7m' in session.output, 'the selected address is drawn in reverse video'
+            session.send(b'\x1b[C')
+            session.send(b'p3\r')
+            session.wait_for('Target page 3 opened')
+            session.send(b'\x1b[1;3D')
+            session.wait_for('Hello Metis')
+            session.send(b'\x0c')
+            session.wait_for('Address — Enter opens')
+            session.send(b'\x7f')
+            session.wait_until(lambda: url not in session.screen_lines()[2], 10, 'backspace clears the selected address')
+            session.send(b'\x1b')
+            session.wait_until(lambda: 'Address — Enter opens' not in session.screen_text(), 10, 'address closed')
+            session.send(b'o')
+            session.wait_for('Address — Enter opens')
+            assert url in session.screen_lines()[2], 'o also shows the address'
+            session.send(b'\x1b')
+            session.wait_until(lambda: 'Address — Enter opens' not in session.screen_text(), 10, 'address closed again')
+
             # The tab strip marks the active tab; a click or Shift+F6 changes it.
             assert '> 1: Reading fixture' in session.screen_lines()[0], session.screen_lines()[0]
             session.send(b'\x14')
@@ -222,7 +244,7 @@ def main():
             assert b'\x1b[?1000l' in session.output + session.screen_bytes
         finally:
             session.close()
-    print('PASS: scroll position, paging keys, link focus, search highlight and counts, wheel, click, tabs, help, window title, address copy, open in new tab and mouse setting')
+    print('PASS: scroll position, paging keys, link focus, search highlight and counts, wheel, click, tabs, help, window title, address copy, open in new tab, editable address and mouse setting')
 
 
 if __name__ == '__main__':

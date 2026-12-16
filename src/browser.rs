@@ -342,6 +342,9 @@ pub fn run<B: Backend<Error = std::io::Error>>(
     let mut next_id = 2;
     let mut mode = Mode::Address;
     let mut input = String::new();
+    // The address box was filled with the page's own address and is all selected: the next
+    // character replaces it, Backspace clears it, Right or End keeps it for editing.
+    let mut address_selected = false;
     let mut status = String::new();
     let mut pending =
         initial.or_else(|| (!settings.homepage.is_empty()).then(|| settings.homepage.clone()));
@@ -849,19 +852,24 @@ pub fn run<B: Backend<Error = std::io::Error>>(
             settings.search_suggestions,
             mode == Mode::Address,
         );
-        if input != suggestion_query || context != remote_context {
-            suggestion_query = input.clone();
+        if mode != Mode::Address {
+            address_selected = false;
+        }
+        // A prefilled address was not typed, so it is not looked up and is never sent anywhere.
+        let typed = if address_selected { "" } else { input.as_str() };
+        if typed != suggestion_query || context != remote_context {
+            suggestion_query = typed.to_string();
             remote_context = context;
             remote_generation = remote_suggestions.invalidate();
             remote_due = (mode == Mode::Address
                 && settings.search_suggestions
-                && crate::suggestions::query(&input).is_some())
+                && crate::suggestions::query(typed).is_some())
             .then(|| std::time::Instant::now() + Duration::from_millis(250));
-            suggestions = address_suggestions(db, &input)?;
+            suggestions = address_suggestions(db, typed)?;
             suggestion_selected = None;
         }
         if remote_due.is_some_and(|due| std::time::Instant::now() >= due) {
-            if let Some(query) = crate::suggestions::query(&input) {
+            if let Some(query) = crate::suggestions::query(typed) {
                 if remote_suggestions.request(crate::suggestions::Job {
                     generation: remote_generation,
                     endpoint: settings.suggestion_url.clone(),
@@ -937,7 +945,13 @@ pub fn run<B: Backend<Error = std::io::Error>>(
                 t.url.as_str()
             };
             f.render_widget(
-                Paragraph::new(address).block(
+                Paragraph::new(address)
+                    .style(if address_selected && mode == Mode::Address {
+                        Style::default().add_modifier(Modifier::REVERSED)
+                    } else {
+                        Style::default()
+                    })
+                    .block(
                     Block::default()
                         .border_set(crate::config::border(settings.ascii_borders))
                         .borders(Borders::ALL)
@@ -1234,6 +1248,9 @@ pub fn run<B: Backend<Error = std::io::Error>>(
                 mode,
                 Mode::Address | Mode::Find | Mode::SettingValue | Mode::Hints
             ) {
+                if mode == Mode::Address && std::mem::take(&mut address_selected) {
+                    input.clear();
+                }
                 crate::input::append(&mut input, text, 8192);
             } else if mode == Mode::Form {
                 editor.paste(text);
@@ -1291,7 +1308,7 @@ pub fn run<B: Backend<Error = std::io::Error>>(
                     }
                     MouseEventKind::Down(MouseButton::Left) if (1..top).contains(&pointer.row) => {
                         mode = Mode::Address;
-                        input.clear();
+                        open_address(&mut input, &mut address_selected, &tabs[active]);
                     }
                     _ => {}
                 },
@@ -1389,7 +1406,7 @@ pub fn run<B: Backend<Error = std::io::Error>>(
         }
         if ctrl && key.code == KeyCode::Char('l') {
             mode = Mode::Address;
-            input.clear();
+            open_address(&mut input, &mut address_selected, &tabs[active]);
             continue;
         }
         if ctrl && key.code == KeyCode::Char('t') {
@@ -1409,6 +1426,7 @@ pub fn run<B: Backend<Error = std::io::Error>>(
             active = tabs.len() - 1;
             mode = Mode::Address;
             input.clear();
+            address_selected = false;
             continue;
         }
         if ctrl && key.code == KeyCode::Char('w') {
@@ -1422,6 +1440,7 @@ pub fn run<B: Backend<Error = std::io::Error>>(
                 next_id += 1;
                 mode = Mode::Address;
                 input.clear();
+                address_selected = false;
             } else {
                 let next = if active + 1 < tabs.len() {
                     active + 1
@@ -1874,10 +1893,18 @@ pub fn run<B: Backend<Error = std::io::Error>>(
                         Mode::Browse
                     }
                 }
+                KeyCode::Right | KeyCode::End if mode == Mode::Address => address_selected = false,
                 KeyCode::Backspace => {
-                    crate::input::backspace(&mut input);
+                    if mode == Mode::Address && std::mem::take(&mut address_selected) {
+                        input.clear();
+                    } else {
+                        crate::input::backspace(&mut input);
+                    }
                 }
                 KeyCode::Char(c) if !ctrl && !alt => {
+                    if mode == Mode::Address && std::mem::take(&mut address_selected) {
+                        input.clear();
+                    }
                     crate::input::append(&mut input, c.encode_utf8(&mut [0; 4]), 8192);
                 }
                 KeyCode::Enter => {
@@ -2014,7 +2041,7 @@ pub fn run<B: Backend<Error = std::io::Error>>(
             KeyCode::Char('q') => break,
             KeyCode::Char('o') => {
                 mode = Mode::Address;
-                input.clear();
+                open_address(&mut input, &mut address_selected, t);
             }
             KeyCode::Left if alt => {
                 if t.position > 0 {
@@ -2388,6 +2415,17 @@ impl HistoryView {
             }));
         }
         lines
+    }
+}
+/// Start editing the address: the tab's own address, selected, or an empty box on a blank tab.
+fn open_address(input: &mut String, selected: &mut bool, tab: &Tab) {
+    let shown = tab.url.as_str();
+    if shown.is_empty() || tab.page.title == "Metis home" && tab.page.url.is_empty() {
+        input.clear();
+        *selected = false;
+    } else {
+        *input = shown.to_string();
+        *selected = true;
     }
 }
 fn address_suggestions(db: &Connection, input: &str) -> Result<Vec<(String, String)>> {
