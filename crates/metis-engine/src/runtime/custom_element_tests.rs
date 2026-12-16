@@ -118,3 +118,161 @@ fn failing_page_callbacks_are_reported_and_do_not_break_dom_operations() {
         "{text}"
     );
 }
+
+#[test]
+fn open_shadow_roots_are_separate_connected_trees_with_bounded_ownership() {
+    let warnings = run(
+        "<x-panel id=panel><i>light</i></x-panel>",
+        r#"
+        const panel=document.querySelector('x-panel');
+        class Panel extends HTMLElement {
+          constructor(){super();this.attachShadow({mode:'open'}).innerHTML='<x-inside id="private">inside</x-inside>';}
+        }
+        customElements.define('x-panel',Panel);
+        const root=panel.shadowRoot,child=root.getElementById('private');
+        check(root instanceof ShadowRoot && root instanceof DocumentFragment && root.mode==='open' && root.host===panel,'root');
+        check(root.parentNode===null && root.isConnected && child.isConnected && !panel.contains(child),'separate parent chain');
+        check(child.getRootNode()===root && child.getRootNode({composed:true})===document,'composed root');
+        check(panel.innerHTML==='<i>light</i>' && root.innerHTML.includes('inside'),'independent markup');
+        check(!document.getElementById('private') && !document.querySelector('x-inside') && root.querySelector('#private')===child,'queries');
+        customElements.define('x-inside',class extends HTMLElement {
+          connectedCallback(){log.push('in');}
+          disconnectedCallback(){log.push('out');}
+          adoptedCallback(){log.push('adopt');}
+        });
+        same('in','upgrade through root');
+        reject(()=>panel.attachShadow({mode:'open'}),'NotSupportedError');
+        reject(()=>document.createElement('input').attachShadow({mode:'open'}),'NotSupportedError');
+        reject(()=>document.createElement('div').attachShadow({mode:'closed'}),'NotSupportedError');
+        reject(()=>document.createElement('span').attachShadow({mode:'bad'}),'TypeError');
+        reject(()=>new ShadowRoot(),'TypeError');
+        reject(()=>root.cloneNode(true),'NotSupportedError');
+        reject(()=>document.importNode(root,true),'NotSupportedError');
+        reject(()=>document.adoptNode(root),'HierarchyRequestError');
+        reject(()=>child.append(panel),'HierarchyRequestError');
+        check(panel.isConnected && child.parentNode===root,'cycle rejected atomically');
+        const other=document.implementation.createHTMLDocument();
+        other.adoptNode(panel);same('out,adopt','host removal and adoption');
+        check(!child.isConnected && root.ownerDocument===other && child.ownerDocument===other,'adopt shadow descendants');
+        document.body.append(panel);same('adopt,in','reinsert');
+        check(typeof globalThis.__metisShadowFactory==='undefined','private factory');
+        "#,
+    );
+    assert!(warnings.is_empty(), "{warnings:?}");
+}
+
+#[test]
+fn shadow_slots_assign_in_order_and_react_to_light_dom_edits() {
+    let warnings = run(
+        "<div id=host><b slot=n>one</b>txt<i slot=n>two</i><!--ignore--></div>",
+        r#"
+        const host=document.getElementById('host'),root=host.attachShadow({mode:'open'});
+        root.innerHTML='<slot name=n>fallback</slot><slot name=n>second</slot><slot></slot>';
+        const [first,second,plain]=root.querySelectorAll('slot');
+        const [b,text,i]=host.childNodes;
+        check(b.assignedSlot===first && text.assignedSlot===plain && first.assignedElements()[1]===i,'slot order');
+        check(!plain.assignedElements().length && plain.assignedNodes().length===1,'only slottable nodes');
+        check(!second.assignedNodes().length && second.assignedNodes({flatten:true})[0].data==='second','duplicate fallback');
+        b.slot='other';i.removeAttribute('slot');
+        check(!b.assignedSlot && i.assignedSlot===plain && first.assignedNodes({flatten:true})[0].data==='fallback','reassign');
+        plain.name='other';
+        check(!text.assignedSlot && plain.assignedNodes()[0]===b && b.parentNode===host,'rename and preserve parents');
+        "#,
+    );
+    assert!(warnings.is_empty(), "{warnings:?}");
+}
+
+#[test]
+fn shadow_events_retarget_at_nested_hosts_and_preserve_slot_targets() {
+    let warnings = run(
+        "<div id=outer><button>Light</button></div>",
+        r#"
+        const outer=document.getElementById('outer'),root=outer.attachShadow({mode:'open'});
+        root.innerHTML='<section></section><slot></slot>';
+        const inner=root.firstChild,nested=inner.attachShadow({mode:'open'});
+        nested.innerHTML='<button>Deep</button>';
+        const button=nested.firstChild;
+        nested.addEventListener('ping',e=>log.push(e.target===button?'deep':'bad'));
+        root.addEventListener('ping',e=>log.push(e.target===inner?'middle':'bad'));
+        document.addEventListener('ping',e=>log.push(e.target===outer && e.composedPath()[0]===button?'outer':'bad'));
+        button.dispatchEvent(new Event('ping',{bubbles:true}));same('deep','private event');
+        button.dispatchEvent(new Event('ping',{bubbles:true,composed:true}));same('deep,middle,outer','retarget');
+        button.focus();
+        check(document.activeElement===outer && root.activeElement===inner && nested.activeElement===button,'nested focus');
+        outer.innerHTML='<button>Replacement</button>';
+        check(nested.activeElement===button && document.activeElement===outer,'light edits keep shadow focus');
+        root.addEventListener('click',e=>log.push(e.target===outer.firstChild && e.composedPath()[1]===root.lastChild?'light':'bad'));
+        outer.firstChild.click();same('light','slot path');
+        outer.remove();
+        check(!nested.activeElement && document.activeElement===document.body,'detach clears focus');
+        "#,
+    );
+    assert!(warnings.is_empty(), "{warnings:?}");
+}
+
+#[test]
+fn shadow_projection_preserves_actions_without_global_metadata_or_hidden_light_content() {
+    let input = br#"<title>Outer</title><p>Visible</p><x-widget><a slot=main href="/a">Projected</a><a slot=unused href="/unused">Unused</a></x-widget>
+      <script>
+      const root=document.querySelector('x-widget').attachShadow({mode:'open'});
+      root.innerHTML='<title>Inner</title><base href="https://other.invalid/"><link rel=stylesheet href="/shadow.css"><style>p{display:none}</style><form action="/hidden"><input name=secret></form><slot name=main>Missing</slot><slot name=empty>Fallback</slot><button>Shadow action</button><button hidden>Hidden button</button><form hidden>Hidden form</form>';
+      const style=document.createElementNS('http://www.w3.org/1999/xhtml','STYLE');
+      style.textContent='p{display:none}';root.append(style);
+      </script>"#;
+    let (html, warnings) = execute(input).unwrap();
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let page = crate::engine::render(&html, 100).unwrap();
+    let text = page.text();
+    assert!(
+        text.contains("Visible")
+            && text.contains("Projected")
+            && text.contains("Fallback")
+            && text.contains("Shadow action"),
+        "{text}"
+    );
+    assert!(!text.contains("Unused") && !text.contains("Missing"));
+    assert!(!text.contains("Hidden button") && !text.contains("Hidden form"));
+    assert_eq!(page.title, "Outer");
+    assert!(!page.base_url.contains("other.invalid"));
+    assert!(page.resources.is_empty() && page.forms.is_empty());
+    assert_eq!(page.links.len(), 2);
+    assert_eq!(page.links[0].target, "/a");
+    assert!(page.links[1].click_only && page.links[1].node_id.is_some());
+}
+
+#[test]
+fn shadow_hidden_light_children_still_count_toward_snapshot_depth() {
+    let html=br#"<div id=h></div><script>
+      const host=document.getElementById('h');host.attachShadow({mode:'open'}).textContent='Visible';
+      let item=host;for(let n=0;n<260;n++)item=item.appendChild(document.createElement('div'));
+      </script>"#;
+    assert!(execute(html).is_err());
+}
+
+#[test]
+fn shadow_slot_notifications_follow_observers_without_crossing_the_root() {
+    let source = br#"<div id=host><span>Label</span></div><p id=log></p><script>
+      const host=document.getElementById('host'),root=host.attachShadow({mode:'open'});
+      root.innerHTML='<slot></slot>';
+      const slot=root.firstChild,log=[];
+      new MutationObserver(()=>log.push('mutation')).observe(host,{subtree:true,attributes:true});
+      host.addEventListener('slotchange',()=>log.push('escaped'));
+      root.addEventListener('slotchange',event=>{
+        log.push('slot '+event.target.assignedNodes().length);
+        if(log.length===1){
+          host.firstChild.slot='other';
+          host.firstChild.slot='unmatched';
+          if(slot.assignedNodes().length)throw new Error('stale assignment');
+        }
+        document.getElementById('log').textContent=log.join(',');
+      });
+      slot.assignedNodes().pop();
+      </script>"#;
+    let (html, warnings) = execute(source).unwrap();
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let text = crate::engine::render(&html, 100).unwrap().text();
+    assert!(
+        text.contains("slot 1,mutation,slot 0") && !text.contains("escaped"),
+        "{text}"
+    );
+}

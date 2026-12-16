@@ -97,16 +97,15 @@
     validate(tree);
     return makeFragment(tree,owner);
   }
-  function set(element,value){
+  function set(element,value,target=dom.content(element)||element){
     if(value===null)value='';else {if(typeof value==='symbol')throw new TypeError('Cannot convert Symbol to DOMString');value=string(value);}
-    const target=dom.content(element)||element;
     const fragment=parse(element,value,dom.owner(target));
     // Build and validate before replacing to preserve the old children on failure.
     dom.replace(target,fragment);
   }
-  function get(element){
+  function get(element,sourceRoot=element){
     check(element);
-    const root=astElement(element),pending=[[element,root,0]];let count=1,units=0;
+    const root=astElement(element),pending=[[sourceRoot,root,0]];let count=1,units=0;
     while(pending.length){
       const [source,target,depth]=pending.pop();if(depth>MAX_DEPTH)quota();
       let destination=target;const content=dom.content(source);

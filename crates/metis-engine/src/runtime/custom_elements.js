@@ -105,7 +105,10 @@
     }
   }
   function visit(root,action){
-    if(dom.isElement(root))action(root);
+    if(dom.isElement(root)){
+      action(root);
+      const shadow=dom.shadow(root);if(shadow)visit(shadow,action);
+    }
     const children=dom.children(root);for(let index=0;index<children.length;index++)visit(children[index],action);
   }
   function inserted(node){

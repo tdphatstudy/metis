@@ -595,14 +595,19 @@
     if (data.dispatching || !data.initialized) throw new DOMException('Event is uninitialized or already being dispatched', 'InvalidStateError');
     data.dispatching = true; data.target = target; data.trusted = !!trusted;
     try {
-      const path = [target], seen = new Set(path);
+      const path = [target], targets = [target], seen = new Set(path);
+      // Freeze retargeting along with the path before a listener can move a
+      // host or its children. Slotted light children keep their own target.
+      let visible = target;
       if (typeof adapters.parent === 'function') {
         for (let item = target;;) {
-          const parent = adapters.parent(item, event);
+          const parent = adapters.parent(item, event, target, data.composed);
           if (parent == null) break;
           targetData(parent);
           if (seen.has(parent)) throw new DOMException('Event parent cycle', 'InvalidStateError');
           if (path.length >= MAX_PATH) throw new RangeError('Event path length limit');
+          if (adapters.crossesRoot?.(item, visible)) visible = parent;
+          targets.push(visible);
           seen.add(parent); path.push(parent); item = parent;
         }
       }
@@ -611,10 +616,17 @@
       for (let index = path.length - 1; index >= 0; index--) {
         if (data.stop) break;
         if (index === 0) reachedTarget = true;
-        invoke(path[index], event, true, index === 0 ? 2 : 1);
+        data.target = targets[index];
+        invoke(path[index], event, true, path[index] === data.target ? 2 : 1);
       }
       if (reachedTarget && !data.immediate) invoke(target, event, false, 2, true);
-      if (data.bubbles) for (let index = 1; index < path.length && !data.stop; index++) invoke(path[index], event, false, 3);
+      for (let index = 1; index < path.length && !data.stop; index++) {
+        const atHost = path[index] === targets[index];
+        if (!data.bubbles && !atHost) continue;
+        data.target = targets[index];
+        invoke(path[index], event, false, atHost ? 2 : 3);
+      }
+      data.target = visible;
       return !data.canceled;
     } finally {
       data.currentTarget = null; data.phase = 0; data.path = [];

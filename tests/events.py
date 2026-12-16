@@ -62,6 +62,28 @@ class Handler(BaseHTTPRequestHandler):
                     result.textContent='Focused activation '+clicked;
                 });
                 </script>'''
+        elif self.path == '/shadow':
+            body = b'''<x-vote><b slot="label">Vote label</b><i>Unassigned</i></x-vote><p id="result">Waiting</p><script>
+                customElements.define('x-vote',class extends HTMLElement {
+                  constructor(){
+                    super();
+                    const root=this.attachShadow({mode:'open'});
+                    root.innerHTML='<link rel="stylesheet" href="/forbidden"><style>p{display:none}</style><button>Shadow vote</button><slot name="label">Missing label</slot>';
+                    const button=root.querySelector('button');
+                    let count=0;
+                    button.addEventListener('click',event=>{
+                      if(event.isTrusted && root.activeElement===button && document.activeElement===this){
+                        button.textContent='Shadow vote '+(++count);
+                        this.firstChild.slot=count===1?'hidden':'label';
+                      }
+                    });
+                  }
+                });
+                document.addEventListener('click',event=>{
+                  if(event.target===document.querySelector('x-vote') && event.composedPath()[0].tagName==='BUTTON')
+                    document.getElementById('result').textContent='Host received click';
+                });
+                </script>'''
         elif self.path == '/passive':
             body = b'''<a id="action" href="/landed">Passive navigation fixture</a><script>
                 document.getElementById('action').addEventListener('click',event=>event.preventDefault(),{passive:true});
@@ -295,6 +317,14 @@ try:
                 session.send(b'\t\r' if index else b'\r')
                 session.wait_for('Chosen ' + target)
             assert '/forbidden' not in server.requests and '/other' not in server.requests
+            visit('/shadow', 'Shadow vote')
+            session.wait_for('Vote label')
+            assert 'Unassigned' not in session.screen_text() and 'Missing label' not in session.screen_text()
+            session.send(b'\r'); session.wait_for('Shadow vote 1')
+            session.wait_for('Missing label'); session.wait_for('Host received click')
+            assert 'Vote label' not in session.screen_text()
+            session.send(b'\r'); session.wait_for('Shadow vote 2'); session.wait_for('Vote label')
+            assert '/forbidden' not in server.requests
             visit('/keyboard-focus', 'Activate focus fixture')
             session.send(b'\r');session.wait_for('Focused activation 1')
             session.send(b'\r');session.wait_for('Focused activation 2')

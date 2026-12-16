@@ -116,12 +116,23 @@
     disconnect(observer); observer.disabled = true;
     report('Mutation observer disabled: ' + reason);
   }
+  // Slot notifications share the observer microtask, after observer callbacks.
+  let collectSlots = null;
+  function signalSlots(collect) {
+    collectSlots = collect;
+    schedule();
+  }
   function enqueue(observer) {
     if (!observer.pending) { observer.pending = true; append(pending,observer); }
+    schedule();
+  }
+  function schedule() {
     if (!scheduled) { scheduled = true; apply(promiseThen, resolved, [notify]); }
   }
   function notify() {
     scheduled = false;
+    const collect = collectSlots; collectSlots = null;
+    const dispatchSlots = collect?.();
     const list = pending; pending = privateList(); delivering = list;
     apply(sort, list, [(a, b) => a.index - b.index]);
     for (let index = 0; index < list.length; index++) list[index].pending = false;
@@ -136,6 +147,7 @@
         catch (error) { adapters.reportError(error, 'Mutation observer callback'); }
       }
     } finally { delivering = null; }
+    dispatchSlots?.();
   }
   function makeRecordRoom(observer) {
     if (queued < MAX_RECORDS) return true;
@@ -297,5 +309,5 @@
     takeRecords() { return drain(state(this)); }
   }
   define(MutationObserver.prototype, Symbol.toStringTag, {value: 'MutationObserver', configurable: true});
-  return {MutationObserver, MutationRecord, queue, removed, active: () => registrations > 0 || transients > 0, pending: () => scheduled || pending.length > 0};
+  return {MutationObserver, MutationRecord, queue, removed, signalSlots, active: () => registrations > 0 || transients > 0, pending: () => scheduled || pending.length > 0};
 })

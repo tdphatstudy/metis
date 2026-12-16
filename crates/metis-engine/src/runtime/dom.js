@@ -15,6 +15,7 @@
   const canvasFactory=globalThis.__metisCanvasFactory;delete globalThis.__metisCanvasFactory;
   const canvasColors=JSON.parse(globalThis.__metisCanvasColors);delete globalThis.__metisCanvasColors;
   const htmlElementFactory=globalThis.__metisHTMLElementFactory;delete globalThis.__metisHTMLElementFactory;
+  const shadowFactory=globalThis.__metisShadowFactory;delete globalThis.__metisShadowFactory;
   const customElementsFactory=globalThis.__metisCustomElementsFactory;delete globalThis.__metisCustomElementsFactory;
   const htmlFragmentFactory=globalThis.__metisHTMLFragmentFactory;delete globalThis.__metisHTMLFragmentFactory;
   const htmlParser=globalThis.__metisHTMLParser;delete globalThis.__metisHTMLParser;
@@ -129,6 +130,23 @@
   const parentOf=node=>parents.get(node)??null;
   const childrenOf=node=>childLists.get(node);
   const owners=new PrivateWeakMap(),documents=new PrivateWeakMap(),implementations=new PrivateWeakMap(),inlineHandlers=new PrivateWeakMap();
+  const shadowRoots=new PrivateWeakMap(),shadowHosts=new PrivateWeakMap();
+  const composedParent=node=>parentOf(node)??shadowHosts.get(node)??null;
+  function rootOf(node,composed=false){
+    const parent=composed?composedParent:parentOf;
+    for(let next=parent(node);next;next=parent(node))node=next;
+    return node;
+  }
+  function focusIn(root){
+    if(focusedElement && !focusable(focusedElement)){focusedElement=null;focusGeneration++;}
+    let node=focusedElement;
+    while(node){
+      const tree=rootOf(node);
+      if(tree===root)return node;
+      node=shadowHosts.get(tree);
+    }
+    return null;
+  }
   const templates=new PrivateWeakMap(),templateHosts=new PrivateWeakMap();
   let document=null,focusedElement=null,focusGeneration=0,hasLiveRanges=false,buildingInitialTree=true,styleVersion=0,customs=null;
   function nodeCheck(node){if(!ids.has(node))throw new TypeError('Expected Node');return node;}
@@ -141,6 +159,7 @@
       const [current,target]=pending.pop(),previous=owners.get(current);owners.set(current,target);
       if(customs?.active() && elementNames.has(current))customs.adopted(current,previous,target);
       for(const child of childrenOf(current))pending.push([child,target]);
+      const shadow=shadowRoots.get(current);if(shadow)pending.push([shadow,target]);
       if(current.tag==='template'){const content=templates.get(current);if(content)pending.push([content,templateDocument(target)]);}
     }
   }
@@ -183,7 +202,7 @@
     const parentType=parent.nodeType,nodeType=node.nodeType;
     if(parentType!==1 && parentType!==9 && parentType!==11)fail('HierarchyRequestError');
     // Character-data nodes cannot be ancestors in a valid DOM tree.
-    if(nodeType===1 || nodeType===9 || nodeType===11)for(let p=parent;p;p=parentOf(p) || (p.nodeType===11?templateHosts.get(p):null) || null)if(p===node)fail('HierarchyRequestError');
+    if(nodeType===1 || nodeType===9 || nodeType===11)for(let p=parent;p;p=composedParent(p) || templateHosts.get(p))if(p===node)fail('HierarchyRequestError');
     if(child!==null && parentOf(child)!==parent)fail('NotFoundError');
     if(![1,3,4,7,8,10,11].includes(nodeType))fail('HierarchyRequestError');
     if(parentType!==9){if(nodeType===10)fail('HierarchyRequestError');return;}
@@ -201,13 +220,14 @@
   }
   function childChange(target,addedNodes,removedNodes,previousSibling=null,nextSibling=null){
     if(mutations.active())mutations.queue({type:'childList',target,addedNodes,removedNodes,previousSibling,nextSibling});
+    shadow.changed(target);
   }
   // Once a page defines a custom element, every tree change is one reaction
   // scope: callbacks run after the operation, when the tree is consistent.
   function reacting(operation,values){
     customs.hold();try{return apply(operation,undefined,values);}finally{customs.release();}
   }
-  const connected=node=>{while(parentOf(node))node=parentOf(node);return documents.has(node);};
+  const connected=node=>documents.has(rootOf(node,true));
   function detachNode(node,suppress=false){
     if(!customs?.active() || !parentOf(node))return detachTree(node,suppress);
     const live=connected(node);
@@ -279,7 +299,7 @@
     // Remove the batch once. Repeated splice(0,1) shifts every remaining child
     // for each removal and makes large reactive replacements quadratic.
     if(hasLiveRanges && childrenOf(parent).length)ranges.cleared(parent);
-    if(focusedElement!==parent)clearDetachedFocus(parent);
+    if(focusedElement!==parent)clearDetachedFocus(parent,true);
     const removed=apply(arraySplice,childrenOf(parent),[0]);let elements=false;
     for(let index=0;index<removed.length;index++){
       const child=removed[index];if(mutations.active())mutations.removed(child,parent);
@@ -362,7 +382,13 @@
     isWindow:value=>value===globalThis,
     isMessageSource:value=>value===globalThis || !!messaging?.isPort(value),
     isMessagePort:value=>!!messaging?.isPort(value),
-    parent:(target,event)=>ids.has(target)?(target.nodeType===9?(target===document && event.type!=='load'?globalThis:null):parentOf(target)):null,
+    parent(target,event,origin,composed){
+      if(!ids.has(target))return null;
+      if(target===document)return event.type==='load'?null:globalThis;
+      if(shadowHosts.has(target))return composed || rootOf(origin)!==target ? shadowHosts.get(target) : null;
+      return shadow.assignedSlot(target)??parentOf(target);
+    },
+    crossesRoot:(node,target)=>shadowHosts.has(node) && rootOf(target)===node,
     handler:(target,type)=>(target instanceof Node || target===globalThis)?target['on'+type]:null,
     defaultPassive:(type,target)=>['touchstart','touchmove','wheel','mousewheel'].includes(type) && (target===globalThis || target instanceof Node && [9].includes(target.nodeType) || target instanceof Node && ['html','body'].includes(target.tag))
   });
@@ -432,11 +458,11 @@
     get parentNode(){nodeCheck(this);return parentOf(this);}
     get parentElement() { return parentOf(this)?.nodeType===1?parentOf(this):null; }
     get ownerDocument() { nodeCheck(this);return owners.get(this); }
-    get isConnected() { nodeCheck(this);return this.getRootNode().nodeType===9; }
+    get isConnected() { nodeCheck(this);return connected(this); }
     get nodeValue() {nodeCheck(this);return [3,4,7,8].includes(this.nodeType)?this.text:null;}
     set nodeValue(value) {nodeCheck(this);if([3,4,7,8].includes(this.nodeType))this.text=value==null?'':domString(value);}
     cloneNode(deep=false){nodeCheck(this);return cloneTree(this,owners.get(this),!!deep);}
-    getRootNode() { let node=this;while(parentOf(node))node=parentOf(node);return node; }
+    getRootNode(options) { nodeCheck(this);return rootOf(this,!!options?.composed); }
     isSameNode(other){nodeCheck(this);if(other!=null && !(other instanceof Node))throw new TypeError('Expected Node');return other===this;}
     isEqualNode(other){nodeCheck(this);if(other==null)return false;if(!(other instanceof Node))throw new TypeError('Expected Node');return equalNodes(this,other);}
     hasChildNodes() { return childrenOf(this).length>0; }
@@ -543,6 +569,8 @@
     if(namespace===null && name==='id')invalidateDocumentIds(element);
     if(namespace===null && (name==='width'||name==='height'))canvas.reset(element);
     if(mutations.active())mutations.queue({type:'attributes',target:element,attributeName:metadata?.[1] ?? name,attributeNamespace:namespace,oldValue});
+    if(namespace===null && name==='slot')shadow.changed(parentOf(element));
+    if(namespace===null && name==='name' && element.tag==='slot')shadow.changed(element);
     if(customs?.active())reacting(customs.attribute,[element,metadata?.[1] ?? name,oldValue,ownProperty(element.attrs,name)?element.attrs[name]:null,namespace]);
   }
   const normalizeAttributeNamespace=value=>value==null?null:domString(value)||null;
@@ -1021,14 +1049,16 @@
                 namespaceURI==='http://www.w3.org/2000/svg' && localName==='a') && ownProperty(attrs,'href');
     const editable=html && ['','true','plaintext-only'].includes(selectors.lower(attrs.contenteditable??'false'));
     if(!explicit && !control && !link && !editable)return false;
-    for(let current=node;current;current=parentOf(current)){
+    for(let current=node;current;current=composedParent(current)){
       if(current===document)return true;
       if(elementNames.has(current) && (ownProperty(current.attrs,'hidden') || ownProperty(current.attrs,'inert')))return false;
     }
     return false;
   }
-  function clearDetachedFocus(removed){
-    for(let current=focusedElement;current;current=parentOf(current)){
+  function clearDetachedFocus(removed,childrenOnly=false){
+    for(let current=focusedElement;current;current=composedParent(current)){
+      // Replacing a host's light children leaves its shadow root attached.
+      if(childrenOnly && shadowHosts.get(current)===removed)return;
       if(current===removed){focusedElement=null;focusGeneration++;return;}
     }
   }
@@ -1159,6 +1189,7 @@
     return true;
   }
   function cloneTree(node,owner,deep){
+    if(shadowHosts.has(node))fail('NotSupportedError');
     const copy=clone(node,owner,deep);
     if(customs.active())reacting(customs.cloned,[copy]);
     return copy;
@@ -1257,8 +1288,7 @@
     constructor(){return createDocument({},new.target);}
     get activeElement(){
       if(documentData(this).view===null)return null;
-      if(focusedElement && !focusable(focusedElement)){focusedElement=null;focusGeneration++;}
-      return focusedElement??htmlDocumentChild(this,'body','frameset')??firstElement(this);
+      return focusIn(this)??htmlDocumentChild(this,'body','frameset')??firstElement(this);
     }
     get documentElement(){documentData(this);return firstElement(this);}
     get doctype(){documentData(this);return childrenOf(this).find(node=>node.nodeType===10)||null;}
@@ -1346,7 +1376,15 @@
       }else deep=!!options;
       return cloneTree(node,this,deep);
     }
-    adoptNode(node){documentData(this);if(arguments.length<1)throw new TypeError('adoptNode requires a node');nodeCheck(node);if(node.nodeType===9)fail('NotSupportedError');detachNode(node);changeOwner(node,this);return node;}
+    adoptNode(node){
+      documentData(this);
+      if(arguments.length<1)throw new TypeError('adoptNode requires a node');
+      nodeCheck(node);
+      if(node.nodeType===9)fail('NotSupportedError');
+      if(shadowHosts.has(node))fail('HierarchyRequestError');
+      const adopt=()=>{detachNode(node);changeOwner(node,this);return node;};
+      return customs.active()?reacting(adopt,[]):adopt();
+    }
   }
   class DOMImplementation {
     constructor(){throw new TypeError('Illegal constructor');}
@@ -1370,7 +1408,7 @@
     Object.defineProperty(Node,name,{value,enumerable:true});
     Object.defineProperty(Node.prototype,name,{value,enumerable:true});
   }
-  const handlerTypes='click dblclick submit formdata input change keydown keyup keypress focus blur focusin focusout load error DOMContentLoaded mouseover mouseout mousemove mousedown mouseup wheel resize scroll hashchange popstate animationstart animationend animationiteration animationcancel transitionrun transitionstart transitionend transitioncancel'.split(' ');
+  const handlerTypes='click dblclick slotchange submit formdata input change keydown keyup keypress focus blur focusin focusout load error DOMContentLoaded mouseover mouseout mousemove mousedown mouseup wheel resize scroll hashchange popstate animationstart animationend animationiteration animationcancel transitionrun transitionstart transitionend transitioncancel'.split(' ');
   events.defineHandlers(Node.prototype,handlerTypes);
   events.defineHandlers(Document.prototype,['visibilitychange']);
   defineProperty(Document.prototype,'styleSheets',{get(){
@@ -1384,7 +1422,17 @@
     make:makeNode,createFragment:owner=>allocateNode(DocumentFragment,{tag:'#document-fragment'},owner),
     append:(parent,node)=>apply(insertNode,parent,[node,null]),replace:replaceAll,allocated:()=>count,
   });
+  const shadow=shadowFactory(Element,Text,DocumentFragment,htmlElements.classes.HTMLSlotElement,{
+    html:HTML_NS,name:elementName,names:elementNames,validName:htmlElements.validName,lower:selectors.lower,
+    roots:shadowRoots,hosts:shadowHosts,children:childrenOf,parent:parentOf,rootOf,
+    check:nodeCheck,type:node=>apply(nativeNodeType,node,[]),focus:focusIn,template:node=>templates.get(node),
+    allocate:(Type,host)=>allocateNode(Type,{tag:'#document-fragment'},nodeDocument(host)),
+    map:PrivateMap,weakMap:PrivateWeakMap,changed:()=>{treeVersion++;},string:domString,fail,fragments,
+    signal:mutations.signalSlots,dispatch:slot=>events.dispatchTrusted(slot,new Event('slotchange',{bubbles:true})),
+  });
+  globalThis.ShadowRoot=shadow.ShadowRoot;
   customs=customElementsFactory(HTMLElement,DOMException,{
+    shadow:node=>shadowRoots.get(node),
     HTML:HTML_NS,map:PrivateMap,weakMap:PrivateWeakMap,domString,validName:htmlElements.validName,reportError:events.reportError,
     document:()=>document,owner:node=>owners.get(node),name:elementName,isElement:node=>elementNames.has(node),check:nodeCheck,
     parent:parentOf,children:childrenOf,connected,hasContent:node=>childrenOf(node).length!==0 || attributeNames(node.attrs).length!==0,
@@ -1947,13 +1995,14 @@
       allow_cors:crossOrigin!==null && selectors.lower(crossOrigin)!=='use-credentials',
       script:{nonce:attr('nonce'),integrity:attr('integrity'),allow_embedding:crossOrigin===null}};
   }
-  let snapshotFrames=null,snapshotDepth=0,snapshotRows=0;
+  let snapshotFrames=null,snapshotDepth=0,snapshotRows=0,projection=null;
   function serializeSnapshot(restart,batchSize){
     const push=(list,value)=>defineProperty(list,list.length,{value,writable:true,configurable:true,enumerable:true});
     function enter(node,hidden){
       // A listener anywhere on the event path can distinguish links with
       // identical hrefs by their target, including delegated handlers.
-      const click=(snapshotDepth?snapshotFrames[snapshotDepth-1].click:events.hasClick(globalThis)) || events.hasClick(node);
+      const root=projection?.get(node)?.root;
+      const click=(snapshotDepth?snapshotFrames[snapshotDepth-1].click:events.hasClick(globalThis)) || events.hasClick(node) || !!root && events.hasClick(root);
       if(snapshotDepth===snapshotFrames.length){
         push(snapshotFrames,{node,nextChild:0,hidden,click});
       }else{
@@ -1966,10 +2015,11 @@
       snapshotFrames=[];
       snapshotDepth=0;
       snapshotRows=0;
+      projection=shadow.projection(document);
       enter(document,false);
     }
     if(!snapshotDepth){
-      snapshotFrames=null;
+      snapshotFrames=null;projection=null;
       return null;
     }
     const rows=[];
@@ -1977,8 +2027,9 @@
     let visited=0;
     while(snapshotDepth && visited<batchSize){
       const frame=snapshotFrames[snapshotDepth-1],node=frame.node;
-      const children=childrenOf(node),content=templates.get(node);
-      const inserted=node.tag==='style' && !frame.hidden?styleSheets.override(node):null;
+      const view=projection?.get(node),replacement=view && ownProperty(view,'tag')?view.tag:null;
+      const children=view?.children??childrenOf(node),content=templates.get(node);
+      const inserted=!replacement && node.tag==='style' && !frame.hidden?styleSheets.override(node):null;
       const hiddenChildren=frame.hidden || node.tag==='script' || inserted!==null;
       if(frame.nextChild===0){
         visited++;
@@ -1990,6 +2041,17 @@
           data.text=name?'':node.text;
           if(frame.click && node.tag==='a')data.clickable=true;
           data.attrs=node.attrs;data.attribute_namespaces=attributeNamespaces.get(node);
+          if(replacement){
+            data.tag=replacement;data.namespace=null;data.prefix=null;
+            data.attrs=createObject(null);data.attribute_namespaces=undefined;
+            // Retain presentation and accessibility hints without associating
+            // a shadow control with a light DOM form in the flattened markup.
+            if(replacement!=='#comment'){
+              for(const key of ['hidden','disabled','class','id','style','title','aria-label','aria-hidden'])
+                if(ownProperty(node.attrs,key))data.attrs[key]=node.attrs[key];
+              if(replacement==='button')data.attrs.type='button';
+            }
+          }
           push(rows,row);
           if(inserted!==null){
             snapshotRows++;

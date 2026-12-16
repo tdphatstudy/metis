@@ -35,6 +35,8 @@ pub(super) fn install<'js>(
         .set("__metisCanvasColors", serde_json::to_string(&named_colors)?)?;
     let elements: rquickjs::Function = ctx.eval(include_str!("html_elements.js"))?;
     ctx.globals().set("__metisHTMLElementFactory", elements)?;
+    let shadow: rquickjs::Function = ctx.eval(include_str!("shadow.js"))?;
+    ctx.globals().set("__metisShadowFactory", shadow)?;
     let custom_elements: rquickjs::Function = ctx.eval(include_str!("custom_elements.js"))?;
     ctx.globals()
         .set("__metisCustomElementsFactory", custom_elements)?;
