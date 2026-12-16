@@ -16,6 +16,12 @@ def page(body, csp=None):
 def pages(other_base):
     return {
         # Nothing is preloaded: dep.js and leaf.js are found and fetched on demand.
+        '/empty': page("""<p id=r>Waiting</p><script type=module>
+            import '/static-empty.js';
+            Promise.all([import('/dynamic-empty.js'), import('/missing.js').then(
+                ()=>'BAD', ()=>'REFUSED')]).then(([ns,missing])=>{
+                document.getElementById('r').textContent='EMPTY_'+Object.keys(ns).length+'_'+missing
+            });</script>"""),
         '/lazy': page('<p id=r>WAITING_LAZY</p><script type=module>import {dep} from "/lib/dep.js";'
                       'document.getElementById("r").textContent="GRAPH_"+dep;</script>'),
         '/cors-no': page('<p id=r>WAITING_NO</p><script type=module>import "' + other_base + '/nocors.js";'
@@ -42,6 +48,8 @@ def pages(other_base):
 
 
 SCRIPTS = {
+    '/static-empty.js': '',
+    '/dynamic-empty.js': '',
     '/lib/dep.js': 'import {leaf} from "./leaf.js"; export const dep="OK"+leaf;',
     '/lib/leaf.js': 'export const leaf="_LEAF";',
     '/lib/blocked.js': 'export default 1;',
@@ -107,6 +115,9 @@ with tempfile.TemporaryDirectory(prefix='metis-modules-') as data:
         s.send(b'mod\r')
         s.wait_for('Welcome to Metis')
         # Lazy graph: nothing preloaded, both modules are fetched on demand through the broker.
+        visit(s, '/empty', 'EMPTY_0_REFUSED')
+        for path in ('/static-empty.js', '/dynamic-empty.js', '/missing.js'):
+            assert requested.count(path) == 1, requested
         visit(s, '/lazy', 'GRAPH_OK_LEAF')
         assert '/lib/dep.js' in requested and '/lib/leaf.js' in requested, requested
         # A cross-origin module needs Access-Control-Allow-Origin; without it nothing runs.

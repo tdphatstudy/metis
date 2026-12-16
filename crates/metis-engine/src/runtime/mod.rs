@@ -1222,7 +1222,8 @@ impl Session {
         address: String,
         result: &crate::protocol::ScriptHttpResult,
     ) -> Result<()> {
-        if (200..=299).contains(&result.status) && !result.text.is_empty() {
+        // An empty module has a valid, empty namespace. HTTP failures use a non-2xx status.
+        if (200..=299).contains(&result.status) {
             self.graph.hint(&address, &result.text);
             self.graph
                 .shared
