@@ -14,7 +14,7 @@
   const errors = [];
   const ownDescriptor = Object.getOwnPropertyDescriptor;
   const exceptionMessage = ownDescriptor(DOMException.prototype, 'message')?.get;
-  let listeners = 0, omittedErrors = 0;
+  let listeners = 0, omittedErrors = 0, clickVersion = 0;
   const MAX_LISTENERS = 10000, MAX_TARGET_LISTENERS = 512, MAX_PATH = 512;
   const domString = value => {
     if (typeof value === 'symbol') throw new TypeError('Cannot convert a Symbol to DOMString');
@@ -517,11 +517,12 @@
   function removeRecord(state, record) {
     if (record.removed) return;
     record.removed = true; listeners--;
+    if (record.type === 'click') { state.clicks--; clickVersion++; }
     const index = state.listeners.indexOf(record);
     if (index >= 0) state.listeners.splice(index, 1);
   }
   function register(target) {
-    weakSet(targets, target, {listeners: [], handlers: null});
+    weakSet(targets, target, {listeners: [], handlers: null, clicks: 0});
   }
   class EventTarget {
     constructor() { register(this); }
@@ -540,6 +541,7 @@
       if (state.listeners.some(record => !record.handler && record.type === name && record.callback === listener && record.capture === capture)) return;
       if (listeners >= MAX_LISTENERS || state.listeners.length >= MAX_TARGET_LISTENERS) throw new RangeError('Event listener count limit');
       state.listeners.push({type: name, callback: listener, capture, once, passive, removed: false, handler: false}); listeners++;
+      if (name === 'click') { state.clicks++; clickVersion++; }
     }
     removeEventListener(type, callback, options = false) {
       if (arguments.length < 2) throw new TypeError('removeEventListener requires type and callback');
@@ -645,6 +647,7 @@
             record = {type: name, callback, capture: false, once: false, passive: false, removed: false, handler: true};
             if(!state.handlers)state.handlers=new NativeMap();
             state.handlers.set(name, record); state.listeners.push(record); listeners++;
+            if (name === 'click') { state.clicks++; clickVersion++; }
           }
         },
       });
@@ -657,5 +660,8 @@
     return result;
   }
   const dispatchTrusted = (target, event) => dispatch(target, event, true);
-  return {eventObject: (Type,type,init) => {const event=createObject(Type.prototype);initialize(event,eventType(type),dictionary(init));return event;}, isPlatform: value => weakHas(targets,value) || weakHas(events,value), Event, CustomEvent, UIEvent, MouseEvent, KeyboardEvent, FocusEvent, AnimationEvent, TransitionEvent, WheelEvent, ErrorEvent, emitError, PromiseRejectionEvent, promiseRejection, MessageEvent, messageEvent: data => {const event=makeMessage(MessageEvent, 'message', createObject(null));messageData(event).data=data;return event;}, EventTarget, createEvent, bind, register, dispatch, dispatchTrusted, defineHandlers, takeErrors, reportError: report};
+  return {
+    hasClick: target => weakGet(targets,target)?.clicks > 0,
+    clickVersion: () => clickVersion,
+    eventObject: (Type,type,init) => {const event=createObject(Type.prototype);initialize(event,eventType(type),dictionary(init));return event;}, isPlatform: value => weakHas(targets,value) || weakHas(events,value), Event, CustomEvent, UIEvent, MouseEvent, KeyboardEvent, FocusEvent, AnimationEvent, TransitionEvent, WheelEvent, ErrorEvent, emitError, PromiseRejectionEvent, promiseRejection, MessageEvent, messageEvent: data => {const event=makeMessage(MessageEvent, 'message', createObject(null));messageData(event).data=data;return event;}, EventTarget, createEvent, bind, register, dispatch, dispatchTrusted, defineHandlers, takeErrors, reportError: report};
 })

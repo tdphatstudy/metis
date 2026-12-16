@@ -1830,11 +1830,14 @@
   function serializeSnapshot(restart,batchSize){
     const push=(list,value)=>defineProperty(list,list.length,{value,writable:true,configurable:true,enumerable:true});
     function enter(node,hidden){
+      // A listener anywhere on the event path can distinguish links with
+      // identical hrefs by their target, including delegated handlers.
+      const click=(snapshotDepth?snapshotFrames[snapshotDepth-1].click:events.hasClick(globalThis)) || events.hasClick(node);
       if(snapshotDepth===snapshotFrames.length){
-        push(snapshotFrames,{node,nextChild:0,hidden});
+        push(snapshotFrames,{node,nextChild:0,hidden,click});
       }else{
         const frame=snapshotFrames[snapshotDepth];
-        frame.node=node;frame.nextChild=0;frame.hidden=hidden;
+        frame.node=node;frame.nextChild=0;frame.hidden=hidden;frame.click=click;
       }
       snapshotDepth++;
     }
@@ -1864,6 +1867,7 @@
           row.child_count=inserted!==null?1:hiddenChildren?0:children.length;row.node=data;
           data.node_id=ids.get(node);data.tag=node.tag;data.namespace=name?.namespaceURI??null;data.prefix=name?.prefix??null;
           data.text=name?'':node.text;
+          if(frame.click && node.tag==='a')data.clickable=true;
           data.attrs=node.attrs;data.attribute_namespaces=attributeNamespaces.get(node);
           push(rows,row);
           if(inserted!==null){
@@ -1962,7 +1966,7 @@
     emitScriptError(error,message){return events.emitError(error,message);},
     takeErrors(){return stringify(events.takeErrors());},
     pending(){return timers.size>0 || mutations.pending() || locations.pending() || xhr.pending() || activeDynamicScripts.size>0 || !!nextDynamicScript() || pendingMedia.size>0 || !!activeMedia || sessionHistory.pending() || scheduling.pending() || messaging.pending();},
-    domVersion:()=>treeVersion+styleVersion,
+    domVersion:()=>treeVersion+styleVersion+events.clickVersion(),
     serialize:serializeSnapshot
   };
 })

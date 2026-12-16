@@ -1,4 +1,5 @@
 //! Terminal layout owned by Metis. HTML parsing is delegated to html5ever via scraper.
+mod links;
 use anyhow::{bail, Result};
 use ego_tree::NodeRef;
 use scraper::{node::Node, ElementRef, Html, Selector};
@@ -453,41 +454,6 @@ fn painted_label(label: &str, node: NodeRef<'_, Node>) -> String {
     label.chars().take(160).collect()
 }
 
-/// Whether following this address loads something, rather than running a page script.
-fn navigates(href: &str) -> bool {
-    let href = href.trim();
-    !href.is_empty()
-        && !href.starts_with('#')
-        && !href.to_ascii_lowercase().starts_with("javascript:")
-}
-/// An image with a description (or a labelled icon) says something of its own.
-/// Many neighbours with one address (a wall of sponsors, all leading to the donation page) are
-/// separate entries, unlike the two or three links that make up one search result.
-fn in_link_list(node: NodeRef<'_, Node>, href: &str) -> bool {
-    node.ancestors()
-        .take(8)
-        .map(|parent| {
-            parent
-                .descendants()
-                .take(512)
-                .filter_map(|child| child.value().as_element())
-                .filter(|e| e.name() == "a" && e.attr("href") == Some(href))
-                .take(5)
-                .count()
-        })
-        .find(|&count| count > 1)
-        .is_some_and(|count| count > 4)
-}
-fn has_named_child(element: ElementRef<'_>) -> bool {
-    element
-        .descendants()
-        .filter_map(|d| d.value().as_element())
-        .any(|e| {
-            ["alt", "aria-label", "title"]
-                .iter()
-                .any(|name| e.attr(name).is_some_and(|v| !v.trim().is_empty()))
-        })
-}
 /// What a closed drop-down shows: its current choice, not every option it offers.
 fn select_text(element: ElementRef<'_>) -> String {
     let options = || {
@@ -538,9 +504,7 @@ struct Layout {
     page_width: usize,
     /// Cells (table, flex, grid) currently being laid out: boxes inside one must stay in it.
     nested: usize,
-    /// Normalised text of every link that has some, so an image link whose alt text just repeats
-    /// a neighbouring text link can be shown as one cell instead of printing the title twice.
-    link_texts: std::collections::HashSet<String>,
+    link_index: links::Index,
     left: usize,
     space: bool,
     visited: usize,
@@ -698,64 +662,6 @@ impl Layout {
         self.cells = 0;
         self.space = false;
         Ok(())
-    }
-    /// An anchor that points where the link just before it already did, such as the title, address
-    /// and snippet of one search result. It keeps its text; a second number for the same page would
-    /// only add noise and lengthen Tab navigation. Script-driven anchors ("#") are never merged.
-    #[inline(never)]
-    fn repeats_previous_link(&self, node: NodeRef<'_, Node>) -> bool {
-        let Some(previous) = self.page.links.last() else {
-            return false;
-        };
-        let href = ElementRef::wrap(node)
-            .and_then(|e| e.value().attr("href"))
-            .unwrap_or_default();
-        !previous.click_only
-            && previous.form.is_none()
-            && previous.download.is_none()
-            && navigates(href)
-            && previous.target == safe_text(href).replace(['\n', '\t'], "")
-            && self.page.lines.len().saturating_sub(previous.line) <= 4
-            && ElementRef::wrap(node).is_some_and(|e| {
-                e.value().attr("download").is_none()
-                    && action_label_for(e).is_none()
-                    && !has_named_child(e)
-            })
-            && !in_link_list(node, href)
-    }
-    /// An unnamed icon link (a site logo beside a result) whose text link to the same address is
-    /// close by in the document. The text link is the one worth numbering.
-    #[inline(never)]
-    fn icon_twin(&self, node: NodeRef<'_, Node>) -> bool {
-        let Some(element) = ElementRef::wrap(node) else {
-            return false;
-        };
-        let href = element.value().attr("href").unwrap_or_default();
-        if !navigates(href)
-            || action_label_for(element).is_some()
-            || !crate::html_tree::text(element).trim().is_empty()
-            || has_named_child(element)
-        {
-            return false;
-        }
-        let near = |parent: &NodeRef<'_, Node>| {
-            parent
-                .value()
-                .as_element()
-                .is_some_and(|e| !matches!(e.name(), "body" | "html"))
-        };
-        node.ancestors().take(2).take_while(near).any(|parent| {
-            parent
-                .descendants()
-                .take(64)
-                .filter_map(ElementRef::wrap)
-                .any(|e| {
-                    e.value().name() == "a"
-                        && e.id() != node.id()
-                        && e.value().attr("href") == Some(href)
-                        && !crate::html_tree::text(e).trim().is_empty()
-                })
-        })
     }
     /// Kept out of `walk` so deep documents do not pay for it in stack per level.
     #[inline(never)]
@@ -1563,7 +1469,8 @@ impl Layout {
         let label = image_label(el, style);
         let repeats_link = el.attr("alt").is_some()
             && self
-                .link_texts
+                .link_index
+                .texts
                 .contains(&label.split_whitespace().collect::<Vec<_>>().join(" "));
         if repeats_link {
             return "▪".into();
@@ -2969,7 +2876,7 @@ pub fn render_with_styles(
         width: width.clamp(10, 240),
         page_width: width.clamp(10, 240),
         nested: 0,
-        link_texts: link_texts(&document),
+        link_index: links::Index::new(&document),
         left: 0,
         space: false,
         visited: 0,
@@ -3018,27 +2925,6 @@ pub fn render_with_styles(
     layout.page.validate()?;
     Ok(layout.page)
 }
-/// Normalised, non-trivial text of the document's links that contain no image.
-fn link_texts(document: &Html) -> std::collections::HashSet<String> {
-    let mut found = std::collections::HashSet::new();
-    for node in document.tree.nodes() {
-        let Some(element) = ElementRef::wrap(node) else {
-            continue;
-        };
-        if element.value().name() != "a" || found.len() >= 4096 {
-            continue;
-        }
-        let text = crate::html_tree::text(element)
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ");
-        if text.chars().count() >= 12 {
-            found.insert(text);
-        }
-    }
-    found
-}
-
 /// What an image paints in a terminal: its alt text, or a placeholder. A small image with no alt
 /// text (a logo, spacer or tracking pixel) gets one cell instead of "[image]", which would otherwise
 /// widen it into a bordered box several times its own size.
@@ -3352,6 +3238,17 @@ mod tests {
         assert!(page.text().contains("[2]Second"), "{}", page.text());
         assert!(page.text().contains("rust-lang.org"));
         assert!(!page.text().contains(" l "), "{}", page.text());
+    }
+    #[test]
+    fn an_action_and_a_plain_link_to_the_same_url_are_both_reachable() {
+        for attribute in ["onclick='return false'", "data-metis-click", "download"] {
+            let action = format!("<a href='/file' {attribute}><img alt='' src='i'></a>");
+            let plain = "<a href='/file'>Open file</a>";
+            for pair in [format!("{action}{plain}"), format!("{plain}{action}")] {
+                let page = render(format!("<div>{pair}</div>").as_bytes(), 80).unwrap();
+                assert_eq!(page.links.len(), 2, "{pair}: {}", page.text());
+            }
+        }
     }
     #[test]
     fn a_list_of_links_to_one_address_keeps_every_number() {

@@ -128,6 +128,8 @@ struct DomNode {
     prefix: Option<String>,
     #[serde(default)]
     node_id: usize,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    clickable: bool,
     #[serde(default)]
     text: String,
     #[serde(default)]
@@ -354,8 +356,12 @@ fn to_html(
         if node.node_id > 0 {
             out.push_str(&format!(" data-metis-node-id=\"{}\"", node.node_id));
         }
+        if node.clickable {
+            out.push_str(" data-metis-click");
+        }
         for (key, value) in &node.attrs {
             if key == "data-metis-node-id"
+                || key == "data-metis-click"
                 || (node.attribute_namespaces.contains_key(key) && !key.contains(':'))
             {
                 continue;

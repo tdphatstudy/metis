@@ -25,6 +25,30 @@ class Handler(BaseHTTPRequestHandler):
         body = PAGE
         if self.path == '/landed':
             body = b'<p>Default navigation landed</p>'
+        elif self.path == '/late-links':
+            body = b"""<button id=toggle>Toggle listener</button>
+                <a href="/same">Alpha</a> <a id=beta href="/same">Beta</a>
+                <script>
+                const beta=document.getElementById('beta');
+                const stop=e=>e.preventDefault();
+                document.getElementById('toggle').onclick=()=>{
+                    beta.onclick=beta.onclick ? null : stop;
+                };
+                </script>"""
+        elif self.path == '/same-links':
+            body = b"""<a href="/forbidden" id="one">First</a>
+                <a href="/forbidden" id="two">Second</a>
+                <div id="parent"><a href="/other" id="icon"><img src="x" alt=""></a>
+                <a href="/other" id="text">Other</a></div><p id="result">Choose link</p>
+                <script>
+                function show(e) {
+                    e.preventDefault();
+                    document.getElementById('result').textContent='Chosen '+e.target.id;
+                }
+                document.getElementById('one').onclick=show;
+                document.getElementById('two').addEventListener('click',show);
+                document.getElementById('parent').addEventListener('click',show);
+                </script>"""
         elif self.path == '/keyboard-focus':
             body = b'''<button id="action">Activate focus fixture</button><output id="result">Focus pending</output><script>
                 const button=document.getElementById('action'), result=document.getElementById('result');
@@ -260,6 +284,17 @@ try:
             visit('/warning-only', 'Warning-only fixture')
             session.send(b'\x1b[19~'); session.wait_for('Timer callback: warning only callback')
             session.send(b'\x1b'); session.wait_for('Warning-only fixture')
+            # A handler change alone must invalidate the cached snapshot.
+            visit('/late-links', '[2]Alpha Beta')
+            session.send(b'\r')
+            session.wait_for('[3]Beta')
+            session.send(b'\r')
+            session.wait_for('[2]Alpha Beta')
+            visit('/same-links', 'Choose link')
+            for index, target in enumerate(('one','two','icon','text')):
+                session.send(b'\t\r' if index else b'\r')
+                session.wait_for('Chosen ' + target)
+            assert '/forbidden' not in server.requests and '/other' not in server.requests
             visit('/keyboard-focus', 'Activate focus fixture')
             session.send(b'\r');session.wait_for('Focused activation 1')
             session.send(b'\r');session.wait_for('Focused activation 2')
