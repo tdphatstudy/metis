@@ -282,6 +282,47 @@ pub(super) fn tab_at(strip: &Strip, column: usize) -> Option<usize> {
     })
 }
 
+/// A plain sentence for a failed connection, or `None` when the error is not one the reader can act
+/// on (the raw text is then shown unchanged). Only the HTTP client's own "error sending request"
+/// wrapper is translated, so messages that the browser itself wrote are never rewritten.
+pub(super) fn explain(error: &str) -> Option<&'static str> {
+    if !error.starts_with("error sending request") {
+        return None;
+    }
+    let error = error.to_lowercase();
+    Some(
+        if error.contains("dns error")
+            || error.contains("failed to lookup")
+            || error.contains("name resolution")
+        {
+            "The server name could not be looked up. Check the address for typos."
+        } else if error.contains("refused") {
+            "The server refused the connection."
+        } else if error.contains("certificate")
+            || error.contains("tls")
+            || error.contains("ssl")
+            || error.contains("handshake")
+        {
+            "A secure connection could not be set up."
+        } else if error.contains("timed out") || error.contains("timeout") {
+            "The server took too long to answer."
+        } else if error.contains("connect") || error.contains("unreachable") {
+            "Could not connect to the server."
+        } else {
+            return None;
+        },
+    )
+}
+/// The page shown in place of a document that failed to load.
+pub(super) fn load_failure(error: &str) -> String {
+    match explain(error) {
+        Some(plain) => format!(
+            "Unable to load page: {plain}\n\nPress r to try again or Ctrl+L to change the address.\n\nDetails: {error}"
+        ),
+        None => format!("Unable to load page: {error}"),
+    }
+}
+
 /// Longest window title sent to the terminal, in characters.
 const TITLE_CHARS: usize = 80;
 /// What the terminal's title bar shows: the page title (or its address) and the product name.
@@ -335,6 +376,65 @@ select text, or turn the mouse off in Settings.";
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn connection_failures_get_a_plain_sentence_and_nothing_else_is_rewritten() {
+        let wrap = |cause: &str| {
+            format!("error sending request for url (http://a.invalid/): client error (Connect): {cause}")
+        };
+        assert!(explain(&wrap(
+            "dns error: failed to lookup address information: Name or service not known"
+        ))
+        .unwrap()
+        .contains("looked up"));
+        assert!(explain(&wrap(
+            "dns error: failed to lookup address information: Temporary failure in name resolution"
+        ))
+        .unwrap()
+        .contains("looked up"));
+        assert!(explain(&wrap(
+            "tcp connect error: Connection refused (os error 111)"
+        ))
+        .unwrap()
+        .contains("refused"));
+        assert!(explain(&wrap(
+            "tcp connect error: Network is unreachable (os error 101)"
+        ))
+        .unwrap()
+        .contains("Could not connect"));
+        assert!(explain(&wrap("invalid peer certificate: UnknownIssuer"))
+            .unwrap()
+            .contains("secure"));
+        assert!(explain(&wrap("operation timed out"))
+            .unwrap()
+            .contains("too long"));
+        // Messages the browser wrote, and unknown causes, are shown as they are.
+        for raw in [
+            "Request timed out",
+            "Resource exceeds byte limit",
+            "HTTP 500",
+            "Renderer closed IPC stream",
+        ] {
+            assert_eq!(explain(raw), None, "{raw}");
+            assert_eq!(load_failure(raw), format!("Unable to load page: {raw}"));
+        }
+        assert_eq!(
+            explain("error sending request for url (x): something odd"),
+            None
+        );
+        let page = load_failure(&wrap(
+            "tcp connect error: Connection refused (os error 111)",
+        ));
+        assert!(
+            page.starts_with("Unable to load page: The server refused the connection."),
+            "{page}"
+        );
+        assert!(
+            page.contains("Press r to try again")
+                && page.contains("Details: error sending request"),
+            "{page}"
+        );
+    }
 
     #[test]
     fn window_titles_drop_anything_that_could_end_the_escape_sequence() {

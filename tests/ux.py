@@ -197,6 +197,14 @@ def main():
             session.send(b'\x1b')
             session.wait_until(lambda: 'Address — Enter opens' not in session.screen_text(), 10, 'address closed after editing')
 
+            # A refused connection explains itself, keeps the raw cause and says what to do next.
+            session.send(b'\x0chttp://127.0.0.1:1/\r')
+            session.wait_for('Unable to load page: The server refused the connection.')
+            session.wait_for('Press r to try again or Ctrl+L to change the address.')
+            session.wait_for('Details: error sending request')
+            session.send(b'\x1b[1;3D')
+            session.wait_for('Hello Metis')
+
             # The tab strip marks the active tab; a click or Shift+F6 changes it.
             assert '> 1: Reading fixture' in session.screen_lines()[0], session.screen_lines()[0]
             session.send(b'\x14')
@@ -267,7 +275,7 @@ def main():
             assert b'\x1b[?1000l' in session.output + session.screen_bytes
         finally:
             session.close()
-    print('PASS: scroll position, paging keys, link focus, search highlight and counts, wheel, click, tabs, help, window title, address copy, open in new tab, editable address with a caret and mouse setting')
+    print('PASS: scroll position, paging keys, link focus, search highlight and counts, wheel, click, tabs, help, window title, address copy, open in new tab, editable address with a caret, load failures and mouse setting')
 
 
 if __name__ == '__main__':

@@ -134,7 +134,7 @@ impl Tab {
                 }
             }
         }
-        self.page = result.unwrap_or_else(|e| message(&format!("Unable to load page: {e}")));
+        self.page = result.unwrap_or_else(|e| message(&view::load_failure(&e)));
         true
     }
 }
@@ -617,7 +617,12 @@ pub fn run<B: Backend<Error = std::io::Error>>(
                             t.accept(r.generation, Err(error.clone()));
                         }
                         if t.id == active_id {
-                            status = error;
+                            status = match view::explain(&error) {
+                                Some(plain) if r.navigation => {
+                                    format!("Unable to load page: {plain}")
+                                }
+                                _ => error,
+                            };
                         }
                     }
                 }
