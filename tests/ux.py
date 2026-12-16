@@ -98,6 +98,27 @@ def main():
             session.send(b'\x1b[Z')
             session.wait_until(lambda: '[1] /p0' in session.screen_lines()[28], 10, 'first link focused')
 
+            # Search counts the matching rows, highlights them and steps both ways.
+            session.send(b'/')
+            session.wait_for('Find:')
+            session.send(b'link 1\r')
+            session.wait_until(lambda: 'Found: link 1 (1 of 11)' in status(session), 10, 'first match')
+            # Black on yellow in the 256-color palette this terminal reports.
+            assert b'38;5;0;48;5;3m' in session.output, 'matches are highlighted'
+            session.send(b'n')
+            session.wait_until(lambda: '(2 of 11)' in status(session), 10, 'next match')
+            session.send(b'N')
+            session.wait_until(lambda: '(1 of 11)' in status(session), 10, 'previous match')
+            session.send(b'N')
+            session.wait_until(lambda: '(11 of 11)' in status(session), 10, 'previous wraps to the last')
+            session.send(b'/')
+            session.wait_for('Find:')
+            session.send(b'no such words\r')
+            session.wait_until(lambda: 'No match: no such words' in status(session), 10, 'no match')
+            session.send(b'\x1b')
+            session.send(b'g')
+            session.wait_until(lambda: 'Top ·' in status(session), 10, 'top after search')
+
             # The wheel scrolls three rows per notch and stays inside the page.
             session.send(mouse(65, 10, 12) * 4)
             session.wait_until(lambda: '%' in status(session), 10, 'wheel down')
@@ -163,7 +184,7 @@ def main():
             assert b'\x1b[?1000l' in session.output + session.screen_bytes
         finally:
             session.close()
-    print('PASS: scroll position, paging keys, link focus, wheel, click, tabs, help and mouse setting')
+    print('PASS: scroll position, paging keys, link focus, search highlight and counts, wheel, click, tabs, help and mouse setting')
 
 
 if __name__ == '__main__':

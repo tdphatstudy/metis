@@ -936,6 +936,7 @@ pub fn run<B: Backend<Error = std::io::Error>>(
                     areas[2].height as usize,
                     paint_depth,
                     if mode == Mode::Browse && t.image.is_none() { view::marker(&t.page, t.link) } else { None },
+                    if mode == Mode::Browse && t.image.is_none() { query.as_str() } else { "" },
                 ))
                 .style(foreground)
                 .scroll((0, t.horizontal)),
@@ -2038,6 +2039,9 @@ pub fn run<B: Backend<Error = std::io::Error>>(
                 input.clear();
             }
             KeyCode::Char('n') => find(t, &query, true, &mut status),
+            KeyCode::Char('N') => find_step(t, &query, view::Step::Previous, &mut status),
+            // Esc clears the search highlight; an ordinary Esc has nothing else to do here.
+            KeyCode::Esc if !query.is_empty() => query.clear(),
             KeyCode::Char('b') if !t.url.is_empty() => {
                 db.execute("INSERT OR IGNORE INTO bookmarks VALUES(?1)", params![t.url])?;
                 status = "Bookmark saved.".into();
@@ -2405,13 +2409,14 @@ fn color(value: &Option<String>) -> Option<Color> {
     let (r, g, b) = metis_engine::colors::rgb(value.as_deref()?)?;
     Some(Color::Rgb(r, g, b))
 }
-fn visible_lines(
-    page: &Page,
+fn visible_lines<'a>(
+    page: &'a Page,
     start: usize,
     height: usize,
     depth: crate::terminal::Depth,
     focus: Option<(usize, usize, usize)>,
-) -> Vec<Line<'_>> {
+    find: &str,
+) -> Vec<Line<'a>> {
     page.lines
         .iter()
         .enumerate()
@@ -2443,23 +2448,39 @@ fn visible_lines(
             if offset < text.len() {
                 segments.push((offset, text.len(), Style::default()));
             }
-            // The selected link is drawn in reverse video, whatever colors the page gave it.
-            if let Some((_, from, to)) = focus.filter(|(line, ..)| *line == index) {
+            // Search matches get a highlight, then the selected link is drawn in reverse video.
+            // Both override whatever colors the page gave the text.
+            let found = if find.is_empty() {
+                Vec::new()
+            } else {
+                view::matches(text, find)
+            };
+            let ranges = found.into_iter().map(|(from, to)| (from, to, true)).chain(
+                focus
+                    .filter(|(line, ..)| *line == index)
+                    .map(|(_, from, to)| (from, to, false)),
+            );
+            for (from, to, is_match) in ranges {
                 segments = segments
                     .into_iter()
                     .flat_map(|(a, b, style)| {
                         if b <= from || a >= to {
                             return vec![(a, b, style)];
                         }
+                        let mark = |style: Style| {
+                            if !is_match {
+                                style.add_modifier(Modifier::REVERSED)
+                            } else if depth == crate::terminal::Depth::Mono {
+                                style.add_modifier(Modifier::UNDERLINED | Modifier::BOLD)
+                            } else {
+                                style.fg(Color::Black).bg(Color::Yellow)
+                            }
+                        };
                         let mut parts = Vec::with_capacity(3);
                         if a < from {
                             parts.push((a, from, style));
                         }
-                        parts.push((
-                            a.max(from),
-                            b.min(to),
-                            style.add_modifier(Modifier::REVERSED),
-                        ));
+                        parts.push((a.max(from), b.min(to), mark(style)));
                         if b > to {
                             parts.push((to, b, style));
                         }
@@ -2477,18 +2498,21 @@ fn visible_lines(
         .collect()
 }
 fn find(tab: &mut Tab, query: &str, next: bool, status: &mut String) {
+    let step = if next {
+        view::Step::Next
+    } else {
+        view::Step::Here
+    };
+    find_step(tab, query, step, status);
+}
+fn find_step(tab: &mut Tab, query: &str, step: view::Step, status: &mut String) {
     if query.is_empty() {
         return;
     }
-    let needle = query.to_lowercase();
-    let start = tab.scroll as usize + usize::from(next);
-    let found = (start..tab.page.lines.len())
-        .chain(0..start.min(tab.page.lines.len()))
-        .find(|&i| tab.page.lines[i].to_lowercase().contains(&needle));
-    match found {
-        Some(i) => {
-            tab.scroll = i.min(u16::MAX as usize) as u16;
-            *status = format!("Found: {query}");
+    match view::find_line(&tab.page.lines, query, usize::from(tab.scroll), step) {
+        Some(hit) => {
+            tab.scroll = hit.line.min(u16::MAX as usize) as u16;
+            *status = format!("Found: {query} ({} of {})", hit.ordinal, hit.total);
         }
         None => *status = format!("No match: {query}"),
     }
