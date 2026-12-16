@@ -1421,10 +1421,6 @@ impl Layout {
                 (min, max.max(line))
             }
         };
-        if style.nowrap {
-            // `white-space: nowrap`: the text cannot be broken, so its smallest width is its whole.
-            min = max;
-        }
         if matches!(tag, "a" | "button") {
             // Numbered terminal actions add a `[n] ` marker.
             // The marker is glued to the first word: "[16]41" cannot be split.
@@ -4320,38 +4316,6 @@ mod tests {
             page.lines[page.links[1].line].contains("Accept"),
             "{:?}",
             page.links
-        );
-    }
-    #[test]
-    fn nowrap_nav_items_keep_their_labels_on_one_line() {
-        let html = "<style>.bar{display:flex;align-items:center;justify-content:space-between;white-space:nowrap}\
-            .nav{display:flex}.nav a{display:flex;align-items:center;padding:0 2px}\
-            p{margin:0}</style>\
-            <div class=bar><div><p>Brand</p></div>\
-            <div class=nav><a href='/a'><p>Jobs</p></a><a href='/b'><p>Refer and earn rewards</p></a>\
-            <a href='/c'><p>Mock interview</p></a></div>\
-            <div><button data-metis-node-id=9>Post a job now</button></div></div>";
-        let page = render(html.as_bytes(), 70).unwrap();
-        let text = page.text();
-        for label in [
-            "Jobs",
-            "Refer and earn rewards",
-            "Mock interview",
-            "Post a job now",
-        ] {
-            assert!(
-                page.lines.iter().any(|l| l.contains(label)),
-                "{label} whole in {text:?}"
-            );
-        }
-        let wrapping = render(html.replace("nowrap", "normal").as_bytes(), 72).unwrap();
-        assert!(
-            wrapping
-                .lines
-                .iter()
-                .all(|l| !l.contains("Refer and earn rewards")),
-            "without nowrap the squeezed label wraps: {:?}",
-            wrapping.lines
         );
     }
     #[test]

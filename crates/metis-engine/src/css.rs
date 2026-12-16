@@ -10,9 +10,6 @@ pub struct Style {
     pub invisible: bool,
     pub block: Option<bool>,
     pub white_space: WhiteSpace,
-    /// `white-space: nowrap` (inherited): a flex or grid item keeps its text on one line when
-    /// the row has room, instead of being squeezed until its words wrap.
-    pub nowrap: bool,
     pub color: Option<String>,
     pub background: Option<String>,
     pub bold: bool,
@@ -1367,7 +1364,6 @@ impl Sheet {
             } else {
                 parent.white_space
             },
-            nowrap: parent.nowrap,
             background: parent.background.clone(),
             ..Style::default()
         };
@@ -1606,13 +1602,6 @@ impl Sheet {
                         "pre-line" => WhiteSpace::PreserveLines,
                         "normal" | "nowrap" | "initial" => WhiteSpace::Normal,
                         _ => parent.white_space,
-                    };
-                    style.nowrap = match value.as_str() {
-                        "nowrap" => true,
-                        "normal" | "initial" | "pre" | "pre-wrap" | "break-spaces" | "pre-line" => {
-                            false
-                        }
-                        _ => parent.nowrap,
                     };
                 }
                 "font-weight" => {
