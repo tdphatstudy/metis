@@ -1,5 +1,20 @@
 use super::*;
 
+fn render_snapshot(html: &[u8], width: usize, headers: &[String]) -> crate::engine::Page {
+    let parsed = crate::engine::ParsedDocument::parse_snapshot(html, Default::default()).unwrap();
+    crate::engine::render_parsed(
+        &parsed,
+        width,
+        crate::css_import::Sources {
+            raw: &Default::default(),
+            expanded: &Default::default(),
+        },
+        "https://example.org/",
+        headers,
+    )
+    .unwrap()
+}
+
 fn run(fixture: &str, script: &str) -> Vec<String> {
     let html = format!("{fixture}<p id='result'>Pending</p><script>const log=[];const check=(value,message)=>{{if(!value)throw new Error(message+' | '+log.join(','));}};const same=(expected,message)=>{{check(log.join(',')===expected,message);log.length=0;}};const reject=(callback,name)=>{{try{{callback();}}catch(error){{check(error.name===name,'Expected '+name+' got '+error.name);return;}}throw new Error('Missing '+name);}};{script}document.getElementById('result').textContent='Custom elements verified';</script>");
     let (html, warnings) = execute(html.as_bytes()).unwrap();
@@ -221,7 +236,7 @@ fn shadow_projection_preserves_actions_without_global_metadata_or_hidden_light_c
       </script>"#;
     let (html, warnings) = execute(input).unwrap();
     assert!(warnings.is_empty(), "{warnings:?}");
-    let page = crate::engine::render(&html, 100).unwrap();
+    let page = render_snapshot(&html, 100, &[]);
     let text = page.text();
     assert!(
         text.contains("Visible")
@@ -270,9 +285,76 @@ fn shadow_slot_notifications_follow_observers_without_crossing_the_root() {
       </script>"#;
     let (html, warnings) = execute(source).unwrap();
     assert!(warnings.is_empty(), "{warnings:?}");
-    let text = crate::engine::render(&html, 100).unwrap().text();
+    let text = render_snapshot(&html, 100, &[]).text();
     assert!(
         text.contains("slot 1,mutation,slot 0") && !text.contains("escaped"),
         "{text}"
+    );
+}
+
+#[test]
+fn shadow_css_matches_the_owning_tree_and_inherits_through_projection() {
+    let input = br#"<style>
+        .private, .box .light, slot > .light { display:none }
+        x-card > .light { color:blue }
+        x-card { --ink:red }
+      </style>
+      <p class=local>Outside</p><x-card><b class=light>Slotted</b></x-card><x-other></x-other>
+      <script>
+        const a=document.querySelector('x-card').attachShadow({mode:'open'});
+        a.innerHTML='<style>.local,.outside .private{display:none} .box > .private{color:var(--ink)} .light{display:none} x-card .private {display:none}</style><section class=box><p class=private>Interior</p><p class=local>First hidden</p><slot></slot><x-inner></x-inner></section>';
+        a.querySelector('x-inner').attachShadow({mode:'open'}).innerHTML='<p class=local>Nested</p>';
+        document.querySelector('x-other').attachShadow({mode:'open'}).innerHTML='<p class=local>Sibling</p>';
+      </script>"#;
+    let (html, warnings) = execute(input).unwrap();
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let page = render_snapshot(&html, 100, &[]);
+    let text = page.text();
+    for value in ["Outside", "Slotted", "Interior", "Nested", "Sibling"] {
+        assert!(text.contains(value), "{value}: {text}");
+    }
+    assert!(!text.contains("First hidden"), "{text}");
+    for (label, color) in [("Slotted", "blue"), ("Interior", "red")] {
+        assert!(
+            page.runs.iter().any(
+                |run| page.lines[run.line][run.start..run.end].contains(label)
+                    && run.style.color.as_deref() == Some(color)
+            ),
+            "{:?}",
+            page.runs
+        );
+    }
+}
+
+#[test]
+fn shadow_styles_obey_media_csp_and_live_edits() {
+    let input = br#"<p data-metis-scope="5">Outside</p><div></div><script>
+      const root=document.querySelector('div').attachShadow({mode:'open'});
+      root.innerHTML='<style nonce="abc" media="(min-width:800px)"></style><p>Inside</p>';
+      root.firstChild.sheet.insertRule('p{display:none}');
+      setTimeout(()=>root.firstChild.textContent='p{color:blue}',10);
+      </script>"#;
+    let mut session = Session::new(input, &Default::default()).unwrap();
+    let render = |html: &[u8], width, policy: &str| render_snapshot(html, width, &[policy.into()]);
+    let before = session.snapshot().unwrap();
+    let allow = "style-src 'nonce-abc'";
+    assert!(render(&before, 60, allow).text().contains("Inside"));
+    let wide = render(&before, 100, allow);
+    assert!(
+        !wide.text().contains("Inside") && wide.text().contains("Outside"),
+        "{}",
+        wide.text()
+    );
+    assert!(render(&before, 100, "style-src 'none'")
+        .text()
+        .contains("Inside"));
+    session.tick(10).unwrap();
+    let changed = render(&session.snapshot().unwrap(), 100, allow);
+    assert!(
+        changed.text().contains("Inside")
+            && changed
+                .runs
+                .iter()
+                .any(|r| r.style.color.as_deref() == Some("blue"))
     );
 }

@@ -96,7 +96,7 @@
       if(!list){list=[];bySlot.set(target,list);}
       list.push(node);byChild.set(node,target);
     }
-    const result={bySlot,byChild};
+    const result={bySlot,byChild,id:dom.id(root)};
     // A synchronous query must not consume the previous assignment before
     // the mutation microtask takes its copy.
     if(!dirty.has(root))distributions.set(root,result);
@@ -133,7 +133,7 @@
 
   function projection(document){
     if(!active)return null;
-    const overrides=dom.weakMap();
+    const overrides=dom.weakMap(),scopes=dom.weakMap();
     // Check the physical tree too, including unassigned nodes, hidden fallback
     // and inert template contents. The serializer bounds projected depth again.
     const pending=[[document,0,null]];
@@ -142,6 +142,7 @@
       const [node,depth,scope]=pending.pop();
       if(depth>256 || ++visited>50000)throw new RangeError('Mutated DOM exceeds limits');
       const list=children(node),root=roots.get(node),content=dom.template(node);
+      if(scope && dom.names.has(node))scopes.set(node,scope.id);
       if(content)pending.push([content,depth+1,null]);
       for(let i=list.length-1;i>=0;i--)pending.push([list[i],depth+1,scope]);
       if(root){
@@ -154,7 +155,7 @@
         // policy, global stylesheet, resource request or enclosing light form.
         // The HTML layout parser folds case, including createElementNS names.
         const tag=dom.lower(dom.names.get(node)?.localName??'');
-        if(tag==='style' || tag==='base' || tag==='link' || tag==='title' || tag==='meta' || tag==='script')
+        if(tag==='base' || tag==='link' || tag==='title' || tag==='meta' || tag==='script')
           overrides.set(node,{children:[],tag:'#comment'});
         else if(tag==='form')overrides.set(node,{children:list,tag:'div'});
         else if(tag==='input' || tag==='textarea' || tag==='select' || tag==='option')
@@ -162,7 +163,7 @@
         else if(tag==='button')overrides.set(node,{children:list,tag:'button'});
       }
     }
-    return overrides;
+    return {get:overrides.get,scope:scopes.get};
   }
   return {ShadowRoot,projection,assignedSlot,changed};
 })

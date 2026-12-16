@@ -384,7 +384,13 @@ impl Document {
             return Ok(None);
         }
         if !unchanged {
-            self.parsed = None;
+            let updated = match (&mut self.parsed, &self.last_html, &html) {
+                (Some(tree), Some(old), Some(new)) => tree.update_snapshot(old, new),
+                _ => false,
+            };
+            if !updated {
+                self.parsed = None;
+            }
         }
         let parsed = match self.parsed.take() {
             Some(parsed) => parsed,
@@ -393,10 +399,11 @@ impl Document {
                 {
                     self.parses += 1;
                 }
-                let input = html
-                    .as_ref()
-                    .map_or(self.request.html.as_bytes(), |v| v.as_slice());
-                engine::ParsedDocument::parse(input, self.request.limits.mode)?
+                let mode = self.request.limits.mode;
+                match &html {
+                    Some(snapshot) => engine::ParsedDocument::parse_snapshot(snapshot, mode)?,
+                    None => engine::ParsedDocument::parse(self.request.html.as_bytes(), mode)?,
+                }
             }
         };
         let mut page = engine::render_parsed(
@@ -848,6 +855,39 @@ mod tests {
     }
 
     #[test]
+    fn click_reuses_simple_text_then_reparses_a_new_link() {
+        let mut document = reflow_document(
+            r#"<button>Change</button><p>Original</p><script>
+              const label=document.querySelector('p');
+              let count=0;
+              document.querySelector('button').onclick=()=>{
+                if (++count===1) label.textContent='Updated';
+                else label.innerHTML='<a href="/next">Next</a>';
+              };
+            </script>"#,
+            true,
+        );
+        let first = document.page(60, false).unwrap().unwrap();
+        let target = first.links[0].node_id.unwrap();
+        for (expected, parses) in [("Updated", 1), ("Next", 2)] {
+            document
+                .vm
+                .as_mut()
+                .unwrap()
+                .event(target, "click", None)
+                .unwrap();
+            let page = document.page(60, true).unwrap().unwrap();
+            assert!(page.text().contains(expected));
+            assert_eq!(document.parses, parses);
+            assert_eq!(page.links.len(), parses);
+            if parses == 2 {
+                assert_eq!(page.links[1].target, "/next");
+                assert_ne!(page.links[1].node_id, Some(target));
+            }
+        }
+    }
+
+    #[test]
     fn reflow_reuses_the_parse_but_rechecks_media_and_dom_changes() {
         let mut document = reflow_document(
             r#"<style>@media (max-width:640px){.wide{display:none}}</style>
@@ -867,12 +907,12 @@ mod tests {
         document.vm.as_mut().unwrap().tick(5).unwrap();
         let changed = document.page(100, true).unwrap().unwrap();
         assert!(changed.text().contains("Changed"));
-        assert_eq!(document.parses, 2);
+        assert_eq!(document.parses, 1);
         document.advance(|_| anyhow::bail!("test failure"));
         let retained = document.page(60, false).unwrap().unwrap();
         assert!(retained.links.is_empty());
         assert!(retained.text().contains("Changed"));
-        assert_eq!(document.parses, 2);
+        assert_eq!(document.parses, 1);
     }
 
     #[test]

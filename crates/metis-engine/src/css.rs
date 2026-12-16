@@ -681,7 +681,7 @@ struct Rule {
 /// CSS; matching stays cheap because rules are looked up by their rightmost
 /// compound (id, class or tag) instead of being tried one by one.
 const MAX_SHEET_BYTES: usize = 4_000_000;
-const MAX_RULES: usize = 60_000;
+pub(crate) const MAX_RULES: usize = 60_000;
 #[derive(Clone, Default)]
 struct RuleIndex {
     ids: HashMap<String, Vec<usize>>,
@@ -1143,21 +1143,27 @@ impl Sheet {
         text.is_none_or(|text| crate::css_rules::media(text, self.columns))
     }
     pub fn add(&mut self, text: &str) {
-        self.add_nested(text, 0, false);
+        self.add_nested(text, 0, false, MAX_RULES);
     }
-    fn add_nested(&mut self, text: &str, depth: usize, layered: bool) {
-        if text.len() > MAX_SHEET_BYTES || depth >= 16 {
+    /// Share one rule budget across the component stylesheets on a page.
+    pub(crate) fn add_bounded(&mut self, text: &str, remaining: &mut usize) {
+        let before = self.rules.len();
+        self.add_nested(text, 0, false, before + *remaining);
+        *remaining -= self.rules.len() - before;
+    }
+    fn add_nested(&mut self, text: &str, depth: usize, layered: bool, limit: usize) {
+        if text.len() > MAX_SHEET_BYTES || depth >= 16 || self.rules.len() >= limit {
             return;
         }
         for rule in crate::css_rules::rules(text) {
             if rule.media {
                 if self.matches_media(Some(&rule.prelude)) {
-                    self.add_nested(&rule.body, depth + 1, layered || rule.layer);
+                    self.add_nested(&rule.body, depth + 1, layered || rule.layer, limit);
                 }
                 continue;
             }
             for selector in crate::css_rules::selectors(&rule.prelude) {
-                if self.rules.len() >= MAX_RULES {
+                if self.rules.len() >= limit {
                     return;
                 }
                 let selector = static_selector(&selector);

@@ -1,5 +1,7 @@
 //! Terminal layout owned by Metis. HTML parsing is delegated to html5ever via scraper.
+mod incremental;
 mod links;
+mod scopes;
 use anyhow::{bail, Result};
 use ego_tree::NodeRef;
 use scraper::{node::Node, ElementRef, Html, Selector};
@@ -505,12 +507,13 @@ struct Layout {
     /// Cells (table, flex, grid) currently being laid out: boxes inside one must stay in it.
     nested: usize,
     link_index: std::rc::Rc<links::Index>,
+    text_cache: Option<std::rc::Rc<std::cell::RefCell<incremental::TextCache>>>,
     left: usize,
     space: bool,
     visited: usize,
     visible_glyphs: usize,
     painting: bool,
-    sheet: std::rc::Rc<crate::css::Sheet>,
+    sheet: std::rc::Rc<scopes::Sheets>,
     style: TextStyle,
     policy: crate::csp::Policy,
     /// Flex items whose cell width already resolved their own width, min-width
@@ -581,6 +584,9 @@ impl Layout {
         if !c.is_whitespace() {
             self.visible_glyphs += 1;
         }
+        self.record_style(start)
+    }
+    fn record_style(&mut self, start: usize) -> Result<()> {
         if self.style != TextStyle::default() {
             let end = self.line.len();
             let line = self.page.lines.len();
@@ -2229,7 +2235,7 @@ impl Layout {
             Node::Text(t) => {
                 self.set_paint(inherited);
                 match inherited.white_space {
-                    crate::css::WhiteSpace::Normal => self.normal(t)?,
+                    crate::css::WhiteSpace::Normal => self.normal_node(node.id(), t)?,
                     crate::css::WhiteSpace::Preserve => self.pre(t)?,
                     crate::css::WhiteSpace::PreserveWrap => self.pre_wrap(t)?,
                     crate::css::WhiteSpace::PreserveLines => self.flow(t, true)?,
@@ -2718,12 +2724,13 @@ pub fn render_with_styles(
     render_parsed(&parsed, width, sources, document_url, headers)
 }
 
-/// Immutable input to layout. Keep viewport-dependent CSS and all page state
-/// out of this object so each resize is equivalent to a fresh render.
+/// Parsed layout input. Recompute CSS and page state for each viewport.
 pub struct ParsedDocument {
     document: Html,
     link_index: std::rc::Rc<links::Index>,
+    text_cache: Option<std::rc::Rc<std::cell::RefCell<incremental::TextCache>>>,
     may_have_fixed: bool,
+    has_scopes: bool,
     bytes: usize,
     nodes: usize,
 }
@@ -2741,8 +2748,10 @@ impl ParsedDocument {
         }
         Ok(Self {
             link_index: std::rc::Rc::new(links::Index::new(&document)),
+            text_cache: None,
             document,
             may_have_fixed: text.contains("fixed"),
+            has_scopes: false,
             // Limit both markup size and expansion from many small elements.
             bytes: html.len(),
             nodes,
@@ -2803,7 +2812,7 @@ pub fn render_parsed(
         ElementRef::wrap(n)
             .is_some_and(|e| e.value().name() == "script" && crate::html_tree::active(e))
     });
-    let mut sheet = crate::css::Sheet::new(width);
+    let mut sheet = scopes::Sheets::new(width, document, parsed.has_scopes);
     let mut requested = Vec::new();
     // Module hints only use request slots the stylesheets and scripts left over.
     let mut hints = Vec::new();
@@ -2815,7 +2824,7 @@ pub fn render_parsed(
             "style" if sheet.matches_media(node.value().attr("media")) => {
                 let text = node.text().collect::<String>();
                 if policy.inline(&text, false, false, node.value().attr("nonce")) {
-                    sheet.add(&text);
+                    sheet.add_inline(node, &text);
                 }
             }
             // Module graph hints: fetched like scripts so the worker can resolve `import`
@@ -2859,7 +2868,9 @@ pub fn render_parsed(
                                     .attr("integrity")
                                     .is_none_or(|s| crate::csp::integrity_matches(s, body))
                         }) {
-                            sheet.add(sources.expanded.get(href).unwrap_or(content));
+                            sheet
+                                .document
+                                .add(sources.expanded.get(href).unwrap_or(content));
                         }
                     }
                     if requested.len() < 32 {
@@ -2921,6 +2932,7 @@ pub fn render_parsed(
         page_width: width.clamp(10, 240),
         nested: 0,
         link_index: parsed.link_index.clone(),
+        text_cache: parsed.text_cache.clone(),
         left: 0,
         space: false,
         visited: 0,

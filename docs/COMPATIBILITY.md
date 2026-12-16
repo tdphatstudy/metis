@@ -32,7 +32,9 @@ Custom Elements v1 covers autonomous elements: `define`, `get`, `getName`, `when
 
 Open Shadow DOM supports `attachShadow({mode: "open"})`, separate queries and `innerHTML` on the root, named and default slots, fallback content, `assignedSlot`, `assignedNodes()`, `assignedElements()` and batched `slotchange` events for assignment changes. Composed clicks cross the shadow boundary and expose the host as the target to outside listeners. A slotted light DOM node keeps its own target. `document.activeElement` reports the host of a focused shadow control, and `shadowRoot.activeElement` reports focus inside the root.
 
-Terminal layout projects the assigned nodes without moving them in the DOM. Links and buttons remain actionable. Shadow stylesheets, document metadata and form inputs are omitted from the projection. Document CSS may still match projected elements. Closed roots, declarative Shadow DOM, manual slot assignment, focus delegation, cloning of roots and full CSS scoping are unsupported.
+Terminal layout projects the assigned nodes without moving them in the DOM. Links and buttons remain actionable. Ordinary document selectors stay outside open shadow roots. Inline `<style>` sheets in each root apply to that root's elements, subject to CSP and media queries. Slotted elements use selectors from their owning tree and inherit values through the slot.
+
+Selector matching uses the projected elements. Selectors that depend on unassigned children or the original sibling order across slots can differ from a browser. Shadow-specific selectors (`:host`, `::part`, `::slotted`), external and adopted shadow stylesheets and full shadow style computation in JavaScript are unsupported. The projection omits shadow document metadata and form inputs. Closed roots, declarative Shadow DOM, manual slot assignment, focus delegation and cloning of roots remain unsupported.
 
 A successful JavaScript module response with an empty body is a valid module for both static imports and `import()`. Refused or failed loads still reject.
 

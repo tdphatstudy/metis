@@ -974,7 +974,7 @@
   });
   const styleSheets=styleSheetFactory(DOMException,{
     text:node=>apply(nativeTextContent,node,[]),string:domString,changed:()=>{styleVersion++;},
-    connected(node){while(parentOf(node))node=parentOf(node);return node===document;},
+    connected:node=>rootOf(node,true)===document,
   });
   globalThis.CSSStyleSheet=styleSheets.CSSStyleSheet;globalThis.CSSRule=styleSheets.CSSRule;
   defineProperty(htmlElements.classes.HTMLStyleElement.prototype,'sheet',{get(){nodeCheck(this);return styleSheets.sheet(this);},enumerable:true,configurable:true});
@@ -1423,7 +1423,7 @@
     append:(parent,node)=>apply(insertNode,parent,[node,null]),replace:replaceAll,allocated:()=>count,
   });
   const shadow=shadowFactory(Element,Text,DocumentFragment,htmlElements.classes.HTMLSlotElement,{
-    html:HTML_NS,name:elementName,names:elementNames,validName:htmlElements.validName,lower:selectors.lower,
+    html:HTML_NS,name:elementName,names:elementNames,validName:htmlElements.validName,lower:selectors.lower,id:node=>ids.get(node),
     roots:shadowRoots,hosts:shadowHosts,children:childrenOf,parent:parentOf,rootOf,
     check:nodeCheck,type:node=>apply(nativeNodeType,node,[]),focus:focusIn,template:node=>templates.get(node),
     allocate:(Type,host)=>allocateNode(Type,{tag:'#document-fragment'},nodeDocument(host)),
@@ -2037,6 +2037,7 @@
         if(!frame.hidden){
           const name=elementNames.get(node),row=createObject(null),data=createObject(null);
           row.child_count=inserted!==null?1:hiddenChildren?0:children.length;row.node=data;
+          if(projection && name)data.shadow_scope=projection.scope(node);
           data.node_id=ids.get(node);data.tag=node.tag;data.namespace=name?.namespaceURI??null;data.prefix=name?.prefix??null;
           data.text=name?'':node.text;
           if(frame.click && node.tag==='a')data.clickable=true;

@@ -128,6 +128,8 @@ struct DomNode {
     prefix: Option<String>,
     #[serde(default)]
     node_id: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    shadow_scope: Option<usize>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     clickable: bool,
     #[serde(default)]
@@ -356,12 +358,19 @@ fn to_html(
         if node.node_id > 0 {
             out.push_str(&format!(" data-metis-node-id=\"{}\"", node.node_id));
         }
+        if let Some(scope) = node.shadow_scope {
+            if !(1..=crate::engine::MAX_NODES).contains(&scope) {
+                bail!("Invalid shadow scope");
+            }
+            out.push_str(&format!(" data-metis-scope=\"{scope}\""));
+        }
         if node.clickable {
             out.push_str(" data-metis-click");
         }
         for (key, value) in &node.attrs {
             if key == "data-metis-node-id"
                 || key == "data-metis-click"
+                || key.eq_ignore_ascii_case("data-metis-scope")
                 || (node.attribute_namespaces.contains_key(key) && !key.contains(':'))
             {
                 continue;
