@@ -522,6 +522,8 @@ struct Layout {
     /// Top-fixed bars (site headers) are laid out first, wherever the DOM
     /// holds them; a real browser paints them over the top of the page.
     hoisted: Vec<ego_tree::NodeId>,
+    /// Bottom-pinned fixed elements, laid out after the rest of the page.
+    sunk: Vec<(ego_tree::NodeId, crate::css::Style, usize)>,
     hoisting: Option<ego_tree::NodeId>,
 }
 pub(crate) fn is_block_tag(tag: &str) -> bool {
@@ -2165,6 +2167,7 @@ impl Layout {
     /// the main walk skips them.
     fn hoist_top_fixed(&mut self, document: &Html) -> Result<()> {
         let mut found: Vec<(ego_tree::NodeId, crate::css::Style, usize)> = Vec::new();
+        let mut sunk: Vec<(ego_tree::NodeId, crate::css::Style, usize)> = Vec::new();
         let mut stack = vec![(document.tree.root(), crate::css::Style::default(), 0usize)];
         while let Some((node, parent, depth)) = stack.pop() {
             let mut next = Vec::new();
@@ -2192,6 +2195,12 @@ impl Layout {
                     if found.len() < 4 {
                         found.push((child.id(), parent.clone(), depth));
                     }
+                } else if style.fixed && style.has_bottom && !style.has_top {
+                    // Pinned to the bottom of the viewport: it belongs after the content, wherever
+                    // the page's markup puts it (a cookie banner is often the first child of body).
+                    if sunk.len() < 4 {
+                        sunk.push((child.id(), parent.clone(), depth));
+                    }
                 } else {
                     next.push((child, style, depth + 1));
                 }
@@ -2199,7 +2208,12 @@ impl Layout {
             // Pop siblings in document order so hoisted bars keep it too.
             stack.extend(next.into_iter().rev());
         }
-        self.hoisted = found.iter().map(|(id, _, _)| *id).collect();
+        self.hoisted = found
+            .iter()
+            .chain(sunk.iter())
+            .map(|(id, _, _)| *id)
+            .collect();
+        self.sunk = sunk;
         for (id, parent, depth) in found {
             if let Some(node) = document.tree.get(id) {
                 self.hoisting = Some(id);
@@ -2962,12 +2976,21 @@ pub fn render_parsed(
         policy,
         fill_items: Vec::new(),
         hoisted: Vec::new(),
+        sunk: Vec::new(),
         hoisting: None,
     };
     if parsed.may_have_fixed {
         layout.hoist_top_fixed(document)?;
     }
     layout.walk(document.tree.root(), 0, &crate::css::Style::default())?;
+    for (id, parent, depth) in std::mem::take(&mut layout.sunk) {
+        if let Some(node) = document.tree.get(id) {
+            layout.boundary()?;
+            layout.hoisting = Some(id);
+            layout.walk(node, depth, &parent)?;
+            layout.hoisting = None;
+        }
+    }
     layout.boundary()?;
     // An empty trailing link can still point to the current line.
     if layout.page.lines.is_empty()
@@ -4248,6 +4271,26 @@ mod tests {
             "an open details keeps its menu: {text:?}"
         );
         assert_eq!(page.links.len(), 1, "{:?}", page.links);
+    }
+    #[test]
+    fn a_bottom_fixed_banner_first_in_the_dom_is_laid_out_after_the_content() {
+        let html = "<style>.cookie{position:fixed;bottom:0;left:0;right:0}</style>\
+            <div class=cookie><p>We use cookies to run this site.</p><a href='/accept'>Accept</a></div>\
+            <header><a href='/'>Home</a></header><main><p>Article body</p></main>";
+        let page = render(html.as_bytes(), 60).unwrap();
+        let text = page.text();
+        let at = |n: &str| text.find(n).unwrap_or_else(|| panic!("{n} in {text:?}"));
+        assert!(
+            at("Home") < at("Article body") && at("Article body") < at("We use cookies"),
+            "{text:?}"
+        );
+        assert_eq!(text.matches("We use cookies").count(), 1, "{text:?}");
+        assert_eq!(page.links.len(), 2);
+        assert!(
+            page.lines[page.links[1].line].contains("Accept"),
+            "{:?}",
+            page.links
+        );
     }
     #[test]
     fn a_launcher_pinned_to_the_bottom_right_floats_at_the_right_edge() {

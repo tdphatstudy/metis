@@ -9,7 +9,8 @@ Four reports from real pages (uctalent.io, tdphat.io.vn, uctalent.io/jobs, YouTu
 
 Open:
 - YouTube. In Standard the stylesheet exceeds the budget and the page is empty. In Expanded the home page shows only the masthead (the video feed is missing, F8 reports no document warnings), search results render, and a watch page shows "Your browser can't play this video" because there is no Media Source Extensions implementation. No interstitial asking to update the browser was found in the server HTML for Metis's user agent. Nothing is fixed here.
-- In Expanded mode uctalent.io/jobs hoists its fixed bottom cookie banner to the top and stacks the navigation links vertically.
+- A `position:fixed` element pinned to the bottom (`bottom` set, no `top`) is now laid out after the rest of the page, wherever the markup puts it; the cookie banner of uctalent.io/jobs was first in the DOM and printed above the header. At most four are moved (`sunk` in the layout, skipped by `walk` through `hoisted`). Evidence: `a_bottom_fixed_banner_first_in_the_dom_is_laid_out_after_the_content` and a tmux render of uctalent.io/jobs in Expanded mode.
+- Still open: with JavaScript (Expanded) the header links of uctalent.io/jobs print one per row, while a script-free copy of the same HTML lays them out in a row. A plain nav bar with badges lays out correctly in an engine test, so the cause is in what the script changes (probably the styles that the page inserts at run time), not yet found.
 - Checks run for this change: fmt, clippy, 98 + 437 Rust tests and 25 PTY suites passed on the debug build, including `security_browser.py`. The release distro, SSH, console and packaging checks and `tests/videos.py` were not run.
 
 ## Scroll position on back, forward and reload (2026-12-17)
