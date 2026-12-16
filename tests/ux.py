@@ -118,6 +118,20 @@ def main():
             # A lone Esc and the next escape sequence must not arrive in one read.
             session.wait_until(lambda: 'Address — Enter opens' not in session.screen_text(), 10, 'address closed')
 
+            # The tab strip marks the active tab; a click or Shift+F6 changes it.
+            assert '> 1: Reading fixture' in session.screen_lines()[0], session.screen_lines()[0]
+            session.send(b'\x14')
+            session.wait_until(lambda: '> 2:' in session.screen_lines()[0], 10, 'second tab active')
+            assert '1: Reading fixture' in session.screen_lines()[0]
+            session.send(mouse(0, 3, 1) + mouse(0, 3, 1, press=False))
+            session.wait_until(lambda: '> 1: Reading fixture' in session.screen_lines()[0], 10, 'tab click')
+            session.wait_for('Hello Metis')
+            session.send(b'\x1b[17;2~')
+            session.wait_until(lambda: '> 2:' in session.screen_lines()[0], 10, 'Shift+F6 goes back a tab')
+            session.send(b'\x17')
+            session.wait_until(lambda: '2:' not in session.screen_lines()[0], 10, 'tab closed')
+            session.wait_for('Hello Metis')
+
             # Help opens from F1 and from ?, scrolls and closes without leaving the page.
             session.send(b'\x1bOP')
             session.wait_for('Metis keys')
@@ -149,7 +163,7 @@ def main():
             assert b'\x1b[?1000l' in session.output + session.screen_bytes
         finally:
             session.close()
-    print('PASS: scroll position, paging keys, link focus, wheel, click, help and mouse setting')
+    print('PASS: scroll position, paging keys, link focus, wheel, click, tabs, help and mouse setting')
 
 
 if __name__ == '__main__':

@@ -108,6 +108,114 @@ pub(super) fn link_at(page: &Page, line: usize, column: usize) -> Option<usize> 
     best.or(leftmost).map(|(index, _)| index)
 }
 
+/// Longest tab title, in cells, before it is cut with an ellipsis.
+const TAB_CELLS: usize = 24;
+
+/// One tab label placed on the strip: its tab index, first cell and text.
+#[derive(Debug, PartialEq)]
+pub(super) struct Slot {
+    pub index: usize,
+    pub start: usize,
+    pub text: String,
+}
+/// The visible part of the tab strip. When tabs do not fit, a window around the
+/// active tab is shown and `‹` / `›` mark the hidden sides.
+#[derive(Debug, PartialEq)]
+pub(super) struct Strip {
+    pub slots: Vec<Slot>,
+    pub more_left: bool,
+    pub more_right: bool,
+}
+
+/// `text` cut to at most `max` cells, ending in `…` when something was dropped.
+fn fit(text: &str, max: usize) -> String {
+    if UnicodeWidthStr::width(text) <= max {
+        return text.to_owned();
+    }
+    let mut out = String::new();
+    let mut used = 0;
+    for c in text.chars() {
+        let width = unicode_width::UnicodeWidthChar::width(c).unwrap_or(0);
+        if used + width + 1 > max {
+            break;
+        }
+        out.push(c);
+        used += width;
+    }
+    out.push('…');
+    out
+}
+
+/// Lay out `labels` in `width` cells with the active tab always visible.
+pub(super) fn tab_strip(labels: &[String], active: usize, width: usize) -> Strip {
+    let labels: Vec<String> = labels.iter().map(|l| fit(l, TAB_CELLS)).collect();
+    let cells: Vec<usize> = labels
+        .iter()
+        .map(|l| UnicodeWidthStr::width(l.as_str()))
+        .collect();
+    let total = cells.iter().sum::<usize>() + labels.len().saturating_sub(1);
+    let (mut low, mut high) = (0, labels.len().saturating_sub(1));
+    if total > width && !labels.is_empty() {
+        // Two cells per side are held back for a marker and its space.
+        let room = width.saturating_sub(4);
+        low = active.min(labels.len() - 1);
+        high = low;
+        let mut used = cells[low].min(room);
+        loop {
+            let right = (high + 1 < labels.len()).then(|| cells[high + 1] + 1);
+            let left = (low > 0).then(|| cells[low - 1] + 1);
+            match (right, left) {
+                (Some(r), _) if used + r <= room => {
+                    high += 1;
+                    used += r;
+                }
+                (_, Some(l)) if used + l <= room => {
+                    low -= 1;
+                    used += l;
+                }
+                _ => break,
+            }
+        }
+    }
+    let more_left = low > 0;
+    let more_right = high + 1 < labels.len();
+    let mut column = if more_left { 2 } else { 0 };
+    let budget = width.saturating_sub(column + if more_right { 2 } else { 0 });
+    let mut slots = Vec::new();
+    for index in low..=high.min(labels.len().saturating_sub(1)) {
+        if labels.is_empty() {
+            break;
+        }
+        // A single tab wider than the strip is cut again to what is left.
+        let text = fit(
+            &labels[index],
+            budget
+                .saturating_sub(column - if more_left { 2 } else { 0 })
+                .max(1),
+        );
+        let cells = UnicodeWidthStr::width(text.as_str());
+        slots.push(Slot {
+            index,
+            start: column,
+            text,
+        });
+        column += cells + 1;
+    }
+    Strip {
+        slots,
+        more_left,
+        more_right,
+    }
+}
+
+/// The tab under display column `column`, if any.
+pub(super) fn tab_at(strip: &Strip, column: usize) -> Option<usize> {
+    strip.slots.iter().find_map(|slot| {
+        let end = slot.start + UnicodeWidthStr::width(slot.text.as_str());
+        (slot.start <= column && column < end).then_some(slot.index)
+    })
+}
+
 /// Keys that work on a page. Shown by `?` and F1.
 pub(super) const HELP: &str = "\
 Metis keys · Esc, q, ? or F1 closes · Up/Down scroll
@@ -124,14 +232,14 @@ Links
 Pages and tabs
   Ctrl+L or o      address or search      r            reload
   Alt+Left/Right   back / forward         H            home
-  Ctrl+T / Ctrl+W  new / close tab        F6           next tab
+  Ctrl+T / Ctrl+W  new / close tab        F6 / Shift+F6  next / previous tab
 Tools
   b / B            add / list bookmarks   h or F4      history
   F7               downloads              i / v        images / videos
   f                forms                  F8           page diagnostics
   s or F2          settings               q or Ctrl+C  quit
-Mouse: wheel scrolls, a click follows a link. Hold Shift to select text, or
-turn the mouse off in Settings.";
+Mouse: wheel scrolls, a click follows a link or picks a tab. Hold Shift to
+select text, or turn the mouse off in Settings.";
 
 #[cfg(test)]
 mod tests {
@@ -235,6 +343,73 @@ mod tests {
         assert_eq!(link_at(&p, 0, 1), Some(0));
         assert_eq!(link_at(&p, 0, 6), Some(0));
         assert_eq!(link_at(&p, 1, 0), None);
+    }
+
+    fn labels(n: usize) -> Vec<String> {
+        (0..n)
+            .map(|i| format!("{}: Tab title {i}", i + 1))
+            .collect()
+    }
+
+    #[test]
+    fn tabs_that_fit_are_all_shown_in_order() {
+        let strip = tab_strip(&labels(3), 1, 80);
+        assert!(!strip.more_left && !strip.more_right);
+        assert_eq!(
+            strip.slots.iter().map(|s| s.index).collect::<Vec<_>>(),
+            [0, 1, 2]
+        );
+        assert_eq!(strip.slots[0].start, 0);
+        assert_eq!(strip.slots[1].start, strip.slots[0].text.len() + 1);
+    }
+
+    #[test]
+    fn the_active_tab_stays_visible_when_tabs_overflow() {
+        for width in [20, 30, 40, 60] {
+            for active in [0, 3, 7, 9] {
+                let strip = tab_strip(&labels(10), active, width);
+                assert!(
+                    strip.slots.iter().any(|s| s.index == active),
+                    "{width} {active}"
+                );
+                let last = strip.slots.last().unwrap();
+                let end = last.start + UnicodeWidthStr::width(last.text.as_str());
+                assert!(
+                    end + if strip.more_right { 2 } else { 0 } <= width,
+                    "{width} {active}"
+                );
+                assert_eq!(strip.more_left, strip.slots[0].index > 0);
+                assert_eq!(strip.more_right, last.index < 9);
+            }
+        }
+    }
+
+    #[test]
+    fn long_and_wide_titles_are_cut_with_an_ellipsis() {
+        let long = vec![format!("1: {}", "界".repeat(40))];
+        let strip = tab_strip(&long, 0, 80);
+        let text = &strip.slots[0].text;
+        assert!(text.ends_with('…') && UnicodeWidthStr::width(text.as_str()) <= TAB_CELLS);
+        let tiny = tab_strip(&long, 0, 6);
+        assert!(UnicodeWidthStr::width(tiny.slots[0].text.as_str()) <= 6);
+        assert_eq!(tab_strip(&[], 0, 40).slots.len(), 0);
+    }
+
+    #[test]
+    fn a_click_maps_to_the_tab_drawn_under_it() {
+        let strip = tab_strip(&labels(3), 0, 80);
+        let second = &strip.slots[1];
+        assert_eq!(tab_at(&strip, 0), Some(0));
+        assert_eq!(tab_at(&strip, second.start), Some(1));
+        assert_eq!(
+            tab_at(&strip, second.start - 1),
+            None,
+            "the gap between tabs"
+        );
+        assert_eq!(tab_at(&strip, 200), None);
+        let narrow = tab_strip(&labels(10), 9, 30);
+        let shown = narrow.slots.last().unwrap();
+        assert_eq!(tab_at(&narrow, shown.start), Some(9));
     }
 
     #[test]

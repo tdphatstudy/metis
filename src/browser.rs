@@ -217,6 +217,51 @@ struct Response {
     acknowledged: Vec<crate::protocol::FieldUpdate>,
     after: Option<After>,
 }
+/// One label per tab: its number, the page title (or address) and a spinner while it loads.
+fn tab_labels(tabs: &[Tab], active: usize, spinner: &str) -> Vec<String> {
+    tabs.iter()
+        .enumerate()
+        .map(|(i, t)| {
+            let title = if !t.page.title.is_empty() {
+                t.page.title.as_str()
+            } else if t.url.is_empty() {
+                "New tab"
+            } else {
+                t.url.as_str()
+            };
+            format!(
+                "{}{}: {}{}",
+                if i == active { "> " } else { "" },
+                i + 1,
+                title,
+                if t.loading { spinner } else { "" }
+            )
+        })
+        .collect()
+}
+/// Make `next` the active tab, as F6 does. False when the load queue refused the switch.
+fn switch_tab(
+    tx: &mpsc::SyncSender<Request>,
+    tabs: &mut [Tab],
+    active: &mut usize,
+    next: usize,
+    width: usize,
+    status: &mut String,
+) -> bool {
+    if next >= tabs.len() || (next != *active && !activate_tab(tx, &tabs[next], None, status)) {
+        return false;
+    }
+    *active = next;
+    if !tabs[next].page.url.is_empty() {
+        send_command(
+            tx,
+            &mut tabs[next],
+            crate::protocol::Command::Resize { width },
+            None,
+        );
+    }
+    true
+}
 fn activate_tab(
     tx: &mpsc::SyncSender<Request>,
     tab: &Tab,
@@ -817,29 +862,27 @@ pub fn run<B: Backend<Error = std::io::Error>>(
                 animation_clock.elapsed().as_millis(),
                 settings.ascii_borders || crate::chrome::ascii(),
             );
-            let header = tabs
-                .iter()
-                .enumerate()
-                .map(|(i, t)| {
-                    format!(
-                        "{}{}: {}{}",
-                        if i == active { "> " } else { "" },
-                        i + 1,
-                        if t.page.title.is_empty() {
-                            if t.url.is_empty() {
-                                "New tab"
-                            } else {
-                                &t.url
-                            }
-                        } else {
-                            &t.page.title
-                        },
-                        if t.loading { spinner } else { "" }
-                    )
-                })
-                .collect::<Vec<_>>()
-                .join(" | ");
-            f.render_widget(Paragraph::new(clean(&header)), areas[0]);
+            let strip = view::tab_strip(&tab_labels(&tabs, active, spinner), active, areas[0].width as usize);
+            let dim = Style::default().add_modifier(Modifier::DIM);
+            let mut header: Vec<Span> = Vec::new();
+            if strip.more_left {
+                header.push(Span::styled("‹ ", dim));
+            }
+            for (n, slot) in strip.slots.iter().enumerate() {
+                if n > 0 {
+                    header.push(Span::raw(" "));
+                }
+                let style = if slot.index == active {
+                    Style::default().add_modifier(Modifier::REVERSED | Modifier::BOLD)
+                } else {
+                    Style::default()
+                };
+                header.push(Span::styled(clean(&slot.text), style));
+            }
+            if strip.more_right {
+                header.push(Span::styled(" ›", dim));
+            }
+            f.render_widget(Paragraph::new(Line::from(header)), areas[0]);
             let monochrome = settings.theme == crate::config::Theme::Monochrome
                 || std::env::var_os("NO_COLOR").is_some();
             let address = if mode == Mode::Address {
@@ -1164,6 +1207,17 @@ pub fn run<B: Backend<Error = std::io::Error>>(
                 MouseEventKind::ScrollUp => -3,
                 _ => 0,
             };
+            // Like F6, a tab click works from every mode and ends whatever was being edited.
+            if pointer.kind == MouseEventKind::Down(MouseButton::Left) && pointer.row == 0 {
+                let width = terminal.size()?.width as usize;
+                let strip = view::tab_strip(&tab_labels(&tabs, active, "*"), active, width);
+                if let Some(next) = view::tab_at(&strip, usize::from(pointer.column)) {
+                    if switch_tab(&tx, &mut tabs, &mut active, next, width, &mut status) {
+                        mode = Mode::Browse;
+                    }
+                }
+                continue;
+            }
             let t = &mut tabs[active];
             match mode {
                 Mode::Help => help_scroll = view::scrolled(help_scroll, wheel, usize::MAX),
@@ -1337,21 +1391,15 @@ pub fn run<B: Backend<Error = std::io::Error>>(
             continue;
         }
         if key.code == KeyCode::F(6) || (ctrl && key.code == KeyCode::Tab) {
-            let next = (active + 1) % tabs.len();
-            if next != active && !activate_tab(&tx, &tabs[next], None, &mut status) {
-                continue;
+            let next = if key.modifiers.contains(KeyModifiers::SHIFT) {
+                (active + tabs.len() - 1) % tabs.len()
+            } else {
+                (active + 1) % tabs.len()
+            };
+            let width = terminal.size()?.width as usize;
+            if switch_tab(&tx, &mut tabs, &mut active, next, width, &mut status) {
+                mode = Mode::Browse;
             }
-            active = next;
-            if !tabs[active].page.url.is_empty() {
-                let width = terminal.size()?.width as usize;
-                send_command(
-                    &tx,
-                    &mut tabs[active],
-                    crate::protocol::Command::Resize { width },
-                    None,
-                );
-            }
-            mode = Mode::Browse;
             continue;
         }
         if mode == Mode::ImageView {
