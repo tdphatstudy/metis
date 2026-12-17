@@ -170,7 +170,16 @@ impl<'a> App<'a> {
                                 }
                             }
 
-                            if t.id == self.active_id {
+                            // A reflow or script refresh must not wipe a message the reader is
+                            // looking at (a refused action, a player notice); only a navigation, or
+                            // a status that is itself about loading, is replaced by the new one.
+                            let load_status = self.status.is_empty()
+                                || self.status.starts_with("Loading")
+                                || self.status.starts_with("Loaded");
+                            if t.id == self.active_id
+                                && !blocked_submit
+                                && (r.navigation || load_status)
+                            {
                                 self.status = if let Some(warning) = page
                                     .warnings
                                     .iter()
