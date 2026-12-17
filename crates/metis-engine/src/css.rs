@@ -389,7 +389,7 @@ fn rule_key(selector: &str) -> Option<(char, String)> {
 pub struct Sheet {
     rules: Vec<Rule>,
     index: RuleIndex,
-    columns: usize,
+    viewport: crate::Viewport,
 }
 impl Default for Sheet {
     fn default() -> Self {
@@ -424,11 +424,11 @@ impl Sheet {
         })
     }
 
-    pub fn new(columns: usize) -> Self {
+    pub fn new(viewport: impl Into<crate::Viewport>) -> Self {
         Self {
             rules: Vec::new(),
             index: RuleIndex::default(),
-            columns: columns.clamp(10, 240),
+            viewport: viewport.into(),
         }
     }
     pub(crate) fn is_empty(&self) -> bool {
@@ -438,7 +438,7 @@ impl Sheet {
         self.rules.len() >= 64
     }
     pub fn matches_media(&self, text: Option<&str>) -> bool {
-        text.is_none_or(|text| crate::css_rules::media(text, self.columns))
+        text.is_none_or(|text| crate::css_rules::media(text, self.viewport))
     }
     pub fn add(&mut self, text: &str) {
         self.add_nested(text, 0, false, MAX_RULES);

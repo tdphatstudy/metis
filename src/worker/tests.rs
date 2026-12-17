@@ -29,6 +29,7 @@ fn serialized_document_cannot_raise_trusted_worker_capacity() {
         version: 1,
         html: "<p>page</p>".into(),
         width: 80,
+        rows: 24,
         javascript: false,
         style_imports: Default::default(),
         resources: Default::default(),
@@ -49,6 +50,7 @@ fn failed_script_initialization_reports_bounded_cause_and_keeps_original_html() 
         version: 1,
         html: "<p>Original readable page</p><script>while(true){}</script>".into(),
         width: 80,
+        rows: 24,
         javascript: true,
         style_imports: Default::default(),
         resources: Default::default(),
@@ -86,7 +88,7 @@ fn idle_timer_and_message_queues_publish_their_final_pending_state_without_dom_c
         "const channel=new MessageChannel();channel.port1.onmessage=()=>{};channel.port2.postMessage(null);",
     ] {
         let request=RenderRequest {
-            version:1,html:format!("<p>Stable content</p><script>{script}</script>"),width:80,javascript:true,
+            version:1,html:format!("<p>Stable content</p><script>{script}</script>"),width:80, rows:24,javascript:true,
             style_imports: Default::default(),
             resources: Default::default(),base_url:"https://fixture.invalid/".into(),navigation_timing:None,csp:vec![],limits:Default::default(),
         };
@@ -105,6 +107,7 @@ fn reflow_document(html: &str, javascript: bool) -> Document {
         version: 1,
         html: html.into(),
         width: 60,
+        rows: 24,
         javascript,
         style_imports: Default::default(),
         resources: Default::default(),
@@ -405,7 +408,7 @@ fn heavy_changing_pages_are_throttled_but_light_ones_are_not() {
     let request = RenderRequest {
         version: 1,
         html: "<p id=a>one</p><script>setInterval(()=>{document.getElementById('a').textContent=String(Math.random())},1);</script>".into(),
-        width: 80,
+        width: 80, rows:24,
         javascript: true,
         style_imports: Default::default(),
         resources: Default::default(),
@@ -516,4 +519,37 @@ fn standalone_changes_recheck_ownership_and_cannot_target_removed_nodes() {
     assert!(page.controls[1].checked && page.text().contains("Three"));
     page.controls[0].options.clear();
     assert!(page.validate().is_err());
+}
+
+#[test]
+fn css_and_script_reflow_share_both_viewport_dimensions() {
+    let mut doc = reflow_document(
+        r#"
+        <style>
+        #compact { display:none }
+        @media screen and (400px <= width < 1000px) and (height > 30em) {
+            #compact { display:block } #wide { display:none }
+        }
+        </style>
+        <div id=compact>Portrait content</div><div id=wide>Landscape content</div>
+        <p id=dims></p>
+        <script>
+          function measure(){document.getElementById('dims').textContent=innerWidth+' by '+innerHeight;}
+          measure();window.addEventListener('resize',measure);
+        </script>
+        "#,
+        true,
+    );
+    let page = doc.page(60, false).unwrap().unwrap();
+    assert!(page.text().contains("Landscape content") && page.text().contains("600 by 384"));
+    doc.request.rows = 50;
+    let page = doc.page(60, false).unwrap().unwrap();
+    assert!(
+        page.text().contains("Portrait content") && page.text().contains("600 by 800"),
+        "{}",
+        page.text()
+    );
+    assert!(!page.text().contains("Landscape content"));
+    let page = doc.page(100, false).unwrap().unwrap();
+    assert!(page.text().contains("Landscape content") && page.text().contains("1000 by 800"));
 }

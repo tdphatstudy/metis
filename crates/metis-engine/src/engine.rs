@@ -1357,11 +1357,13 @@ impl ParsedDocument {
 
 pub fn render_parsed(
     parsed: &ParsedDocument,
-    width: usize,
+    viewport: impl Into<crate::Viewport>,
     sources: crate::css_import::Sources<'_>,
     document_url: &str,
     headers: &[String],
 ) -> Result<Page> {
+    let viewport = viewport.into();
+    let width = viewport.columns;
     let document = &parsed.document;
     let resources = sources.raw;
     let policies = crate::csp::combined(document, headers)?;
@@ -1398,7 +1400,7 @@ pub fn render_parsed(
         ElementRef::wrap(n)
             .is_some_and(|e| e.value().name() == "script" && crate::html_tree::active(e))
     });
-    let mut sheet = scopes::Sheets::new(width, document, parsed.has_scopes);
+    let mut sheet = scopes::Sheets::new(viewport, document, parsed.has_scopes);
     let mut requested = Vec::new();
     // Module hints only use request slots the stylesheets and scripts left over.
     let mut hints = Vec::new();

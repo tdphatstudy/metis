@@ -28,6 +28,25 @@ fn match_media_agrees_with_supported_stylesheet_queries_and_initial_viewport() {
         "not print",
         "only screen and (min-width:640px)",
         "(width:80ch)",
+        "(width)",
+        "(height)",
+        "(width >= 800px)",
+        "(37.5em <= width < 110ch)",
+        "(1000px > width >= 80ch)",
+        "(width = 800px)",
+        "(width > 60ch)",
+        "(width > = 60ch)",
+        "(min-height:24em)",
+        "(height <= 384px)",
+        "(orientation:landscape)",
+        "(orientation:portrait)",
+        "(prefers-reduced-motion:reduce)",
+        "(prefers-reduced-motion:no-preference)",
+        "(640px > width < 960px)",
+        "(invalid >= width)",
+        "(0 <= width < 100000px)",
+        "(width >= 30)",
+        "(width >= 1vh)",
         "(max-width:79em)",
         "print, (min-width: 800px)",
         "(forced-colors: none)",
@@ -96,4 +115,35 @@ fn media_change_callback_cannot_swallow_viewport_execution_deadline() {
             .contains("JavaScript execution deadline exceeded"),
         "{error:#}"
     );
+}
+
+#[test]
+fn height_changes_recompute_queries_before_dispatching_one_window_resize() {
+    let mut s = session(
+        r#"
+        let resizes=0;
+        const tall=matchMedia('(35em <= height < 80em)'),portrait=matchMedia('(orientation: portrait)');
+        check(!tall.matches && innerHeight===384,'default document rows');
+        check(typeof __metisViewportRows==='undefined','private bootstrap');
+        window.onresize=event=>{
+            check(event.target===window && event.isTrusted && event instanceof UIEvent,'resize event');
+            check(screen.height===innerHeight && outerHeight===innerHeight && outerWidth===innerWidth,'window sizes');
+            document.getElementById('result').textContent=[++resizes,innerWidth,innerHeight,tall.matches,
+              portrait.matches,screen.orientation.type].join('/');
+        };
+    "#,
+        60,
+    );
+    s.resize(60, Some(50)).unwrap();
+    assert!(
+        text(&s).contains("1/600/800/true/true/portrait-primary"),
+        "{:?}",
+        s.warnings
+    );
+    s.resize(60, Some(50)).unwrap();
+    s.set_viewport(90).unwrap();
+    assert!(text(&s).contains("2/900/800/true/false/landscape-primary"));
+    s.resize(1000, Some(usize::MAX)).unwrap();
+    assert!(text(&s).contains("3/2400/3840/false/true/portrait-primary"));
+    assert!(s.warnings.is_empty(), "{:?}", s.warnings);
 }

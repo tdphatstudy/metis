@@ -22,6 +22,10 @@ CSS supports type/class/id/descendant selectors through the selector library, ca
 
 Terminal units: `ch` maps to one character cell; horizontal pixels map at 10 px/cell (the viewport width, media queries and `innerWidth` use the same 10 px/cell) and vertical pixels at 16 px/line. `em` and `rem` are one cell for spacing (padding, margins, gaps) and 1.6 cells (a 16 px em) for widths, `max-width` and grid tracks; in media queries an `em`/`rem` is 16 px and a `ch` is 10 px. (Earlier builds used 8 px/cell; this was changed on purpose so that the same width in `px`, `em` and the viewport agree.) Spacing and heights are bounded. Negative spacing and percentage spacing are unsupported. This is terminal layout rather than pixel fidelity.
 
+Both CSS media conditions and `matchMedia()` understand width and height in px, ch, em and rem, including min/max features and single or chained range syntax. Orientation follows these dimensions. Metis reports reduced motion and no forced colors. The window exposes `innerWidth`, `innerHeight` and the matching outer and screen dimensions. Resizing updates all media lists before dispatching the window resize event. The document viewport excludes browser chrome and is capped at 240 columns by 240 rows. Width-only callers get 24 rows by default. These units describe a terminal viewport and do not provide pixel hit testing.
+
+SVG `className` and the `href` of common SVG link elements expose live `SVGAnimatedString` objects. The animated value follows the base attribute. SVG animation and vector painting are unsupported.
+
 A closed `<select>` shows its current choice. Nearby plain links to the same address may share one number, and an unnamed logo link beside a text link to the same address may be omitted. Links with click handlers, including delegated handlers, and download actions retain separate keyboard targets.
 
 HTML and scripts are decoded as UTF-8 with replacement for invalid sequences. Other text MIME types are shown as literal preformatted text, never executed as HTML. Download attachments are not opened.

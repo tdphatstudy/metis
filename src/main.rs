@@ -85,6 +85,7 @@ fn render(html: Vec<u8>, width: usize) -> Result<engine::Page> {
         version: 1,
         html: String::from_utf8_lossy(&html).into_owned(),
         width,
+        rows: 24,
         javascript: false,
         style_imports: Default::default(),
         resources: Default::default(),

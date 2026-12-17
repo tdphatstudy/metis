@@ -72,7 +72,7 @@ impl<'a> App<'a> {
                     &mut self.tabs,
                     &mut self.active,
                     next,
-                    width,
+                    terminal.size()?,
                     &mut self.status,
                 ) {
                     self.mode = Mode::Browse;
@@ -278,13 +278,12 @@ impl<'a> App<'a> {
             } else {
                 (self.active + 1) % self.tabs.len()
             };
-            let width = terminal.size()?.width as usize;
             if switch_tab(
                 &self.tx,
                 &mut self.tabs,
                 &mut self.active,
                 next,
-                width,
+                terminal.size()?,
                 &mut self.status,
             ) {
                 self.mode = Mode::Browse;

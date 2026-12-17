@@ -6,6 +6,7 @@ fn cached() -> Cached {
             version: 1,
             html: String::new(),
             width: 80,
+            rows: 24,
             javascript: true,
             style_imports: Default::default(),
             resources: Default::default(),

@@ -51,6 +51,7 @@ impl Job {
                 version: 1,
                 html: String::new(),
                 width: 100,
+                rows: 24,
                 javascript: false,
                 resources: Default::default(),
                 style_imports: Default::default(),

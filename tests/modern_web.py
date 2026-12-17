@@ -1,5 +1,10 @@
 """Drive script-managed controls from the terminal, without a third-party site."""
+import fcntl
+import os
+import signal
+import struct
 import tempfile
+import termios
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -15,8 +20,19 @@ PAGE = b"""<!doctype html><title>Controls</title>
 <p>Secret <input type=PASSWORD></p>
 <p><textarea placeholder="Notes"></textarea></p>
 <p id=result>Ready</p>
+<style>
+#short {display:none}
+@media (height < 20em) { #short {display:block} #full {display:none} }
+</style>
+<p id=short>Short viewport</p><p id=full>Full viewport</p>
+<p id=viewport></p>
 <script>
 const result = document.getElementById('result');
+function reportSize() {
+  document.getElementById('viewport').textContent=innerWidth+' x '+innerHeight+' '+matchMedia('(height < 20em)').matches;
+}
+reportSize();
+addEventListener('resize',reportSize);
 const [task, done, secret] = document.querySelectorAll('input');
 const list = document.querySelector('select');
 list.add(new Option('Archive','archive'));
@@ -69,6 +85,13 @@ def test_inputs(session, url):
     session.send((url + '\r').encode())
     session.wait_for('[1][New task]')
     session.wait_for('[2][To do')
+    session.wait_for('1100 x 384 false')
+    for rows, label, dimensions in [(23, 'Short viewport', '1100 x 272 true'),
+                                    (30, 'Full viewport', '1100 x 384 false')]:
+        fcntl.ioctl(session.master, termios.TIOCSWINSZ, struct.pack('HHHH',rows,110,0,0))
+        os.kill(session.process.pid, signal.SIGWINCH)
+        session.wait_for(dimensions)
+        session.wait_for(label)
     session.send(b'1\r')
     session.wait_for('Enter applies')
     session.send(b'Cancel this')

@@ -303,7 +303,7 @@ impl Document {
                 &request.base_url,
                 &request.csp,
                 &request.limits,
-                request.width,
+                metis_engine::Viewport::new(request.width, request.rows),
                 request.navigation_timing,
             ) {
                 Ok(vm) => Some(vm),
@@ -414,7 +414,8 @@ impl Document {
         }
         let page_started = Instant::now();
         let snapshot = self.vm.as_mut().map(|vm| {
-            vm.set_viewport(width).context("Viewport update failed")?;
+            vm.resize(width, Some(self.request.rows))
+                .context("Viewport update failed")?;
             vm.shared_snapshot()
         });
         let html = match snapshot {
@@ -483,7 +484,7 @@ impl Document {
         }
         let mut page = engine::render_parsed(
             &parsed,
-            width,
+            metis_engine::Viewport::new(width, self.request.rows),
             metis_engine::css_import::Sources {
                 raw: &self.request.resources,
                 expanded: &self.expanded,
@@ -590,13 +591,13 @@ pub fn run(memory_mb: usize, mode: crate::limits::ResourceMode) -> Result<()> {
                         false,
                     ))
                 }
-                Command::Resize { width } => Ok((
-                    document
-                        .as_mut()
-                        .context("No active document")?
-                        .page(width, false)?,
-                    false,
-                )),
+                Command::Resize { width, rows } => {
+                    let doc = document.as_mut().context("No active document")?;
+                    if let Some(rows) = rows {
+                        doc.request.rows = rows.clamp(1, 240);
+                    }
+                    Ok((doc.page(width, false)?, false))
+                }
                 Command::Edit {
                     target,
                     kind,

@@ -33,7 +33,7 @@ use warm::{take_warm, Warm};
 const MAX_CLASSIC_SCRIPTS: usize = 100;
 
 type BuildContext = (
-    usize,
+    crate::Viewport,
     Option<crate::protocol::NavigationTiming>,
     Option<(String, url::Url)>,
     Rc<modules::Shared>,
@@ -235,7 +235,7 @@ impl Session {
         base: &str,
         headers: &[String],
         limits: &crate::limits::Limits,
-        columns: usize,
+        viewport: impl Into<crate::Viewport>,
         timing: Option<crate::protocol::NavigationTiming>,
     ) -> Result<Self> {
         let resources = sources.raw;
@@ -424,7 +424,7 @@ impl Session {
             policy,
             limits,
             base,
-            (columns, timing, admitted_base, modules, warm),
+            (viewport.into(), timing, admitted_base, modules, warm),
         )
     }
 
@@ -435,7 +435,7 @@ impl Session {
         policy: crate::csp::Policy,
         limits: &crate::limits::Limits,
         document_url: &str,
-        (columns, timing, admitted_base, modules, warm): BuildContext,
+        (viewport, timing, admitted_base, modules, warm): BuildContext,
     ) -> Result<Self> {
         fn strip_handlers(node: &mut DomNode, policy: &crate::csp::Policy) {
             node.attrs.retain(|key, value| {
@@ -491,7 +491,8 @@ impl Session {
             };
             ctx.globals().set("__metisTimerLimit", timer_limit)?;
             ctx.globals()
-                .set("__metisViewportColumns", columns.clamp(10, 240))?;
+                .set("__metisViewportColumns", viewport.columns)?;
+            ctx.globals().set("__metisViewportRows", viewport.rows)?;
             ctx.globals()
                 .set("__metisNavigationTiming", serde_json::to_string(&timing)?)?;
             ctx.globals().set(

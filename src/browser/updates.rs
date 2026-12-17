@@ -535,7 +535,10 @@ impl<'a> App<'a> {
                     send_command(
                         &self.tx,
                         &mut self.tabs[self.active],
-                        crate::protocol::Command::Resize { width },
+                        crate::protocol::Command::Resize {
+                            width,
+                            rows: Some(terminal.size()?.height.saturating_sub(6) as usize),
+                        },
                         None,
                     );
                 }

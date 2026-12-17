@@ -231,7 +231,7 @@ fn switch_tab(
     tabs: &mut [Tab],
     active: &mut usize,
     next: usize,
-    width: usize,
+    size: ratatui::layout::Size,
     status: &mut String,
 ) -> bool {
     if next >= tabs.len() || (next != *active && !activate_tab(tx, &tabs[next], None, status)) {
@@ -242,7 +242,10 @@ fn switch_tab(
         send_command(
             tx,
             &mut tabs[next],
-            crate::protocol::Command::Resize { width },
+            crate::protocol::Command::Resize {
+                width: size.width as usize,
+                rows: Some(size.height.saturating_sub(6) as usize),
+            },
             None,
         );
     }

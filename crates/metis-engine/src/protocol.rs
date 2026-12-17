@@ -118,6 +118,8 @@ pub struct RenderRequest {
     pub version: u32,
     pub html: String,
     pub width: usize,
+    #[serde(default = "default_document_rows")]
+    pub rows: usize,
     pub javascript: bool,
     pub resources: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "StyleImports::is_empty")]
@@ -148,6 +150,10 @@ impl StyleImports {
 
 pub fn valid_import_target(target: &str) -> bool {
     !target.is_empty() && target.len() <= 8192 && !target.chars().any(char::is_control)
+}
+
+fn default_document_rows() -> usize {
+    24
 }
 
 impl RenderRequest {
@@ -465,6 +471,8 @@ pub enum Command<R = Box<RenderRequest>, S = String> {
     },
     Resize {
         width: usize,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rows: Option<usize>,
     },
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -583,7 +591,10 @@ mod tests {
         assert!(writer.bytes.capacity() <= 16);
         let envelope: Envelope = Envelope {
             id: 7,
-            payload: Command::Resize { width: 80 },
+            payload: Command::Resize {
+                width: 80,
+                rows: None,
+            },
         };
         let mut expected = serde_json::to_vec(&envelope).unwrap();
         expected.push(b'\n');
@@ -599,6 +610,7 @@ mod tests {
             version: 1,
             html: "<p>page</p>".into(),
             width: 80,
+            rows: 24,
             javascript: false,
             style_imports: Default::default(),
             resources: BTreeMap::from([("/large.js".into(), "x".repeat(3_000_000))]),
@@ -660,6 +672,7 @@ mod tests {
             version: 1,
             html: "<p>page</p>".into(),
             width: 80,
+            rows: 24,
             javascript: true,
             style_imports: Default::default(),
             resources: BTreeMap::from([("/large.js".into(), "x".repeat(1_210_000))]),
@@ -877,6 +890,7 @@ mod tests {
             version: 2,
             html: String::new(),
             width: 80,
+            rows: 24,
             javascript: false,
             style_imports: Default::default(),
             resources: Default::default(),

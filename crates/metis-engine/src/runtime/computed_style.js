@@ -121,12 +121,12 @@
     if(pseudo!==null && dom.string(pseudo)!=='')throw new DOMException('Pseudo-element styles are unsupported','NotSupportedError');
     let view=apply(get,views,[node]);
     if(!view){
-      let tree=-1, revision=-1, width=-1, result='';
+      let tree=-1, revision=-1, width=-1, height=-1, result='';
       view=styles.computed(()=>{
         const latestTree=dom.version(), latestRevision=dom.styleVersion(), latestWidth=media.width();
-        if(tree!==latestTree || revision!==latestRevision || width!==latestWidth){
+        if(tree!==latestTree || revision!==latestRevision || width!==latestWidth || height!==media.height()){
           result=computedFontSize(node);
-          tree=latestTree;revision=latestRevision;width=latestWidth;
+          tree=latestTree;revision=latestRevision;width=latestWidth;height=media.height();
         }
         return result;
       });

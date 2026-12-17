@@ -73,7 +73,7 @@ pub(super) struct Sheets {
     selectors: Option<Html>,
     hosts: HashMap<usize, NodeId>,
     roots: HashMap<NodeId, usize>,
-    width: usize,
+    viewport: crate::Viewport,
     remaining: usize,
     cache: RefCell<StyleCache>,
 }
@@ -83,18 +83,19 @@ impl Sheets {
         self.document.may_have_fixed() || self.components.values().any(Sheet::may_have_fixed)
     }
 
-    pub(super) fn new(width: usize, document: &Html, scoped: bool) -> Self {
+    pub(super) fn new(viewport: impl Into<crate::Viewport>, document: &Html, scoped: bool) -> Self {
+        let viewport = viewport.into();
         let mut hosts = HashMap::new();
         let selectors = scoped.then(|| selector_tree(document, &mut hosts));
         let roots = hosts.iter().map(|(&id, &node)| (node, id)).collect();
         Self {
-            document: Sheet::new(width),
+            document: Sheet::new(viewport),
             components: HashMap::new(),
-            empty: Sheet::new(width),
+            empty: Sheet::new(viewport),
             selectors,
             hosts,
             roots,
-            width,
+            viewport,
             remaining: MAX_RULES,
             cache: Default::default(),
         }
@@ -112,7 +113,7 @@ impl Sheets {
             if self.remaining > 0 {
                 self.components
                     .entry(id)
-                    .or_insert_with(|| Sheet::new(self.width))
+                    .or_insert_with(|| Sheet::new(self.viewport))
                     .add_bounded(text, &mut self.remaining);
             }
         } else {

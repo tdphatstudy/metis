@@ -213,7 +213,7 @@ impl Broker {
             | crate::protocol::Command::Edit { width, .. }
             | crate::protocol::Command::Fields { width, .. } => (*width, true),
             crate::protocol::Command::Tick { width }
-            | crate::protocol::Command::Resize { width }
+            | crate::protocol::Command::Resize { width, .. }
             | crate::protocol::Command::CommitLocation { width, .. } => (*width, false),
             _ => (80, false),
         };
@@ -221,12 +221,24 @@ impl Broker {
             self.chains
                 .insert(self.key.0, (0, std::time::Instant::now()));
         }
+        if let crate::protocol::Command::Resize { width, rows } = &command {
+            if let Some(cached) = self.cache.get_mut(&self.key) {
+                cached.request.width = *width;
+                if let Some(rows) = rows {
+                    cached.request.rows = (*rows).clamp(1, 240);
+                }
+            }
+        }
         let mut reply = self.worker_command(command)?;
         self.start_script_http(std::mem::take(&mut reply.script_http));
         if tick {
             self.deliver_script_http(&mut reply, width)?;
         }
-        self.follow_navigation(reply, width, 24)
+        let height = self
+            .cache
+            .get(&self.key)
+            .map_or(24, |page| page.request.rows.saturating_sub(1));
+        self.follow_navigation(reply, width, height)
     }
     fn worker_command(
         &mut self,

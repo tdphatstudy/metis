@@ -485,6 +485,8 @@ fn svg_animated_strings_reflect_live_attributes_without_animation() {
       check(href.baseVal,'#a');href.baseVal='#b';check(href.animVal,'#b');
       check(use.getAttribute('href'),'#b');
       check(document.body.className,'');
+      check(document.body.dir,'');document.body.dir='RTL';check(document.body.dir,'rtl');
+      document.body.dir='other';check(document.body.dir,'');check(document.body.getAttribute('dir'),'other');
       fails('TypeError',()=>new SVGAnimatedString());
       fails('TypeError',()=>Object.getOwnPropertyDescriptor(SVGAnimatedString.prototype,'baseVal').get.call({}));
       fails('TypeError',()=>{'use strict';value.animVal='write'});

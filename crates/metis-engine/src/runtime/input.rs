@@ -95,13 +95,17 @@ impl Session {
         })
     }
     pub fn set_viewport(&mut self, columns: usize) -> Result<()> {
+        self.resize(columns, None)
+    }
+    pub fn resize(&mut self, columns: usize, rows: Option<usize>) -> Result<()> {
         #[cfg(test)]
         let _test_vm = isolate_test_vm();
         self.reset_deadline();
         self.context.with(|ctx| -> Result<()> {
             let bridge = self.bridge.clone().restore(&ctx)?;
             let update: rquickjs::Function = bridge.get("viewport")?;
-            let result = update.call::<_, bool>((columns.clamp(10, 240),));
+            let result =
+                update.call::<_, bool>((columns.clamp(10, 240), rows.map(|n| n.clamp(1, 240))));
             if result.is_err() {
                 ctx.catch();
             }

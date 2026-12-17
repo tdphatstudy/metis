@@ -24,6 +24,7 @@
   const mediaFactory=globalThis.__metisMediaFactory;delete globalThis.__metisMediaFactory;
   const timerLimit=globalThis.__metisTimerLimit;delete globalThis.__metisTimerLimit;
   const viewportColumns=globalThis.__metisViewportColumns;delete globalThis.__metisViewportColumns;
+  const viewportRows=globalThis.__metisViewportRows;delete globalThis.__metisViewportRows;
   const messageCloneFactory=globalThis.__metisMessageCloneFactory;delete globalThis.__metisMessageCloneFactory;
   const messagingFactory=globalThis.__metisMessagingFactory;delete globalThis.__metisMessagingFactory;
   const traversalFactory=globalThis.__metisTraversalFactory;delete globalThis.__metisTraversalFactory;
@@ -429,7 +430,7 @@
   const {Event,CustomEvent,EventTarget,UIEvent,MouseEvent}=events;
   const cloneMessage=messageCloneFactory(DOMException,{isPlatform:value=>value===globalThis || ids.has(value) || exceptions.has(value) || events.isPlatform(value)});
   messaging=messagingFactory(DOMException,events,cloneMessage);
-  const media=mediaFactory(DOMException,events,viewportColumns);
+  const media=mediaFactory(DOMException,events,viewportColumns,viewportRows);
   const mutations=mutationFactory(DOMException,observerMultiplier,{isNode:node=>ids.has(node),parent:parentOf,reportError:events.reportError});
   const styles=styleFactory(DOMException);
   function readTextValue(){if(!textValues.has(this))throw new TypeError('Illegal CharacterData invocation');return textValues.get(this);}
@@ -1961,7 +1962,8 @@
   globalThis.AnimationEvent=events.AnimationEvent;globalThis.TransitionEvent=events.TransitionEvent;globalThis.WheelEvent=events.WheelEvent;
   globalThis.UIEvent=UIEvent;globalThis.MouseEvent=MouseEvent;globalThis.KeyboardEvent=events.KeyboardEvent;globalThis.FocusEvent=events.FocusEvent;globalThis.MessageEvent=events.MessageEvent;
   globalThis.matchMedia=media.matchMedia;globalThis.MediaQueryList=media.MediaQueryList;globalThis.MediaQueryListEvent=media.MediaQueryListEvent;
-  defineProperty(globalThis,'innerWidth',{get:media.width,enumerable:true,configurable:true});
+  for(const dim of ['innerWidth','outerWidth','innerHeight','outerHeight'])
+    defineProperty(globalThis,dim,{get:dim.endsWith('Width')?media.width:media.height,enumerable:true,configurable:true});
   // One CSS pixel is one device pixel here, and a browsing context starts without a name.
   defineProperty(globalThis,'devicePixelRatio',{get:()=>1,enumerable:true,configurable:true});
   {let windowName='';defineProperty(globalThis,'name',{get:()=>windowName,set:value=>{windowName=domString(value);},enumerable:true,configurable:true});}
@@ -1998,9 +2000,9 @@
   }
   // A terminal has no pixel geometry beyond the viewport scale, so the screen is the window.
   const screenObject={
-    get width(){return globalThis.innerWidth;},get height(){return globalThis.innerHeight??Math.round(globalThis.innerWidth*0.6);},
+    get width(){return media.width();},get height(){return media.height();},
     get availWidth(){return this.width;},get availHeight(){return this.height;},
-    colorDepth:24,pixelDepth:24,orientation:{type:'landscape-primary',angle:0},
+    colorDepth:24,pixelDepth:24,orientation:{get type(){return media.width()>media.height()?'landscape-primary':'portrait-primary';},angle:0},
   };
   Object.defineProperty(globalThis,'screen',{value:Object.freeze(screenObject),enumerable:true,configurable:true});
   // Everything is treated as visible: a terminal page has no scrolled-away regions, and pages that wait for
@@ -2299,7 +2301,7 @@
       if(node)events.dispatchTrusted(node,new Event(type));
     },
     interactive,
-    viewport(columns){return media.update(columns);},
+    viewport(columns,rows){return media.update(columns,rows);},
     focused(){return focusedElement && focusable(focusedElement)?ids.get(focusedElement):null;},
     importStub:imports.stub,settleImport:imports.settle,failImport:imports.fail,
     takeScriptHttp(){

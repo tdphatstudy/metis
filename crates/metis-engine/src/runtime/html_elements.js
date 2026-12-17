@@ -69,6 +69,15 @@
     });
   }
   for(const property of ['title','lang','accessKey'])reflect('HTMLElement',property,property==='accessKey'?'accesskey':property);
+  define(HTMLElement.prototype,'dir',{
+    enumerable:true,configurable:true,
+    get(){
+      check(this,'HTMLElement');
+      const value=apply(lower,dom.get(this,'dir')??'',[]);
+      return value==='rtl' || value==='ltr' || value==='auto'?value:'';
+    },
+    set(value){check(this,'HTMLElement');dom.set(this,'dir',dom.domString(value));},
+  });
   define(HTMLElement.prototype,'hidden',{
     enumerable:true,configurable:true,
     get(){check(this,'HTMLElement');const value=dom.get(this,'hidden');return value!==null && apply(lower,value,[])==='until-found'?'until-found':value!==null;},
