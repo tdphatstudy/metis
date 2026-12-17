@@ -28,7 +28,7 @@ pub struct Worker {
 impl Worker {
     pub fn spawn(limits: &crate::limits::Limits) -> Result<Self> {
         limits.validate()?;
-        let mut child = crate::sandbox()?
+        let mut child = crate::security::sandbox()?
             .arg("--worker-resource-mode")
             .arg(limits.mode.as_str())
             .arg("--worker-memory-mb")
@@ -521,30 +521,7 @@ fn validate_worker_request(
 const HEAVY_PAGE: Duration = Duration::from_millis(50);
 
 pub fn run(memory_mb: usize, mode: crate::limits::ResourceMode) -> Result<()> {
-    if !(64..=mode.worker_memory_ceiling()).contains(&memory_mb) {
-        bail!("Invalid worker memory limit");
-    }
-    for (resource, limit) in [
-        (libc::RLIMIT_AS, memory_mb as u64 * 1024 * 1024),
-        (
-            libc::RLIMIT_CPU,
-            if mode == crate::limits::ResourceMode::Expanded {
-                600
-            } else {
-                60
-            },
-        ),
-    ] {
-        let bound = libc::rlimit {
-            rlim_cur: limit,
-            rlim_max: limit,
-        };
-        // SAFETY: resource constants and pointer to initialized rlimit are valid.
-        if unsafe { libc::setrlimit(resource, &bound) } != 0 {
-            return Err(io::Error::last_os_error().into());
-        }
-    }
-    crate::security::restrict_worker()?;
+    crate::security::enter(memory_mb, mode)?;
     let mut input = BufReader::new(io::stdin().lock());
     let mut output = io::stdout().lock();
     let mut document: Option<Document> = None;

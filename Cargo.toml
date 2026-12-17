@@ -43,3 +43,7 @@ opt-level = 2
 
 [profile.test.package.rquickjs-sys]
 opt-level = 2
+
+[[example]]
+name = "dump_dom"
+path = "src/replay.rs"

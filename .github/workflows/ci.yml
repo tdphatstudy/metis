@@ -23,6 +23,9 @@ jobs:
       - run: cargo test --locked --bin metis video::tests::sandbox_decodes_actual_webm_and_mp4 -- --ignored
       - run: cargo clippy --workspace --locked --all-targets -- -D warnings
       - run: cargo build --locked
+      - run: cargo test --locked --example dump_dom
+      - run: cargo build --locked --example dump_dom
+      - run: METIS_DUMP_BINARY=target/debug/examples/dump_dom python3 tests/render_gate.py
       - name: Deterministic PTY, security, limits and resource gates
         run: |
           python3 tests/terminal_decoder.py

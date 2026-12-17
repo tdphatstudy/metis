@@ -51,41 +51,14 @@ pub(crate) fn http_url(url: &url::Url) -> Result<()> {
 /// A page on the public internet must not reach the reader's own machine or network through
 /// its scripts or subresources: loopback, private, link-local and similar addresses, and
 /// names that only exist locally. A page that is itself on such an address may reach its
-/// neighbours, which is how local development servers work. Names are judged by their text,
-/// so a public name that resolves to a private address is not detected here.
+/// neighbours, which is how local development servers work. This is the first check. The guarded
+/// client's resolver also drops private addresses when opening a connection.
 pub(crate) fn private_network_blocked(document: &url::Url, target: &url::Url) -> bool {
     !is_private_host(document) && is_private_host(target)
 }
 
-pub(crate) fn is_private_host(url: &url::Url) -> bool {
-    match url.host() {
-        Some(url::Host::Domain(name)) => {
-            let name = name.trim_end_matches('.').to_ascii_lowercase();
-            name == "localhost"
-                || [".localhost", ".local", ".internal", ".home.arpa"]
-                    .iter()
-                    .any(|suffix| name.ends_with(suffix))
-        }
-        Some(url::Host::Ipv4(address)) => private_ip(address.into()),
-        Some(url::Host::Ipv6(address)) => private_ip(address.into()),
-        None => false,
-    }
-}
+pub(crate) use guard::is_private_host;
 
-pub(crate) fn private_ip(address: std::net::IpAddr) -> bool {
-    guard::is_private(address)
-}
-
-fn private_v4(address: std::net::Ipv4Addr) -> bool {
-    let [a, b, ..] = address.octets();
-    address.is_loopback()
-        || address.is_private()
-        || address.is_link_local()
-        || address.is_unspecified()
-        || address.is_broadcast()
-        // Carrier-grade NAT, 100.64.0.0/10.
-        || (a == 100 && (64..128).contains(&b))
-}
 impl<R: Read> Read for Body<R> {
     fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
         if self

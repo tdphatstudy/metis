@@ -22,7 +22,7 @@ fn public_addresses(host: &str) -> Result<Vec<SocketAddr>, std::io::Error> {
     let kept: Vec<SocketAddr> = all
         .iter()
         .copied()
-        .filter(|address| !super::private_ip(address.ip()))
+        .filter(|address| !is_private(address.ip()))
         .collect();
     if kept.is_empty() && !all.is_empty() {
         return Err(std::io::Error::new(
@@ -77,11 +77,36 @@ impl Future for Lookup {
     }
 }
 
-pub(super) fn is_private(address: IpAddr) -> bool {
+pub(crate) fn is_private_host(url: &url::Url) -> bool {
+    match url.host() {
+        Some(url::Host::Domain(name)) => {
+            let name = name.trim_end_matches('.').to_ascii_lowercase();
+            name == "localhost"
+                || [".localhost", ".local", ".internal", ".home.arpa"]
+                    .iter()
+                    .any(|suffix| name.ends_with(suffix))
+        }
+        Some(url::Host::Ipv4(address)) => is_private(address.into()),
+        Some(url::Host::Ipv6(address)) => is_private(address.into()),
+        None => false,
+    }
+}
+
+fn private_v4(address: std::net::Ipv4Addr) -> bool {
+    let [a, b, ..] = address.octets();
+    address.is_loopback()
+        || address.is_private()
+        || address.is_link_local()
+        || address.is_unspecified()
+        || address.is_broadcast()
+        // Carrier-grade NAT, 100.64.0.0/10.
+        || (a == 100 && (64..128).contains(&b))
+}
+fn is_private(address: IpAddr) -> bool {
     match address {
-        IpAddr::V4(v4) => super::private_v4(v4),
+        IpAddr::V4(v4) => private_v4(v4),
         IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
-            Some(mapped) => super::private_v4(mapped),
+            Some(mapped) => private_v4(mapped),
             None => {
                 v6.is_loopback()
                     || v6.is_unspecified()

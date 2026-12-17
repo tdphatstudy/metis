@@ -497,11 +497,16 @@ pub fn encode_request<R: Serialize, S: Serialize>(
     envelope: &Envelope<R, S>,
     mode: crate::limits::ResourceMode,
 ) -> anyhow::Result<Vec<u8>> {
+    encode_frame(envelope, request_limit(mode))
+}
+
+/// Bound serialization before writing a single IPC frame, including its delimiter.
+pub fn encode_frame(value: &impl Serialize, limit: usize) -> anyhow::Result<Vec<u8>> {
     let mut writer = FrameWriter {
         bytes: Vec::new(),
-        limit: request_limit(mode) - 1,
+        limit: limit.saturating_sub(1),
     };
-    serde_json::to_writer(&mut writer, envelope)?;
+    serde_json::to_writer(&mut writer, value)?;
     writer.bytes.push(b'\n');
     Ok(writer.bytes)
 }

@@ -80,36 +80,6 @@ fn clean(s: &str) -> String {
         .filter(|c| !c.is_control() || *c == '\n' || *c == '\t')
         .collect()
 }
-fn sandbox() -> Result<Command> {
-    let exe = std::env::current_exe()?;
-    let mut c = Command::new("bwrap");
-    c.args([
-        "--unshare-all",
-        "--die-with-parent",
-        "--new-session",
-        "--clearenv",
-        "--ro-bind",
-        "/usr",
-        "/usr",
-    ]);
-    for p in ["/lib", "/lib64"] {
-        if std::path::Path::new(p).exists() {
-            c.args(["--ro-bind", p, p]);
-        }
-    }
-    c.args([
-        "--proc",
-        "/proc",
-        "--dev",
-        "/dev",
-        "--tmpfs",
-        "/tmp",
-        "--ro-bind",
-    ])
-    .arg(exe)
-    .args(["/metis", "--", "/metis", "--worker"]);
-    Ok(c)
-}
 fn render(html: Vec<u8>, width: usize) -> Result<engine::Page> {
     render_request(&protocol::RenderRequest {
         version: 1,

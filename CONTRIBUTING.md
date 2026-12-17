@@ -51,3 +51,18 @@ Video acceptance requires the optional system `ffmpeg` package. The standard Rus
 ## Worker measurements
 
 Run `python3 tests/benchmark.py` after building. Use `METIS_TEST_BINARY` to select a release ELF. The probe sends a synthetic 200-row document through Bubblewrap, checks the rendered output, and reports median sandbox CPU, wall time, frame sizes and settled process-tree PSS over five runs after warm-up. Each row is a complete request including IPC. The measurements exclude network and TUI work. For release memory checks use `tests/memory.py`.
+
+## Offline render checks
+
+Build the diagnostic tool and test it locally.
+
+```sh
+cargo build --locked --release --example dump_dom
+python3 tests/render_gate.py
+python3 tests/render_quality.py run
+python3 tests/render_quality.py run --js
+```
+
+The last two commands need the saved corpus in `~/.cache/metis-render-corpus` or `METIS_RENDER_CORPUS`. The baseline measures 120 columns. A missing reference page, missing interactive view, worker error or exhausted deadline fails the check, including during `--update`. Review changes to scores before committing them. Use `show [--js] SITE` for individual pages. The no-flag run uses the stylesheet cache, so inline scripts in the HTML can still execute. The JS run also supplies recorded external resources and more timer ticks.
+
+The optional `fetch [SITE]` and `fetch-js [SITE]` commands collect a new dataset. Live content and its scripts change. Keep new captures separate when comparing two builds. The tool reads no profile. Its broker makes anonymous public HTTPS GETs, validates redirects and address resolution and has a finite request budget. A sandboxed worker discovers resources, expands CSS and renders each replay. Cached responses can include dynamic requests, with up to 512 entries within the Expanded byte and memory limits. The replay has no live network, original response headers, user events or browser cache timing. Treat these layout scores as complementary to the real broker and terminal tests.

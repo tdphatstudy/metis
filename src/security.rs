@@ -1,6 +1,66 @@
 //! Renderer syscall policy. Installed after startup, before any untrusted parsing.
 use anyhow::{bail, Result};
-pub fn restrict_worker() -> Result<()> {
+use std::{io, process::Command};
+
+pub fn sandbox() -> Result<Command> {
+    let exe = std::env::current_exe()?;
+    let mut c = Command::new("bwrap");
+    c.args([
+        "--unshare-all",
+        "--die-with-parent",
+        "--new-session",
+        "--clearenv",
+        "--ro-bind",
+        "/usr",
+        "/usr",
+    ]);
+    for p in ["/lib", "/lib64"] {
+        if std::path::Path::new(p).exists() {
+            c.args(["--ro-bind", p, p]);
+        }
+    }
+    c.args([
+        "--proc",
+        "/proc",
+        "--dev",
+        "/dev",
+        "--tmpfs",
+        "/tmp",
+        "--ro-bind",
+    ])
+    .arg(exe)
+    .args(["/metis", "--", "/metis", "--worker"]);
+    Ok(c)
+}
+
+pub fn enter(memory_mb: usize, mode: metis_engine::limits::ResourceMode) -> Result<()> {
+    if !(64..=mode.worker_memory_ceiling()).contains(&memory_mb) {
+        bail!("Invalid worker memory limit");
+    }
+    for (resource, limit) in [
+        (libc::RLIMIT_AS, memory_mb as u64 * 1024 * 1024),
+        (
+            libc::RLIMIT_CPU,
+            if mode == metis_engine::limits::ResourceMode::Expanded {
+                600
+            } else {
+                60
+            },
+        ),
+    ] {
+        let bound = libc::rlimit {
+            rlim_cur: limit,
+            rlim_max: limit,
+        };
+        // SAFETY: resource constants and pointer to initialized rlimit are valid.
+        if unsafe { libc::setrlimit(resource, &bound) } != 0 {
+            return Err(io::Error::last_os_error().into());
+        }
+    }
+    restrict_worker()
+}
+
+fn restrict_worker() -> Result<()> {
     #[cfg(not(target_arch = "x86_64"))]
     bail!("Renderer syscall sandbox currently requires x86_64");
     #[cfg(target_arch = "x86_64")]

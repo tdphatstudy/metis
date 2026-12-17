@@ -29,3 +29,5 @@ Video input is limited to 16 MiB, selected container demuxers and one video stre
 Media and image preview requests obey CSP source/redirect checks in the broker and persist profile cookies there. Until opaque-origin request contexts are implemented, a document sandbox without `allow-same-origin` fails closed for these previews.
 
 Report suspected issues privately to the project maintainer with a minimal reproduction and affected version. Do not include real credentials, session cookies or personal profile data.
+
+The optional `dump_dom` example uses the renderer's Bubblewrap launch, resource limits and seccomp filter before parsing. Its parent accepts one bounded response. Only explicit corpus capture performs downloads, without profile data, client credentials, proxies or private destinations. Corpus data is untrusted even when stored on disk. Offline scores measure layout and do not establish the live browser's CSP or network behavior.

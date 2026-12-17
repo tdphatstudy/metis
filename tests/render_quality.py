@@ -21,13 +21,13 @@ The corpus lives outside the repository (METIS_RENDER_CORPUS, default
 ~/.cache/metis-render-corpus); only the scores in render_quality_baseline.json
 are committed.
 """
-import json, os, re, subprocess, sys, urllib.parse
+import json, os, re, subprocess, sys, tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 CORPUS = Path(os.environ.get("METIS_RENDER_CORPUS", Path.home() / ".cache/metis-render-corpus"))
 BASELINE = Path(__file__).with_name("render_quality_baseline.json")
-DUMP = ROOT / "target/release/examples/dump_dom"
+DUMP = Path(os.environ.get("METIS_DUMP_BINARY", ROOT / "target/release/examples/dump_dom"))
 COLUMNS = int(os.environ.get("METIS_RENDER_COLUMNS", "120"))
 SITES = {
     "wikipedia": "https://en.wikipedia.org/wiki/Rust_(programming_language)",
@@ -78,142 +78,25 @@ SITES = {
     "devto": "https://dev.to/",
 }
 JS_TICKS = 40
-JS_ROUNDS = 3
-MAX_SCRIPT = 16 * 1024 * 1024  # the broker admits dynamic scripts up to 16 MiB
-UA = "Mozilla/5.0 Metis/0.1"
 
 
-def curl(url):
-    r = subprocess.run(["curl", "-sL", "--compressed", "--max-time", "30", "-A", UA, url], capture_output=True)
-    return r.stdout
-
-
-def fetch(only=None):
+def capture(operation, only=None):
+    """Network collection is opt-in. The Rust broker admits only anonymous
+    public HTTPS GETs and delegates discovery, scripts and CSS to a worker."""
+    if only and only not in SITES:
+        raise ValueError(f"Unknown corpus site {only!r}")
     for name, url in SITES.items():
         if only and name != only:
             continue
         site = CORPUS / name
-        if (site / "page.html").exists():
+        saved = (site / "page.html").exists()
+        if operation == "fetch" and saved:
             continue
-        html = curl(url)
-        if len(html) < 500:
-            print(f"skip {name}: fetch failed")
+        if operation != "fetch" and not saved:
             continue
-        text = html.decode("utf8", "replace")
-        (site / "cache").mkdir(parents=True, exist_ok=True)
-        (site / "page.html").write_text(text)
-        (site / "url.txt").write_text(url)
-        n = 0
-        for m in re.finditer(r"<link\b[^>]*>", text):
-            tag = m.group(0)
-            if "stylesheet" not in tag:
-                continue
-            href = re.search(r'href=["\']([^"\']+)', tag)
-            if not href:
-                continue
-            raw = href.group(1).replace("&amp;", "&")
-            css = curl(urllib.parse.urljoin(url, raw))
-            if not css:
-                continue
-            css = inline_imports(css.decode("utf8", "replace"), urllib.parse.urljoin(url, raw)).encode()
-            header = f"METIS-RC1\n{url}\n{raw}\ntext/css\n\n\n1828416301\n{len(css)}\n".encode()
-            (site / "cache" / f"{n}.rc").write_bytes(header + css)
-            n += 1
-        print(f"fetched {name}: {len(text)} bytes html, {n} stylesheets")
-
-
-IMPORT = re.compile(r"@import\s+(?:url\(\s*(?:\"([^\"]*)\"|'([^']*)'|([^)\s]*))\s*\)|\"([^\"]*)\"|'([^']*)')\s*([^;{}]*);", re.I)
-
-
-def inline_imports(css, base, depth=0):
-    """Mirrors the broker (src/css_import.rs): same-origin @import bodies are spliced in, wrapped in @media."""
-    if depth > 3 or "@import" not in css.lower():
-        return css
-
-    def splice(m):
-        target = next(g for g in m.groups()[:5] if g)
-        url = urllib.parse.urljoin(base, target)
-        if urllib.parse.urlparse(url).netloc != urllib.parse.urlparse(base).netloc:
-            return ""
-        body = curl(url).decode("utf8", "replace").lstrip("\ufeff")
-        body = inline_imports(body, url, depth + 1)
-        condition = re.sub(r"(?i)\b(layer(\([^)]*\))?|supports\([^)]*\))\s*", "", m.group(6)).strip()
-        return f"\n@media {condition}{{{body}}}\n" if condition else f"\n{body}\n"
-
-    return IMPORT.sub(splice, css)
-
-
-def reinline():
-    """Resolves @import in already-fetched stylesheets (static and js caches)."""
-    for rc in sorted(CORPUS.glob("*/cache*/*.rc")):
-        data = rc.read_bytes()
-        parts = data.split(b"\n", 8)
-        if len(parts) < 9 or parts[0] != b"METIS-RC1" or parts[3] != b"text/css":
+        if operation == "fetch-js" and (site / "cache_js").exists():
             continue
-        css = parts[8].decode("utf8", "replace")
-        if "@import" not in css.lower():
-            continue
-        base = urllib.parse.urljoin(parts[1].decode(), parts[2].decode())
-        merged = inline_imports(css, base).encode()
-        parts[7] = str(len(merged)).encode()
-        rc.write_bytes(b"\n".join(parts[:8]) + b"\n" + merged)
-        print(f"inlined imports in {rc.relative_to(CORPUS)}: {len(css)} -> {len(merged)} bytes")
-
-
-def put(cache, n, url, raw, mime, body):
-    header = f"METIS-RC1\n{url}\n{raw}\n{mime}\n\n\n1828416301\n{len(body)}\n".encode()
-    (cache / f"{n}.rc").write_bytes(header + body)
-
-
-def fetch_js(only=None):
-    """Static scripts first, then whatever the page asks for while it runs."""
-    for name in SITES:
-        if only and name != only:
-            continue
-        site = CORPUS / name
-        if not (site / "page.html").exists() or (site / "cache_js").exists():
-            continue
-        url = (site / "url.txt").read_text()
-        text = (site / "page.html").read_text()
-        cache = site / "cache_js"
-        cache.mkdir()
-        for f in (site / "cache").glob("*.rc"):
-            (cache / f.name).write_bytes(f.read_bytes())
-        n = 1000
-        have = set()
-        hints = [m.group(1) for m in re.finditer(r"<link\b[^>]*\brel=[\"']modulepreload[\"'][^>]*\bhref=[\"']([^\"']+)", text)]
-        hints += [m.group(1) for m in re.finditer(r"<link\b[^>]*\bhref=[\"']([^\"']+)[\"'][^>]*\brel=[\"']modulepreload", text)]
-        for raw in [m.group(1) for m in re.finditer(r"<script\b[^>]*\bsrc=[\"']([^\"']+)", text)] + hints:
-            raw = raw.replace("&amp;", "&")
-            if raw in have or raw.startswith("data:"):
-                continue
-            body = curl(urllib.parse.urljoin(url, raw))
-            if body and len(body) <= MAX_SCRIPT:
-                put(cache, n, url, raw, "text/javascript", body)
-                have.add(raw)
-                n += 1
-        for _ in range(JS_ROUNDS):
-            r = subprocess.run(
-                [str(DUMP), str(site / "page.html"), url, str(cache), str(site / "out_js"), str(COLUMNS), "-", str(JS_TICKS)],
-                capture_output=True, text=True, timeout=240,
-            )
-            wanted = [m.group(1) for m in re.finditer(r"http \w+ (\S+) -> unavailable", r.stdout + r.stderr)]
-            fresh = 0
-            for target in dict.fromkeys(wanted):
-                if target in have:
-                    continue
-                have.add(target)
-                absolute = urllib.parse.urljoin(url, target)
-                if not absolute.startswith("http"):
-                    continue
-                body = curl(absolute)
-                if body and len(body) <= MAX_SCRIPT:
-                    put(cache, n, url, target, "application/octet-stream", body)
-                    n += 1
-                    fresh += 1
-            if not fresh:
-                break
-        print(f"fetched {name} js: {len(have)} scripts/requests")
+        subprocess.run([str(DUMP), "--capture", operation, url, str(site)], check=True, timeout=300)
 
 
 def render(name, js=False, static_snapshot=False):
@@ -239,11 +122,13 @@ def render(name, js=False, static_snapshot=False):
         if not js or "deadline exceeded" not in r.stdout + r.stderr:
             break
     txt = Path(f"{out}.txt")
-    if not txt.exists():
+    if r.returncode or not txt.exists():
         return None, r.stderr[-300:]
     layout = re.search(r"layout: (\d+) ms", r.stdout + r.stderr)
     col = re.search(r"colors: (\d+) distinct, (\d+) coloured runs, (\d+) unreadable runs", r.stdout + r.stderr)
-    return txt.read_text(), (int(layout.group(1)) if layout else 0, tuple(map(int, col.groups())) if col else (0, 0, 0))
+    if not layout or not col:
+        return None, "missing layout or colour metrics"
+    return txt.read_text(), (int(layout.group(1)), tuple(map(int, col.groups())))
 
 
 def score(text, timing):
@@ -306,37 +191,45 @@ HIGHER_IS_BETTER = {"words": 0.05, "colors": 0.3}
 
 def run(update, js=False):
     results = {}
-    skipped = []
+    baseline = json.loads(BASELINE.read_text()) if BASELINE.exists() else {}
+    required = {k for k in baseline if k.endswith("@js") == js}
+    if not required and not update:
+        print("No reference scores for this mode")
+        return 1
+    if update and COLUMNS != 120:
+        print("Reference scores must be measured at 120 columns")
+        return 1
+    failed = []
     suffix = "@js" if js else ""
     for name in SITES:
         if not (CORPUS / name / "page.html").exists():
             continue
         if js and not (CORPUS / name / "cache_js").exists():
             continue
-        text, extra = render(name, js)
-        if text is None and "deadline exceeded" in extra:
-            # Wall-clock JS deadlines depend on host load, so this says nothing about rendering.
-            print(f"{name}: SKIPPED, host too loaded for the JS deadline")
-            skipped.append(name + suffix)
-            continue
+        try:
+            text, extra = render(name, js)
+        except (OSError, ValueError, subprocess.TimeoutExpired) as error:
+            text, extra = None, str(error)
         if text is None:
             print(f"{name}: render failed {extra}")
             results[name + suffix] = None
             continue
         if re.search(r"\[\d+\][+-](?:\s|$)", text):
             results[name + "@live" + suffix] = score(text, extra)
-            text, extra = render(name, js, static_snapshot=True)
+            try:
+                text, extra = render(name, js, static_snapshot=True)
+            except (OSError, ValueError, subprocess.TimeoutExpired) as error:
+                text, extra = None, str(error)
             if text is None:
                 print(f"{name}: static render failed {extra}")
                 results[name + suffix] = None
                 continue
         results[name + suffix] = score(text, extra)
-    baseline = json.loads(BASELINE.read_text()) if BASELINE.exists() else {}
-    failed = []
-    for name in SITES:
-        if (name + suffix in results and name + "@live" + suffix in baseline
-                and name + "@live" + suffix not in results):
-            failed.append(f"{name}: missing interactive disclosures")
+    missing = required.difference(results)
+    if missing:
+        failed.append("missing required renders: " + ", ".join(sorted(missing)))
+    if not results:
+        failed.append("empty corpus")
     print(f"{'site':14} {'rows':>6} {'blank%':>7} {'run':>4} {'sliver':>6} {'orphan':>6} {'dup':>4} {'wide':>4} {'words':>6} {'r/100w':>6} {'ms':>5}")
     for name, s in results.items():
         if s is None:
@@ -352,31 +245,31 @@ def run(update, js=False):
         for key, frac in HIGHER_IS_BETTER.items():
             if key in b and s[key] < b[key] * (1 - frac):
                 failed.append(f"{name}: {key} {b[key]} -> {s[key]}")
+    if failed:
+        print("FAILED:\n  " + "\n  ".join(failed))
+        return 1
     if update:
-        merged = {k: v for k, v in baseline.items() if k.endswith("@js") != js or k.replace("@live", "") in skipped}
-        merged.update({k: v for k, v in results.items() if v})
-        BASELINE.write_text(json.dumps(merged, indent=1, sort_keys=True) + "\n")
+        merged = {**baseline, **results}
+        with tempfile.NamedTemporaryFile(mode="w", dir=BASELINE.parent, delete=False) as tmp:
+            tmp.write(json.dumps(merged, indent=1, sort_keys=True) + "\n")
+        Path(tmp.name).replace(BASELINE)
         print("baseline updated")
         return 0
-    if failed:
-        print("REGRESSIONS:\n  " + "\n  ".join(failed))
-        return 1
-    note = f" ({len(skipped)} skipped for host load: {', '.join(skipped)})" if skipped else ""
-    print("PASS: render quality did not regress on", sum("@live" not in key for key in results), "sites" + note)
+    print("PASS: render quality did not regress on", sum("@live" not in key for key in results), "sites")
     return 0
 
 
 if __name__ == "__main__":
     cmd = sys.argv[1] if len(sys.argv) > 1 else "run"
-    if cmd == "fetch":
-        fetch(sys.argv[2] if len(sys.argv) > 2 else None)
-    elif cmd == "reinline":
-        reinline()
-    elif cmd == "fetch-js":
-        fetch_js(sys.argv[2] if len(sys.argv) > 2 else None)
+    if cmd in ("fetch", "fetch-js", "reinline"):
+        capture(cmd, sys.argv[2] if len(sys.argv) > 2 else None)
     elif cmd == "show":
         args = [a for a in sys.argv[2:] if not a.startswith("--")]
-        text, _ = render(args[0], "--js" in sys.argv)
+        text, diagnostics = render(args[0], "--js" in sys.argv)
+        if text is None:
+            raise SystemExit(diagnostics)
         print(text)
-    else:
+    elif cmd == "run" and all(flag in ("--update", "--js") for flag in sys.argv[2:]):
         sys.exit(run("--update" in sys.argv, "--js" in sys.argv))
+    else:
+        raise SystemExit("usage: render_quality.py run [--js] [--update] | fetch [name] | fetch-js [name] | reinline | show [--js] name")
