@@ -150,7 +150,7 @@ fn dom_handler_order_return_false_and_listener_guards_remain_correct() {
         const reject=(callback,name)=>{try{callback();throw new Error('missing rejection');}catch(error){check(error.name===name,'Expected '+name+' got '+error.name);}};
         reject(()=>new Event(),'TypeError');reject(()=>new CustomEvent(),'TypeError');reject(()=>new Event(Symbol()),'TypeError');reject(()=>new Event('x',true),'TypeError');
         reject(()=>Event.prototype.preventDefault.call({}),'TypeError');reject(()=>Object.getOwnPropertyDescriptor(new Event('x'),'isTrusted').get.call({}),'TypeError');reject(()=>EventTarget.prototype.addEventListener.call({},'x',()=>{}),'TypeError');
-        reject(()=>link.addEventListener('x',42),'TypeError');reject(()=>link.addEventListener('x',()=>{},{signal:{aborted:true}}),'NotSupportedError');
+        reject(()=>link.addEventListener('x',42),'TypeError');reject(()=>link.addEventListener('x',()=>{},{signal:{aborted:true}}),'TypeError');
         let recursive=0;const event=new Event('recursive');link.addEventListener('recursive',()=>{reject(()=>link.dispatchEvent(event),'InvalidStateError');recursive++;});link.dispatchEvent(event);check(recursive===1,'reentrant dispatch blocked');
         const cycle=document.createElement('i');link.append(cycle);
         Object.defineProperty(cycle,'parentNode',{value:cycle});
@@ -726,4 +726,48 @@ fn previously_idle_nodes_keep_distinct_handlers_and_reject_forged_targets() {
         crate::engine::render(&html, 80).unwrap().title,
         "Listeners verified"
     );
+}
+
+#[test]
+fn an_abort_signal_removes_a_listener_and_an_aborted_one_adds_nothing() {
+    let source = br#"<button id='result'>pending</button><script>
+      const check=(actual,expected)=>{if(actual!==expected)throw new Error(JSON.stringify(actual)+' is not '+JSON.stringify(expected));};
+      const target=new EventTarget(),log=[];
+      const controller=new AbortController();
+      target.addEventListener('ping',()=>log.push('first'),{signal:controller.signal});
+      target.addEventListener('ping',()=>log.push('second'),{signal:controller.signal,once:true});
+      target.addEventListener('ping',()=>log.push('plain'));
+      target.dispatchEvent(new Event('ping'));
+      check(log.join(),'first,second,plain');
+      controller.abort();
+      target.dispatchEvent(new Event('ping'));
+      check(log.join(),'first,second,plain,plain');
+      // A signal that is already aborted adds nothing, and aborting twice is harmless.
+      target.addEventListener('ping',()=>log.push('late'),{signal:controller.signal});
+      controller.abort();
+      target.dispatchEvent(new Event('ping'));
+      check(log.join(),'first,second,plain,plain,plain');
+      // A listener removed by hand before the abort stays removed and nothing is counted twice.
+      const other=new AbortController(),handler=()=>log.push('manual');
+      target.addEventListener('pong',handler,{signal:other.signal});
+      target.removeEventListener('pong',handler);
+      other.abort();
+      target.dispatchEvent(new Event('pong'));
+      check(log.includes('manual'),false);
+      // Elements work the same way, and a signal must be an AbortSignal.
+      const button=document.getElementById('result');let clicks=0;
+      const stop=new AbortController();
+      button.addEventListener('x-click',()=>clicks++,{signal:stop.signal});
+      button.dispatchEvent(new Event('x-click'));stop.abort();button.dispatchEvent(new Event('x-click'));
+      check(clicks,1);
+      let refused='';try{button.addEventListener('x',()=>{},{signal:{}});}catch(error){refused=error.name;}
+      check(refused,'TypeError');
+      button.textContent='Abort signal behavior verified';
+      </script>"#;
+    let session = Session::new(source, &Default::default()).unwrap();
+    assert!(session.warnings.is_empty(), "{:?}", session.warnings);
+    assert!(crate::engine::render(&session.snapshot().unwrap(), 100)
+        .unwrap()
+        .text()
+        .contains("Abort signal behavior verified"));
 }

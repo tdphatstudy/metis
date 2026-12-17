@@ -9,6 +9,8 @@ mod imports;
 mod navigation;
 #[cfg(test)]
 mod navigation_tests;
+#[cfg(test)]
+mod private_tests;
 mod render;
 mod script_http;
 mod subresources;
@@ -43,6 +45,49 @@ pub(crate) fn http_url(url: &url::Url) -> Result<()> {
         bail!("Only HTTP(S) URLs without embedded credentials are supported");
     }
     Ok(())
+}
+
+/// A page on the public internet must not reach the reader's own machine or network through
+/// its scripts or subresources: loopback, private, link-local and similar addresses, and
+/// names that only exist locally. A page that is itself on such an address may reach its
+/// neighbours, which is how local development servers work. Names are judged by their text,
+/// so a public name that resolves to a private address is not detected here.
+pub(crate) fn private_network_blocked(document: &url::Url, target: &url::Url) -> bool {
+    !is_private_host(document) && is_private_host(target)
+}
+
+fn is_private_host(url: &url::Url) -> bool {
+    match url.host() {
+        Some(url::Host::Domain(name)) => {
+            let name = name.trim_end_matches('.').to_ascii_lowercase();
+            name == "localhost"
+                || [".localhost", ".local", ".internal", ".home.arpa"]
+                    .iter()
+                    .any(|suffix| name.ends_with(suffix))
+        }
+        Some(url::Host::Ipv4(address)) => private_v4(address),
+        Some(url::Host::Ipv6(address)) => match address.to_ipv4_mapped() {
+            Some(mapped) => private_v4(mapped),
+            None => {
+                address.is_loopback()
+                    || address.is_unspecified()
+                    || address.is_unique_local()
+                    || address.is_unicast_link_local()
+            }
+        },
+        None => false,
+    }
+}
+
+fn private_v4(address: std::net::Ipv4Addr) -> bool {
+    let [a, b, ..] = address.octets();
+    address.is_loopback()
+        || address.is_private()
+        || address.is_link_local()
+        || address.is_unspecified()
+        || address.is_broadcast()
+        // Carrier-grade NAT, 100.64.0.0/10.
+        || (a == 100 && (64..128).contains(&b))
 }
 impl<R: Read> Read for Body<R> {
     fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {

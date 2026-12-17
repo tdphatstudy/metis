@@ -63,7 +63,8 @@ pub(super) fn plan(
             || (cross_origin
                 && (resource.script
                     || resource.use_credentials
-                    || (final_url.scheme() == "https" && target.scheme() != "https")))
+                    || (final_url.scheme() == "https" && target.scheme() != "https")
+                    || private_network_blocked(final_url, &target)))
         {
             let kind = if resource.script {
                 "script"

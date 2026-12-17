@@ -539,15 +539,17 @@
       const object = options !== null && (typeof options === 'object' || typeof options === 'function');
       const once = object && !!options.once;
       const passiveValue = object ? options.passive : undefined;
-      // AbortSignal is not exposed by this subset. Silently ignoring a signal
-      // would leave a listener alive after the caller expected cancellation.
-      if (object && options.signal != null) throw new DOMException('AbortSignal listener options are unsupported', 'NotSupportedError');
-      if (listener === null) return;
+      // A signal removes the listener when it aborts, and an already aborted one adds nothing.
+      const signal = object ? options.signal : undefined;
+      if (signal != null && (typeof signal !== 'object' || typeof signal.aborted !== 'boolean' || typeof signal.addEventListener !== 'function')) throw new TypeError('The signal option must be an AbortSignal');
+      if (listener === null || (signal != null && signal.aborted)) return;
       const passive = passiveValue === undefined ? (typeof adapters.defaultPassive === 'function' && !!adapters.defaultPassive(name, this)) : !!passiveValue;
       if (state.listeners.some(record => !record.handler && record.type === name && record.callback === listener && record.capture === capture)) return;
       if (listeners >= MAX_LISTENERS || state.listeners.length >= MAX_TARGET_LISTENERS) throw new RangeError('Event listener count limit');
-      state.listeners.push({type: name, callback: listener, capture, once, passive, removed: false, handler: false}); listeners++;
+      const record = {type: name, callback: listener, capture, once, passive, removed: false, handler: false};
+      state.listeners.push(record); listeners++;
       if (name === 'click') { state.clicks++; clickVersion++; }
+      if (signal != null) apply(EventTarget.prototype.addEventListener, signal, ['abort', () => removeRecord(state, record), {once: true}]);
     }
     removeEventListener(type, callback, options = false) {
       if (arguments.length < 2) throw new TypeError('removeEventListener requires type and callback');

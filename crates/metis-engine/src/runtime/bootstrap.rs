@@ -46,6 +46,8 @@ pub(super) fn install<'js>(
     ctx.globals().set("__metisSchedulingFactory", scheduling)?;
     let fetch: rquickjs::Function = ctx.eval(include_str!("fetch.js"))?;
     ctx.globals().set("__metisFetchFactory", fetch)?;
+    let animations: rquickjs::Function = ctx.eval(include_str!("animations.js"))?;
+    ctx.globals().set("__metisAnimationsFactory", animations)?;
     let blob: rquickjs::Function = ctx.eval(include_str!("blob.js"))?;
     ctx.globals().set("__metisBlobFactory", blob)?;
     let style_sheet: rquickjs::Function = ctx.eval(include_str!("style_sheet.js"))?;

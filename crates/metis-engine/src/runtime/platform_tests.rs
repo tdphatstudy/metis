@@ -163,3 +163,92 @@ fn rules_inserted_through_a_style_sheet_reach_the_layout() {
     );
     assert!(text.contains("secret"), "{text}");
 }
+
+#[test]
+fn compare_document_position_orders_nodes_like_a_browser() {
+    let text = run(&format!(
+        r#"
+        document.getElementById('result').insertAdjacentHTML('afterend','<div id=a><p id=b><span id=c></span></p><p id=d></p></div><div id=e></div>');
+        const $=id=>document.getElementById(id);
+        const [P,F,C,CB,D]=[2,4,8,16,1];
+        check(Node.DOCUMENT_POSITION_PRECEDING,P);check(Node.DOCUMENT_POSITION_FOLLOWING,F);
+        check(Node.DOCUMENT_POSITION_CONTAINS,C);check(Node.DOCUMENT_POSITION_CONTAINED_BY,CB);
+        check(Node.DOCUMENT_POSITION_DISCONNECTED,D);
+        check($('a').compareDocumentPosition($('a')),0);
+        check($('a').compareDocumentPosition($('c')),F|CB);
+        check($('c').compareDocumentPosition($('a')),P|C);
+        check($('b').compareDocumentPosition($('d')),F);
+        check($('d').compareDocumentPosition($('b')),P);
+        check($('c').compareDocumentPosition($('d')),F);
+        check($('d').compareDocumentPosition($('c')),P);
+        check($('a').compareDocumentPosition($('e')),F);
+        check($('e').compareDocumentPosition($('c')),P);
+        const loose=document.createElement('div'),other=document.createElement('div');
+        const one=loose.compareDocumentPosition(other),two=other.compareDocumentPosition(loose);
+        check((one&D)!==0&&(one&32)!==0,true);
+        check((one&(P|F))!==0&&(one&(P|F))!==(two&(P|F)),true);
+        check(loose.compareDocumentPosition(other),one);
+        check(document.compareDocumentPosition($('c')),F|CB);
+        const list=[$('e'),$('c'),$('d'),$('a')].sort((x,y)=>x.compareDocumentPosition(y)&F?-1:1).map(n=>n.id);
+        check(list.join(),'a,c,d,e');
+        fails('TypeError',()=>$('a').compareDocumentPosition({{}}));
+        fails('TypeError',()=>$('a').compareDocumentPosition(null));
+        {DONE}"#
+    ));
+    assert!(text.contains("verified"), "{text}");
+}
+
+#[test]
+fn file_inputs_expose_an_empty_file_list() {
+    let text = run(&format!(
+        r#"
+        document.getElementById('result').insertAdjacentHTML('afterend','<input id=f type=file><input id=t type=text>');
+        const f=document.getElementById('f'),t=document.getElementById('t');
+        check(typeof FileList,'function');
+        check(f.files instanceof FileList,true);
+        check(f.files.length,0);check(f.files.item(0),null);check([...f.files].length,0);
+        check(f.files,f.files);
+        check(Object.prototype.toString.call(f.files),'[object FileList]');
+        check(t.files,null);
+        fails('TypeError',()=>new FileList());
+        {DONE}"#
+    ));
+    assert!(text.contains("verified"), "{text}");
+}
+
+#[test]
+fn element_animate_finishes_at_once_and_reports_it() {
+    let text = run(&format!(
+        r#"
+        document.getElementById('result').insertAdjacentHTML('afterend','<div id=x></div>');
+        const x=document.getElementById('x');
+        check(typeof Animation,'function');check(typeof KeyframeEffect,'function');
+        const seen=[];
+        const animation=x.animate([{{opacity:0}},{{opacity:1}}],{{duration:300,easing:'ease-out'}});
+        check(animation instanceof Animation,true);
+        check(animation.effect instanceof KeyframeEffect,true);
+        check(animation.effect.target,x);
+        check(animation.effect.getKeyframes().length,2);
+        check(animation.effect.getTiming().duration,300);
+        check(animation.effect.getTiming().easing,'ease-out');
+        check(animation.playState,'finished');
+        animation.addEventListener('finish',()=>seen.push('event'));
+        animation.onfinish=()=>seen.push('handler');
+        animation.finished.then(a=>{{seen.push(a===animation?'promise':'wrong');}});
+        // Property-indexed keyframes and a bare duration.
+        check(x.animate({{opacity:[0,1],color:'red'}},120).effect.getKeyframes().length,2);
+        check(x.animate(null).effect.getKeyframes().length,0);
+        check(x.getAnimations().length,0);check(document.getAnimations().length,0);
+        fails('TypeError',()=>x.animate(5));
+        fails('TypeError',()=>x.animate([],-1));
+        fails('TypeError',()=>Animation.prototype.play.call({{}}));
+        let cancelled=0;
+        const second=x.animate([],10);second.oncancel=()=>cancelled++;second.cancel();
+        check(second.playState,'idle');check(cancelled,1);
+        setTimeout(()=>{{
+          check(seen.includes('promise'),true);check(seen.includes('handler'),true);
+          {DONE}
+        }},0);"#
+    ));
+    assert!(text.contains("verified"), "{text}");
+}
