@@ -130,13 +130,12 @@ impl<'a> App<'a> {
                     t.position.checked_sub(1)
                 };
                 if let Some(index) = next.filter(|&i| i < t.history.len()) {
-                    self.history_index = Some(index);
-                    self.pending = Some(t.history[index].clone());
+                    self.pending =
+                        Some(PendingNavigation::history(t.history[index].clone(), index));
                 }
             }
             KeyCode::Char('r') if !t.url.is_empty() => {
-                self.pending = Some(t.url.clone());
-                self.history_index = Some(t.position);
+                self.pending = Some(PendingNavigation::history(t.url.clone(), t.position));
             }
             KeyCode::Down | KeyCode::Char('j') => t.scroll = t.scroll.saturating_add(1),
             KeyCode::Up | KeyCode::Char('k') => t.scroll = t.scroll.saturating_sub(1),

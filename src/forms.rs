@@ -10,6 +10,7 @@ pub struct Editor {
     pub form: usize,
     selected: usize,
     editing: bool,
+    invalidated: bool,
     value: String,
     pub message: String,
 }
@@ -25,7 +26,71 @@ impl Editor {
             ..Self::default()
         }
     }
+    /// A timer can move, remove or replace the form while the reader is
+    /// typing. Never apply an edit to a different control occupying its row.
+    pub fn refresh(&mut self, previous: &[Form], current: &[Form]) {
+        if self.invalidated {
+            return;
+        }
+        let Some(old) = previous.get(self.form) else {
+            self.invalidate();
+            return;
+        };
+        let index = match old.node_id {
+            Some(id) => current.iter().position(|f| f.node_id == Some(id)),
+            None => Some(self.form),
+        };
+        let Some((index, form)) = index.and_then(|i| current.get(i).map(|form| (i, form))) else {
+            self.invalidate();
+            return;
+        };
+        if form.node_id != old.node_id {
+            self.invalidate();
+            return;
+        }
+        self.form = index;
+        let before = old.visible();
+        let after = form.visible();
+        if self.selected == before.len() && !self.editing {
+            // The Submit row follows the visible fields, even if their order changes.
+            self.selected = after.len();
+            return;
+        }
+        let Some(field) = before.get(self.selected).map(|&i| &old.fields[i]) else {
+            self.invalidate();
+            return;
+        };
+        let selected = after.iter().enumerate().position(|(row, &i)| {
+            let other = &form.fields[i];
+            field.node_id == other.node_id
+                && (field.node_id.is_some() || row == self.selected)
+                && field.kind == other.kind
+                && field.name == other.name
+                && (!self.editing || !other.readonly)
+        });
+        if let Some(row) = selected {
+            self.selected = row;
+        } else {
+            self.invalidate();
+        }
+    }
+
+    pub fn invalidate(&mut self) {
+        self.editing = false;
+        self.value.clear();
+        self.invalidated = true;
+    }
+
     pub fn draw(&self, f: &mut Frame<'_>, area: Rect, forms: &[Form]) {
+        if self.invalidated {
+            f.render_widget(Clear, area);
+            f.render_widget(
+                Paragraph::new("Form changed. Press Esc to return to the page.")
+                    .block(Block::default().borders(Borders::ALL).title("Form")),
+                area,
+            );
+            return;
+        }
         let Some(form) = forms.get(self.form) else {
             return;
         };
@@ -101,6 +166,13 @@ impl Editor {
         }
     }
     pub fn key(&mut self, key: KeyEvent, forms: &mut [Form]) -> Outcome {
+        if self.invalidated {
+            return if key.code == KeyCode::Esc {
+                Outcome::Cancel
+            } else {
+                Outcome::Continue
+            };
+        }
         let forms_count = forms.len();
         let Some(form) = forms.get_mut(self.form) else {
             return Outcome::Cancel;
@@ -108,7 +180,10 @@ impl Editor {
         let visible = form.visible();
         if self.editing {
             match key.code {
-                KeyCode::Esc => self.editing = false,
+                KeyCode::Esc => {
+                    self.editing = false;
+                    self.value.clear();
+                }
                 KeyCode::Backspace => {
                     crate::input::backspace(&mut self.value);
                 }
@@ -149,7 +224,10 @@ impl Editor {
                     }
                 }
                 KeyCode::Enter => {
-                    let index = visible[self.selected];
+                    let Some(&index) = visible.get(self.selected) else {
+                        self.invalidate();
+                        return Outcome::Continue;
+                    };
                     let field = &mut form.fields[index];
                     if field.readonly {
                         self.message = "Field is read-only".into();
@@ -183,5 +261,84 @@ impl Editor {
             }
         }
         Outcome::Continue
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crossterm::event::KeyModifiers;
+    use metis_engine::forms::Field;
+
+    fn form(id: usize, field_ids: &[usize]) -> Form {
+        Form {
+            node_id: Some(id),
+            action: "/save".into(),
+            method: "POST".into(),
+            supported: true,
+            fields: field_ids
+                .iter()
+                .map(|&node| Field {
+                    node_id: Some(node),
+                    name: "name".into(),
+                    label: "name".into(),
+                    kind: "password".into(),
+                    value: String::new(),
+                    checked: false,
+                    readonly: false,
+                    required: false,
+                    disabled: false,
+                    options: vec![],
+                })
+                .collect(),
+        }
+    }
+    fn enter() -> KeyEvent {
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)
+    }
+
+    #[test]
+    fn edit_follows_its_node_through_form_and_field_reorder() {
+        let mut previous = [form(1, &[2, 3])];
+        let mut editor = Editor::new(0);
+        editor.key(enter(), &mut previous);
+        editor.paste("draft");
+        let mut current = [form(4, &[5]), form(1, &[3, 2])];
+        editor.refresh(&previous, &current);
+        assert_eq!(editor.form, 1);
+        editor.key(enter(), &mut current);
+        assert_eq!(current[1].fields[1].value, "draft");
+        assert!(current[1].fields[0].value.is_empty());
+        assert!(current[0].fields[0].value.is_empty());
+    }
+
+    #[test]
+    fn stale_edits_do_not_move_to_replacements_or_become_visible() {
+        let mut text = form(1, &[2]);
+        text.fields[0].kind = "text".into();
+        let mut readonly = form(1, &[2]);
+        readonly.fields[0].readonly = true;
+        for mut current in [
+            vec![],
+            vec![form(4, &[2])],
+            vec![form(1, &[3])],
+            vec![form(1, &[])],
+            vec![text],
+            vec![readonly],
+        ] {
+            let mut previous = [form(1, &[2])];
+            let mut editor = Editor::new(0);
+            editor.key(enter(), &mut previous);
+            editor.paste("draft");
+            editor.refresh(&previous, &current);
+            assert!(editor.invalidated && editor.value.is_empty());
+            assert!(matches!(
+                editor.key(enter(), &mut current),
+                Outcome::Continue
+            ));
+            assert!(current
+                .iter()
+                .all(|f| f.fields.iter().all(|f| f.value.is_empty())));
+        }
     }
 }

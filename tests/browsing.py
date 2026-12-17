@@ -430,6 +430,23 @@ class Handler(BaseHTTPRequestHandler):
             page=b'<p>Cookie verified</p>' if 'session_test=1' in self.headers.get('Cookie','') else b'<p>Cookie absent</p>'
         elif self.path == '/persist':
             page=b'<p>Persistent cookie verified</p>' if 'persistent_test=1' in self.headers.get('Cookie','') else b'<p>Persistent cookie absent</p>'
+        if self.path == '/form-mutate':
+            page=b"""<h1>Survey fixture</h1>
+                <form action="/survey-results"><input name="first" value="ok"><input name="extra" id="extra"></form>
+                <script>fetch('/release-survey').then(()=>{
+                    document.getElementById('extra').remove();
+                    document.querySelector('input').setAttribute('aria-label','Remaining field');
+                });</script>"""
+        if self.path == '/release-survey':
+            assert self.server.release_survey.wait(8)
+            page=b'ok'
+        if self.path == '/survey-results?first=ok':
+            page=b'<p>Updated survey received</p>'
+        if self.path == '/invalid-form':
+            page=b"""<p>Rejected form fixture</p><form method="post" action="ftp://example.invalid/">
+                <input name="color" value="red"></form>"""
+        if self.path == '/after-invalid':
+            page=b'<p>Normal GET after invalid submit</p>'
         if self.path == '/form':
             page=b"<h1>Login fixture</h1><form method='post' action='/submit'><input type='hidden' name='csrf' value='token'><input name='username' required><input type='password' name='password' required><button>Login</button></form>"
         if self.path == '/interactive':
@@ -506,6 +523,7 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
 server = ThreadingHTTPServer(('127.0.0.1',0),Handler)
+server.release_survey=threading.Event()
 server.interactive_requests=0
 server.fragment_requests=0
 server.identities=[]
@@ -662,6 +680,21 @@ try:
             assert 'topsecret' not in session.screen_text()
             session.send(b'\r\x1b[B\r')
             session.wait_for('Form submission verified')
+            session.send(f'\x0chttp://127.0.0.1:{server.server_port}/invalid-form\r'.encode())
+            session.wait_for('Rejected form fixture')
+            session.send(b'f\x1b[B\r')
+            session.wait_for('Only HTTP(S) URLs')
+            session.send(f'\x0chttp://127.0.0.1:{server.server_port}/after-invalid\r'.encode())
+            session.wait_for('Normal GET after invalid submit')
+            session.send(f'\x0chttp://127.0.0.1:{server.server_port}/form-mutate\r'.encode())
+            session.wait_for('Survey fixture')
+            session.send(b'f\x1b[B\x1b[B')
+            session.wait_for('> Submit')
+            server.release_survey.set()
+            session.wait_for('Remaining field')
+            session.wait_for('> Submit')
+            session.send(b'\r')
+            session.wait_for('Updated survey received')
             session.send(f'\x0chttp://127.0.0.1:{server.server_port}/setstrict\r'.encode())
             session.wait_for('Strict cookie initialized')
             session.send(f'\x0chttp://localhost:{server.server_port}/cross-link\r'.encode())

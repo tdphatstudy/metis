@@ -109,6 +109,53 @@ enum Task {
     Activate { closed: Option<u64> },
     Loaded(Box<Result<crate::network::Document>>),
 }
+/// A queued navigation owns all its context. Consuming or rejecting the target
+/// must also consume its initiator, history position and any form data.
+#[derive(Default)]
+struct PendingNavigation {
+    target: String,
+    initiator: Option<String>,
+    submission: Option<crate::network::Submission>,
+    history_index: Option<usize>,
+}
+impl PendingNavigation {
+    fn address(target: String) -> Self {
+        Self {
+            target,
+            ..Self::default()
+        }
+    }
+    fn link(target: String, source: String) -> Self {
+        Self {
+            initiator: (!source.is_empty()).then_some(source),
+            ..Self::address(target)
+        }
+    }
+    fn history(target: String, index: usize) -> Self {
+        Self {
+            history_index: Some(index),
+            ..Self::address(target)
+        }
+    }
+    fn submit(target: String, submission: crate::network::Submission) -> Self {
+        Self {
+            submission: Some(submission),
+            ..Self::address(target)
+        }
+    }
+
+    fn destination(&self, settings: &crate::config::Settings) -> Result<String> {
+        if self.submission.is_some() || self.initiator.is_some() {
+            // Already resolved by the document. Never turn a rejected form action
+            // or a malformed link into a search or a different absolute URL.
+            let url = url::Url::parse(&self.target)?;
+            crate::network::http_url(&url)?;
+            Ok(url.into())
+        } else {
+            settings.destination(&self.target)
+        }
+    }
+}
 enum After {
     Navigate(String, String),
     Download(String, String, String),
@@ -361,11 +408,15 @@ fn address_suggestions(db: &Connection, input: &str) -> Result<Vec<(String, Stri
     result.push((format!("Open / search · {}", clean(input)), input.into()));
     Ok(result)
 }
-fn resolve_form(tab: &Tab, action: &str) -> std::result::Result<url::Url, url::ParseError> {
-    let base = if action.is_empty() || tab.page.base_url.is_empty() {
-        &tab.url
+fn resolve_form(
+    document: &str,
+    page: &Page,
+    action: &str,
+) -> std::result::Result<url::Url, url::ParseError> {
+    let base = if action.is_empty() || page.base_url.is_empty() {
+        document
     } else {
-        &tab.page.base_url
+        &page.base_url
     };
     url::Url::parse(base).and_then(|u| u.join(action))
 }

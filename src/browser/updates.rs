@@ -63,6 +63,20 @@ impl<'a> App<'a> {
                 .iter_mut()
                 .find(|t| t.id == r.id && t.generation == r.generation)
             {
+                // The editor may also be underneath the Downloads or History overlay.
+                if t.id == self.active_id {
+                    if r.navigation
+                        || r.result
+                            .as_ref()
+                            .is_ok_and(|reply| reply.commits.iter().any(|c| !c.same_document))
+                    {
+                        self.editor.invalidate();
+                    } else if let Ok(reply) = &r.result {
+                        if let Some(page) = &reply.page {
+                            self.editor.refresh(&t.page.forms, &page.forms);
+                        }
+                    }
+                }
                 match r.result {
                     Ok(mut reply) => {
                         {
@@ -146,8 +160,10 @@ impl<'a> App<'a> {
                                     blocked_submit = !form.supported;
                                     submission.fields = form.params();
                                     submission.method = form.method.clone();
-                                    if let Ok(url) = resolve_form(t, &form.action) {
+                                    if let Ok(url) = resolve_form(&t.url, &page, &form.action) {
                                         *target = url.to_string();
+                                    } else {
+                                        blocked_submit = true;
                                     }
                                 } else {
                                     after = None;
@@ -313,8 +329,7 @@ impl<'a> App<'a> {
                                 self.tabs.push(new_tab);
                                 self.next_id += 1;
                                 self.active = self.tabs.len() - 1;
-                                self.pending = Some(target);
-                                self.pending_initiator = (!source.is_empty()).then_some(source);
+                                self.pending = Some(PendingNavigation::link(target, source));
                             }
                         }
                     }
@@ -382,8 +397,7 @@ impl<'a> App<'a> {
                             link.download.clone().unwrap_or_default(),
                         ));
                     } else if !link.click_only {
-                        self.pending_initiator = (!t.url.is_empty()).then(|| t.url.clone());
-                        self.pending = Some(target);
+                        self.pending = Some(PendingNavigation::link(target, t.url.clone()));
                     }
                 }
             } else {
@@ -411,48 +425,47 @@ impl<'a> App<'a> {
                     }
                 }
                 After::Navigate(url, source) => {
-                    self.pending = Some(url);
-                    self.pending_initiator = Some(source);
+                    self.pending = Some(PendingNavigation::link(url, source));
                 }
                 After::Submit(url, submission, _) => {
-                    self.pending = Some(url);
-                    self.pending_initiator = Some(submission.source.clone());
-                    self.pending_submission = Some(submission);
+                    self.pending = Some(PendingNavigation::submit(url, submission));
                 }
             }
         }
-        if let Some(url) = self.pending.take() {
-            match self.settings.destination(&url) {
+        if let Some(pending) = self.pending.take() {
+            match pending.destination(&self.settings) {
                 Ok(url) => {
                     let t = &mut self.tabs[self.active];
-                    let initiator = self.pending_initiator.take();
-                    t.dirty_fields.clear();
-                    t.navigate(url, self.history_index);
-                    t.outstanding = 0;
-                    t.busy = false;
+                    let initiator = pending
+                        .submission
+                        .as_ref()
+                        .map(|s| s.source.clone())
+                        .or(pending.initiator);
                     match self.tx.try_send(Request {
                         task: Task::Load,
                         after: None,
                         id: t.id,
-                        generation: t.generation,
-                        url: t.url.clone(),
+                        generation: t.generation + 1,
+                        url: url.clone(),
                         width: terminal.size()?.width as usize,
                         height: terminal.size()?.height.saturating_sub(7) as usize,
                         javascript: self.settings.javascript,
                         initiator,
-                        submission: self.pending_submission.take(),
+                        submission: pending.submission,
                     }) {
-                        Ok(()) => self.status = "Loading…".into(),
-                        Err(_) => {
-                            t.loading = false;
-                            self.status = "Load queue full; press r to retry.".into();
+                        Ok(()) => {
+                            t.dirty_fields.clear();
+                            t.navigate(url, pending.history_index);
+                            t.outstanding = 0;
+                            t.busy = false;
+                            self.status = "Loading…".into();
                         }
+                        Err(_) => self.status = "Load queue full; try again.".into(),
                     }
                     self.mode = Mode::Browse;
                 }
                 Err(e) => self.status = e.to_string(),
             }
-            self.history_index = None;
         }
         if !self.tabs[self.active].busy
             && !self.tabs[self.active].loading

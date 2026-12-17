@@ -39,11 +39,8 @@ pub(super) struct App<'a> {
     pub(super) address_selected: bool,
     pub(super) caret: usize,
     pub(super) status: String,
-    pub(super) pending: Option<String>,
-    pub(super) history_index: Option<usize>,
+    pub(super) pending: Option<PendingNavigation>,
     pub(super) editor: crate::forms::Editor,
-    pub(super) pending_submission: Option<crate::network::Submission>,
-    pub(super) pending_initiator: Option<String>,
     pub(super) activation: Option<usize>,
     pub(super) open_new: Option<usize>,
     pub(super) last_tick: std::time::Instant,
@@ -120,12 +117,10 @@ impl<'a> App<'a> {
         // Bytes of the address after the caret, so that typing leaves it where it is.
         let caret = 0usize;
         let status = String::new();
-        let pending =
-            initial.or_else(|| (!settings.homepage.is_empty()).then(|| settings.homepage.clone()));
-        let history_index = None;
+        let pending = initial
+            .or_else(|| (!settings.homepage.is_empty()).then(|| settings.homepage.clone()))
+            .map(PendingNavigation::address);
         let editor = crate::forms::Editor::default();
-        let pending_submission = None;
-        let pending_initiator: Option<String> = None;
         let activation: Option<usize> = None;
         // A link the reader asked to open in a tab of its own, without running the page's click handlers.
         let open_new: Option<usize> = None;
@@ -176,10 +171,7 @@ impl<'a> App<'a> {
             caret,
             status,
             pending,
-            history_index,
             editor,
-            pending_submission,
-            pending_initiator,
             activation,
             open_new,
             last_tick,

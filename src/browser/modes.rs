@@ -286,8 +286,7 @@ impl<'a> App<'a> {
                 KeyCode::F(5) => self.history.refresh(self.db)?,
                 KeyCode::Enter => {
                     if let Some(row) = self.history.rows.get(self.history.selected) {
-                        self.pending = Some(row.url.clone());
-                        self.pending_initiator = None;
+                        self.pending = Some(PendingNavigation::address(row.url.clone()));
                         self.mode = Mode::Browse;
                     }
                 }
@@ -309,6 +308,7 @@ impl<'a> App<'a> {
     ) -> Result<Flow> {
         if self.mode == Mode::Form {
             let t = &mut self.tabs[self.active];
+            let previous_form = self.editor.form;
             let before: std::collections::BTreeMap<_, _> = t
                 .page
                 .forms
@@ -326,7 +326,8 @@ impl<'a> App<'a> {
                 .map(|f| f.updates())
                 .unwrap_or_default()
             {
-                if before.get(&update.target) != Some(&update) {
+                if previous_form == self.editor.form && before.get(&update.target) != Some(&update)
+                {
                     t.dirty_fields.insert(update.target, update);
                 }
             }
@@ -335,7 +336,7 @@ impl<'a> App<'a> {
                 crate::forms::Outcome::Continue => {}
                 crate::forms::Outcome::Submit => {
                     if let Some(form) = t.page.forms.get(self.editor.form) {
-                        match resolve_form(t, &form.action) {
+                        match resolve_form(&t.url, &t.page, &form.action) {
                             Ok(target) => {
                                 let submission = crate::network::Submission {
                                     source: t.url.clone(),
@@ -576,13 +577,12 @@ impl<'a> App<'a> {
                             Err(e) => self.status = e.to_string(),
                         }
                     } else if self.mode == Mode::Address {
-                        self.pending_initiator = None;
-                        self.pending = Some(
+                        self.pending = Some(PendingNavigation::address(
                             self.suggestion_selected
                                 .and_then(|i| self.suggestions.get(i))
                                 .map(|(_, target)| target.clone())
                                 .unwrap_or_else(|| self.input.clone()),
-                        );
+                        ));
                     } else {
                         let tab = &mut self.tabs[self.active];
                         tab.search.query.clone_from(&self.input);
