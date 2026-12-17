@@ -77,7 +77,14 @@ try:
             assert pathlib.Path(row[4]).read_bytes()==DATA and server.posts==1
             close_downloads('Download fixture')
             visit('/slow');session.wait_for('Downloads ·');job('Downloading','slow.bin')
-            close_downloads('Download fixture');visit('/other');session.wait_for('Other page remains responsive',timeout=5)
+            close_downloads('Download fixture')
+            session.wait_until(lambda: latest()[3]>0,label='partial transfer before Expanded')
+            received=latest()[3]
+            session.send(b'E')
+            session.wait_for('Finish or cancel downloads in F7')
+            session.wait_until(lambda: latest()[3]>received,label='download continues after refused restart')
+            assert latest()[2]=='Downloading'
+            visit('/other');session.wait_for('Other page remains responsive',timeout=5)
             session.send(b'\x1b[18~');session.wait_for('Downloads ·');session.send(b'c');job('Cancelled','slow.bin')
             assert not list(folder.glob('*.part'))and not list(folder.glob('.metis-download-*.part'))
             close_downloads('Other page remains responsive');session.send(b'd');session.wait_for('Downloads ·');row=job('Completed',NAME)
@@ -139,4 +146,4 @@ try:
             session.send(b'\x03');assert session.process.wait(timeout=5)==0
         finally:session.close()
 finally:server.shutdown();server.server_close()
-print('PASS: attachment/POST/HTML-download handling, VM retention, preventDefault, cookie context, responsive cancel, Unicode names, no overwrite/symlink/traversal, streamed size/quota bounds, low RSS, truncation and restart recovery')
+print('PASS: attachment/POST/HTML-download handling, VM retention, preventDefault, cookie context, refused Expanded restart during transfer, responsive cancel, Unicode names, no overwrite/symlink/traversal, streamed size/quota bounds, low RSS, truncation and restart recovery')

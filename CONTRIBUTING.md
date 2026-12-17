@@ -16,6 +16,8 @@ python3 tests/capacity.py
 python3 tests/events.py
 python3 tests/borders.py
 python3 tests/experience.py
+python3 tests/ux.py
+python3 tests/prepare.py
 python3 tests/history.py
 python3 tests/cookies.py
 python3 tests/downloads.py

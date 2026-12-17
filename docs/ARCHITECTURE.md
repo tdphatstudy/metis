@@ -1,6 +1,8 @@
 # Metis architecture
 
-Running `metis` opens the profile picker. Selecting or creating a profile acquires its exclusive lock, opens its storage and starts the browser TUI. The lock guard explicitly releases the profile lock on drop, even if a concurrently spawning process briefly inherits a duplicate file descriptor. The address bar accepts domains, HTTP(S) URLs and configured search queries. Browsing stays inside that process until the user quits.
+Running `metis` opens the profile picker. Selecting or creating a profile acquires its exclusive lock, opens its storage and starts the browser TUI. The lock guard explicitly releases the profile lock on drop, even if a concurrently spawning process briefly inherits a duplicate file descriptor. The address bar accepts domains, HTTP(S) URLs and configured search queries. The Expanded shortcut restarts Metis in the same profile. It requires one tab and an idle download queue. The restart check and download admission share a lock so a late attachment cannot start a transfer between the check and the restart.
+
+The TUI uses the page area drawn by Ratatui. `browser/viewport.rs` maps its rows to the scrolling article and the pinned controls. Drawing and click handling use the same two regions. Page keys use the height available to the article. Each tab keeps its own query and matching row in `browser/search.rs`, since several matches can share a scroll offset.
 
 ```mermaid
 flowchart LR

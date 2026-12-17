@@ -55,6 +55,9 @@ struct Work {
 #[derive(Clone)]
 pub struct Handle {
     shared: Arc<Mutex<Shared>>,
+    // Serializes restart with enqueue, including the initial SQLite write before
+    // a queued download becomes visible in the list.
+    restarting: Arc<Mutex<bool>>,
     queue: mpsc::SyncSender<Work>,
     database: PathBuf,
     directory: PathBuf,
@@ -115,6 +118,7 @@ impl Manager {
         let (queue, receiver) = mpsc::sync_channel::<Work>(MAX_PENDING);
         let handle = Handle {
             shared: shared.clone(),
+            restarting: Arc::new(Mutex::new(false)),
             queue,
             database: database.clone(),
             directory: directory.clone(),
@@ -163,6 +167,21 @@ impl Drop for Manager {
     }
 }
 impl Handle {
+    /// Only seal the queue when the caller is about to replace this process.
+    pub fn begin_restart(&self) -> bool {
+        let Ok(mut restarting) = self.restarting.try_lock() else {
+            return false;
+        };
+        let Ok(shared) = self.shared.lock() else {
+            return false;
+        };
+        if shared.jobs.iter().any(Download::active) {
+            return false;
+        }
+        *restarting = true;
+        true
+    }
+
     pub fn directory(&self) -> &Path {
         &self.directory
     }
@@ -195,6 +214,13 @@ impl Handle {
     fn enqueue(&self, url: &str, source: Source) -> Result<i64> {
         if url.len() > 8192 {
             bail!("Download URL is too long");
+        }
+        let restarting = self
+            .restarting
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Download state unavailable"))?;
+        if *restarting {
+            bail!("Metis is restarting");
         }
         let job = {
             let mut shared = self
@@ -564,6 +590,28 @@ fn decode_filename(value: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn restart_excludes_concurrent_and_late_downloads() {
+        let handle = Handle {
+            shared: Arc::new(Mutex::new(Shared {
+                jobs: vec![],
+                next_id: 1,
+            })),
+            restarting: Arc::new(Mutex::new(false)),
+            queue: mpsc::sync_channel(1).0,
+            database: PathBuf::new(),
+            directory: PathBuf::new(),
+        };
+        let broker = handle.clone();
+        let enqueue = broker.restarting.lock().unwrap();
+        assert!(!handle.begin_restart());
+        drop(enqueue);
+        assert!(handle.begin_restart());
+        let error = broker.start("https://example.com/file", None).unwrap_err();
+        assert!(error.to_string().contains("restarting"));
+        assert!(handle.snapshot().is_empty());
+    }
+
     #[test]
     fn stale_progress_or_cancel_writes_cannot_replace_terminal_state() {
         let db = Connection::open_in_memory().unwrap();

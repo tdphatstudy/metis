@@ -39,6 +39,7 @@ impl ParsedDocument {
     /// Only a VM snapshot emits the canonical element identifiers below.
     pub fn parse_snapshot(html: &[u8], mode: crate::limits::ResourceMode) -> Result<Self> {
         let mut parsed = Self::parse(html, mode)?;
+        parsed.live = true;
         parsed.has_scopes = std::str::from_utf8(html)?.contains(" data-metis-scope=\"");
         if parsed.cacheable() {
             parsed.text_cache = Some(Rc::new(RefCell::new(TextCache::default())));
@@ -76,7 +77,6 @@ impl ParsedDocument {
             }
         }
         self.bytes = new.len();
-        self.may_have_fixed = std::str::from_utf8(new).is_ok_and(|s| s.contains("fixed"));
         true
     }
 

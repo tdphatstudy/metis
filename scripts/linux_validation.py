@@ -146,17 +146,17 @@ def command(name,args,build=False,root_user=False):
 def prepare(name):
     pull(name)
     marker=CACHE/name/'prepared-media-v1'
-    if marker.exists():return
+    if marker.exists() and (CACHE/name/'root/usr/bin/python3').is_file():return
     if name in ('debian','ubuntu'):
-        packages='bubblewrap ca-certificates ffmpeg'
+        packages='bubblewrap ca-certificates python3 ffmpeg'
         if name=='debian':packages+=' build-essential pkg-config'
         script=f'export DEBIAN_FRONTEND=noninteractive; install -d -m 2775 /usr/local/share/fonts; apt-get update -o APT::Sandbox::User=root && apt-get install -y --no-install-recommends -o APT::Sandbox::User=root {packages}'
     elif name=='fedora':
         # Single-ID user namespaces cannot assign service users or file capabilities.
         # Emulate package ownership while retaining stock payloads and all scriptlets;
         # these userspace checks do not certify system-service startup/ownership.
-        script='chmod u+rw /etc/shadow /etc/gshadow && dnf --setopt=install_weak_deps=False install -y fakeroot && fakeroot dnf --setopt=install_weak_deps=False install -y bubblewrap ca-certificates ffmpeg-free && dnf check'
-    else:script="sed -i '/^DownloadUser/s/^/#/' /etc/pacman.conf && pacman -Syu --noconfirm bubblewrap ca-certificates ffmpeg"
+        script='chmod u+rw /etc/shadow /etc/gshadow && dnf --setopt=install_weak_deps=False install -y fakeroot && fakeroot dnf --setopt=install_weak_deps=False install -y bubblewrap ca-certificates python3 ffmpeg-free && dnf check'
+    else:script="sed -i '/^DownloadUser/s/^/#/' /etc/pacman.conf && pacman -Syu --noconfirm bubblewrap ca-certificates python ffmpeg"
     subprocess.run(command(name,['/bin/sh','-c',script],root_user=True),check=True)
     marker.write_text('prepared\n')
 

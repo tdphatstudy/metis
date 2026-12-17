@@ -23,6 +23,13 @@ pub struct Player {
 /// The address to play: the chosen target, or the page itself when a script feeds the
 /// video (`blob:`) and there is nothing to open directly.
 pub fn address(page: &str, base: &str, target: Option<&str>) -> Result<url::Url> {
+    // Bookmarks have no document URL. Only the selected absolute web address
+    // can be played, with the same validation as any other target.
+    if page.is_empty() {
+        let bookmark = url::Url::parse(target.context("This page has no address to play")?)?;
+        crate::network::http_url(&bookmark)?;
+        return Ok(bookmark);
+    }
     let page = url::Url::parse(page).context("This page has no address to play")?;
     let chosen = target.and_then(|target| {
         url::Url::parse(base)
@@ -216,6 +223,20 @@ impl Player {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bookmarks_need_an_explicit_absolute_web_target() {
+        let url = "https://site.test/watch";
+        assert_eq!(address("", "", Some(url)).unwrap().as_str(), url);
+        for target in [
+            None,
+            Some("/watch"),
+            Some("file:///tmp/movie"),
+            Some("https://user:secret@site.test/"),
+        ] {
+            assert!(address("", "", target).is_err());
+        }
+    }
 
     #[test]
     fn only_web_addresses_reach_the_player() {

@@ -9,6 +9,7 @@ from pathlib import Path
 import subprocess
 import sys
 from linux_validation import CACHE,REPO,command
+from acceptance import DISTRO_TESTS
 
 parser=argparse.ArgumentParser()
 parser.add_argument('images',nargs='*',default=['debian','ubuntu','fedora','arch'])
@@ -28,8 +29,16 @@ for name in args.images:
     version=subprocess.check_output(command(name,['/usr/bin/getconf','GNU_LIBC_VERSION']),text=True).strip()
     release=subprocess.check_output(command(name,['/bin/cat','/etc/os-release']),text=True)
     tests=[]
-    for test in ['startup.py','browsing.py','security_browser.py','terminals.py','limits.py','resources.py','script_http.py','player.py','navigation.py','resize_input.py','notices.py','capacity.py','events.py','borders.py','experience.py','history.py','cookies.py','downloads.py','images.py','videos.py','suggestions.py','unicode_input.py']:
-        result=subprocess.run([sys.executable,str(REPO/'tests'/test)],env=env,text=True,capture_output=True)
+    for test in DISTRO_TESTS:
+        # The player fixture launches its own fake mpv and checks process groups,
+        # liveness after Metis exits and terminal handoff. Keep the observer and
+        # child in the same PID namespace, with the same Python, PATH and DISPLAY.
+        if test == 'player.py':
+            invocation = command(name, ['/usr/bin/env', 'METIS_TEST_BINARY=/app/dist/metis',
+                                        '/usr/bin/python3', '/app/tests/player.py'])
+        else:
+            invocation = [sys.executable, str(REPO/'tests'/test)]
+        result=subprocess.run(invocation,env=env,text=True,capture_output=True)
         if result.returncode:
             print(result.stdout);print(result.stderr,file=sys.stderr);raise SystemExit(result.returncode)
         tests.append({'test':test,'output':result.stdout.strip()})

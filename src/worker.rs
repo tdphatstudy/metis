@@ -234,8 +234,8 @@ struct Interaction {
     focused: Option<usize>,
 }
 /// Whether anything in the markup could ever run script: a script or noscript element, an
-/// inline event handler attribute or a `javascript:` address. A button also counts: the page
-/// lists it as an action only when the VM has numbered it. Deliberately generous; a false
+/// inline event handler attribute or a `javascript:` address. Buttons and summaries count too: the page
+/// lists them as actions only when the VM has numbered them. Deliberately generous; a false
 /// positive only costs the VM start, a false negative would silence a page.
 pub(crate) fn may_run_script(html: &str) -> bool {
     let bytes = html.as_bytes();
@@ -246,7 +246,11 @@ pub(crate) fn may_run_script(html: &str) -> bool {
     };
     for (index, byte) in bytes.iter().enumerate() {
         match byte {
-            b'<' if at(index, b"<script") || at(index, b"<noscript") || at(index, b"<button") => {
+            b'<' if at(index, b"<script")
+                || at(index, b"<noscript")
+                || at(index, b"<button")
+                || at(index, b"<summary") =>
+            {
                 return true
             }
             b'j' | b'J' if at(index, b"javascript:") => return true,
@@ -458,7 +462,7 @@ impl Document {
                 self.parsed = None;
             }
         }
-        let parsed = match self.parsed.take() {
+        let mut parsed = match self.parsed.take() {
             Some(parsed) => parsed,
             None => {
                 #[cfg(test)]
@@ -472,6 +476,9 @@ impl Document {
                 }
             }
         };
+        if self.vm.is_none() {
+            parsed.detach_runtime();
+        }
         let mut page = engine::render_parsed(
             &parsed,
             width,
@@ -949,6 +956,7 @@ mod tests {
             "<svg><script>1</script></svg>",
             "<noscript>x</noscript>",
             "<form><BUTTON>Go</BUTTON></form>",
+            "<details><SUMMARY>Read more</SUMMARY>Body</details>",
             "<body onload=init()>",
             "<a href='#' ONCLICK = 'go()'>x</a>",
             "<img src=x onerror\n=boom()>",
@@ -1034,6 +1042,79 @@ mod tests {
             .warnings
             .iter()
             .any(|w| w.contains("showing original HTML")));
+    }
+
+    #[test]
+    fn summary_toggles_only_its_body_and_hides_fixed_actions_across_reflow() {
+        let mut document = reflow_document(
+            r#"<details><p>Before</p><summary>Languages</summary>
+                <img src='/icon.png' alt='Icon'><a href='/one'>First</a>
+                <details><summary>More</summary>Nested text</details>
+                <summary>Extra</summary>
+                <div style="position:fixed;right:0;bottom:0"><a href='/help'>Help</a></div>
+                </details><p>Article</p>"#,
+            true,
+        );
+        let first = document.page(60, false).unwrap().unwrap();
+        let id = first.links[0].node_id.unwrap();
+        let check_closed = |page: &engine::Page| {
+            assert_eq!(page.links.len(), 1);
+            assert!(page.links[0].click_only && page.text().contains("[1]+ Languages"));
+            assert!(!page.text().contains("Before") && !page.text().contains("Extra"));
+            assert!(page.images.is_empty() && page.dock.is_none());
+        };
+        check_closed(&first);
+        assert!(!document
+            .vm
+            .as_mut()
+            .unwrap()
+            .event(id, "click", None)
+            .unwrap());
+        let open = document.page(60, true).unwrap().unwrap();
+        assert!(open.text().contains("[1]- Languages") && open.text().contains("Before"));
+        assert!(open.text().contains("Extra") && !open.text().contains("Nested text"));
+        assert_eq!(open.images.len(), 1);
+        assert!(open.dock.is_some());
+        assert_eq!(open.links.len(), 4);
+        assert_eq!(open.links[1].target, "/one");
+        let nested = open.links[2].node_id.unwrap();
+        document
+            .vm
+            .as_mut()
+            .unwrap()
+            .event(nested, "click", None)
+            .unwrap();
+        assert!(document
+            .page(45, false)
+            .unwrap()
+            .unwrap()
+            .text()
+            .contains("Nested text"));
+        document
+            .vm
+            .as_mut()
+            .unwrap()
+            .event(id, "click", None)
+            .unwrap();
+        check_closed(&document.page(45, true).unwrap().unwrap());
+    }
+
+    #[test]
+    fn disclosure_content_remains_readable_without_a_live_action() {
+        let html = "<details><summary data-metis-node-id='3'>More</summary>Answer</details><details>Unlabelled</details>";
+        for javascript in [false, true] {
+            let mut doc = reflow_document(html, javascript);
+            let page = doc.page(60, false).unwrap().unwrap();
+            assert!(page.text().contains("Unlabelled"));
+            let readable = if javascript {
+                assert!(!page.text().contains("Answer"));
+                doc.stop_script();
+                doc.page(50, false).unwrap().unwrap()
+            } else {
+                page
+            };
+            assert!(readable.text().contains("Answer") && readable.links.is_empty());
+        }
     }
 
     #[test]

@@ -1609,7 +1609,14 @@
       if(control && !control.contains(origin) && isHTML(control,'input','button','select','textarea'))control.click();
     }else if(isHTML(node,'summary')){
       const details=parentOf(node);
-      if(details && isHTML(details,'details') && details.querySelector('summary')===node)details.toggleAttribute('open');
+      if(!details || !isHTML(details,'details'))return;
+      // A nested disclosure may appear before this one's first direct summary.
+      const children=childrenOf(details);
+      for(let i=0;i<children.length;i++){
+        if(!isHTML(children[i],'summary'))continue;
+        if(children[i]===node)details.toggleAttribute('open');
+        break;
+      }
     }
   }
   const readLinkHref=node=>resolveReflectedURL(node,node.attrs.href,false);
@@ -2153,7 +2160,9 @@
         ? new MouseEvent(type,{bubbles:true,cancelable:true,composed:true,view:globalThis,detail:0})
         : type==='submit' ? new SubmitEvent(type,{bubbles:true,cancelable:true})
         : new Event(type,{bubbles:true});
-      return !events.dispatchTrusted(node,event);
+      const allowed=events.dispatchTrusted(node,event);
+      if(allowed && type==='click' && isHTML(node,'summary'))activate(node,node);
+      return !allowed;
     },
     contentLoaded(){
       initialScripts.clear();

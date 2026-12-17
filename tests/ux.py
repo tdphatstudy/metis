@@ -31,6 +31,24 @@ class Handler(BaseHTTPRequestHandler):
             rows = ''.join(f'<p>Dock row {n} of the long article</p>' for n in range(80))
             body = page("<style>.chat{position:fixed;right:20px;bottom:20px}</style>"
                         "<div class=chat><a href='/ask'>Ask the assistant</a></div>" + rows)
+        elif self.path == '/short':
+            body = page("<h1>Short page</h1><p>Needle A</p><p>Needle B</p><p>Needle C</p>"
+                        "<div style='position:fixed;right:0;bottom:0'><a href='/p8'>Ask here</a></div>")
+        elif self.path == '/stack':
+            body = page("<style>.chat{position:fixed;right:0;bottom:0}</style>"
+                        + ''.join(f'<div class=chat>Chat {i}</div>' for i in range(3))
+                        + ''.join(f'<p>Section {i}</p>' for i in range(80)))
+        elif self.path == '/details':
+            body = page("<details><summary><div>Languages</div></summary>"
+                        "<a href='/p8'>Choose locale</a></details>"
+                        "<details><summary id='locked'>Locked</summary>Should stay hidden</details>"
+                        "<p id='result'>After menus</p>"
+                        "<script>document.getElementById('locked').addEventListener('click', e => {"
+                        "e.preventDefault();document.getElementById('result').textContent='Click cancelled';"
+                        "});</script>")
+        elif self.path == '/wide':
+            body = page('<pre>START' + 'x' * 104 + 'END</pre>' +
+                        ''.join(f'<p>Code row {n}</p>' for n in range(50)))
         elif self.path == '/player':
             body = page("<p>Clip title</p><div><p>Your browser can't play this video.</p><a href='/x'>Learn more</a></div>")
         elif self.path == '/big':
@@ -317,6 +335,75 @@ def main():
             session.send(b'\x1b[1;3D')
             session.wait_for('Dock row 0')
 
+            # Only the painted dock is clickable. Its original line in the gap is blank.
+            session.send(('\x0c' + url + 'short\r').encode())
+            session.wait_until(lambda: 'Ask here' in session.screen_lines()[27], label='short dock')
+            assert not session.screen_lines()[8].strip()
+            session.send(mouse(0, 105, 9) + mouse(0, 105, 9, False))
+            session.send(b'/Needle\r')
+            session.wait_for('Found: Needle (1 of 3)')
+            for key, ordinal in [(b'n', 2), (b'n', 3), (b'n', 1), (b'N', 3), (b'N', 2)]:
+                session.send(key)
+                session.wait_for(f'Found: Needle ({ordinal} of 3)')
+                assert 'Short page' in session.screen_text()
+            session.send(mouse(0, 105, 28) + mouse(0, 105, 28, False))
+            session.wait_for('Target page 8 opened')
+
+            # Three pinned lines leave 21 rows to read. Page keys overlap by one.
+            session.send(('\x0c' + url + 'stack\r').encode())
+            session.wait_until(lambda: 'Section 20' in session.screen_lines()[24], label='stacked dock')
+            for key, top in [(b' ', 20), (b'\x1b[6~', 40), (b'\x1b[5~', 20),
+                             (b'\x04', 30), (b'\x15', 20), (b'G', 59)]:
+                session.send(key)
+                session.wait_until(lambda: session.screen_lines()[4].strip() == f'Section {top}',
+                                   label=f'page starts at {top}')
+                assert 'Chat 2' in session.screen_lines()[27]
+            session.send(b'/Section 7\r')
+            session.wait_for('Found: Section 7 (2 of 11)')
+            session.send(b'n')
+            session.wait_for('Found: Section 7 (3 of 11)')
+            assert 'Section 59' in session.screen_lines()[4]
+
+            # Disclosures are numbered actions. They can be cancelled by the page.
+            session.send(('\x0c' + url + 'details\r').encode())
+            session.wait_for('[1]+ Languages')
+            assert 'Choose locale' not in session.screen_text()
+            session.send(b'O')
+            session.wait_for('Only plain links open in a new tab')
+            session.send(b'\r')
+            session.wait_for('[2]Choose locale')
+            row = next(i for i, line in enumerate(session.screen_lines()) if '[1]- Languages' in line)
+            session.send(mouse(0, 5, row + 1))
+            session.wait_for('[1]+ Languages')
+            assert 'Choose locale' not in session.screen_text()
+            session.send(b'\t\r')
+            session.wait_for('Click cancelled')
+            assert 'Should stay hidden' not in session.screen_text()
+
+            # A 112-cell line in a 110-cell terminal pans by exactly two cells.
+            session.send(('\x0c' + url + 'wide\r').encode())
+            session.wait_for('START')
+            session.send(b'\x1b[C' * 3 + b'b')
+            session.wait_for('Bookmark saved')
+            assert session.screen_lines()[4] == 'ART' + 'x' * 104 + 'END'
+            session.send(b'GH')
+            session.wait_for('Welcome to Metis')
+            assert url not in address()
+            session.send(b'E')
+            session.wait_for('Open a page first')
+            session.send(b'\x1b[1;3D')
+            session.wait_for('Code row 49')
+            session.send(b'\x1b[CB')
+            session.wait_for('Bookmarks — 1 sites')
+            assert url not in address()
+            session.send(b'O')
+            session.wait_for('START')
+            assert '> 2:' in session.screen_lines()[0]
+            session.send(b'\x17')
+            session.wait_for('Bookmarks — 1 sites')
+            session.send(b'\r')
+            session.wait_for('START')
+
             # A player that refuses to run says that mpv can play the page, not only "update your browser".
             session.send(('\x0c' + url + 'player\r').encode())
             session.wait_for("The page's own video player cannot run in Metis")
@@ -360,7 +447,7 @@ def main():
             assert b'\x1b[?1000l' in session.output + session.screen_bytes
         finally:
             session.close()
-    print('PASS: scroll position, paging keys, link focus, search highlight and counts, wheel, click, tabs, help, window title, address copy, open in new tab, editable address with a caret, load failures, scroll restore, Expanded reopen and mouse setting')
+    print('PASS: disclosure actions, home and bookmark navigation, horizontal limits, scroll position, paging above a stacked dock, empty gaps and pinned clicks, link focus, search on short and long pages, wheel, click, tabs, help, window title, address copy, open in new tab, editable address with a caret, load failures, scroll restore, Expanded reopen and mouse setting')
 
 
 if __name__ == '__main__':

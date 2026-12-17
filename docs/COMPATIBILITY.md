@@ -10,7 +10,11 @@ Linux console/VT modes use ASCII borders and limited colors; modern terminals ca
 
 ## HTML and layout
 
-Supported: headings, paragraphs, lists, links, code/pre, block/inline flow, image alt text, basic tables, and forms. Simple tables align and wrap columns; rowspan/colspan and more than 16 columns fall back to document flow. Images are not decoded.
+With an active runtime, the first direct `<summary>` of a `<details>` is a numbered action. Enter and a mouse click send a cancelable click to that summary. If allowed, the action toggles `open`. Closed sections omit the body from layout, including its numbered links, media previews and fixed bars. A missing summary or unavailable runtime leaves in-flow text readable. Metis does not generate a default summary or implement exclusive groups via `name`.
+
+Home and Bookmarks have no page URL. Alt+Left reloads the last visited web page at its saved row. Bookmarks are absolute links and can be opened with Enter or `O`. A fixed top bar takes up terminal rows and offsets the corresponding top padding on the body. Active linked stylesheets participate in the same positioning pass as inline styles.
+
+Supported: headings, paragraphs, lists, links, code/pre, block/inline flow, image alt text, basic tables, and forms. Simple tables align and wrap columns; rowspan/colspan and more than 16 columns fall back to document flow. The original v0.1 reading contract requires image alt text. The development TUI also offers a separate sandboxed image preview.
 
 CSS supports type/class/id/descendant selectors through the selector library, cascade and specificity for the documented basic selectors, inheritance, display/visibility, whitespace, colors, font weight, margins/padding and bounded width/min-width/max-width/height. Flex/grid, animation, complex positioning and full CSS sizing semantics fall back to readable flow.
 
@@ -60,6 +64,6 @@ Profile history, bookmarks and persistent cookies are stored in SQLite. Session 
 
 ## CSP and subresources
 
-The supported platform enforces conjunctive header/meta CSP for script/style element and attribute directives, default-src fallback, source origins/schemes/hosts/paths, nonces, SHA-256/384/512 inline hashes, unsafe-inline/unsafe-hashes, eval restrictions, form-action and base-uri. Unsupported sandbox origin modes fail closed. External SRI uses the strongest supported SHA algorithm. Dynamic script insertion, cross-origin subresource loading, CSP reporting and external module execution are unsupported.
+The supported platform enforces conjunctive header/meta CSP for script/style element and attribute directives, default-src fallback, source origins/schemes/hosts/paths, nonces, SHA-256/384/512 inline hashes, unsafe-inline/unsafe-hashes, eval restrictions, form-action and base-uri. Unsupported sandbox origin modes fail closed. External SRI uses the strongest supported SHA algorithm. The development runtime supports dynamic scripts, external modules and selected cross-origin loads under the limits described above. CSP reporting remains unsupported.
 
 This contract is intentionally narrower than the complete HTML/CSS/DOM/CSP standards. A passing GitHub workflow does not imply general modern-web compatibility.

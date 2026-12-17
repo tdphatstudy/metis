@@ -387,6 +387,20 @@ fn geometry_apis_answer_with_an_empty_box_instead_of_throwing() {
 }
 
 #[test]
+fn disclosure_activation_uses_the_first_direct_summary_and_respects_cancellation() {
+    verify(
+        "<details id='outer'><details><summary>Nested</summary></details><summary id='first'>More</summary><summary id='extra'>Extra</summary></details>",
+        r#"
+        const outer=document.getElementById('outer'),first=document.getElementById('first');
+        first.click();check(outer.open,'first direct summary opens its details');
+        document.getElementById('extra').click();check(outer.open,'second summary has no action');
+        first.addEventListener('click',e=>e.preventDefault());
+        first.click();check(outer.open,'canceled click preserves state');
+        "#,
+    );
+}
+
+#[test]
 fn scripted_clicks_dispatch_once_and_run_supported_default_actions() {
     verify(
         "<details id='d'><summary><b id='s'>More</b></summary>Text</details><label id='l'>Agree <input id='c' type='checkbox'></label><form id='f'><input type='radio' name='r' id='r1' checked><input type='radio' name='r' id='r2'><button id='go'>Go</button></form><button id='off' disabled>Off</button>",

@@ -532,9 +532,11 @@ struct Layout {
     /// Top-fixed bars (site headers) are laid out first, wherever the DOM
     /// holds them; a real browser paints them over the top of the page.
     hoisted: Vec<ego_tree::NodeId>,
+    header_rows: usize,
     /// Bottom-pinned fixed elements, laid out after the rest of the page.
     sunk: Vec<(ego_tree::NodeId, crate::css::Style, usize, bool)>,
     hoisting: Option<ego_tree::NodeId>,
+    live: bool,
 }
 pub(crate) fn is_block_tag(tag: &str) -> bool {
     matches!(
@@ -544,6 +546,8 @@ pub(crate) fn is_block_tag(tag: &str) -> bool {
             | "aside"
             | "blockquote"
             | "body"
+            | "details"
+            | "summary"
             | "div"
             | "dl"
             | "dt"
@@ -574,6 +578,38 @@ pub(crate) fn is_block_tag(tag: &str) -> bool {
     )
 }
 impl Layout {
+    // Keep the whole DOM for styles, events and form state. Only a live snapshot
+    // can give the user a way to reveal the body, so static pages stay readable.
+    fn closed_summary<'a>(&self, node: NodeRef<'a, Node>) -> Option<NodeRef<'a, Node>> {
+        let el = node.value().as_element()?;
+        if !self.live || el.name() != "details" || el.attr("open").is_some() {
+            return None;
+        }
+        let summary = node
+            .children()
+            .filter_map(ElementRef::wrap)
+            .find(|el| el.value().name() == "summary")?;
+        summary.value().attr("data-metis-node-id")?;
+        Some(*summary)
+    }
+
+    // Only the first direct summary controls a disclosure.
+    fn summary_open(&self, element: ElementRef<'_>) -> Option<bool> {
+        if !self.live || element.value().name() != "summary" {
+            return None;
+        }
+        let parent = ElementRef::wrap(element.parent()?)?;
+        if parent.value().name() != "details"
+            || element
+                .prev_siblings()
+                .filter_map(ElementRef::wrap)
+                .any(|s| s.value().name() == "summary")
+        {
+            return None;
+        }
+        Some(parent.value().attr("open").is_some())
+    }
+
     fn element_style(
         &self,
         element: ElementRef<'_>,
@@ -726,18 +762,13 @@ impl Layout {
         self.normal(&format!("[{display}]"))?;
         Ok(())
     }
-    /// True when the row so far holds only numbered link markers, as when a link's
-    /// first child is a block: the label should join the marker, not follow it.
+    /// A label should join a bare action marker even if its first child is a block.
     fn marker_only_line(&self) -> bool {
         let line = self.line.trim();
         !line.is_empty()
-            && line.split_whitespace().all(|token| {
-                token == "•"
-                    || token
-                        .strip_prefix('[')
-                        .and_then(|t| t.strip_suffix(']'))
-                        .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
-            })
+            && line
+                .split_whitespace()
+                .all(|token| token == "•" || action_marker(token))
     }
     fn boundary(&mut self) -> Result<()> {
         if !self.line.is_empty() {
@@ -1331,6 +1362,12 @@ impl Layout {
         }
         let tag = element.value().name();
         let block = style.block.unwrap_or_else(|| is_block_tag(tag));
+        let summary = self.closed_summary(*element);
+        let children = || {
+            element
+                .children()
+                .filter(|child| summary.is_none_or(|shown| shown.id() == child.id()))
+        };
         let borders = style.borders[1].cells() + style.borders[3].cells();
         let inner_edges = style.padding[1] + style.padding[3] + borders;
         let outer_edges = inner_edges + style.margin[1] + style.margin[3];
@@ -1352,7 +1389,7 @@ impl Layout {
                 let mut min = 0;
                 let mut max = 0;
                 let mut count = 0usize;
-                for child in element.children() {
+                for child in children() {
                     let (cmin, cmax) = match child.value() {
                         Node::Text(text) => {
                             let words = text.split_whitespace().collect::<Vec<_>>();
@@ -1385,7 +1422,7 @@ impl Layout {
                 let mut min = 0;
                 let mut max = 0;
                 let mut line = 0;
-                for child in element.children() {
+                for child in children() {
                     match child.value() {
                         Node::Text(text) => {
                             let words = text.split_whitespace().collect::<Vec<_>>();
@@ -1421,7 +1458,7 @@ impl Layout {
                 (min, max.max(line))
             }
         };
-        if matches!(tag, "a" | "button") {
+        if matches!(tag, "a" | "button") || self.summary_open(element).is_some() {
             // Numbered terminal actions add a `[n] ` marker.
             // The marker is glued to the first word: "[16]41" cannot be split.
             let marker = (self.page.links.len() + 1).ilog10() as usize + 3;
@@ -2186,7 +2223,12 @@ impl Layout {
         let mut stack = vec![(document.tree.root(), crate::css::Style::default(), 0usize)];
         while let Some((node, parent, depth)) = stack.pop() {
             let mut next = Vec::new();
+            let summary = self.closed_summary(node);
             for child in node.children() {
+                // Fixed descendants must not escape a closed disclosure during the prepass.
+                if summary.is_some_and(|shown| shown.id() != child.id()) {
+                    continue;
+                }
                 let Some(element) = ElementRef::wrap(child) else {
                     continue;
                 };
@@ -2241,6 +2283,175 @@ impl Layout {
             }
         }
         Ok(())
+    }
+    // Keep media, form and action temporaries out of the recursive walk's stack frame.
+    #[inline(never)]
+    fn paint_element<'a>(
+        &mut self,
+        element: ElementRef<'a>,
+        style: &crate::css::Style,
+    ) -> Result<Option<(&'a str, usize)>> {
+        let node = *element;
+        let el = element.value();
+        let tag = el.name();
+        let mut action_label = None;
+        if tag == "form" && !style.invisible && self.page.forms.len() < 64 {
+            let mut form = crate::forms::parse(element);
+            let base = if form.action.is_empty() {
+                self.page.url.as_str()
+            } else {
+                self.page.base_url.as_str()
+            };
+            form.supported &= url::Url::parse(base)
+                .and_then(|u| u.join(&form.action))
+                .is_ok_and(|u| self.policy.form(&u));
+            let index = self.page.forms.len();
+            self.page.forms.push(form);
+            self.page.links.push(Link {
+                target: format!("Form {}", index + 1),
+                line: self.page.lines.len(),
+                form: Some(index),
+                node_id: None,
+                click_only: false,
+                download: None,
+            });
+            self.normal(&format!("[{}: open form]", self.page.links.len()))?;
+            self.boundary()?;
+        }
+        if tag == "br" {
+            self.flush()?;
+        }
+        // Only `display:list-item` has a marker: a flex/grid `li` (a tile, a card) has none.
+        if tag == "li" && !style.no_marker && !style.flex && !style.grid {
+            self.normal("• ")?;
+        }
+        if matches!(tag, "td" | "th") && !self.line.is_empty() {
+            self.normal(" | ")?;
+        }
+        if tag == "video" {
+            let sources = if let Some(source) = el.attr("src") {
+                vec![source]
+            } else {
+                element
+                    .children()
+                    .filter_map(ElementRef::wrap)
+                    .filter(|child| {
+                        child.value().name() == "source"
+                            && self.sheet.matches_media(child.value().attr("media"))
+                            && child.value().attr("type").is_none_or(|hint| {
+                                let mime = hint.split(';').next().unwrap_or("").trim();
+                                mime.is_empty()
+                                    || mime
+                                        .get(..6)
+                                        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("video/"))
+                                    || mime.eq_ignore_ascii_case("application/ogg")
+                            })
+                    })
+                    .filter_map(|child| child.value().attr("src"))
+                    .filter(|source| source.len() <= 8192 && !source.trim().is_empty())
+                    .take(4)
+                    .collect()
+            };
+            for source in sources {
+                if style.invisible || self.page.videos.len() >= 32 {
+                    break;
+                }
+                if !source.trim().is_empty() && source.len() <= 8192 {
+                    self.page.videos.push(Video {
+                        target: safe_text(source).replace(['\n', '\t'], ""),
+                        label: safe_text(
+                            el.attr("title")
+                                .or_else(|| el.attr("aria-label"))
+                                .unwrap_or("Video"),
+                        )
+                        .replace(['\n', '\t'], " ")
+                        .chars()
+                        .take(512)
+                        .collect(),
+                        line: self.page.lines.len(),
+                    });
+                }
+            }
+            self.normal(
+                el.attr("title")
+                    .filter(|text| !text.trim().is_empty())
+                    .unwrap_or("[video]"),
+            )?;
+        }
+        if tag == "img" {
+            if !style.invisible && self.page.images.len() < 128 {
+                if let Some(source) = el.attr("src").filter(|s| s.len() <= 131072) {
+                    self.page.images.push(Image {
+                        target: safe_text(source).replace(['\n', '\t'], ""),
+                        label: safe_text(el.attr("alt").unwrap_or("Image"))
+                            .replace(['\n', '\t'], " ")
+                            .chars()
+                            .take(512)
+                            .collect(),
+                        line: self.page.lines.len(),
+                    });
+                }
+            }
+            self.normal(&self.image_text(el, style))?;
+        }
+        if matches!(tag, "input" | "select") {
+            self.paint_control(node)?;
+        }
+        let disclosure = self.summary_open(element);
+        if !style.invisible
+            && (disclosure.is_some() || tag == "button" && el.attr("disabled").is_none())
+        {
+            if let Some(id) = el.attr("data-metis-node-id").and_then(|s| s.parse().ok()) {
+                let (target, marker) = match disclosure {
+                    Some(true) => ("Collapse details", "- "),
+                    Some(false) => ("Expand details", "+ "),
+                    None => ("Button", ""),
+                };
+                self.page.links.push(Link {
+                    target: target.into(),
+                    line: self.page.lines.len(),
+                    form: None,
+                    node_id: Some(id),
+                    click_only: true,
+                    download: None,
+                });
+                self.normal(&format!("[{}]{marker}", self.page.links.len()))?;
+                action_label = action_label_for(element)
+                    .or(disclosure.map(|_| "Details"))
+                    .map(|label| (label, self.visible_glyphs));
+            }
+        }
+        if tag == "a"
+            && !style.invisible
+            && !self.repeats_previous_link(node)
+            && !self.icon_twin(node)
+        {
+            if let Some(target) = el.attr("href").filter(|s| s.len() <= 8192) {
+                self.page.links.push(Link {
+                    target: safe_text(target).replace(['\n', '\t'], ""),
+                    line: self.page.lines.len(),
+                    form: None,
+                    node_id: el.attr("data-metis-node-id").and_then(|s| s.parse().ok()),
+                    click_only: false,
+                    download: el.attr("download").map(|name| {
+                        safe_text(name)
+                            .replace(['\n', '\t'], "")
+                            .chars()
+                            .take(160)
+                            .collect()
+                    }),
+                });
+                self.normal(&format!("[{}]", self.page.links.len()))?;
+                // An empty label marks "fall back to the address" when nothing else names it.
+                action_label = action_label_for(element)
+                    .or_else(|| {
+                        (!style.positioned_outside_flow && el.attr("aria-hidden") != Some("true"))
+                            .then_some("")
+                    })
+                    .map(|label| (label, self.visible_glyphs));
+            }
+        }
+        Ok(action_label)
     }
     fn walk(
         &mut self,
@@ -2308,10 +2519,8 @@ impl Layout {
                 if style.hidden {
                     return Ok(());
                 }
-                // The menu of a closed `<details>` (a language or account dropdown) is a box
-                // positioned over the page that appears only when the summary is toggled.
-                // Printing it would open every dropdown. A body in the flow (an accordion
-                // answer) is still shown: a terminal page has no way to toggle it.
+                // Without an actionable summary, keep ordinary answers readable
+                // but do not print every floating menu on the page.
                 if style.positioned_outside_flow
                     && tag != "summary"
                     && node
@@ -2324,41 +2533,7 @@ impl Layout {
                 {
                     return Ok(());
                 }
-                block = matches!(
-                    tag,
-                    "address"
-                        | "article"
-                        | "aside"
-                        | "blockquote"
-                        | "body"
-                        | "div"
-                        | "dl"
-                        | "dt"
-                        | "dd"
-                        | "fieldset"
-                        | "figure"
-                        | "figcaption"
-                        | "footer"
-                        | "form"
-                        | "h1"
-                        | "h2"
-                        | "h3"
-                        | "h4"
-                        | "h5"
-                        | "h6"
-                        | "header"
-                        | "hr"
-                        | "li"
-                        | "main"
-                        | "nav"
-                        | "ol"
-                        | "p"
-                        | "pre"
-                        | "section"
-                        | "table"
-                        | "tr"
-                        | "ul"
-                );
+                block = is_block_tag(tag);
                 block |=
                     matches!(tag, "td" | "th") && style.borders.iter().any(|side| side.cells() > 0);
                 block = style.block.unwrap_or(block);
@@ -2371,7 +2546,7 @@ impl Layout {
                         // Its top gutter would push the marker away from the label.
                         style.margin[0] = 0;
                         style.padding[0] = 0;
-                        self.space = false;
+                        self.space = self.line.ends_with(['+', '-']);
                     } else {
                         self.boundary()?;
                         self.blank(style.margin[0])?;
@@ -2385,6 +2560,11 @@ impl Layout {
                     let margin_left = style.margin[3].min(remaining.saturating_sub(1));
                     remaining -= margin_left;
                     padding = style.padding;
+                    if tag == "body" {
+                        // A top bar already occupies real rows in the terminal. Count
+                        // them against the space the page reserved underneath it.
+                        padding[0] = padding[0].saturating_sub(self.header_rows);
+                    }
                     padding[3] = padding[3].min(remaining.saturating_sub(1));
                     remaining -= padding[3];
                     let margin_right = style.margin[1].min(remaining.saturating_sub(1));
@@ -2426,6 +2606,7 @@ impl Layout {
                     let numbered_action = !style.invisible
                         && match tag {
                             "a" => el.attr("href").is_some_and(|href| href.len() <= 8192),
+                            "summary" => self.summary_open(element).is_some(),
                             "button" => {
                                 el.attr("disabled").is_none()
                                     && el.attr("data-metis-node-id").is_some()
@@ -2502,161 +2683,15 @@ impl Layout {
                     content_start = self.page.lines.len();
                 }
 
-                if tag == "form" && !style.invisible && self.page.forms.len() < 64 {
-                    let mut form = crate::forms::parse(ElementRef::wrap(node).expect("element"));
-                    let base = if form.action.is_empty() {
-                        self.page.url.as_str()
-                    } else {
-                        self.page.base_url.as_str()
-                    };
-                    form.supported &= url::Url::parse(base)
-                        .and_then(|u| u.join(&form.action))
-                        .is_ok_and(|u| self.policy.form(&u));
-                    let index = self.page.forms.len();
-                    self.page.forms.push(form);
-                    self.page.links.push(Link {
-                        target: format!("Form {}", index + 1),
-                        line: self.page.lines.len(),
-                        form: Some(index),
-                        node_id: None,
-                        click_only: false,
-                        download: None,
-                    });
-                    self.normal(&format!("[{}: open form]", self.page.links.len()))?;
-                    self.boundary()?;
-                }
-                if tag == "br" {
-                    self.flush()?;
-                }
-                // Only `display:list-item` has a marker: a flex/grid `li` (a tile, a card) has none.
-                if tag == "li" && !style.no_marker && !style.flex && !style.grid {
-                    self.normal("• ")?;
-                }
-                if matches!(tag, "td" | "th") && !self.line.is_empty() {
-                    self.normal(" | ")?;
-                }
-                if tag == "video" {
-                    let element = ElementRef::wrap(node).expect("video element");
-                    let sources = if let Some(source) = el.attr("src") {
-                        vec![source]
-                    } else {
-                        element
-                            .children()
-                            .filter_map(ElementRef::wrap)
-                            .filter(|child| {
-                                child.value().name() == "source"
-                                    && self.sheet.matches_media(child.value().attr("media"))
-                                    && child.value().attr("type").is_none_or(|hint| {
-                                        let mime = hint.split(';').next().unwrap_or("").trim();
-                                        mime.is_empty()
-                                            || mime.get(..6).is_some_and(|prefix| {
-                                                prefix.eq_ignore_ascii_case("video/")
-                                            })
-                                            || mime.eq_ignore_ascii_case("application/ogg")
-                                    })
-                            })
-                            .filter_map(|child| child.value().attr("src"))
-                            .filter(|source| source.len() <= 8192 && !source.trim().is_empty())
-                            .take(4)
-                            .collect()
-                    };
-                    for source in sources {
-                        if style.invisible || self.page.videos.len() >= 32 {
-                            break;
-                        }
-                        if !source.trim().is_empty() && source.len() <= 8192 {
-                            self.page.videos.push(Video {
-                                target: safe_text(source).replace(['\n', '\t'], ""),
-                                label: safe_text(
-                                    el.attr("title")
-                                        .or_else(|| el.attr("aria-label"))
-                                        .unwrap_or("Video"),
-                                )
-                                .replace(['\n', '\t'], " ")
-                                .chars()
-                                .take(512)
-                                .collect(),
-                                line: self.page.lines.len(),
-                            });
-                        }
-                    }
-                    self.normal(
-                        el.attr("title")
-                            .filter(|text| !text.trim().is_empty())
-                            .unwrap_or("[video]"),
-                    )?;
-                }
-                if tag == "img" {
-                    if !style.invisible && self.page.images.len() < 128 {
-                        if let Some(source) = el.attr("src").filter(|s| s.len() <= 131072) {
-                            self.page.images.push(Image {
-                                target: safe_text(source).replace(['\n', '\t'], ""),
-                                label: safe_text(el.attr("alt").unwrap_or("Image"))
-                                    .replace(['\n', '\t'], " ")
-                                    .chars()
-                                    .take(512)
-                                    .collect(),
-                                line: self.page.lines.len(),
-                            });
-                        }
-                    }
-                    self.normal(&self.image_text(el, &style))?;
-                }
-                if matches!(tag, "input" | "select") {
-                    self.paint_control(node)?;
-                }
-                if tag == "button" && !style.invisible && el.attr("disabled").is_none() {
-                    if let Some(id) = el.attr("data-metis-node-id").and_then(|s| s.parse().ok()) {
-                        self.page.links.push(Link {
-                            target: "Button".into(),
-                            line: self.page.lines.len(),
-                            form: None,
-                            node_id: Some(id),
-                            click_only: true,
-                            download: None,
-                        });
-                        self.normal(&format!("[{}]", self.page.links.len()))?;
-                        action_label =
-                            action_label_for(element).map(|label| (label, self.visible_glyphs));
-                    }
-                }
-                if tag == "a"
-                    && !style.invisible
-                    && !self.repeats_previous_link(node)
-                    && !self.icon_twin(node)
-                {
-                    if let Some(target) = el.attr("href").filter(|s| s.len() <= 8192) {
-                        self.page.links.push(Link {
-                            target: safe_text(target).replace(['\n', '\t'], ""),
-                            line: self.page.lines.len(),
-                            form: None,
-                            node_id: el.attr("data-metis-node-id").and_then(|s| s.parse().ok()),
-                            click_only: false,
-                            download: el.attr("download").map(|name| {
-                                safe_text(name)
-                                    .replace(['\n', '\t'], "")
-                                    .chars()
-                                    .take(160)
-                                    .collect()
-                            }),
-                        });
-                        self.normal(&format!("[{}]", self.page.links.len()))?;
-                        // An empty label marks "fall back to the address" when nothing else names it.
-                        action_label = action_label_for(element)
-                            .or_else(|| {
-                                (!style.positioned_outside_flow
-                                    && el.attr("aria-hidden") != Some("true"))
-                                .then_some("")
-                            })
-                            .map(|label| (label, self.visible_glyphs));
-                    }
-                }
+                action_label = self.paint_element(element, &style)?;
             }
             _ => {}
         }
         let name = ElementRef::wrap(node).map_or("", |e| e.value().name());
         let table = name == "table";
-        if name != "select"
+        if let Some(summary) = self.closed_summary(node) {
+            self.walk(summary, depth + 1, &style)?;
+        } else if name != "select"
             && !(table && self.table(node, &style, depth + 1)?
                 || !table && !terminal_icon_action && self.grid(node, &style, depth + 1)?)
         {
@@ -2781,8 +2816,9 @@ pub struct ParsedDocument {
     document: Html,
     link_index: std::rc::Rc<links::Index>,
     text_cache: Option<std::rc::Rc<std::cell::RefCell<incremental::TextCache>>>,
-    may_have_fixed: bool,
+    inline_position: bool,
     has_scopes: bool,
+    live: bool,
     bytes: usize,
     nodes: usize,
 }
@@ -2801,13 +2837,31 @@ impl ParsedDocument {
         Ok(Self {
             link_index: std::rc::Rc::new(links::Index::new(&document)),
             text_cache: None,
+            // Text-only snapshot updates cannot change style attributes.
+            inline_position: document
+                .tree
+                .nodes()
+                .filter_map(ElementRef::wrap)
+                .any(|el| {
+                    el.value().attr("style").is_some_and(|s| {
+                        s.as_bytes()
+                            .windows(8)
+                            .any(|w| w.eq_ignore_ascii_case(b"position"))
+                    })
+                }),
             document,
-            may_have_fixed: text.contains("fixed"),
             has_scopes: false,
+            live: false,
             // Limit both markup size and expansion from many small elements.
             bytes: html.len(),
             nodes,
         })
+    }
+
+    /// Keep the last good snapshot and its style scopes after a script failure.
+    /// Disclosures now use the same readable fallback as static documents.
+    pub fn detach_runtime(&mut self) {
+        self.live = false;
     }
 
     pub fn cacheable(&self) -> bool {
@@ -2995,11 +3049,14 @@ pub fn render_parsed(
         policy,
         fill_items: Vec::new(),
         hoisted: Vec::new(),
+        header_rows: 0,
         sunk: Vec::new(),
         hoisting: None,
+        live: parsed.live,
     };
-    if parsed.may_have_fixed {
+    if parsed.inline_position || layout.sheet.may_have_fixed() {
         layout.hoist_top_fixed(document)?;
+        layout.header_rows = layout.page.lines.len();
     }
     layout.walk(document.tree.root(), 0, &crate::css::Style::default())?;
     // Banners first, then the pinned launchers, so that the pinned rows are the last ones.
@@ -3153,6 +3210,15 @@ fn compact_blank_runs(page: &mut Page) {
     }
     drop_rows(page, &keep);
 }
+fn action_marker(token: &str) -> bool {
+    token
+        .strip_suffix(['+', '-'])
+        .unwrap_or(token)
+        .strip_prefix('[')
+        .and_then(|t| t.strip_suffix(']'))
+        .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
 /// A link marker (`[41]`, optionally behind a bullet) that sits alone on a row while its label
 /// starts on the next one (a grid or flex link whose first track is empty) joins that label.
 fn join_stranded_markers(page: &mut Page) {
@@ -3160,9 +3226,7 @@ fn join_stranded_markers(page: &mut Page) {
     let mut keep = vec![true; count];
     let marker = |line: &str| {
         let text = line.trim().trim_start_matches('•').trim();
-        text.strip_prefix('[')
-            .and_then(|t| t.strip_suffix(']'))
-            .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+        action_marker(text)
     };
     let column_bound = |page: &Page, line: usize| {
         page.videos.iter().any(|v| v.line == line)
@@ -4303,6 +4367,57 @@ mod tests {
         );
         assert_eq!(page.links.len(), 1, "{:?}", page.links);
     }
+    #[test]
+    fn layout_accepts_deep_content_and_rejects_excessive_depth() {
+        let nested = |depth| {
+            format!(
+                "{}<button data-metis-node-id='1'>Action</button>{}",
+                "<div>".repeat(depth),
+                "</div>".repeat(depth)
+            )
+        };
+        let page = render(nested(250).as_bytes(), 80).unwrap();
+        assert_eq!(page.links.len(), 1);
+        assert!(page.text().contains("Action"));
+        let err = render(nested(260).as_bytes(), 80).unwrap_err();
+        assert!(err.to_string().contains("DOM complexity limit"));
+    }
+
+    #[test]
+    fn fixed_headers_use_the_space_reserved_by_body_padding() {
+        let html = b"<style>body{padding-top:3ch}</style><link rel=stylesheet href='/nav.css'><body><p>Article</p><header>Top<br>More</header></body>";
+        let resources = std::collections::BTreeMap::from([(
+            "/nav.css".into(),
+            "header{position:fixed;top:0}".into(),
+        )]);
+        let pinned = render_resources(html, 80, &resources).unwrap();
+        assert_eq!(&pinned.lines[..4], ["Top", "More", "", "Article"]);
+        let ordinary = render(html, 80).unwrap();
+        assert_eq!(&ordinary.lines[..4], ["", "", "", "Article"]);
+    }
+
+    #[test]
+    fn pinned_bars_follow_active_external_styles_and_inline_position() {
+        let html = b"<link rel=stylesheet href='/nav.css' media='(min-width:640px)'><div class=chat>Help</div><p>Article</p><header>Navigation</header>";
+        let resources = std::collections::BTreeMap::from([(
+            "/nav.css".into(),
+            "header{position:FIXED;top:0}.chat{--pin:fixed;position:var(--pin);right:0;bottom:0}"
+                .into(),
+        )]);
+        let wide = render_resources(html, 100, &resources).unwrap();
+        assert_eq!(wide.lines[0], "Navigation");
+        assert_eq!(wide.lines[wide.dock.unwrap()], "Help");
+        let narrow = render_resources(html, 60, &resources).unwrap();
+        assert_eq!(narrow.lines[0], "Help");
+        assert!(narrow.dock.is_none());
+        let inline = render(
+            b"<p>Article</p><header style='POSITION:FIXED;top:0'>Navigation</header>",
+            80,
+        )
+        .unwrap();
+        assert_eq!(inline.lines[0], "Navigation");
+    }
+
     #[test]
     fn a_bottom_fixed_banner_first_in_the_dom_is_laid_out_after_the_content() {
         let html = "<style>.cookie{position:fixed;bottom:0;left:0;right:0}</style>\

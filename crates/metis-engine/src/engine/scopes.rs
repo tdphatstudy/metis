@@ -79,6 +79,10 @@ pub(super) struct Sheets {
 }
 
 impl Sheets {
+    pub(super) fn may_have_fixed(&self) -> bool {
+        self.document.may_have_fixed() || self.components.values().any(Sheet::may_have_fixed)
+    }
+
     pub(super) fn new(width: usize, document: &Html, scoped: bool) -> Self {
         let mut hosts = HashMap::new();
         let selectors = scoped.then(|| selector_tree(document, &mut hosts));

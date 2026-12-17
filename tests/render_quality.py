@@ -13,6 +13,10 @@ so a change is judged on all sites at once.
 
 --js scores the DOM after the page's own JavaScript ran (baseline keys "SITE@js").
 
+Pages with numbered disclosures are scored twice. The existing reference
+measures the readable static fallback. A separate SITE@live or SITE@live@js
+reference measures the initial view with interactive disclosures.
+
 The corpus lives outside the repository (METIS_RENDER_CORPUS, default
 ~/.cache/metis-render-corpus); only the scores in render_quality_baseline.json
 are committed.
@@ -212,17 +216,23 @@ def fetch_js(only=None):
         print(f"fetched {name} js: {len(have)} scripts/requests")
 
 
-def render(name, js=False):
+def render(name, js=False, static_snapshot=False):
     site = CORPUS / name
     url = (site / "url.txt").read_text()
     out = site / ("out_js" if js else "out")
     cache = site / ("cache_js" if js else "cache")
     if js and not cache.exists():
         return None, "no js cache (run fetch-js)"
+    source = site / "page.html"
+    if static_snapshot:
+        # Lay out the same DOM without an event target. Do not run scripts twice.
+        source = Path(f"{out}.dom.html")
+        out = Path(f"{out}.static")
     for attempt in range(5):
         Path(f"{out}.txt").unlink(missing_ok=True)
         r = subprocess.run(
-            [str(DUMP), str(site / "page.html"), url, str(cache), str(out), str(COLUMNS), "-", str(JS_TICKS if js else 1)],
+            [str(DUMP), str(source), url, str(cache), str(out), str(COLUMNS),
+             "raw" if static_snapshot else "-", str(JS_TICKS if js else 1)],
             capture_output=True, text=True, timeout=240 if js else 120,
         )
         # The JS wall deadline depends on machine load; a loaded host is not a rendering change.
@@ -260,7 +270,7 @@ def score(text, timing):
             streak = []
     # A numbered marker alone on its row, or a list bullet alone on its row, with
     # the label on a later row.
-    orphan = sum(1 for l in lines if re.fullmatch(r"\s*(\[\d+\]|•)\s*", l))
+    orphan = sum(1 for l in lines if re.fullmatch(r"\s*(\[\d+\][+-]?|•)\s*", l))
     # The same long row repeated many times: a template or hidden menu printed
     # over and over rather than once.
     seen = {}
@@ -313,9 +323,20 @@ def run(update, js=False):
             print(f"{name}: render failed {extra}")
             results[name + suffix] = None
             continue
+        if re.search(r"\[\d+\][+-](?:\s|$)", text):
+            results[name + "@live" + suffix] = score(text, extra)
+            text, extra = render(name, js, static_snapshot=True)
+            if text is None:
+                print(f"{name}: static render failed {extra}")
+                results[name + suffix] = None
+                continue
         results[name + suffix] = score(text, extra)
     baseline = json.loads(BASELINE.read_text()) if BASELINE.exists() else {}
     failed = []
+    for name in SITES:
+        if (name + suffix in results and name + "@live" + suffix in baseline
+                and name + "@live" + suffix not in results):
+            failed.append(f"{name}: missing interactive disclosures")
     print(f"{'site':14} {'rows':>6} {'blank%':>7} {'run':>4} {'sliver':>6} {'orphan':>6} {'dup':>4} {'wide':>4} {'words':>6} {'r/100w':>6} {'ms':>5}")
     for name, s in results.items():
         if s is None:
@@ -332,7 +353,7 @@ def run(update, js=False):
             if key in b and s[key] < b[key] * (1 - frac):
                 failed.append(f"{name}: {key} {b[key]} -> {s[key]}")
     if update:
-        merged = {k: v for k, v in baseline.items() if k.endswith("@js") != js or k in skipped}
+        merged = {k: v for k, v in baseline.items() if k.endswith("@js") != js or k.replace("@live", "") in skipped}
         merged.update({k: v for k, v in results.items() if v})
         BASELINE.write_text(json.dumps(merged, indent=1, sort_keys=True) + "\n")
         print("baseline updated")
@@ -341,7 +362,7 @@ def run(update, js=False):
         print("REGRESSIONS:\n  " + "\n  ".join(failed))
         return 1
     note = f" ({len(skipped)} skipped for host load: {', '.join(skipped)})" if skipped else ""
-    print("PASS: render quality did not regress on", len([r for r in results.values() if r]), "sites" + note)
+    print("PASS: render quality did not regress on", sum("@live" not in key for key in results), "sites" + note)
     return 0
 
 

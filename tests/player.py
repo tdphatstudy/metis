@@ -92,7 +92,11 @@ with tempfile.TemporaryDirectory(prefix='metis-player-') as data:
         assert not alive(first), 'the previous player kept running'
         s.send(b'\x1b[Bp'); s.wait_until(lambda: len(launches()) == 3, label='scripted video')
         assert launches()[2][2][-1] == base + '/page', launches()
-        s.send(b'\x1b'); s.wait_for('Tab links')
+        # The status bar stays visible behind the list. Wait for the actual
+        # transition so Esc and P cannot be read together as Alt+P.
+        s.send(b'\x1b')
+        s.wait_until(lambda: 'Videos in this page' not in s.screen_text()
+                     and 'Player fixture' in s.screen_text(), label='video list closed')
         s.send(b'P'); s.wait_until(lambda: len(launches()) == 4, label='link')
         assert launches()[3][2][-1] == base + '/watch?v=1&x=$(id)', launches()
         s.send(b'\tP'); s.wait_for('Cannot play')
@@ -105,7 +109,11 @@ with tempfile.TemporaryDirectory(prefix='metis-player-') as data:
         assert not alive(last)
         # Closing Metis leaves the video the user is watching.
         s.send(('\x0c' + base + '/keep\r').encode()); s.wait_loaded(base + '/keep')
-        s.send(b'p'); s.wait_until(lambda: len(launches()) == 6, label='kept player')
+        s.send(b'bB'); s.wait_for('Bookmarks — 1 sites')
+        s.send(b'p'); s.wait_for('This page has no address to play')
+        assert len(launches()) == 5
+        s.send(b'P'); s.wait_until(lambda: len(launches()) == 6, label='play selected bookmark')
+        assert launches()[5][2][-1] == base + '/keep'
         kept = launches()[5][0]
     finally:
         s.close()

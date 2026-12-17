@@ -1198,6 +1198,15 @@ pub(crate) fn specificity(selector: &str) -> u32 {
     ((ids.min(255) as u32) << 16) | ((classes.min(255) as u32) << 8) | (types.min(255) as u32)
 }
 impl Sheet {
+    pub(crate) fn may_have_fixed(&self) -> bool {
+        self.rules.iter().any(|rule| {
+            rule.declarations.iter().any(|(name, value, _)| {
+                name == "position"
+                    && (value.raw().eq_ignore_ascii_case("fixed") || value.raw().contains('('))
+            })
+        })
+    }
+
     pub fn new(columns: usize) -> Self {
         Self {
             rules: Vec::new(),

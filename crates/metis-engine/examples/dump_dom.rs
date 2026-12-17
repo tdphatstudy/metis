@@ -34,9 +34,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     if args.get(6).is_some_and(|a| a == "raw") {
-        // The input is already a DOM snapshot: only lay it out.
+        // The input is already a DOM snapshot. Use the static fallback.
+        let started = std::time::Instant::now();
         let page =
             metis_engine::engine::render_with_policy(&html, columns, &resources, &args[2], &[])?;
+        eprintln!(
+            "layout: {} ms, {} lines",
+            started.elapsed().as_millis(),
+            page.lines.len()
+        );
         std::fs::write(format!("{}.txt", args[4]), page.text())?;
         colour_report(&page);
         println!("{} resources, {} lines", resources.len(), page.lines.len());
@@ -124,14 +130,26 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         dom.len()
     );
     let layout_started = std::time::Instant::now();
-    let laid = metis_engine::engine::render_with_policy(&dom, columns, &resources, &args[2], &[])?;
+    let parsed = metis_engine::engine::ParsedDocument::parse_snapshot(
+        &dom,
+        metis_engine::limits::ResourceMode::Expanded,
+    )?;
+    let page = metis_engine::engine::render_parsed(
+        &parsed,
+        columns,
+        metis_engine::css_import::Sources {
+            raw: &resources,
+            expanded: &Default::default(),
+        },
+        &args[2],
+        &[],
+    )?;
     eprintln!(
         "layout: {} ms, {} lines",
         layout_started.elapsed().as_millis(),
-        laid.lines.len()
+        page.lines.len()
     );
     std::fs::write(format!("{}.dom.html", args[4]), &dom)?;
-    let page = metis_engine::engine::render_with_policy(&dom, columns, &resources, &args[2], &[])?;
     std::fs::write(format!("{}.txt", args[4]), page.text())?;
     colour_report(&page);
     println!(

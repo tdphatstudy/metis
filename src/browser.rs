@@ -1,5 +1,7 @@
 mod loader;
+mod search;
 mod view;
+mod viewport;
 use crate::{
     clean,
     engine::{Link, Page},
@@ -15,7 +17,9 @@ use ratatui::{
     Terminal,
 };
 use rusqlite::{params, Connection};
+use search::{Search, Step};
 use std::{sync::mpsc, time::Duration};
+use viewport::Viewport;
 
 // Browser-owned notices must not inherit a website's foreground/background.
 struct NativeNotice<'a> {
@@ -71,6 +75,8 @@ struct Tab {
     video: Option<crate::video::Playback>,
     scroll: u16,
     horizontal: u16,
+    content_width: Option<usize>,
+    search: Search,
     link: usize,
     history: Vec<String>,
     position: usize,
@@ -99,32 +105,88 @@ impl Tab {
             ..Self::default()
         }
     }
-    fn navigate(&mut self, url: String, record: bool) {
-        self.before_navigation = Some(Navigation {
-            url: self.url.clone(),
-            history: self.history.clone(),
-            position: self.position,
-        });
-        if record {
-            if !self.history.is_empty() {
-                self.history.truncate(self.position + 1);
-            }
-            self.history.push(url.clone());
-            self.position = self.history.len() - 1;
+    fn set_page(&mut self, page: Page) {
+        self.page = page;
+        self.content_width = None;
+    }
+    fn clamp_horizontal(&mut self, width: u16) {
+        if self.horizontal == 0 {
+            return;
         }
-        // Going back, forward or reloading returns to where the page was left; a new
-        // navigation starts at the top, even to the address already shown.
+        let cells = self.content_width.get_or_insert_with(|| {
+            self.page
+                .lines
+                .iter()
+                .map(|line| unicode_width::UnicodeWidthStr::width(line.as_str()))
+                .max()
+                .unwrap_or(0)
+        });
+        self.horizontal =
+            usize::from(self.horizontal).min(cells.saturating_sub(width.into())) as u16;
+    }
+    fn link_url(&self, target: &str) -> Result<url::Url, url::ParseError> {
+        let base = if self.page.base_url.is_empty() {
+            &self.url
+        } else {
+            &self.page.base_url
+        };
+        if base.is_empty() {
+            // Built-in bookmarks contain absolute addresses and have no web origin.
+            url::Url::parse(target)
+        } else {
+            url::Url::parse(base)?.join(target)
+        }
+    }
+    fn remember_position(&mut self) {
         if !self.url.is_empty() {
             if self.left_at.len() >= 64 {
                 self.left_at.clear();
             }
             self.left_at.insert(self.url.clone(), self.scroll);
         }
-        self.restore = if record {
+    }
+    fn rollback_navigation(&mut self) {
+        if let Some(previous) = self.before_navigation.take() {
+            self.url = previous.url;
+            self.history = previous.history;
+            self.position = previous.position;
+        }
+    }
+    fn show_builtin(&mut self, page: Page) {
+        self.rollback_navigation();
+        self.remember_position();
+        *self = Self {
+            id: self.id,
+            generation: self.generation + 1,
+            page,
+            position: self.position,
+            history: std::mem::take(&mut self.history),
+            left_at: std::mem::take(&mut self.left_at),
+            ..Self::default()
+        };
+    }
+    fn navigate(&mut self, url: String, history_index: Option<usize>) {
+        if self.before_navigation.is_none() {
+            self.remember_position();
+            self.before_navigation = Some(Navigation {
+                url: self.url.clone(),
+                history: self.history.clone(),
+                position: self.position,
+            });
+        }
+        // Back, forward and reload restore the last reading position. A fresh
+        // navigation starts at the top even when the address is unchanged.
+        self.restore = if let Some(index) = history_index {
+            self.position = index;
+            self.left_at.get(&url).copied()
+        } else {
+            if !self.history.is_empty() {
+                self.history.truncate(self.position + 1);
+            }
+            self.history.push(url.clone());
+            self.position = self.history.len() - 1;
             self.left_at.remove(&url);
             None
-        } else {
-            self.left_at.get(&url).copied()
         };
         self.url = url;
         if let Some(video) = &mut self.video {
@@ -141,6 +203,7 @@ impl Tab {
         self.before_navigation = None;
         self.image = None;
         self.video = None;
+        self.search.reset_cursor();
         self.scroll = 0;
         self.horizontal = 0;
         self.link = 0;
@@ -156,7 +219,7 @@ impl Tab {
                 }
             }
         }
-        self.page = result.unwrap_or_else(|e| message(&view::load_failure(&e)));
+        self.set_page(result.unwrap_or_else(|e| message(&view::load_failure(&e))));
         true
     }
 }
@@ -379,8 +442,7 @@ pub fn run<B: Backend<Error = std::io::Error>>(
     let mut status = String::new();
     let mut pending =
         initial.or_else(|| (!settings.homepage.is_empty()).then(|| settings.homepage.clone()));
-    let mut record = true;
-    let mut query = String::new();
+    let mut history_index = None;
     let mut editor = crate::forms::Editor::default();
     let mut pending_submission = None;
     let mut pending_initiator: Option<String> = None;
@@ -442,6 +504,7 @@ pub fn run<B: Backend<Error = std::io::Error>>(
                 // At most one decoded clip is retained across tabs.
                 for tab in &mut tabs {
                     if tab.id != r.id && tab.video.take().is_some() {
+                        tab.content_width = None;
                         tab.page.lines = vec![
                             "Preview cache released to limit memory. Press r to reload this video."
                                 .into(),
@@ -476,6 +539,7 @@ pub fn run<B: Backend<Error = std::io::Error>>(
                                 }
                                 t.url = commit.url.clone();
                                 if !commit.same_document {
+                                    t.search.reset_cursor();
                                     t.scroll = 0;
                                     t.horizontal = 0;
                                     t.link = 0;
@@ -508,15 +572,11 @@ pub fn run<B: Backend<Error = std::io::Error>>(
                                 if r.navigation {
                                     t.accept(r.generation, Ok(page));
                                 } else {
-                                    t.page = page;
+                                    t.set_page(page);
                                 }
                             }
                             t.loading = false;
-                            if let Some(previous) = t.before_navigation.take() {
-                                t.url = previous.url;
-                                t.history = previous.history;
-                                t.position = previous.position;
-                            }
+                            t.rollback_navigation();
                             if t.id == active_id {
                                 status = format!("Download #{id} queued · F7 downloads");
                                 downloads_return = if t.url.is_empty() {
@@ -614,20 +674,19 @@ pub fn run<B: Backend<Error = std::io::Error>>(
                                         params![t.url],
                                     )?;
                                 }
-                                t.page = page;
+                                t.set_page(page);
                                 t.link = t.link.min(t.page.links.len().saturating_sub(1));
                                 if let Some((index, line)) = t.page.focus.and_then(|index| {
                                     t.page.links.get(index).map(|link| (index, link.line))
                                 }) {
                                     t.link = index;
                                     // Keep the field below its form entry on screen too.
-                                    t.scroll = focus_scroll(
+                                    t.scroll = Viewport::new(
                                         &t.page,
-                                        t.scroll,
-                                        line,
-                                        FOCUS_CONTEXT,
                                         terminal.size()?.height.saturating_sub(6),
-                                    );
+                                        t.scroll,
+                                    )
+                                    .focus_scroll(line, FOCUS_CONTEXT);
                                 }
                             }
                         }
@@ -678,13 +737,8 @@ pub fn run<B: Backend<Error = std::io::Error>>(
                         && link.download.is_none()
                         && !link.target.is_empty() =>
                 {
-                    let base = if t.page.base_url.is_empty() {
-                        &t.url
-                    } else {
-                        &t.page.base_url
-                    };
-                    let target = url::Url::parse(base)
-                        .and_then(|base| base.join(&link.target))
+                    let target = t
+                        .link_url(&link.target)
                         .ok()
                         .and_then(|target| crate::normalize_address(target.as_str()).ok());
                     match target {
@@ -703,7 +757,7 @@ pub fn run<B: Backend<Error = std::io::Error>>(
                                 next_id += 1;
                                 active = tabs.len() - 1;
                                 pending = Some(target);
-                                pending_initiator = Some(source);
+                                pending_initiator = (!source.is_empty()).then_some(source);
                             }
                         }
                     }
@@ -724,14 +778,10 @@ pub fn run<B: Backend<Error = std::io::Error>>(
                         mode = Mode::Form;
                     }
                 } else {
-                    let target = url::Url::parse(if t.page.base_url.is_empty() {
-                        &t.url
-                    } else {
-                        &t.page.base_url
-                    })
-                    .and_then(|u| u.join(&link.target))
-                    .map(|u| u.to_string())
-                    .unwrap_or_else(|_| link.target.clone());
+                    let target = t
+                        .link_url(&link.target)
+                        .map(|u| u.to_string())
+                        .unwrap_or_else(|_| link.target.clone());
                     if let Some(node_id) = link.node_id {
                         let same_origin = url::Url::parse(&target)
                             .ok()
@@ -775,7 +825,7 @@ pub fn run<B: Backend<Error = std::io::Error>>(
                             link.download.clone().unwrap_or_default(),
                         ));
                     } else if !link.click_only {
-                        pending_initiator = Some(t.url.clone());
+                        pending_initiator = (!t.url.is_empty()).then(|| t.url.clone());
                         pending = Some(target);
                     }
                 }
@@ -818,7 +868,7 @@ pub fn run<B: Backend<Error = std::io::Error>>(
                     let t = &mut tabs[active];
                     let initiator = pending_initiator.take();
                     t.dirty_fields.clear();
-                    t.navigate(url, record);
+                    t.navigate(url, history_index);
                     t.outstanding = 0;
                     t.busy = false;
                     match tx.try_send(Request {
@@ -843,7 +893,7 @@ pub fn run<B: Backend<Error = std::io::Error>>(
                 }
                 Err(e) => status = e.to_string(),
             }
-            record = true;
+            history_index = None;
         }
         if !tabs[active].busy && !tabs[active].loading && !tabs[active].dirty_fields.is_empty() {
             let fields = tabs[active].dirty_fields.values().cloned().collect();
@@ -945,16 +995,10 @@ pub fn run<B: Backend<Error = std::io::Error>>(
         }
         let download_rows = downloads.snapshot();
         download_selected = download_selected.min(download_rows.len().saturating_sub(1));
-        // The last page ends at the bottom of the viewport; nothing scrolls past it into blank rows.
-        {
-            let rows = terminal.size()?.height.saturating_sub(6) as usize;
-            let limit = tabs[active]
-                .page
-                .lines
-                .len()
-                .saturating_sub(rows)
-                .min(u16::MAX as usize) as u16;
-            tabs[active].scroll = tabs[active].scroll.min(limit);
+        let mut page_area = ratatui::layout::Rect::default();
+        let mut viewport = Viewport::default();
+        if tabs[active].horizontal > 0 {
+            tabs[active].clamp_horizontal(terminal.size()?.width);
         }
         let t = &tabs[active];
         crate::terminal::set_title(&view::window_title(&t.page.title, &t.url));
@@ -1052,27 +1096,10 @@ pub fn run<B: Backend<Error = std::io::Error>>(
             }
             f.render_widget(Block::default().style(canvas),areas[2]);
             let mut foreground=canvas;foreground.bg=None;
-            // A launcher pinned to the corner of the page is drawn at the bottom of the screen
-            // whatever the scroll position; the page scrolls in the rows above it.
-            let dock = view::dock_rows(&t.page, areas[2].height as usize);
-            let flow_height = if dock == 0 {
-                areas[2].height
-            } else {
-                (areas[2].height as usize - dock)
-                    .min((t.page.lines.len() - dock).saturating_sub(t.scroll as usize)) as u16
-            };
-            let mut regions = vec![(ratatui::layout::Rect { height: flow_height, ..areas[2] }, t.scroll as usize)];
-            if dock > 0 {
-                regions.push((
-                    ratatui::layout::Rect {
-                        y: areas[2].y + areas[2].height - dock as u16,
-                        height: dock as u16,
-                        ..areas[2]
-                    },
-                    t.page.lines.len() - dock,
-                ));
-            }
-            for (region, scroll) in regions {
+            page_area = areas[2];
+            viewport = Viewport::new(&t.page, page_area.height, t.scroll);
+            for (offset, height, scroll) in viewport.regions() {
+                let region = ratatui::layout::Rect { y: page_area.y + offset, height, ..page_area };
                 if region.height == 0 {
                     continue;
                 }
@@ -1084,7 +1111,7 @@ pub fn run<B: Backend<Error = std::io::Error>>(
                         region.height as usize,
                         paint_depth,
                         if mode == Mode::Browse && t.image.is_none() { view::marker(&t.page, t.link) } else { None },
-                        if mode == Mode::Browse && t.image.is_none() { query.as_str() } else { "" },
+                        if mode == Mode::Browse && t.image.is_none() { t.search.query.as_str() } else { "" },
                     ))
                     .style(foreground)
                     .scroll((0, t.horizontal)),
@@ -1291,7 +1318,7 @@ pub fn run<B: Backend<Error = std::io::Error>>(
             );
             // The reading position sits on the second status row, right aligned.
             if mode == Mode::Browse && t.image.is_none() && t.video.is_none() && !t.page.lines.is_empty() && areas[3].height > 1 {
-                let place = view::position(t.scroll as usize, t.page.lines.len(), areas[2].height as usize);
+                let place = viewport.position();
                 let width = unicode_width::UnicodeWidthStr::width(place.as_str()) as u16;
                 if areas[3].width > width + 24 {
                     let slot = ratatui::layout::Rect { x: areas[3].x + areas[3].width - width, y: areas[3].y + 1, width, height: 1 };
@@ -1310,6 +1337,7 @@ pub fn run<B: Backend<Error = std::io::Error>>(
                 f.set_cursor_position((areas[2].x + 8 + unicode_width::UnicodeWidthStr::width(tail) as u16, areas[2].y + 1));
             }
         })?;
+        tabs[active].scroll = viewport.scroll;
         // A resize is normally an `Event::Resize`, but a sandbox or multiplexer may not forward
         // SIGWINCH; an idle tick therefore also compares the terminal size with the last one seen.
         let event = if event::poll(Duration::from_millis(50))? {
@@ -1325,7 +1353,7 @@ pub fn run<B: Backend<Error = std::io::Error>>(
             if !tabs[active].page.url.is_empty() {
                 tabs[active].reflow = Some(width as usize);
             } else if tabs[active].url.is_empty() && tabs[active].page.title == "Metis home" {
-                tabs[active].page = crate::chrome::home(profile);
+                tabs[active].set_page(crate::chrome::home(profile));
                 tabs[active].scroll = 0;
                 tabs[active].horizontal = 0;
             }
@@ -1355,10 +1383,9 @@ pub fn run<B: Backend<Error = std::io::Error>>(
         }
         if let Event::Mouse(pointer) = event {
             use crossterm::event::{MouseButton, MouseEventKind};
-            // Rows: tab strip, three address rows, then the page, then two status rows.
-            let height = terminal.size()?.height;
-            let (top, bottom) = (4u16, height.saturating_sub(2));
-            let inside = pointer.row >= top && pointer.row < bottom;
+            let inside = pointer.row >= page_area.y
+                && pointer.row < page_area.bottom()
+                && pointer.column < page_area.right();
             let wheel: isize = match pointer.kind {
                 MouseEventKind::ScrollDown => 3,
                 MouseEventKind::ScrollUp => -3,
@@ -1392,13 +1419,8 @@ pub fn run<B: Backend<Error = std::io::Error>>(
                         t.horizontal = t.horizontal.saturating_sub(4)
                     }
                     MouseEventKind::Down(MouseButton::Left) if inside => {
-                        let row = usize::from(pointer.row - top);
-                        let viewport = usize::from(bottom - top);
-                        let dock = view::dock_rows(&t.page, viewport);
-                        let line = if dock > 0 && row >= viewport - dock {
-                            t.page.lines.len() - dock + (row - (viewport - dock))
-                        } else {
-                            usize::from(t.scroll) + row
+                        let Some(line) = viewport.line_at(pointer.row - page_area.y) else {
+                            continue;
                         };
                         let column = usize::from(pointer.column) + usize::from(t.horizontal);
                         if let Some(index) = view::link_at(&t.page, line, column) {
@@ -1406,7 +1428,9 @@ pub fn run<B: Backend<Error = std::io::Error>>(
                             activation = Some(index);
                         }
                     }
-                    MouseEventKind::Down(MouseButton::Left) if (1..top).contains(&pointer.row) => {
+                    MouseEventKind::Down(MouseButton::Left)
+                        if (1..page_area.y).contains(&pointer.row) =>
+                    {
                         mode = Mode::Address;
                         open_address(&mut input, &mut address_selected, &mut caret, &tabs[active]);
                     }
@@ -2082,8 +2106,9 @@ pub fn run<B: Backend<Error = std::io::Error>>(
                                 .unwrap_or_else(|| input.clone()),
                         );
                     } else {
-                        query = input.clone();
-                        find(&mut tabs[active], &query, false, &mut status);
+                        let tab = &mut tabs[active];
+                        tab.search.query.clone_from(&input);
+                        tab.find(viewport, Step::Here, &mut status);
                         mode = Mode::Browse;
                     }
                 }
@@ -2138,27 +2163,19 @@ pub fn run<B: Backend<Error = std::io::Error>>(
                 image_selected = 0;
                 mode = Mode::Images;
             }
-            KeyCode::Char('d') | KeyCode::Char('D') if !ctrl && !t.url.is_empty() => {
-                let target = if key.code == KeyCode::Char('d') {
-                    t.page
-                        .links
-                        .get(t.link)
-                        .filter(|link| link.form.is_none() && !link.click_only)
-                        .and_then(|link| {
-                            url::Url::parse(if t.page.base_url.is_empty() {
-                                &t.url
-                            } else {
-                                &t.page.base_url
-                            })
-                            .and_then(|u| u.join(&link.target))
-                            .ok()
-                        })
-                        .map(|u| u.to_string())
-                        .unwrap_or_else(|| t.url.clone())
-                } else {
-                    t.url.clone()
-                };
-                match downloads.start(&target, Some(&t.url)) {
+            KeyCode::Char('d' | 'D') if !ctrl => {
+                let selected = (key.code == KeyCode::Char('d'))
+                    .then(|| t.page.links.get(t.link))
+                    .flatten()
+                    .filter(|link| link.form.is_none() && !link.click_only)
+                    .and_then(|link| t.link_url(&link.target).ok())
+                    .map(|url| url.to_string());
+                let target = selected.as_deref().unwrap_or(&t.url);
+                if target.is_empty() {
+                    status = "Open a page first.".into();
+                    continue;
+                }
+                match downloads.start(target, (!t.url.is_empty()).then_some(t.url.as_str())) {
                     Ok(id) => {
                         status = format!("Download #{id} queued");
                         downloads_return = Mode::Browse;
@@ -2191,6 +2208,9 @@ pub fn run<B: Backend<Error = std::io::Error>>(
                             .into();
                 } else if t.url.is_empty() {
                     status = "Open a page first.".into();
+                } else if !downloads.begin_restart() {
+                    status = "Finish or cancel downloads in F7 before restarting in Expanded mode."
+                        .into();
                 } else {
                     reopen = Some(t.url.clone());
                     break;
@@ -2200,42 +2220,42 @@ pub fn run<B: Backend<Error = std::io::Error>>(
                 mode = Mode::Address;
                 open_address(&mut input, &mut address_selected, &mut caret, t);
             }
-            KeyCode::Left if alt => {
-                if t.position > 0 {
-                    t.position -= 1;
-                    pending = Some(t.history[t.position].clone());
-                    record = false;
-                }
-            }
-            KeyCode::Right if alt => {
-                if t.position + 1 < t.history.len() {
-                    t.position += 1;
-                    pending = Some(t.history[t.position].clone());
-                    record = false;
+            KeyCode::Left | KeyCode::Right if alt => {
+                // A built-in page sits above the last visited entry.
+                let next = if key.code == KeyCode::Right {
+                    Some(t.position + 1)
+                } else if t.url.is_empty() {
+                    Some(t.position)
+                } else {
+                    t.position.checked_sub(1)
+                };
+                if let Some(index) = next.filter(|&i| i < t.history.len()) {
+                    history_index = Some(index);
+                    pending = Some(t.history[index].clone());
                 }
             }
             KeyCode::Char('r') if !t.url.is_empty() => {
                 pending = Some(t.url.clone());
-                record = false;
+                history_index = Some(t.position);
             }
             KeyCode::Down | KeyCode::Char('j') => t.scroll = t.scroll.saturating_add(1),
             KeyCode::Up | KeyCode::Char('k') => t.scroll = t.scroll.saturating_sub(1),
             KeyCode::Right => t.horizontal = t.horizontal.saturating_add(4),
             KeyCode::Left => t.horizontal = t.horizontal.saturating_sub(4),
             KeyCode::PageDown | KeyCode::Char(' ') => {
-                let rows = view::page_rows(terminal.size()?.height.saturating_sub(6), false);
+                let rows = viewport.page_rows(false);
                 t.scroll = view::scrolled(t.scroll, rows, t.page.lines.len());
             }
             KeyCode::PageUp => {
-                let rows = view::page_rows(terminal.size()?.height.saturating_sub(6), false);
+                let rows = viewport.page_rows(false);
                 t.scroll = view::scrolled(t.scroll, -rows, t.page.lines.len());
             }
             KeyCode::Char('d') if ctrl => {
-                let rows = view::page_rows(terminal.size()?.height.saturating_sub(6), true);
+                let rows = viewport.page_rows(true);
                 t.scroll = view::scrolled(t.scroll, rows, t.page.lines.len());
             }
             KeyCode::Char('u') if ctrl => {
-                let rows = view::page_rows(terminal.size()?.height.saturating_sub(6), true);
+                let rows = viewport.page_rows(true);
                 t.scroll = view::scrolled(t.scroll, -rows, t.page.lines.len());
             }
             KeyCode::Char('g') | KeyCode::Home => t.scroll = 0,
@@ -2248,13 +2268,7 @@ pub fn run<B: Backend<Error = std::io::Error>>(
                 } else {
                     (t.link + t.page.links.len() - 1) % t.page.links.len()
                 };
-                t.scroll = focus_scroll(
-                    &t.page,
-                    t.scroll,
-                    t.page.links[t.link].line,
-                    0,
-                    terminal.size()?.height.saturating_sub(6),
-                );
+                t.scroll = viewport.focus_scroll(t.page.links[t.link].line, 0);
             }
             KeyCode::Enter if !t.page.links.is_empty() => activation = Some(t.link),
             KeyCode::Char('O') if !t.page.links.is_empty() => open_new = Some(t.link),
@@ -2270,10 +2284,10 @@ pub fn run<B: Backend<Error = std::io::Error>>(
                 mode = Mode::Find;
                 input.clear();
             }
-            KeyCode::Char('n') => find(t, &query, true, &mut status),
-            KeyCode::Char('N') => find_step(t, &query, view::Step::Previous, &mut status),
+            KeyCode::Char('n') => t.find(viewport, Step::Next, &mut status),
+            KeyCode::Char('N') => t.find(viewport, Step::Previous, &mut status),
             // Esc clears the search highlight; an ordinary Esc has nothing else to do here.
-            KeyCode::Esc if !query.is_empty() => query.clear(),
+            KeyCode::Esc if !t.search.query.is_empty() => t.search = Search::default(),
             KeyCode::Char('y') if !t.url.is_empty() => {
                 crate::terminal::copy(&t.url);
                 status = "Address copied to the clipboard.".into();
@@ -2282,28 +2296,26 @@ pub fn run<B: Backend<Error = std::io::Error>>(
                 db.execute("INSERT OR IGNORE INTO bookmarks VALUES(?1)", params![t.url])?;
                 status = "Bookmark saved.".into();
             }
-            KeyCode::Char('h') | KeyCode::Char('B') => {
-                if key.code == KeyCode::Char('h') {
-                    history_return = Mode::Browse;
-                    history = HistoryView::default();
-                    history.refresh(db)?;
-                    mode = Mode::History;
-                } else {
-                    show_bookmarks(t, db)?;
-                }
+            KeyCode::Char('h') => {
+                history_return = Mode::Browse;
+                history = HistoryView::default();
+                history.refresh(db)?;
+                mode = Mode::History;
             }
             KeyCode::Char('?') => {
                 mode = Mode::Help;
                 help_scroll = 0;
             }
-            KeyCode::Char('H') => {
-                t.image = None;
-                t.video = None;
-                t.generation += 1;
-                t.loading = false;
-                t.page = Tab::home(0, profile).page;
-                t.scroll = 0;
-                t.link = 0;
+            KeyCode::Char('H' | 'B') => {
+                let page = if key.code == KeyCode::Char('H') {
+                    crate::chrome::home(profile)
+                } else {
+                    bookmarks(db)?
+                };
+                if activate_tab(&tx, t, Some(t.id), &mut status) {
+                    t.show_builtin(page);
+                    status.clear();
+                }
             }
             _ => {}
         }
@@ -2337,35 +2349,6 @@ fn play<B: Backend<Error = std::io::Error>>(
 }
 /// Rows shown after the control a page moved the focus to.
 const FOCUS_CONTEXT: usize = 6;
-
-/// The scroll that keeps a focused link in view. A link in the pinned dock is always on screen,
-/// and the page above it scrolls in the rows the dock leaves free.
-fn focus_scroll(page: &Page, current: u16, line: usize, context: usize, viewport: u16) -> u16 {
-    let dock = view::dock_rows(page, viewport as usize);
-    if dock > 0 && line >= page.lines.len() - dock {
-        return current;
-    }
-    link_scroll(
-        current,
-        line.saturating_add(context),
-        viewport.saturating_sub(dock as u16),
-        page.lines.len() - dock,
-    )
-}
-fn link_scroll(current: u16, line: usize, viewport: u16, total: usize) -> u16 {
-    let height = usize::from(viewport.max(1));
-    let maximum = total.saturating_sub(height).min(u16::MAX as usize);
-    let start = usize::from(current).min(maximum);
-    let line = line.min(total.saturating_sub(1));
-    let next = if line < start {
-        line
-    } else if line >= start + height {
-        line.saturating_add(1).saturating_sub(height)
-    } else {
-        start
-    };
-    next.min(maximum) as u16
-}
 
 fn rect_line(area: ratatui::layout::Rect) -> ratatui::layout::Rect {
     ratatui::layout::Rect {
@@ -2432,39 +2415,34 @@ fn request_media(
         false
     }
 }
-fn show_bookmarks(tab: &mut Tab, db: &Connection) -> Result<()> {
+fn bookmarks(db: &Connection) -> Result<Page> {
     let mut statement = db.prepare("SELECT b.url,COALESCE(m.title,'') FROM bookmarks b LEFT JOIN page_metadata m ON m.url=b.url ORDER BY b.url LIMIT 200")?;
     let rows = statement
         .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
         .collect::<std::result::Result<Vec<_>, _>>()?;
-    tab.generation += 1;
-    tab.loading = false;
-    tab.image = None;
-    tab.video = None;
-    tab.scroll = 0;
-    tab.link = 0;
-    tab.page = message(&format!(
+    let mut page = message(&format!(
         "Bookmarks — {} sites\nTab selects · Enter opens · / finds · Ctrl+L returns to address bar\n",
         rows.len()
     ));
+    page.title = "Bookmarks".into();
     for (url, title) in rows {
-        tab.page.links.push(Link {
+        page.links.push(Link {
             target: url.clone(),
             form: None,
             node_id: None,
             click_only: false,
             download: None,
-            line: tab.page.lines.len(),
+            line: page.lines.len(),
         });
-        let index = tab.page.links.len();
-        tab.page.lines.push(format!(
+        let index = page.links.len();
+        page.lines.push(format!(
             "[{index}] {}",
             clean(if title.is_empty() { &url } else { &title })
         ));
-        tab.page.lines.push(format!("    {}", clean(&url)));
-        tab.page.lines.push(String::new());
+        page.lines.push(format!("    {}", clean(&url)));
+        page.lines.push(String::new());
     }
-    Ok(())
+    Ok(page)
 }
 
 struct HistoryEntry {
@@ -2596,7 +2574,7 @@ impl HistoryView {
 fn open_address(input: &mut String, selected: &mut bool, caret: &mut usize, tab: &Tab) {
     *caret = 0;
     let shown = tab.url.as_str();
-    if shown.is_empty() || tab.page.title == "Metis home" && tab.page.url.is_empty() {
+    if shown.is_empty() {
         input.clear();
         *selected = false;
     } else {
@@ -2718,7 +2696,7 @@ fn visible_lines<'a>(
             let found = if find.is_empty() {
                 Vec::new()
             } else {
-                view::matches(text, find)
+                search::matches(text, find)
             };
             let ranges = found.into_iter().map(|(from, to)| (from, to, true)).chain(
                 focus
@@ -2762,26 +2740,6 @@ fn visible_lines<'a>(
         })
         .collect()
 }
-fn find(tab: &mut Tab, query: &str, next: bool, status: &mut String) {
-    let step = if next {
-        view::Step::Next
-    } else {
-        view::Step::Here
-    };
-    find_step(tab, query, step, status);
-}
-fn find_step(tab: &mut Tab, query: &str, step: view::Step, status: &mut String) {
-    if query.is_empty() {
-        return;
-    }
-    match view::find_line(&tab.page.lines, query, usize::from(tab.scroll), step) {
-        Some(hit) => {
-            tab.scroll = hit.line.min(u16::MAX as usize) as u16;
-            *status = format!("Found: {query} ({} of {})", hit.ordinal, hit.total);
-        }
-        None => *status = format!("No match: {query}"),
-    }
-}
 #[cfg(test)]
 mod tests {
     #[test]
@@ -2823,65 +2781,6 @@ mod tests {
         );
     }
     use super::*;
-    #[test]
-    fn focusing_a_docked_link_never_scrolls_and_the_page_above_keeps_clear_of_the_dock() {
-        let lines: Vec<String> = (0..100).map(|n| format!("row {n}")).collect();
-        let mut page = Page {
-            lines,
-            ..Default::default()
-        };
-        page.dock = Some(99);
-        assert_eq!(
-            focus_scroll(&page, 10, 99, 0, 24),
-            10,
-            "the dock is always on screen"
-        );
-        // A link on the row just above the dock is scrolled to clear it: 23 rows are free.
-        let free = focus_scroll(&page, 0, 23, 0, 24);
-        assert!(
-            free >= 1,
-            "row 23 sits under the dock without scrolling: {free}"
-        );
-        assert_eq!(focus_scroll(&page, 0, 5, 0, 24), 0);
-        page.dock = None;
-        assert_eq!(
-            focus_scroll(&page, 0, 23, 0, 24),
-            0,
-            "without a dock row 23 fits"
-        );
-    }
-    #[test]
-    fn link_focus_scroll_preserves_visible_context_and_moves_only_past_viewport_edges() {
-        assert_eq!(link_scroll(0, 7, 24, 10), 0, "short page stays at top");
-        assert_eq!(
-            link_scroll(10, 15, 24, 100),
-            10,
-            "visible link retains context"
-        );
-        assert_eq!(
-            link_scroll(10, 9, 24, 100),
-            9,
-            "previous link enters at top"
-        );
-        assert_eq!(
-            link_scroll(10, 34, 24, 100),
-            11,
-            "next link enters at bottom"
-        );
-        assert_eq!(
-            link_scroll(76, 0, 24, 100),
-            0,
-            "wrapped focus returns to top"
-        );
-        assert_eq!(
-            link_scroll(100, 9, 24, 10),
-            0,
-            "shrunk page clamps old scroll"
-        );
-        assert_eq!(link_scroll(0, 99, 24, 100), 76, "last page stays filled");
-        assert_eq!(link_scroll(u16::MAX, usize::MAX, 0, 0), 0);
-        assert_eq!(link_scroll(0, usize::MAX, 1, usize::MAX), u16::MAX);
-    }
     #[test]
     fn native_notices_replace_website_colors_and_wrap_within_the_panel() {
         use ratatui::{buffer::Buffer, layout::Rect};
@@ -2960,11 +2859,53 @@ mod tests {
         }
     }
     #[test]
+    fn horizontal_scroll_stops_at_the_last_cell_and_tracks_new_content() {
+        let mut t = Tab::home(1, "test");
+        t.set_page(message("short\n界界界界界界"));
+        t.horizontal = 8;
+        t.clamp_horizontal(9);
+        assert_eq!(t.horizontal, 3);
+        t.clamp_horizontal(11);
+        assert_eq!(t.horizontal, 1);
+        t.set_page(message("new"));
+        t.clamp_horizontal(9);
+        assert_eq!(t.horizontal, 0);
+    }
+
+    #[test]
+    fn builtin_drops_page_work_and_restores_history_before_a_pending_back() {
+        let mut tab = Tab::home(7, "test");
+        for url in ["first", "second"] {
+            tab.navigate(url.into(), None);
+            tab.accept(tab.generation, Ok(message("loaded")));
+        }
+        tab.scroll = 12;
+        tab.horizontal = 4;
+        tab.navigate("first".into(), Some(0));
+        let old = tab.generation;
+        tab.busy = true;
+        tab.outstanding = 2;
+        tab.reflow = Some(70);
+        tab.deferred = Some(After::Navigate("stale".into(), "first".into()));
+        tab.show_builtin(message("Bookmarks"));
+        assert_eq!(tab.id, 7);
+        assert_eq!(tab.history, ["first", "second"]);
+        assert_eq!(tab.position, 1);
+        assert_eq!(tab.left_at["second"], 12);
+        assert!(!tab.accept(old, Ok(message("late"))));
+        assert!(!tab.loading && !tab.busy && tab.url.is_empty());
+        assert!(tab.reflow.is_none() && tab.deferred.is_none());
+        assert_eq!((tab.scroll, tab.horizontal, tab.outstanding), (0, 0, 0));
+        assert!(tab.link_url("relative").is_err());
+        assert!(tab.link_url("https://example.test").is_ok());
+    }
+
+    #[test]
     fn stale_response_cannot_replace_new_navigation() {
         let mut t = Tab::home(1, "test");
-        t.navigate("https://one.test".into(), true);
+        t.navigate("https://one.test".into(), None);
         let old = t.generation;
-        t.navigate("https://two.test".into(), true);
+        t.navigate("https://two.test".into(), None);
         assert!(!t.accept(old, Ok(message("stale"))));
         assert!(t.loading);
         assert!(!t.page.text().contains("stale"));
@@ -2976,22 +2917,10 @@ mod tests {
     fn new_navigation_truncates_forward_history() {
         let mut t = Tab::home(1, "test");
         for url in ["one", "two", "three"] {
-            t.navigate(url.into(), true);
+            t.navigate(url.into(), None);
         }
         t.position = 0;
-        t.navigate("four".into(), true);
+        t.navigate("four".into(), None);
         assert_eq!(t.history, vec!["one", "four"]);
-    }
-    #[test]
-    fn find_wraps_and_handles_missing_text() {
-        let mut t = Tab::home(1, "test");
-        t.page = message("Alpha\nbeta\nALPHA");
-        let mut status = String::new();
-        find(&mut t, "alpha", true, &mut status);
-        assert_eq!(t.scroll, 2);
-        find(&mut t, "alpha", true, &mut status);
-        assert_eq!(t.scroll, 0);
-        find(&mut t, "missing", true, &mut status);
-        assert!(status.contains("No match"));
     }
 }
