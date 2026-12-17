@@ -113,72 +113,90 @@ fn disabled(control: ElementRef<'_>) -> bool {
             !legend.is_some_and(|legend| control.ancestors().any(|a| a.id() == legend.id()))
         })
 }
+pub(crate) fn enabled_option(option: ElementRef<'_>) -> bool {
+    option.attr("disabled").is_none()
+        && !option
+            .parent()
+            .and_then(ElementRef::wrap)
+            .is_some_and(|parent| {
+                parent.value().name() == "optgroup" && parent.attr("disabled").is_some()
+            })
+}
+
+pub(crate) fn parse_field(child: ElementRef<'_>) -> Field {
+    let clean = crate::engine::safe_text;
+    let e = child.value();
+    let tag = e.name();
+    let kind = if tag == "input" {
+        e.attr("type").unwrap_or("text").to_ascii_lowercase()
+    } else if tag == "button" {
+        e.attr("type").unwrap_or("submit").into()
+    } else {
+        tag.into()
+    };
+    let mut options = Vec::new();
+    let mut value = if tag == "textarea" {
+        child.text().collect()
+    } else {
+        e.attr("value")
+            .unwrap_or(if matches!(kind.as_str(), "checkbox" | "radio") {
+                "on"
+            } else {
+                ""
+            })
+            .into()
+    };
+    if tag == "select" {
+        let allow_default = e.attr("multiple").is_none()
+            && e.attr("data-metis-no-selection").is_none()
+            && e.attr("size")
+                .and_then(|v| v.parse::<u32>().ok())
+                .unwrap_or(1)
+                <= 1;
+        for option in child
+            .select(&Selector::parse("option").expect("static selector"))
+            .filter(|node| crate::html_tree::active(*node))
+            .filter(|o| enabled_option(*o))
+            .take(256)
+        {
+            let label = crate::html_tree::text(option);
+            let text = label.split_ascii_whitespace().collect::<Vec<_>>().join(" ");
+            let val = option.value().attr("value").unwrap_or(&text).to_owned();
+            let label = option.value().attr("label").unwrap_or(&text);
+            if (allow_default && options.is_empty()) || option.value().attr("selected").is_some() {
+                value = val.clone();
+            }
+            options.push((clean(&val), clean(label)));
+        }
+    }
+    Field {
+        node_id: e.attr("data-metis-node-id").and_then(|v| v.parse().ok()),
+        name: clean(e.attr("name").unwrap_or("")),
+        label: clean(
+            e.attr("aria-label")
+                .or_else(|| e.attr("placeholder"))
+                .or_else(|| e.attr("name"))
+                .unwrap_or(&kind),
+        ),
+        kind: kind.clone(),
+        value: clean(&value),
+        checked: e.attr("checked").is_some(),
+        disabled: disabled(child),
+        required: e.attr("required").is_some(),
+        readonly: e.attr("readonly").is_some()
+            && matches!(tag, "input" | "textarea")
+            && !matches!(kind.as_str(), "checkbox" | "radio" | "hidden" | "file"),
+        options,
+    }
+}
 pub fn parse(element: ElementRef<'_>) -> Form {
     let clean = |s: &str| crate::engine::safe_text(s);
-    let mut fields = Vec::new();
-    for child in element
+    let fields = element
         .select(&Selector::parse("input,textarea,select,button").expect("static selector"))
         .filter(|node| crate::html_tree::active(*node))
         .take(256)
-    {
-        let e = child.value();
-        let tag = e.name();
-        let kind = if tag == "input" {
-            e.attr("type").unwrap_or("text").to_ascii_lowercase()
-        } else if tag == "button" {
-            e.attr("type").unwrap_or("submit").into()
-        } else {
-            tag.into()
-        };
-        let mut options = Vec::new();
-        let mut value = if tag == "textarea" {
-            child.text().collect()
-        } else {
-            e.attr("value")
-                .unwrap_or(if matches!(kind.as_str(), "checkbox" | "radio") {
-                    "on"
-                } else {
-                    ""
-                })
-                .into()
-        };
-        if tag == "select" {
-            let mut selected = false;
-            for option in child
-                .select(&Selector::parse("option").expect("static selector"))
-                .filter(|node| crate::html_tree::active(*node))
-                .filter(|o| o.value().attr("disabled").is_none())
-                .take(256)
-            {
-                let label = crate::html_tree::text(option);
-                let val = option.value().attr("value").unwrap_or(&label).to_owned();
-                if options.is_empty() || (!selected && option.value().attr("selected").is_some()) {
-                    value = val.clone();
-                }
-                selected |= option.value().attr("selected").is_some();
-                options.push((clean(&val), clean(&label)));
-            }
-        }
-        fields.push(Field {
-            node_id: e.attr("data-metis-node-id").and_then(|v| v.parse().ok()),
-            name: clean(e.attr("name").unwrap_or("")),
-            label: clean(
-                e.attr("aria-label")
-                    .or_else(|| e.attr("placeholder"))
-                    .or_else(|| e.attr("name"))
-                    .unwrap_or(&kind),
-            ),
-            kind: kind.clone(),
-            value: clean(&value),
-            checked: e.attr("checked").is_some(),
-            disabled: disabled(child),
-            required: e.attr("required").is_some(),
-            readonly: e.attr("readonly").is_some()
-                && matches!(tag, "input" | "textarea")
-                && !matches!(kind.as_str(), "checkbox" | "radio" | "hidden" | "file"),
-            options,
-        });
-    }
+        .map(parse_field)
+        .collect();
     let method = element
         .value()
         .attr("method")

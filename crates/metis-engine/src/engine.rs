@@ -512,7 +512,13 @@ fn select_text(element: ElementRef<'_>) -> String {
         chosen
             .last()
             .copied()
-            .or_else(|| options().next())
+            .or_else(|| {
+                if element.value().attr("data-metis-no-selection").is_some() {
+                    None
+                } else {
+                    options().find(|option| crate::forms::enabled_option(*option))
+                }
+            })
             .map(label)
             .unwrap_or_default()
     };

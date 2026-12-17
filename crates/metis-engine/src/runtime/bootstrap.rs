@@ -93,6 +93,8 @@ pub(super) fn install<'js>(
         .set("__metisCharacterDataFactory", character_data)?;
     let computed: rquickjs::Function = ctx.eval(include_str!("computed_style.js"))?;
     ctx.globals().set("__metisComputedStyleFactory", computed)?;
+    let controls: rquickjs::Function = ctx.eval(include_str!("form_controls.js"))?;
+    ctx.globals().set("__metisFormControlsFactory", controls)?;
     let styles: rquickjs::Function = ctx.eval(include_str!("style.js"))?;
     ctx.globals().set("__metisStyleFactory", styles)?;
     Session::ensure_budget(deadline).context("DOM factory bootstrap failed")?;

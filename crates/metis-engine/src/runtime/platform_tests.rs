@@ -409,3 +409,60 @@ fn document_and_window_expose_the_properties_trackers_read() {
     let text = crate::engine::render(&html, 100).unwrap().text();
     assert!(text.contains("Document properties verified"), "{text}");
 }
+
+#[test]
+fn option_lists_and_form_controls_follow_the_current_dom() {
+    let text = run(&format!(
+        r#"
+        const form=document.createElement('form');form.id='test';document.body.append(form);
+        const select=document.createElement('select');select.name='language';form.append(select);
+        const controls=form.elements, options=select.options, selected=select.selectedOptions;
+        check(controls instanceof HTMLFormControlsCollection,true);
+        check(options instanceof HTMLOptionsCollection,true);
+        check(options instanceof HTMLCollection,true);
+        check(controls.language,select);check(select.form,form);check(controls.item(1),null);
+        const vi=new Option('Tiếng Việt','vi'),en=document.createElement('option');
+        const defaultOnly=new Option('Default','',true);
+        check(defaultOnly.defaultSelected,true);check(defaultOnly.selected,false);
+        const currentOnly=new Option('Current','',false,true);
+        check(currentOnly.defaultSelected,false);check(currentOnly.selected,true);
+        en.text='English';en.id='english';en.value='en';
+        select.add(vi);options.add(en,0);
+        check(select.options,options);check(options.length,2);check(options[0],en);
+        check(select.namedItem('english'),en);check(selected.item(0),en);check(select.value,'en');
+        options.selectedIndex=1;check(vi.selected,true);check(selected[0],vi);check(vi.form,form);
+        check(new FormData(form).get('language'),'vi');
+        const group=document.createElement('optgroup');select.add(group);group.append(vi);
+        select.add(new Option('Français','fr'),vi);check(vi.index,2);
+        select.remove(0);check(select.selectedIndex,1);check(select.isConnected,true);
+        options.remove(0);check([...options].length,1);check(select.value,'vi');
+        const extra=document.createElement('input');extra.setAttribute('form','test');document.body.append(extra);
+        check(controls[1],extra);extra.remove();check(form.length,1);
+        select.selectedIndex=-1;check(selected.length,0);check(select.value,'');
+        select.selectedIndex=0;
+        fails('NotFoundError',()=>select.add(new Option(),new Option()));
+        fails('TypeError',()=>select.add(document.createElement('div')));
+        fails('IndexSizeError',()=>{{select.length=10001;}});
+        check(select.length,1);check(typeof __metisFormControlsFactory,'undefined');
+        {DONE}
+    "#
+    ));
+    assert!(
+        text.contains("Tiếng Việt") && text.contains("verified"),
+        "{text}"
+    );
+}
+
+#[test]
+fn removing_select_without_an_index_removes_the_control_itself() {
+    let text = run(&format!(
+        r#"
+        const s=document.createElement('select');document.body.append(s);
+        s.options.length=2;check(s.length,2);
+        s.remove(-1);check(s.length,2);s.length=1;check(s.options.length,1);
+        s.remove();check(s.isConnected,false);check(s.length,1);
+        {DONE}
+    "#
+    ));
+    assert!(text.contains("verified"));
+}

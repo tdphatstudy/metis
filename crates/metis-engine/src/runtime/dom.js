@@ -1,5 +1,6 @@
 (() => {
   'use strict';
+  const formControlsFactory=globalThis.__metisFormControlsFactory;delete globalThis.__metisFormControlsFactory;
   const computedStyleFactory=globalThis.__metisComputedStyleFactory;delete globalThis.__metisComputedStyleFactory;
   const styleAttributesAllowed=globalThis.__metisStyleAttributesAllowed;delete globalThis.__metisStyleAttributesAllowed;
   const fetchFactory=globalThis.__metisFetchFactory;delete globalThis.__metisFetchFactory;
@@ -554,8 +555,9 @@
       else if(this.tag==='select'){
         let found=false;
         for(const option of collectElements(this,node=>isHTML(node,'option'))){
-          if(!found && optionValue(option)===value){option.setAttribute('selected','');found=true;}
-          else option.removeAttribute('selected');
+          const chosen=!found && optionValue(option)===value;
+          setChoice(option,chosen);
+          found ||= chosen;
         }
         noSelection.set(this,!found);
       }else this.setAttribute('value',value);
@@ -1613,13 +1615,17 @@
     }
     return false;
   }
-  const noSelection=new PrivateWeakMap();
+  const noSelection=new PrivateWeakMap(),choiceState=new PrivateWeakMap();
+  function setChoice(node,chosen){
+    choiceState.set(node,chosen);
+    styleVersion++;
+  }
   const optionValue=option=>option.attrs.value??option.textContent.replace(/[\t\n\f\r ]+/g,' ').replace(/^ | $/g,'');
   const enabledOption=option=>!ownProperty(option.attrs,'disabled') &&
     !(isHTML(parentOf(option),'optgroup') && ownProperty(parentOf(option).attrs,'disabled'));
   function selectedOptions(select){
     const options=collectElements(select,node=>isHTML(node,'option'));
-    const selected=options.filter(option=>ownProperty(option.attrs,'selected'));
+    const selected=options.filter(option=>choiceState.get(option)??ownProperty(option.attrs,'selected'));
     if(ownProperty(select.attrs,'multiple'))return selected;
     if(selected.length)return selected.slice(-1);
     if(Number(select.attrs.size)>1 || noSelection.get(select))return [];
@@ -1629,20 +1635,25 @@
   defineProperty(htmlElements.classes.HTMLOptionElement.prototype,'selected',{
     enumerable:true,configurable:true,
     get(){
-      elementName(this);
+      if(!isHTML(this,'option'))throw new TypeError('Expected an option');
       const select=this.closest('select');
-      return select ? selectedOptions(select).includes(this) : ownProperty(this.attrs,'selected');
+      return select ? selectedOptions(select).includes(this) : choiceState.get(this)??ownProperty(this.attrs,'selected');
     },
     set(value){
-      elementName(this);
+      if(!isHTML(this,'option'))throw new TypeError('Expected an option');
       const select=this.closest('select');
       if(select && !ownProperty(select.attrs,'multiple')){
-        if(value)for(const option of collectElements(select,node=>isHTML(node,'option') && node!==this))option.removeAttribute('selected');
+        if(value)for(const option of collectElements(select,node=>isHTML(node,'option') && node!==this))setChoice(option,false);
         if(value || this.selected)noSelection.set(select,!value);
       }
-      if(value)this.setAttribute('selected','');else this.removeAttribute('selected');
+      setChoice(this,!!value);
     },
   });
+  Object.assign(globalThis,formControlsFactory(htmlElements.classes,{
+    isHTML,collect:collectElements,parent:parentOf,formOf,selectedOptions,inputType,root:rootOf,
+    string:domString,fail,noSelection,setChoice,WeakMap:PrivateWeakMap,insert:insertInternal,detach:detachNode,
+    isElement:node=>elementNames.has(node),makeOption:()=>makeNode(elementData(HTML_NS,'option'),document),
+  }));
   function collectFormEntries(form,submitter,append){
     if(!isHTML(form,'form'))throw new TypeError('Expected an HTML form');
     if(submitter!=null){
@@ -1966,7 +1977,7 @@
   }
   // Query results are arrays, so the collection constructors only need to answer instanceof for them and
   // accept the prototype polyfills pages install (NodeList.prototype.forEach=Array.prototype.forEach).
-  for(const name of ['NodeList','HTMLCollection']){
+  for(const name of ['NodeList']){
     const ctor=function(){throw new TypeError('Illegal constructor');};
     Object.defineProperty(ctor,'name',{value:name});
     Object.defineProperty(ctor,Symbol.hasInstance,{value:value=>Array.isArray(value)});
@@ -2215,6 +2226,15 @@
           data.text=name?'':node.text;
           if(frame.click && node.tag==='a')data.clickable=true;
           data.attrs=node.attrs;data.attribute_namespaces=attributeNamespaces.get(node);
+          if(node.tag==='option' && choiceState.has(node)){
+            data.attrs=assignObject(createObject(null),node.attrs);
+            if(choiceState.get(node))data.attrs.selected='';
+            else delete data.attrs.selected;
+          }
+          if(node.tag==='select' && noSelection.get(node)){
+            data.attrs=assignObject(createObject(null),node.attrs);
+            data.attrs['data-metis-no-selection']='';
+          }
           if(replacement){
             data.tag=replacement;data.namespace=null;data.prefix=null;
             data.attrs=createObject(null);data.attribute_namespaces=undefined;
