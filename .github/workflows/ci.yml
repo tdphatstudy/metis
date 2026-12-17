@@ -80,7 +80,14 @@ jobs:
           fi
       - run: cargo fetch --locked
       - run: python3 tests/oci_transport.py
+      - uses: actions/cache@v4
+        with:
+          path: .validation-cache/linux/blobs
+          key: oci-linux-amd64-debian-${{ hashFiles('scripts/linux-images.json') }}
       - run: python3 scripts/linux_validation.py build debian
+        env:
+          METIS_REGISTRY_USER: ${{ secrets.METIS_REGISTRY_USER }}
+          METIS_REGISTRY_TOKEN: ${{ secrets.METIS_REGISTRY_TOKEN }}
       - run: python3 scripts/package.py --binary .validation-cache/linux/debian/target/release/metis
       - uses: actions/upload-artifact@v4
         with:
@@ -106,7 +113,14 @@ jobs:
           if test -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns; then
             sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           fi
+      - uses: actions/cache@v4
+        with:
+          path: .validation-cache/linux/blobs
+          key: oci-linux-amd64-${{ matrix.image }}-${{ hashFiles('scripts/linux-images.json') }}
       - run: python3 scripts/linux_validation.py prepare ${{ matrix.image }}
+        env:
+          METIS_REGISTRY_USER: ${{ secrets.METIS_REGISTRY_USER }}
+          METIS_REGISTRY_TOKEN: ${{ secrets.METIS_REGISTRY_TOKEN }}
       - run: python3 scripts/test_distros.py ${{ matrix.image }}
       - uses: actions/upload-artifact@v4
         with:

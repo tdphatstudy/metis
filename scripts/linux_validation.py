@@ -3,6 +3,12 @@
 No Docker daemon, host-root package install, or privileged container is required.
 """
 import argparse
+import base64
+import email.utils
+import re
+import sys
+import tempfile
+import time
 import hashlib
 import json
 import os
@@ -16,6 +22,7 @@ import urllib.error
 
 REPO=Path(__file__).resolve().parents[1]
 CACHE=Path(os.environ.get('METIS_LINUX_CACHE',str(REPO/'.validation-cache/linux')))
+PINS=Path(__file__).with_name('linux-images.json')
 IMAGES={'debian':'library/debian:bookworm-slim','ubuntu':'library/ubuntu:24.04','fedora':'library/fedora:latest','arch':'library/archlinux:base'}
 ACCEPT=', '.join(['application/vnd.oci.image.index.v1+json','application/vnd.docker.distribution.manifest.list.v2+json','application/vnd.oci.image.manifest.v1+json','application/vnd.docker.distribution.manifest.v2+json'])
 class RegistryRedirect(urllib.request.HTTPRedirectHandler):
@@ -31,7 +38,31 @@ class RegistryRedirect(urllib.request.HTTPRedirectHandler):
 
 def get(url,headers=None):
     request=urllib.request.Request(url,headers={'User-Agent':'metis-validation/0.1','Cache-Control':'no-cache',**(headers or {})})
-    return urllib.request.build_opener(RegistryRedirect()).open(request,timeout=60)
+    opener = urllib.request.build_opener(RegistryRedirect())
+    for attempt in range(5):
+        try:
+            return opener.open(request, timeout=60)
+        except urllib.error.HTTPError as error:
+            if attempt == 4 or error.code not in (408, 429, 500, 502, 503, 504):
+                raise
+            delay = 2 ** (attempt + 1)
+            retry = error.headers.get('Retry-After', '')
+            if retry.isdigit():
+                delay = int(retry)
+            elif retry:
+                try:
+                    delay = max(0, email.utils.parsedate_to_datetime(retry).timestamp() - time.time())
+                except (TypeError, ValueError, OverflowError):
+                    pass
+            if delay > 120:
+                raise
+            error.close()
+            print(f'Registry returned HTTP {error.code}, retrying in {delay:.1f}s', file=sys.stderr)
+        except (urllib.error.URLError, TimeoutError):
+            if attempt == 4:
+                raise
+            delay = 2 ** (attempt + 1)
+        time.sleep(delay)
 
 def remove(path):
     if path.is_symlink() or path.is_file():path.unlink()
@@ -78,43 +109,106 @@ def extract_layer(archive,root):
         for path,target in hardlinks:
             remove(path);os.link(target,path)
 
-def pull(name):
-    reference=IMAGES[name];repository,tag=reference.rsplit(':',1)
-    root=CACHE/name/'root';record=CACHE/name/'image.json'
-    if record.exists():return json.loads(record.read_text())
-    CACHE.mkdir(parents=True,exist_ok=True)
-    token=json.load(get('https://auth.docker.io/token?service=registry.docker.io&scope=repository:'+repository+':pull'))['token']
-    headers={'Authorization':'Bearer '+token,'Accept':ACCEPT}
+def registry_headers(repository):
+    headers = {}
+    user, password = os.environ.get('METIS_REGISTRY_USER'), os.environ.get('METIS_REGISTRY_TOKEN')
+    if user and password:
+        encoded = base64.b64encode(f'{user}:{password}'.encode()).decode('ascii')
+        headers['Authorization'] = 'Basic ' + encoded
+    url = 'https://auth.docker.io/token?service=registry.docker.io&scope=repository:' + repository + ':pull'
+    with get(url, headers) as response:
+        token = json.load(response)['token']
+    return {'Authorization': 'Bearer ' + token, 'Accept': ACCEPT}
+
+
+def resolve(name):
+    """Refresh an image pin explicitly. Ordinary pulls need only the layer digests."""
+    reference = IMAGES[name]
+    repository, tag = reference.rsplit(':', 1)
+    headers = registry_headers(repository)
+
     def manifest(reference):
-        with get(f'https://registry-1.docker.io/v2/{repository}/manifests/{reference}',headers) as response:
-            raw=response.read();digest='sha256:'+hashlib.sha256(raw).hexdigest()
-            if reference.startswith('sha256:') and digest!=reference:raise ValueError('OCI manifest digest mismatch')
-            return json.loads(raw),digest
-    index,index_digest=manifest(tag)
+        with get(f'https://registry-1.docker.io/v2/{repository}/manifests/{reference}', headers) as response:
+            raw = response.read()
+        digest = 'sha256:' + hashlib.sha256(raw).hexdigest()
+        if reference.startswith('sha256:') and digest != reference:
+            raise ValueError('OCI manifest digest mismatch')
+        return json.loads(raw), digest
+
+    index, index_digest = manifest(tag)
     if 'manifests' in index:
-        platform=next(m for m in index['manifests'] if m.get('platform',{}).get('architecture')=='amd64' and m.get('platform',{}).get('os')=='linux')
-        image,digest=manifest(platform['digest'])
-    else:image,digest=index,index_digest
-    remove(root);root.mkdir(parents=True)
-    blobs=CACHE/'blobs';blobs.mkdir(exist_ok=True)
-    for layer in image['layers']:
-        expected=layer['digest'];algorithm,hex_digest=expected.split(':',1)
-        if algorithm!='sha256':raise ValueError('Unsupported digest algorithm')
-        archive=blobs/hex_digest
-        if not archive.exists():
-            temporary=archive.with_suffix('.tmp');hasher=hashlib.sha256()
-            print(f'{name}: downloading {expected} ({layer["size"]} bytes)',flush=True)
-            with get(f'https://registry-1.docker.io/v2/{repository}/blobs/{expected}',headers) as source,temporary.open('wb') as dest:
-                while chunk:=source.read(1024*1024):hasher.update(chunk);dest.write(chunk)
-            if hasher.hexdigest()!=hex_digest:temporary.unlink();raise ValueError('OCI layer digest mismatch')
-            temporary.rename(archive)
-        elif hashlib.sha256(archive.read_bytes()).hexdigest()!=hex_digest:raise ValueError('Cached layer digest mismatch')
-        extract_layer(archive,root)
+        platform = next(m for m in index['manifests']
+                        if m.get('platform', {}).get('architecture') == 'amd64'
+                        and m.get('platform', {}).get('os') == 'linux')
+        image, digest = manifest(platform['digest'])
+    else:
+        image, digest = index, index_digest
+    return {'reference': reference, 'index_digest': index_digest, 'manifest_digest': digest,
+            'layers': [layer['digest'] for layer in image['layers']]}
+
+
+def pin(name):
+    metadata = json.loads(PINS.read_text())[name]
+    if metadata['reference'] != IMAGES[name] or not metadata['layers']:
+        raise ValueError(f'Invalid pinned image for {name}')
+    for digest in [metadata['manifest_digest'], metadata['index_digest'], *metadata['layers']]:
+        if not re.fullmatch('sha256:[0-9a-f]{64}', digest):
+            raise ValueError('Invalid digest in image pin')
+    return metadata
+
+
+def layer_files(name, metadata):
+    repository = IMAGES[name].rsplit(':', 1)[0]
+    blobs = CACHE / 'blobs'
+    blobs.mkdir(parents=True, exist_ok=True)
+    headers = None
+    for expected in metadata['layers']:
+        hex_digest = expected.split(':')[1]
+        archive = blobs / hex_digest
+        if archive.is_symlink():
+            raise ValueError('Refusing symlink in layer cache')
+        if archive.exists():
+            with archive.open('rb') as source:
+                digest = hashlib.file_digest(source, 'sha256').hexdigest()
+            if digest != hex_digest:
+                raise ValueError('Cached layer digest mismatch')
+        else:
+            if headers is None:
+                headers = registry_headers(repository)
+            print(f'{name}: downloading {expected}', flush=True)
+            with tempfile.TemporaryDirectory(dir=blobs) as directory:
+                temporary = Path(directory) / 'layer'
+                hasher = hashlib.sha256()
+                url = f'https://registry-1.docker.io/v2/{repository}/blobs/{expected}'
+                with get(url, headers) as source, temporary.open('wb') as dest:
+                    while chunk := source.read(1024 * 1024):
+                        hasher.update(chunk)
+                        dest.write(chunk)
+                if hasher.hexdigest() != hex_digest:
+                    raise ValueError('OCI layer digest mismatch')
+                temporary.replace(archive)
+        yield archive
+
+
+def pull(name):
+    root = CACHE / name / 'root'
+    record = CACHE / name / 'image.json'
+    metadata = pin(name)
+    if record.exists() and root.is_dir():
+        existing = json.loads(record.read_text())
+        if existing != metadata:
+            print(f'{name}: using previously prepared image {existing["manifest_digest"]}. '
+                  'Set METIS_LINUX_CACHE to a fresh directory to use the current pin.', file=sys.stderr)
+        return existing
+    archives = list(layer_files(name, metadata))
+    remove(root)
+    root.mkdir(parents=True)
+    for archive in archives:
+        extract_layer(archive, root)
     (root/'etc').mkdir(exist_ok=True)
     remove(root/'etc/resolv.conf');shutil.copyfile('/etc/resolv.conf',root/'etc/resolv.conf')
     (root/'etc/hosts').write_text('127.0.0.1 localhost\n::1 localhost\n')
     for path in ['dev','proc','tmp','app','toolchain','cargo','buildtarget']: (root/path).mkdir(exist_ok=True)
-    metadata={'reference':reference,'index_digest':index_digest,'manifest_digest':digest,'layers':[l['digest'] for l in image['layers']]}
     record.write_text(json.dumps(metadata,indent=2)+'\n')
     return metadata
 
@@ -162,10 +256,11 @@ def prepare(name):
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action',choices=['pull','prepare','build','run'])
+    parser.add_argument('action',choices=['resolve','pull','prepare','build','run'])
     parser.add_argument('image',choices=list(IMAGES))
     parser.add_argument('arguments',nargs=argparse.REMAINDER)
     args=parser.parse_args()
+    if args.action=='resolve':print(json.dumps(resolve(args.image),indent=2));return
     if args.action=='pull':print(json.dumps(pull(args.image),indent=2));return
     if args.action=='prepare':prepare(args.image);return
     if args.action=='build':

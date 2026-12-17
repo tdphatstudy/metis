@@ -1,0 +1,35 @@
+{
+  "debian": {
+    "reference": "library/debian:bookworm-slim",
+    "index_digest": "sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e",
+    "manifest_digest": "sha256:311f7a192fd9a92b165a86b32fa3aae9005b11849bfb1db2d4fd784559ee464f",
+    "layers": [
+      "sha256:b1dd3d113aab1041fd80cc61d9db7ffbc058f756bf46fc149a0d9aa8b85935f4"
+    ]
+  },
+  "ubuntu": {
+    "reference": "library/ubuntu:24.04",
+    "index_digest": "sha256:b70dd3c4c01054b2d52f59986b17a9b070612a0a8eee1bc8a8dde885bd120e18",
+    "manifest_digest": "sha256:2cdbdced2e493da98397988c0b9d4da21e8d4e4294a9bda51ee17d2df95e246a",
+    "layers": [
+      "sha256:973cd1c1109b3f09e66de7df94ff94586a69c1363c6fa3ceee2dc99f975cdd55"
+    ]
+  },
+  "fedora": {
+    "reference": "library/fedora:latest",
+    "index_digest": "sha256:a7d72ba2745b100a3351087472e5ee7b2450af7cf331e7673007e3817612839c",
+    "manifest_digest": "sha256:53d138f25f6738257c78553d51369b662efc0e0eb1cd1556a2fe0ad5a115be88",
+    "layers": [
+      "sha256:8e1cce5a4d4b849ae031c4df12641ca7150463010f40f0bff556209a8e3963c6"
+    ]
+  },
+  "arch": {
+    "reference": "library/archlinux:base",
+    "index_digest": "sha256:41533ff3bb032b592d715e3b9cb77853bb2135778af096eb618cec6e80eac08c",
+    "manifest_digest": "sha256:02487d5634a88ef78f93874fa4008dfd60c20cd785cb7dccb0757b130cf49662",
+    "layers": [
+      "sha256:b5148c52040d61e0d5c0dc280c73f62c084004cbd4830e2af4fbe77f80a0bc4d",
+      "sha256:388afbf03cc33d9c9048b67e4ba8d8f44e6c97effec1188cbbe34b7a685c7848"
+    ]
+  }
+}

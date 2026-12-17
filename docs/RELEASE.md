@@ -19,6 +19,8 @@ python3 scripts/linux_validation.py build debian
 python3 scripts/package.py --binary .validation-cache/linux/debian/target/release/metis
 ```
 
+Fresh userspaces use the reviewed linux/amd64 manifests and layer hashes in `scripts/linux-images.json`. Run `python3 scripts/linux_validation.py resolve fedora` (or another image name) to look up a new pin before updating the file. A prepared directory keeps its recorded image. Set `METIS_LINUX_CACHE` to a fresh directory to test a new pin. CI caches compressed layers only. A cache hit rechecks each SHA-256 without a registry request. A cold pull downloads by digest, with bounded retries for rate limiting and transient errors. The optional `METIS_REGISTRY_USER` and `METIS_REGISTRY_TOKEN` secrets authenticate the Docker Hub token request. Public pulls work without credentials.
+
 The rootless helper verifies OCI layer digests and uses the Debian 12 compiler userspace with the host Rust toolchain. It requires Bubblewrap and working nested user namespaces. Package construction records the binary hash, source fingerprint, lockfile hash and compiler. Its source allowlist excludes profiles, temporary SSH keys, caches and build outputs. Packaging alone does not establish release readiness.
 
 ## Acceptance gates
