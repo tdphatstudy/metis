@@ -98,6 +98,25 @@
   // Text controls use UTF-16 offsets, independent of terminal cell widths.
   const selections=dom.selections;
   const inputType=Object.getOwnPropertyDescriptor(classes.HTMLInputElement.prototype,'type').get;
+  // A terminal cannot drive a file chooser, so `files` is always an empty, read-only list.
+  const fileListToken=create(null),emptyFileLists=new WeakMap();
+  class FileList{
+    constructor(token){if(token!==fileListToken)throw new TypeErrorClass('Illegal constructor');}
+    get length(){return 0;}
+    item(index){if(arguments.length<1)throw new TypeErrorClass('FileList.item requires an index');return null;}
+    [Symbol.iterator](){return [][Symbol.iterator]();}
+  }
+  define(FileList.prototype,Symbol.toStringTag,{value:'FileList',configurable:true});
+  define(classes.HTMLInputElement.prototype,'files',{
+    get(){
+      check(this,'HTMLInputElement');
+      if(apply(inputType,this,[])!=='file')return null;
+      let list=emptyFileLists.get(this);
+      if(!list){list=new FileList(fileListToken);emptyFileLists.set(this,list);}
+      return list;
+    },
+    enumerable:true,configurable:true,
+  });
   function selection(node,name,write=false){
     check(node,name);
     const input=name==='HTMLInputElement';
@@ -254,5 +273,5 @@
     get(){check(this,'HTMLAnchorElement');return apply(dom.textGet,this,[]);},
     set(value){check(this,'HTMLAnchorElement');apply(dom.textSet,this,[dom.domString(value)]);},
   });
-  return {classes,type,validName,valueChanged};
+  return {classes,FileList,type,validName,valueChanged};
 })

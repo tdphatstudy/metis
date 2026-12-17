@@ -1,8 +1,8 @@
 //! Requests made by page scripts. Admission happens on the broker's thread; the
 //! transfer runs on its own, so a slow answer holds up neither the page nor the UI.
 use super::{
-    cors_grants, http_url, needs_preflight, preflight_grants, resource_encoding, Broker, Exchange,
-    ScriptPost,
+    cors_grants, http_url, needs_preflight, preflight_grants, private_network_blocked,
+    resource_encoding, Broker, Exchange, ScriptPost,
 };
 use crate::protocol::{
     ScriptHttpRequest, ScriptHttpResult, MODULE_LOADS_PER_DOCUMENT, SCRIPT_HTTP_IDS,
@@ -276,7 +276,8 @@ impl Broker {
             || (cross_origin
                 && ((!request.allow_cors && !embedding)
                     || !matches!(request.method.as_str(), "GET" | "HEAD")
-                    || (document.scheme() == "https" && target.scheme() != "https")))
+                    || (document.scheme() == "https" && target.scheme() != "https")
+                    || private_network_blocked(&document, &target)))
         {
             bail!("Script HTTP target blocked");
         }

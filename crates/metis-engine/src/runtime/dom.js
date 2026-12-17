@@ -5,6 +5,7 @@
   const fetchFactory=globalThis.__metisFetchFactory;delete globalThis.__metisFetchFactory;
   const styleSheetFactory=globalThis.__metisStyleSheetFactory;delete globalThis.__metisStyleSheetFactory;
   const blobFactory=globalThis.__metisBlobFactory;delete globalThis.__metisBlobFactory;
+  const animationsFactory=globalThis.__metisAnimationsFactory;delete globalThis.__metisAnimationsFactory;
   const urlSearchParamsFactory=globalThis.__metisURLSearchParamsFactory;delete globalThis.__metisURLSearchParamsFactory;
   const urlParserFactory=globalThis.__metisURLParserFactory;delete globalThis.__metisURLParserFactory;
   const urlMappingTable=globalThis.__metisURLMappingTable;delete globalThis.__metisURLMappingTable;
@@ -132,6 +133,8 @@
   const owners=new PrivateWeakMap(),documents=new PrivateWeakMap(),implementations=new PrivateWeakMap(),inlineHandlers=new PrivateWeakMap();
   const shadowRoots=new PrivateWeakMap(),shadowHosts=new PrivateWeakMap();
   const composedParent=node=>parentOf(node)??shadowHosts.get(node)??null;
+  const treeRanks=new PrivateWeakMap();let treeRankCount=0;
+  function treeRank(root){let rank=treeRanks.get(root);if(rank===undefined){rank=++treeRankCount;treeRanks.set(root,rank);}return rank;}
   function rootOf(node,composed=false){
     const parent=composed?composedParent:parentOf;
     for(let next=parent(node);next;next=parent(node))node=next;
@@ -466,6 +469,23 @@
     isSameNode(other){nodeCheck(this);if(other!=null && !(other instanceof Node))throw new TypeError('Expected Node');return other===this;}
     isEqualNode(other){nodeCheck(this);if(other==null)return false;if(!(other instanceof Node))throw new TypeError('Expected Node');return equalNodes(this,other);}
     hasChildNodes() { return childrenOf(this).length>0; }
+    compareDocumentPosition(other){
+      nodeCheck(this);
+      if(!(other instanceof Node))throw new TypeError('Expected Node');
+      nodeCheck(other);
+      if(other===this)return 0;
+      const chain=node=>{const path=[];for(let next=node;next;next=parentOf(next))path.push(next);return path;};
+      const mine=chain(this),theirs=chain(other);
+      const rootA=mine[mine.length-1],rootB=theirs[theirs.length-1];
+      // Nodes of separate trees are ordered by a stable but arbitrary rank, as the spec allows.
+      if(rootA!==rootB)return 1|32|(treeRank(rootA)<treeRank(rootB)?4:2);
+      if(theirs.includes(this))return 4|16;
+      if(mine.includes(other))return 2|8;
+      let i=mine.length-1,j=theirs.length-1;
+      while(i>0 && j>0 && mine[i-1]===theirs[j-1]){i--;j--;}
+      const siblings=childrenOf(mine[i])||[];
+      return siblings.indexOf(theirs[j-1])>siblings.indexOf(mine[i-1])?4:2;
+    }
     contains(other) { if(other==null)return false;if(!(other instanceof Node))throw new TypeError('Expected Node');for(let p=other;p;p=parentOf(p))if(p===this)return true;return false; }
     get textContent() { return [3,4,7,8].includes(this.nodeType)?this.text:[9,10].includes(this.nodeType)?null:childrenOf(this).filter(n=>n.nodeType===1 || n.nodeType===3 || n.nodeType===4).map(n=>n.textContent).join(''); }
     set textContent(value) {
@@ -737,6 +757,10 @@
   methodOf(Element.prototype,'getBoundingClientRect',function getBoundingClientRect(){elementName(this);return new DOMRect();});
   methodOf(Element.prototype,'getClientRects',function getClientRects(){elementName(this);return [];});
   for(const name of ['scrollIntoView','scrollTo','scroll','scrollBy'])methodOf(Element.prototype,name,function(){elementName(this);});
+  const animations=animationsFactory(DOMException,events);
+  methodOf(Element.prototype,'animate',function(keyframes,options){elementName(this);return animations.animate(this,keyframes,options);});
+  methodOf(Element.prototype,'getAnimations',function(){elementName(this);return [];});
+  Object.assign(globalThis,{Animation:animations.Animation,KeyframeEffect:animations.KeyframeEffect});
   for(const name of ['clientTop','clientLeft','clientWidth','clientHeight','scrollWidth','scrollHeight'])defineProperty(Element.prototype,name,{get(){elementName(this);return 0;},enumerable:true,configurable:true});
   for(const name of ['scrollTop','scrollLeft'])defineProperty(Element.prototype,name,{get(){elementName(this);return 0;},set(value){elementName(this);},enumerable:true,configurable:true});
   for(const name of ['offsetTop','offsetLeft','offsetWidth','offsetHeight'])defineProperty(HTMLElement.prototype,name,{get(){elementName(this);return 0;},enumerable:true,configurable:true});
@@ -1434,10 +1458,11 @@
       defineProperty(Type.prototype,name,Object.getOwnPropertyDescriptor(parentNodeMembers,name));
   }
   for(const [Type,name] of [[Node,'Node'],[Element,'Element'],[HTMLElement,'HTMLElement'],[SVGElement,'SVGElement'],[MathMLElement,'MathMLElement'],[Document,'Document'],[DocumentFragment,'DocumentFragment'],[DocumentType,'DocumentType'],[DOMImplementation,'DOMImplementation']])Object.defineProperty(Type.prototype,Symbol.toStringTag,{value:name,configurable:true});
-  for(const [name,value] of Object.entries({ELEMENT_NODE:1,ATTRIBUTE_NODE:2,TEXT_NODE:3,CDATA_SECTION_NODE:4,ENTITY_REFERENCE_NODE:5,ENTITY_NODE:6,PROCESSING_INSTRUCTION_NODE:7,COMMENT_NODE:8,DOCUMENT_NODE:9,DOCUMENT_TYPE_NODE:10,DOCUMENT_FRAGMENT_NODE:11,NOTATION_NODE:12})){
+  for(const [name,value] of Object.entries({ELEMENT_NODE:1,ATTRIBUTE_NODE:2,TEXT_NODE:3,CDATA_SECTION_NODE:4,ENTITY_REFERENCE_NODE:5,ENTITY_NODE:6,PROCESSING_INSTRUCTION_NODE:7,COMMENT_NODE:8,DOCUMENT_NODE:9,DOCUMENT_TYPE_NODE:10,DOCUMENT_FRAGMENT_NODE:11,NOTATION_NODE:12,DOCUMENT_POSITION_DISCONNECTED:1,DOCUMENT_POSITION_PRECEDING:2,DOCUMENT_POSITION_FOLLOWING:4,DOCUMENT_POSITION_CONTAINS:8,DOCUMENT_POSITION_CONTAINED_BY:16,DOCUMENT_POSITION_IMPLEMENTATION_SPECIFIC:32})){
     Object.defineProperty(Node,name,{value,enumerable:true});
     Object.defineProperty(Node.prototype,name,{value,enumerable:true});
   }
+  methodOf(Document.prototype,'getAnimations',function(){documentData(this);return [];});
   const handlerTypes='click dblclick slotchange submit formdata input change keydown keyup keypress focus blur focusin focusout load error DOMContentLoaded mouseover mouseout mousemove mousedown mouseup wheel resize scroll hashchange popstate animationstart animationend animationiteration animationcancel transitionrun transitionstart transitionend transitioncancel'.split(' ');
   events.defineHandlers(Node.prototype,handlerTypes);
   events.defineHandlers(Document.prototype,['visibilitychange']);
@@ -1821,7 +1846,7 @@
   // Frames are not supported, so this window is always the top one.
   for(const name of ['top','parent','frames'])defineProperty(globalThis,name,{get:()=>globalThis,enumerable:true,configurable:true});
   globalThis.Node=Node;globalThis.Element=Element;globalThis.HTMLElement=HTMLElement;globalThis.HTMLTemplateElement=HTMLTemplateElement;globalThis.SVGElement=SVGElement;globalThis.MathMLElement=MathMLElement;globalThis.Event=Event;
-  Object.assign(globalThis,htmlElements.classes);
+  Object.assign(globalThis,htmlElements.classes);globalThis.FileList=htmlElements.FileList;
   globalThis.DOMStringMap=DOMStringMap;
   globalThis.CustomElementRegistry=customs.CustomElementRegistry;defineProperty(globalThis,'customElements',{get:()=>customs.customElements,enumerable:true,configurable:true});
   globalThis.Image=Image;globalThis.Audio=Audio;globalThis.CanvasRenderingContext2D=canvas.CanvasRenderingContext2D;
