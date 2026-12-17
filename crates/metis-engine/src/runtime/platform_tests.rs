@@ -252,3 +252,160 @@ fn element_animate_finishes_at_once_and_reports_it() {
     ));
     assert!(text.contains("verified"), "{text}");
 }
+
+#[test]
+fn element_from_point_finds_nothing_because_the_worker_has_no_pixels() {
+    let source = br#"<div id='host'></div><p id='result'>pending</p><script>
+      const check=(actual,expected)=>{if(actual!==expected)throw new Error(JSON.stringify(actual)+' is not '+JSON.stringify(expected));};
+      check(document.elementFromPoint(10,10),null);
+      check(document.elementsFromPoint(10,10).length,0);
+      const root=document.getElementById('host').attachShadow({mode:'open'});
+      check(root.elementFromPoint(1,2),null);check(root.elementsFromPoint(1,2).length,0);
+      let missing='';try{document.elementFromPoint(1);}catch(error){missing=error.name;}
+      check(missing,'TypeError');
+      let illegal='';try{Document.prototype.elementFromPoint.call({},1,2);}catch(error){illegal=error.name;}
+      check(illegal,'TypeError');
+      document.getElementById('result').textContent='Point lookup verified';
+      </script>"#;
+    let session = Session::new(source, &Default::default()).unwrap();
+    assert!(session.warnings.is_empty(), "{:?}", session.warnings);
+    assert!(crate::engine::render(&session.snapshot().unwrap(), 100)
+        .unwrap()
+        .text()
+        .contains("Point lookup verified"));
+}
+
+#[test]
+fn navigator_reports_the_capabilities_the_worker_really_has() {
+    let source = br#"<p id='result'>pending</p><script>
+      const check=(actual,expected)=>{if(actual!==expected)throw new Error(JSON.stringify(actual)+' is not '+JSON.stringify(expected));};
+      check(navigator.javaEnabled(),false);
+      check(navigator.cookieEnabled,false);
+      check(navigator.onLine,true);
+      check(navigator.webdriver,false);
+      check(navigator.maxTouchPoints,0);
+      check(navigator.hardwareConcurrency,1);
+      check(navigator.doNotTrack,null);
+      check(navigator.pdfViewerEnabled,false);
+      check(navigator.plugins.length,0);check(navigator.mimeTypes.length,0);
+      check(navigator.plugins.item(0),null);check(navigator.plugins.namedItem('x'),null);
+      let illegal='';try{Object.getOwnPropertyDescriptor(Navigator.prototype,'onLine').get.call({});}catch(error){illegal=error.name;}
+      check(illegal,'TypeError');
+      document.getElementById('result').textContent='Navigator capabilities verified';
+      </script>"#;
+    let session = Session::new(source, &Default::default()).unwrap();
+    assert!(session.warnings.is_empty(), "{:?}", session.warnings);
+    assert!(crate::engine::render(&session.snapshot().unwrap(), 100)
+        .unwrap()
+        .text()
+        .contains("Navigator capabilities verified"));
+}
+
+#[test]
+fn elements_with_names_the_snapshot_cannot_carry_stay_detached() {
+    let source = br#"<div id='host'><p id='keep'>keep</p></div><p id='result'>pending</p><script>
+      const check=(actual,expected)=>{if(actual!==expected)throw new Error(JSON.stringify(actual)+' is not '+JSON.stringify(expected));};
+      // Feature tests create and inspect such elements, as classList polyfills do with "_".
+      const odd=document.createElement('_');
+      check(odd.localName,'_');check('classList' in odd,true);
+      odd.setAttribute('a','b');check(odd.getAttribute('a'),'b');
+      check(document.createElementNS('urn:x','x:y').prefix,'x');
+      const host=document.getElementById('host'),keep=document.getElementById('keep');
+      const refused=action=>{let name='';try{action();}catch(error){name=error.name+': '+error.message+' '+action;}if(!name.startsWith('NotSupportedError'))throw new Error('got '+name+' for '+action);};
+      refused(()=>host.appendChild(document.createElement('_')));
+      refused(()=>host.insertBefore(document.createElement('_'),keep));
+      refused(()=>host.append(document.createElement('_')));
+      refused(()=>host.prepend(document.createElement('_')));
+      refused(()=>keep.before(document.createElement('_')));
+      refused(()=>keep.after(document.createElement('_')));
+      refused(()=>keep.replaceWith(document.createElement('_')));
+      refused(()=>host.replaceChild(document.createElement('_'),keep));
+      refused(()=>host.replaceChildren(document.createElement('_')));
+      refused(()=>host.insertAdjacentElement('beforeend',document.createElement('_')));
+      refused(()=>document.body.appendChild(document.createElementNS('urn:x','x:_y')));
+      check(host.children.length,1);check(host.firstElementChild,keep);
+      // Detached trees may nest them, and a clone stays usable.
+      const outer=document.createElement('_'),inner=document.createElement('_');
+      outer.appendChild(inner);inner.appendChild(document.createElement('span'));
+      check(outer.cloneNode(true).firstChild.firstChild.localName,'span');
+      check(odd.isConnected,false);
+      document.getElementById('result').textContent='Detached names verified';
+      </script>"#;
+    let session = Session::new(source, &Default::default()).unwrap();
+    assert!(session.warnings.is_empty(), "{:?}", session.warnings);
+    assert!(crate::engine::render(&session.snapshot().unwrap(), 100)
+        .unwrap()
+        .text()
+        .contains("Detached names verified"));
+}
+
+#[test]
+fn child_node_and_adjacent_insertion_methods_follow_the_dom_standard() {
+    let source = br#"<ul id='list'><li id='a'>a</li><li id='b'>b</li><li id='c'>c</li></ul><p id='result'>pending</p><script>
+      const check=(actual,expected)=>{if(actual!==expected)throw new Error(JSON.stringify(actual)+' is not '+JSON.stringify(expected));};
+      const list=document.getElementById('list'),a=document.getElementById('a'),b=document.getElementById('b'),c=document.getElementById('c');
+      const order=()=>Array.from(list.childNodes).map(n=>n.nodeType===3?'"'+n.data+'"':n.id||n.localName).join(' ');
+      const li=id=>{const e=document.createElement('li');e.id=id;return e;};
+      b.before(li('x'),'t');check(order(),'a x "t" b c');
+      b.after('u',li('y'));check(order(),'a x "t" b "u" y c');
+      // The nodes being inserted are skipped when looking for the reference sibling.
+      a.after(b,a);check(order(),'b a x "t" "u" y c');
+      c.replaceWith(li('z'),'end');check(order(),'b a x "t" "u" y z "end"');
+      a.replaceWith();check(order(),'b x "t" "u" y z "end"');
+      document.getElementById('x').replaceWith(document.getElementById('y'));check(order(),'b y "t" "u" z "end"');
+      // A node without a parent ignores all three.
+      const lone=document.createElement('li');lone.before('x');lone.after('x');lone.replaceWith('x');check(lone.parentNode,null);
+      // insertAdjacentElement and insertAdjacentText.
+      const box=document.createElement('div');list.after(box);
+      const p1=document.createElement('i');p1.id='p1';check(box.insertAdjacentElement('afterbegin',p1),p1);
+      const p2=document.createElement('i');p2.id='p2';check(box.insertAdjacentElement('BeforeEnd',p2),p2);
+      const p3=document.createElement('i');p3.id='p3';box.insertAdjacentElement('beforebegin',p3);
+      const p4=document.createElement('i');p4.id='p4';box.insertAdjacentElement('afterend',p4);
+      box.insertAdjacentText('beforeend','tail');box.insertAdjacentText('afterbegin','head');
+      check(Array.from(box.childNodes).map(n=>n.nodeType===3?n.data:n.id).join(),'head,p1,p2,tail');
+      check(box.previousSibling.id,'p3');check(box.nextSibling.id,'p4');
+      const orphan=document.createElement('div');
+      check(orphan.insertAdjacentElement('beforebegin',document.createElement('i')),null);
+      check(orphan.insertAdjacentElement('afterend',document.createElement('i')),null);
+      orphan.insertAdjacentText('afterend','ignored');
+      const bad=action=>{let name='';try{action();}catch(error){name=error.name;}return name;};
+      check(bad(()=>box.insertAdjacentElement('inside',p1)),'SyntaxError');
+      check(bad(()=>box.insertAdjacentText('middle','x')),'SyntaxError');
+      check(bad(()=>box.insertAdjacentElement('beforeend',{})),'TypeError');
+      check(bad(()=>box.insertAdjacentElement('beforeend')),'TypeError');
+      check(bad(()=>box.insertAdjacentText('beforeend')),'TypeError');
+      document.getElementById('result').textContent='Child node methods verified';
+      </script>"#;
+    let session = Session::new(source, &Default::default()).unwrap();
+    assert!(session.warnings.is_empty(), "{:?}", session.warnings);
+    assert!(crate::engine::render(&session.snapshot().unwrap(), 100)
+        .unwrap()
+        .text()
+        .contains("Child node methods verified"));
+}
+
+#[test]
+fn document_and_window_expose_the_properties_trackers_read() {
+    let source = br#"<!DOCTYPE html><html><body><p id='result'>pending</p><script>
+      const check=(actual,expected)=>{if(actual!==expected)throw new Error(JSON.stringify(actual)+' is not '+JSON.stringify(expected));};
+      check(document.referrer,'');
+      check(document.domain,'metis.invalid');
+      check(document.compatMode,'CSS1Compat');
+      check(/^\d\d\/\d\d\/\d{4} \d\d:\d\d:\d\d$/.test(document.lastModified),true);
+      check(document.dir,'');document.dir='rtl';check(document.documentElement.getAttribute('dir'),'rtl');check(document.dir,'rtl');
+      check(devicePixelRatio,1);
+      check(name,'');window.name='frame';check(name,'frame');check(window.name,'frame');
+      const fonts=document.fonts;
+      check(fonts===document.fonts,true);check(fonts.status,'loaded');check(fonts.check('12px serif'),true);check(fonts.size,0);
+      check(fonts instanceof EventTarget,true);
+      let calls=0;fonts.addEventListener('loadingdone',()=>calls++);
+      check(Array.from(fonts).length,0);
+      let illegal='';try{new FontFaceSet();}catch(error){illegal=error.name;}check(illegal,'TypeError');
+      fonts.ready.then(value=>{check(value,fonts);document.getElementById('result').textContent='Document properties verified';}).catch(error=>{document.getElementById('result').textContent='failed '+error.message;});
+      fonts.load('12px serif').then(list=>{if(list.length!==0)document.getElementById('result').textContent='bad load';});
+      </script></body></html>"#;
+    let (html, warnings) = execute(source).unwrap();
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let text = crate::engine::render(&html, 100).unwrap().text();
+    assert!(text.contains("Document properties verified"), "{text}");
+}

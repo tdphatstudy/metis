@@ -32,7 +32,7 @@
   const apply=Reflect.apply,createObject=Object.create,freezeObject=Object.freeze,assignObject=Object.assign;
   const NativeMap=Map,NativeWeakMap=WeakMap,NativeWeakSet=WeakSet,NativeWeakRef=WeakRef;
   const derefNode=WeakRef.prototype.deref;
-  const arraySplice=Array.prototype.splice,arrayIndexOf=Array.prototype.indexOf,arraySlice=Array.prototype.slice,arrayPush=Array.prototype.push;
+  const arraySplice=Array.prototype.splice,arrayIndexOf=Array.prototype.indexOf,arraySlice=Array.prototype.slice,arrayPush=Array.prototype.push,arrayIncludes=Array.prototype.includes;
   const defineProperty=Object.defineProperty,ownProperty=Object.hasOwn,attributeNames=Object.keys;
   const mapGet=Map.prototype.get,mapSet=Map.prototype.set,mapHas=Map.prototype.has,mapDelete=Map.prototype.delete,mapClear=Map.prototype.clear,mapEntries=Map.prototype.entries,mapEach=Map.prototype.forEach;
   const mapSize=Object.getOwnPropertyDescriptor(Map.prototype,'size').get,mapNext=Object.getPrototypeOf(new Map().entries()).next;
@@ -77,6 +77,7 @@
   const languages=Object.freeze(environment.languages);
   const navigators=new PrivateWeakSet();
   function navigatorInfo(value){if(!navigators.has(value))throw new TypeError('Illegal Navigator invocation');return environment;}
+  const emptyList=freezeObject(Object.create(Array.prototype,{length:{value:0},item:{value(){return null;}},namedItem:{value(){return null;}}}));
   class Navigator {
     constructor(){throw new TypeError('Illegal constructor');}
     get userAgent(){return navigatorInfo(this).user_agent;}
@@ -91,6 +92,18 @@
     get vendorSub(){navigatorInfo(this);return '';}
     get language(){navigatorInfo(this);return languages[0];}
     get languages(){navigatorInfo(this);return languages;}
+    // Capability flags are answered for what the worker really offers: scripts get no cookie
+    // access, no plugins and no touch input, and the browser never runs Java or an automation driver.
+    get cookieEnabled(){navigatorInfo(this);return false;}
+    get onLine(){navigatorInfo(this);return true;}
+    get webdriver(){navigatorInfo(this);return false;}
+    get pdfViewerEnabled(){navigatorInfo(this);return false;}
+    get maxTouchPoints(){navigatorInfo(this);return 0;}
+    get hardwareConcurrency(){navigatorInfo(this);return 1;}
+    get doNotTrack(){navigatorInfo(this);return null;}
+    get plugins(){navigatorInfo(this);return emptyList;}
+    get mimeTypes(){navigatorInfo(this);return emptyList;}
+    javaEnabled(){navigatorInfo(this);return false;}
     sendBeacon(target,body=null){
       navigatorInfo(this);
       if(!arguments.length)throw new TypeError('sendBeacon requires a URL');
@@ -199,9 +212,14 @@
   const readSelectorAttribute=(node,name)=>apply(elementGetAttribute,node,[name]);
   const selectors=selectorFactory(DOMException,readSelectorAttribute,node=>customs.defined(node));
   const fail=name=>{throw new DOMException(name,name);};
+  const snapshotName=/^[A-Za-z][A-Za-z0-9-]*$/;
+  function snapshotSafe(node){return node.nodeType!==1 || snapshotName.test(node.localName) && (node.prefix===null || snapshotName.test(node.prefix));}
   function validInsertion(parent,node,child,excluded=[]) {
     nodeCheck(parent);nodeCheck(node);
     if(child!==null)nodeCheck(child);
+    // The layout snapshot only carries plain element names, so an element with any other name
+    // may only live below another such element and never joins a document or fragment.
+    if(!snapshotSafe(node) && snapshotSafe(parent))throw new DOMException('Element name is outside the supported snapshot subset','NotSupportedError');
     const parentType=parent.nodeType,nodeType=node.nodeType;
     if(parentType!==1 && parentType!==9 && parentType!==11)fail('HierarchyRequestError');
     // Character-data nodes cannot be ancestors in a valid DOM tree.
@@ -311,6 +329,18 @@
     if(removed.length){treeVersion++;if(elements)invalidateDocumentIds(parent);}
     if(node!==null)insertInternal(parent,node,null,true,false);
     if(removed.length || added.length)childChange(parent,added,removed);
+  }
+  // The shared tail of insertAdjacentElement and insertAdjacentText; false when `beforebegin` or
+  // `afterend` has no parent to insert into.
+  function insertAdjacent(target,position,node){
+    let parent=target,reference=null;
+    if(position==='beforebegin' || position==='afterend'){
+      parent=parentOf(target);if(!parent)return false;
+      reference=position==='beforebegin'?target:target.nextSibling;
+    }else if(position==='afterbegin')reference=target.firstChild;
+    else if(position!=='beforeend')fail('SyntaxError');
+    insertInternal(parent,node,reference);
+    return true;
   }
   function convertNodes(values,owner) {
     const converted=values.map(value=>ids.has(value)?value:makeNode({tag:'#text',text:domString(value)},owner));
@@ -559,6 +589,24 @@
     }
     append(...values) {insertInternal(this,convertNodes(values,nodeDocument(this)),null);}
     prepend(...values) {insertInternal(this,convertNodes(values,nodeDocument(this)),this.firstChild);}
+    // ChildNode. The "viable" sibling skips the nodes being inserted, since converting them moves them.
+    before(...values) {
+      nodeCheck(this);const parent=parentOf(this);if(!parent)return;
+      let previous=this.previousSibling;while(previous && apply(arrayIncludes,values,[previous]))previous=previous.previousSibling;
+      const node=convertNodes(values,nodeDocument(this));
+      insertInternal(parent,node,previous?previous.nextSibling:parent.firstChild);
+    }
+    after(...values) {
+      nodeCheck(this);const parent=parentOf(this);if(!parent)return;
+      let next=this.nextSibling;while(next && apply(arrayIncludes,values,[next]))next=next.nextSibling;
+      insertInternal(parent,convertNodes(values,nodeDocument(this)),next);
+    }
+    replaceWith(...values) {
+      nodeCheck(this);const parent=parentOf(this);if(!parent)return;
+      let next=this.nextSibling;while(next && apply(arrayIncludes,values,[next]))next=next.nextSibling;
+      const node=convertNodes(values,nodeDocument(this));
+      if(parentOf(this)===parent)apply(replaceNode,parent,[node,this]);else insertInternal(parent,node,next);
+    }
     get style() { return styles.getStyle(this); }
     set style(value) { styles.getStyle(this).cssText = value; }
     toJSON() {
@@ -698,6 +746,19 @@
       if(apply(nativeNodeType,parent,[])===9)fail('NoModificationAllowedError');
       const fragment=fragments.parseAt(parent,text);
       apply(replaceNode,parent,[fragment,this]);
+    }
+    insertAdjacentElement(position,element){
+      elementName(this);
+      if(arguments.length<2)throw new TypeError('insertAdjacentElement requires two arguments');
+      position=selectors.lower(domString(position));
+      if(!elementNames.has(element))throw new TypeError('insertAdjacentElement requires an Element');
+      return insertAdjacent(this,position,element)?element:null;
+    }
+    insertAdjacentText(position,data){
+      elementName(this);
+      if(arguments.length<2)throw new TypeError('insertAdjacentText requires two arguments');
+      position=selectors.lower(domString(position));data=domString(data);
+      insertAdjacent(this,position,makeNode({tag:'#text',text:data},nodeDocument(this)));
     }
     insertAdjacentHTML(position,text){
       elementName(this);
@@ -1191,7 +1252,8 @@
     const validLocal=/^(?:[A-Za-z][^\0\t\n\f\r />]*|[:_\u0080-\u{10FFFF}][A-Za-z0-9_.:\u0080-\u{10FFFF}-]*)$/u;
     if(!validLocal.test(localName) || prefix!==null && (!prefix || /[\0\t\n\f\r />]/.test(prefix)))fail('InvalidCharacterError');
     if(prefix!==null && namespace===null || prefix==='xml' && namespace!==XML_NS || (qualifiedName==='xmlns' || prefix==='xmlns') && namespace!==XMLNS_NS || namespace===XMLNS_NS && qualifiedName!=='xmlns' && prefix!=='xmlns')fail('NamespaceError');
-    if(!/^[A-Za-z][A-Za-z0-9-]*$/.test(localName) || prefix!==null && !/^[A-Za-z][A-Za-z0-9-]*$/.test(prefix))throw new DOMException('Element name is outside the supported snapshot subset','NotSupportedError');
+    // A name the snapshot cannot carry (`_`, `a:b`) is still a valid DOM name: feature tests
+    // create such elements and look at them. They stay detached; see validInsertion.
     return {tag:localName,namespace,prefix};
   }
   function cloneChildren(source,target,owner,depth){
@@ -1370,6 +1432,14 @@
     get documentURI(){return this.URL;}
     get contentType(){return documentData(this).html?'text/html':'application/xml';}
     get characterSet(){documentData(this);return 'UTF-8';}
+    // The broker sends no Referer to scripts' view of the world, and nothing here is a cross-site frame.
+    get referrer(){documentData(this);return '';}
+    get domain(){const state=documentData(this);return state.html && this===document?locationParts.hostname:'';}
+    set domain(value){documentData(this);domString(value);}
+    get compatMode(){return this.doctype?'CSS1Compat':'BackCompat';}
+    get lastModified(){documentData(this);const d=new Date(),two=n=>String(n).padStart(2,'0');return two(d.getMonth()+1)+'/'+two(d.getDate())+'/'+d.getFullYear()+' '+two(d.getHours())+':'+two(d.getMinutes())+':'+two(d.getSeconds());}
+    get dir(){documentData(this);return this.documentElement?.getAttribute('dir')??'';}
+    set dir(value){documentData(this);this.documentElement?.setAttribute('dir',domString(value));}
     get location(){documentData(this);return null;}
     createElement(tag,options){
       const state=documentData(this);if(arguments.length<1)throw new TypeError('createElement requires a name');
@@ -1463,6 +1533,9 @@
     Object.defineProperty(Node.prototype,name,{value,enumerable:true});
   }
   methodOf(Document.prototype,'getAnimations',function(){documentData(this);return [];});
+  // The worker has no pixel geometry (every rectangle is empty), so no point is ever over an element.
+  methodOf(Document.prototype,'elementFromPoint',function elementFromPoint(x,y){documentData(this);if(arguments.length<2)throw new TypeError('elementFromPoint requires x and y');Number(x);Number(y);return null;});
+  methodOf(Document.prototype,'elementsFromPoint',function elementsFromPoint(x,y){documentData(this);if(arguments.length<2)throw new TypeError('elementsFromPoint requires x and y');Number(x);Number(y);return [];});
   const handlerTypes='click dblclick slotchange submit formdata input change keydown keyup keypress focus blur focusin focusout load error DOMContentLoaded mouseover mouseout mousemove mousedown mouseup wheel resize scroll hashchange popstate animationstart animationend animationiteration animationcancel transitionrun transitionstart transitionend transitioncancel'.split(' ');
   events.defineHandlers(Node.prototype,handlerTypes);
   events.defineHandlers(Document.prototype,['visibilitychange']);
@@ -1865,6 +1938,32 @@
   globalThis.UIEvent=UIEvent;globalThis.MouseEvent=MouseEvent;globalThis.KeyboardEvent=events.KeyboardEvent;globalThis.FocusEvent=events.FocusEvent;globalThis.MessageEvent=events.MessageEvent;
   globalThis.matchMedia=media.matchMedia;globalThis.MediaQueryList=media.MediaQueryList;globalThis.MediaQueryListEvent=media.MediaQueryListEvent;
   defineProperty(globalThis,'innerWidth',{get:media.width,enumerable:true,configurable:true});
+  // One CSS pixel is one device pixel here, and a browsing context starts without a name.
+  defineProperty(globalThis,'devicePixelRatio',{get:()=>1,enumerable:true,configurable:true});
+  {let windowName='';defineProperty(globalThis,'name',{get:()=>windowName,set:value=>{windowName=domString(value);},enumerable:true,configurable:true});}
+  // No web fonts are loaded in a terminal, so every font set is already settled.
+  const fontSetToken={};
+  class FontFaceSet extends EventTarget {
+    constructor(token){if(token!==fontSetToken)throw new TypeError('Illegal constructor');super();}
+    get status(){return 'loaded';}
+    get size(){return 0;}
+    check(){return true;}
+    load(){return Promise.resolve([]);}
+    add(){return this;}
+    delete(){return false;}
+    clear(){}
+    forEach(){}
+    entries(){return [][Symbol.iterator]();}
+    values(){return [][Symbol.iterator]();}
+    [Symbol.iterator](){return [][Symbol.iterator]();}
+  }
+  {
+    const fonts=new FontFaceSet(fontSetToken);
+    const ready=Promise.resolve(fonts);
+    defineProperty(fonts,'ready',{get:()=>ready,enumerable:true,configurable:true});
+    defineProperty(Document.prototype,'fonts',{get(){documentData(this);return fonts;},enumerable:true,configurable:true});
+    globalThis.FontFaceSet=FontFaceSet;
+  }
   // Query results are arrays, so the collection constructors only need to answer instanceof for them and
   // accept the prototype polyfills pages install (NodeList.prototype.forEach=Array.prototype.forEach).
   for(const name of ['NodeList','HTMLCollection']){
@@ -1913,6 +2012,18 @@
   }
   globalThis.IntersectionObserver=IntersectionObserver;globalThis.ResizeObserver=ResizeObserver;
   globalThis.MessageChannel=messaging.MessageChannel;globalThis.MessagePort=messaging.MessagePort;
+  defineProperty(globalThis,'postMessage',{value:function postMessage(message,targetOrigin,transfer){
+    if(this!==globalThis && this!==undefined && this!==null)throw new TypeError('Illegal invocation');
+    if(!arguments.length)throw new TypeError("Failed to execute 'postMessage' on 'Window': 1 argument required, but only 0 present.");
+    let target='/',options;
+    if(targetOrigin!==null && typeof targetOrigin==='object')target=targetOrigin.targetOrigin===undefined?'/':String(targetOrigin.targetOrigin),options=targetOrigin;
+    else{if(targetOrigin!==undefined)target=String(targetOrigin);options=transfer;}
+    if(target!=='*' && target!=='/'){
+      let parsed;try{parsed=new URLInterface(target).origin;}catch{throw new DOMException("Invalid target origin '"+target+"' in a call to 'postMessage'.",'SyntaxError');}
+      if(parsed!==locationParts.origin)return;
+    }
+    messaging.postToWindow(globalThis,message,options,locationParts.origin);
+  },writable:true,enumerable:true,configurable:true});
   globalThis.CSSStyleDeclaration=styles.CSSStyleDeclaration;
   globalThis.getComputedStyle=computedStyles.getComputedStyle;
   globalThis.console=Object.freeze({log(){},warn(){},error(){},debug(){},info(){}});

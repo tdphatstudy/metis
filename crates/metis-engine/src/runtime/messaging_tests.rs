@@ -255,3 +255,35 @@ fn closing_paused_ports_releases_queued_byte_quota_without_delivering_cancelled_
     assert!(text(&s).contains("Closed queue quota recovered"));
     assert!(!s.has_timers().unwrap());
 }
+
+#[test]
+fn window_post_message_delivers_a_task_with_the_documents_origin_and_honours_the_target() {
+    let mut s = session(
+        r#"
+      const output=document.getElementById('result'),seen=[];
+      window.addEventListener('message',event=>{
+        check(event instanceof MessageEvent && event.isTrusted && event.source===window && event.target===window,'window message identity');
+        check(event.origin===location.origin && event.origin!=='','the origin is the documents');
+        seen.push(JSON.stringify(event.data));output.textContent='got '+seen.join(',');
+      });
+      window.postMessage({a:[1,2]},'*');
+      window.postMessage('same','/');
+      window.postMessage('other','https://elsewhere.example');
+      window.postMessage('options',{targetOrigin:'*'});
+      check(seen.length===0,'posting never dispatches synchronously');
+      reject(()=>window.postMessage(),'TypeError');
+      reject(()=>window.postMessage('x','not a url'),'SyntaxError');
+      reject(()=>window.postMessage(()=>1,'*'),'DataCloneError');
+    "#,
+    );
+    for time in 1..=6 {
+        s.tick(time).unwrap();
+    }
+    clean(&s);
+    let rendered = text(&s);
+    assert!(
+        rendered.contains(r#"got {"a":[1,2]},"same","options""#),
+        "{rendered}"
+    );
+    assert!(!rendered.contains("other"), "{rendered}");
+}

@@ -268,6 +268,15 @@ impl Sheet {
                     .next()
                     .is_some_and(|first| first.starts_with("column"))
             });
+        let flex_display = values.get("display").is_some_and(|v| v.contains("flex"));
+        let column_reverse = values
+            .get("flex-direction")
+            .is_some_and(|v| v == "column-reverse")
+            || values.get("flex-flow").is_some_and(|v| {
+                v.split_whitespace()
+                    .next()
+                    .is_some_and(|first| first == "column-reverse")
+            });
         let icons = values.get("font-family").is_some_and(|v| icon_font(v));
         let offscreen = is_offscreen(&values);
         // HashMap order differs per process; some declarations (display, float, width...)
@@ -281,6 +290,8 @@ impl Sheet {
             style.hidden = true;
         }
         if column {
+            // The direction only reorders the children of a flex container.
+            style.column_reverse = column_reverse && flex_display;
             style.flex = false;
         }
         Self::finish_style(element, style, collapsed || visually_hidden_duplicate)

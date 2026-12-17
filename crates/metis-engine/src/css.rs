@@ -43,6 +43,17 @@ pub struct Style {
     pub max_width: Option<Length>,
     pub height: Option<usize>,
     pub columns: Option<Vec<Track>>,
+    /// Tracks of `grid-template-rows`; `0` when the rows are implicit.
+    pub grid_rows: usize,
+    /// Rows this grid item spans; `0` is the default of one, `usize::MAX` is `1 / -1`.
+    pub grid_row_span: usize,
+    /// Explicit grid lines of `grid-row` (`0` when not given).
+    pub grid_row_start: i32,
+    pub grid_row_end: i32,
+    /// `grid-auto-flow: dense` lets later items fill earlier holes.
+    pub grid_dense: bool,
+    /// `grid-auto-flow: column` fills a column before starting the next.
+    pub grid_flow_column: bool,
     /// `grid-template-areas`: one list of area names per row (`.` marks an empty cell).
     pub grid_areas: Vec<Vec<String>>,
     /// `grid-area: name` of a grid item.
@@ -60,6 +71,8 @@ pub struct Style {
     pub align_self: Option<Align>,
     /// `flex-direction: row-reverse`.
     pub reverse: bool,
+    /// `flex-direction: column-reverse`: the children stack bottom to top.
+    pub column_reverse: bool,
     pub order: i32,
     /// Columns this grid item spans; `0` is the default of one, `usize::MAX` is `1 / -1`.
     pub grid_span: usize,
@@ -212,6 +225,9 @@ impl BorderSide {
 pub enum Track {
     Fixed(Length),
     Fraction(usize),
+    /// `min-content` or `max-content`: as wide as the widest item that states a width, and an
+    /// equal share when none does.
+    Content,
     /// `repeat(auto-fit | auto-fill, minmax(<min>, 1fr))`: as many equal tracks as fit.
     Auto(Length),
 }

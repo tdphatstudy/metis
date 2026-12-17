@@ -4,6 +4,7 @@ pub use document::{Document, Load};
 #[cfg(test)]
 mod dispatch_tests;
 mod exchange;
+mod guard;
 mod images;
 mod imports;
 mod navigation;
@@ -56,7 +57,7 @@ pub(crate) fn private_network_blocked(document: &url::Url, target: &url::Url) ->
     !is_private_host(document) && is_private_host(target)
 }
 
-fn is_private_host(url: &url::Url) -> bool {
+pub(crate) fn is_private_host(url: &url::Url) -> bool {
     match url.host() {
         Some(url::Host::Domain(name)) => {
             let name = name.trim_end_matches('.').to_ascii_lowercase();
@@ -65,18 +66,14 @@ fn is_private_host(url: &url::Url) -> bool {
                     .iter()
                     .any(|suffix| name.ends_with(suffix))
         }
-        Some(url::Host::Ipv4(address)) => private_v4(address),
-        Some(url::Host::Ipv6(address)) => match address.to_ipv4_mapped() {
-            Some(mapped) => private_v4(mapped),
-            None => {
-                address.is_loopback()
-                    || address.is_unspecified()
-                    || address.is_unique_local()
-                    || address.is_unicast_link_local()
-            }
-        },
+        Some(url::Host::Ipv4(address)) => private_ip(address.into()),
+        Some(url::Host::Ipv6(address)) => private_ip(address.into()),
         None => false,
     }
+}
+
+pub(crate) fn private_ip(address: std::net::IpAddr) -> bool {
+    guard::is_private(address)
 }
 
 fn private_v4(address: std::net::Ipv4Addr) -> bool {

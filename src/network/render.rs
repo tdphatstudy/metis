@@ -128,6 +128,7 @@ impl Broker {
             cache: &self.resource_cache,
             clients: &self.clients,
             cookies: &page_cookies,
+            document: &final_url,
             document_origin: &document_origin,
             allowed_origin: &allowed_origin,
             resource_bytes,
@@ -160,7 +161,7 @@ impl Broker {
                 .filter_map(|r| Some((r.target.clone(), resource_base.join(&r.target).ok()?)))
                 .collect();
             let mut fetcher = imports::ImportFetcher {
-                client: &self.clients.site,
+                client: self.clients.for_document(&final_url, true),
                 cookies: &page_cookies,
                 policy: &policy,
                 cache: &self.resource_cache,

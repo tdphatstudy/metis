@@ -58,7 +58,9 @@
       return nativeString(error);
     } catch (_) { return 'Unprintable listener exception'; }
   }
-  const stringSlice = String.prototype.slice;
+  // QuickJS keeps `stack` as an accessor on Error.prototype; keep the original so a page cannot swap it.
+  const stackGetter = ownDescriptor(Error.prototype, 'stack')?.get;
+  const stringSlice = String.prototype.slice, stringIndexOf = String.prototype.indexOf;
   function emitError(error, message) {
     if (reporting || reports >= 32 || !adapters.window || !weakHas(targets,adapters.window)) return false;
     reports++;
@@ -70,17 +72,47 @@
       return !dispatch(adapters.window,event,true);
     } finally { reporting=false; }
   }
-  function report(error, context = 'Event listener') {
-    if (errors.length >= 32) { omittedErrors++; return; }
-    const source = messageOf(error);
-    if (emitError(error,source)) return;
+  // Bound work before sanitizing page-controlled text.
+  function clean(source, limit) {
     let text = '';
-    // Bound work before sanitizing a page-controlled error message.
-    for (let i = 0, count = 0; i < source.length && count < 180; count++) {
+    for (let i = 0, count = 0; i < source.length && count < limit; count++) {
       const code = apply(codePointAt, source, [i]); i += code > 0xFFFF ? 2 : 1;
       text += code < 32 || (code >= 127 && code < 160) ? ' ' :
         code >= 0xD800 && code <= 0xDFFF ? '\uFFFD' : fromCodePoint(code);
     }
+    return text;
+  }
+  // QuickJS words a failed call as a bare "not a function"; the first stack
+  // frame is the only way to tell which script and where.
+  function frameOf(error) {
+    try {
+      // A thrown Error('...') already says what it means. The engine's own TypeError and
+      // ReferenceError wordings ("not a function") do not say where.
+      if (error === null || typeof error !== 'object' ||
+          !(error instanceof TypeError || error instanceof ReferenceError)) return '';
+      const stack = stackGetter === undefined ? undefined : apply(stackGetter, error, []);
+      if (typeof stack !== 'string') return '';
+      // QuickJS lists the frames from the first line. Skip native ones such as `apply`: the
+      // first script frame names the culprit.
+      let start = -1;
+      for (let frames = 0; start < stack.length && frames < 12; frames++) {
+        let end = apply(stringIndexOf, stack, ['\n', start + 1]);
+        if (end < 0) end = stack.length;
+        let from = start + 1;
+        while (from < end && stack[from] === ' ') from++;
+        if (apply(stringSlice, stack, [from, from + 3]) === 'at ') from += 3;
+        const frame = apply(stringSlice, stack, [from, end]);
+        if (frame.length > 0 && apply(stringSlice, frame, [-8]) !== '(native)') return ' @ ' + frame;
+        start = end;
+      }
+      return '';
+    } catch (_) { return ''; }
+  }
+  function report(error, context = 'Event listener') {
+    if (errors.length >= 32) { omittedErrors++; return; }
+    const source = messageOf(error);
+    if (emitError(error,source)) return;
+    const text = clean(source, 180) + clean(frameOf(error), 100);
     const label = context === 'Timer callback' || context === 'Microtask callback' ? context :
       context === 'Mutation observer callback' ? 'Mutation observer callback' :
       context === 'Custom element constructor' || context === 'Custom element reaction' ? context :
@@ -683,5 +715,5 @@
   return {
     hasClick: target => weakGet(targets,target)?.clicks > 0,
     clickVersion: () => clickVersion,
-    eventObject: (Type,type,init) => {const event=createObject(Type.prototype);initialize(event,eventType(type),dictionary(init));return event;}, isPlatform: value => weakHas(targets,value) || weakHas(events,value), Event, CustomEvent, UIEvent, MouseEvent, KeyboardEvent, FocusEvent, AnimationEvent, TransitionEvent, WheelEvent, ErrorEvent, emitError, PromiseRejectionEvent, promiseRejection, MessageEvent, messageEvent: data => {const event=makeMessage(MessageEvent, 'message', createObject(null));messageData(event).data=data;return event;}, EventTarget, createEvent, bind, register, dispatch, dispatchTrusted, defineHandlers, takeErrors, reportError: report};
+    eventObject: (Type,type,init) => {const event=createObject(Type.prototype);initialize(event,eventType(type),dictionary(init));return event;}, isPlatform: value => weakHas(targets,value) || weakHas(events,value), Event, CustomEvent, UIEvent, MouseEvent, KeyboardEvent, FocusEvent, AnimationEvent, TransitionEvent, WheelEvent, ErrorEvent, emitError, PromiseRejectionEvent, promiseRejection, MessageEvent, messageEvent: (data, origin = '', source = null) => {const event=makeMessage(MessageEvent, 'message', createObject(null));const state=messageData(event);state.data=data;state.origin=origin;state.source=source;return event;}, EventTarget, createEvent, bind, register, dispatch, dispatchTrusted, defineHandlers, takeErrors, reportError: report};
 })

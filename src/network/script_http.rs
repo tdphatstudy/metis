@@ -301,11 +301,7 @@ impl Broker {
             cached.script_posts.insert(fingerprint, cached.script_realm);
         }
         Ok(Job {
-            client: if credentials {
-                self.clients.site.clone()
-            } else {
-                self.clients.anonymous.clone()
-            },
+            client: self.clients.for_document(&document, credentials).clone(),
             jar: credentials.then(|| Arc::new(self.cookies.fork(Some(&cached.url), false))),
             cors: cross_origin && !embedding,
             embedding,

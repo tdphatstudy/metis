@@ -76,17 +76,25 @@ impl Broker {
             base64::engine::general_purpose::STANDARD.decode(data)?
         } else {
             http_url(&target)?;
+            let document = url::Url::parse(&cached.url)?;
+            if private_network_blocked(&document, &target) {
+                bail!("Image blocked: a public page cannot reach the local network");
+            }
             let jar = Arc::new(self.cookies.fork(Some(&cached.url), false));
             let redirect_policy = policy.clone();
+            let redirect_document = document.clone();
             let result = Exchange::new(
-                &self.clients.site,
+                self.clients.for_document(&document, true),
                 reqwest::Method::GET,
                 target,
                 std::time::Duration::from_secs(10),
             )
             .cookies(jar)
             .follow(move |next| {
-                if http_url(next).is_err() || !redirect_policy.image(next) {
+                if http_url(next).is_err()
+                    || !redirect_policy.image(next)
+                    || private_network_blocked(&redirect_document, next)
+                {
                     bail!("Image redirect blocked");
                 }
                 Ok(())
@@ -113,17 +121,25 @@ impl Broker {
         if !policy.media(&target) {
             bail!("Video blocked by document policy");
         }
+        let document = url::Url::parse(&cached.url)?;
+        if private_network_blocked(&document, &target) {
+            bail!("Video blocked: a public page cannot reach the local network");
+        }
         let redirects = policy.clone();
+        let redirect_document = document.clone();
         let jar = Arc::new(self.cookies.fork(Some(&cached.url), false));
         let result = Exchange::new(
-            &self.clients.site,
+            self.clients.for_document(&document, true),
             reqwest::Method::GET,
             target,
             std::time::Duration::from_secs(10),
         )
         .cookies(jar)
         .follow(move |next| {
-            if http_url(next).is_err() || !redirects.media(next) {
+            if http_url(next).is_err()
+                || !redirects.media(next)
+                || private_network_blocked(&redirect_document, next)
+            {
                 bail!("Video redirect blocked");
             }
             Ok(())
