@@ -11,6 +11,7 @@ mod navigation;
 mod navigation_tests;
 mod render;
 mod script_http;
+mod subresources;
 mod transfer;
 use crate::{engine::Page, protocol::RenderRequest};
 use anyhow::{bail, Context, Result};

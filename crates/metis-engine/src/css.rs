@@ -6,6 +6,7 @@ mod cascade;
 mod declarations;
 mod heuristics;
 mod lengths;
+mod properties;
 mod shadow;
 #[cfg(test)]
 mod tests;
