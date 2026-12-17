@@ -105,24 +105,27 @@ impl Layout {
         // columns; the items are laid out row by row in that order.
         let mut area_rows: Vec<Option<usize>> = vec![None; children.len()];
         let mut area_cols: Vec<Option<(usize, usize)>> = vec![None; children.len()];
+        let mut area_depth: Vec<usize> = vec![1; children.len()];
         if !style.flex && !style.grid_areas.is_empty() {
-            let mut boxes: std::collections::HashMap<&str, (usize, usize, usize)> =
+            let mut boxes: std::collections::HashMap<&str, (usize, usize, usize, usize)> =
                 std::collections::HashMap::new();
             for (row, names) in style.grid_areas.iter().enumerate() {
                 for (column, name) in names.iter().enumerate() {
                     if name != "." {
-                        let entry = boxes.entry(name).or_insert((row, column, column));
+                        let entry = boxes.entry(name).or_insert((row, column, column, row));
                         entry.1 = entry.1.min(column);
                         entry.2 = entry.2.max(column);
+                        entry.3 = entry.3.max(row);
                     }
                 }
             }
             for (index, c) in child_styles.iter().enumerate() {
-                if let Some(&(row, first, last)) =
+                if let Some(&(row, first, last, bottom)) =
                     c.grid_area.as_deref().and_then(|name| boxes.get(name))
                 {
                     area_rows[index] = Some(row);
                     area_cols[index] = Some((first, last));
+                    area_depth[index] = bottom - row + 1;
                 }
             }
             if area_rows.iter().any(Option::is_some) {
@@ -137,6 +140,7 @@ impl Layout {
                 child_styles = order.iter().map(|&i| child_styles[i].clone()).collect();
                 area_rows = order.iter().map(|&i| area_rows[i]).collect();
                 area_cols = order.iter().map(|&i| area_cols[i]).collect();
+                area_depth = order.iter().map(|&i| area_depth[i]).collect();
             }
         }
         if style.flex && style.columns.is_none() {
@@ -310,6 +314,52 @@ impl Layout {
             })
             .collect();
         let separator = " ".repeat(gap);
+        // Items that span rows (`grid-row: span 2`, or a named area taller than one row) are laid
+        // out band by band: rows tied together by a span become one row whose columns stack.
+        let row_spans: Vec<usize> = child_styles
+            .iter()
+            .enumerate()
+            .map(|(index, c)| {
+                if c.grid_row_start != 0 && c.grid_row_end > c.grid_row_start {
+                    (c.grid_row_end - c.grid_row_start) as usize
+                } else if c.grid_row_span > 1 {
+                    c.grid_row_span.min(children.len())
+                } else {
+                    area_depth[index]
+                }
+                .clamp(1, children.len().max(1))
+            })
+            .collect();
+        let wide_dense = style.grid_dense && spans.iter().any(|&n| n > 1);
+        if row_lengths.is_none() && (wide_dense || row_spans.iter().any(|&n| n > 1)) {
+            let row_starts: Vec<Option<usize>> = child_styles
+                .iter()
+                .enumerate()
+                .map(|(index, c)| {
+                    area_rows[index]
+                        .or((c.grid_row_start > 0).then(|| c.grid_row_start as usize - 1))
+                })
+                .collect();
+            self.grid_bands(
+                Bands {
+                    children: &children,
+                    spans: &spans,
+                    starts: &starts,
+                    row_spans: &row_spans,
+                    row_starts: &row_starts,
+                    widths: &widths,
+                    places: &places,
+                    dense: style.grid_dense,
+                    gap,
+                },
+                depth,
+                style,
+            )?;
+            for child in positioned {
+                self.walk(*child, depth, style)?;
+            }
+            return Ok(true);
+        }
         if let Some(lengths) = row_lengths {
             let mut rest = &children[..];
             let mut rows = Vec::new();
@@ -318,13 +368,33 @@ impl Layout {
                 rows.push((row, style));
                 rest = tail;
             }
-            self.columns(rows, depth, widths, &separator, style.row_gap, &places)?;
+            self.columns(
+                rows,
+                depth,
+                widths,
+                &separator,
+                style.row_gap,
+                Cells {
+                    places: &places,
+                    ..Cells::default()
+                },
+            )?;
         } else if spans.iter().all(|&n| n == 1)
             && starts.iter().all(Option::is_none)
             && area_rows.iter().all(Option::is_none)
         {
             let rows = children.chunks(count).map(|row| (row, style));
-            self.columns(rows, depth, widths, &separator, style.row_gap, &places)?;
+            self.columns(
+                rows,
+                depth,
+                widths,
+                &separator,
+                style.row_gap,
+                Cells {
+                    places: &places,
+                    ..Cells::default()
+                },
+            )?;
         } else {
             // Auto-placement with spans: an item that does not fit the rest of the
             // row starts the next one, and a spanning item takes the merged width.
@@ -371,7 +441,10 @@ impl Layout {
                     row_widths,
                     &separator,
                     0,
-                    &places[range],
+                    Cells {
+                        places: &places[range],
+                        ..Cells::default()
+                    },
                 )?;
                 self.left = saved_left;
                 self.width = saved_width;
@@ -382,5 +455,195 @@ impl Layout {
             self.walk(*child, depth, style)?;
         }
         Ok(true)
+    }
+}
+
+/// What `Layout::grid_bands` needs to know about a grid whose items span rows.
+struct Bands<'a, 'b> {
+    children: &'b [ElementRef<'a>],
+    spans: &'b [usize],
+    starts: &'b [Option<usize>],
+    row_spans: &'b [usize],
+    row_starts: &'b [Option<usize>],
+    widths: &'b [usize],
+    places: &'b [Place],
+    dense: bool,
+    gap: usize,
+}
+
+impl Layout {
+    /// Auto-places the items on a grid with occupied cells, then draws each band of rows tied
+    /// together by a span as one row: a spanning item is one tall cell, and the items beside it
+    /// stack in their column. Row heights inside a band are not aligned between columns.
+    fn grid_bands(
+        &mut self,
+        grid: Bands<'_, '_>,
+        depth: usize,
+        style: &crate::css::Style,
+    ) -> Result<()> {
+        let count = grid.widths.len();
+        let total = grid.children.len();
+        let mut occupied: Vec<Vec<bool>> = Vec::new();
+        let free =
+            |occupied: &Vec<Vec<bool>>, row: usize, column: usize, rows: usize, columns: usize| {
+                (row..row + rows).all(|y| {
+                    (column..column + columns).all(|x| !occupied.get(y).is_some_and(|line| line[x]))
+                })
+            };
+        // (row, column, rows, columns) per item.
+        let mut spots: Vec<(usize, usize, usize, usize)> = Vec::with_capacity(total);
+        let (mut cursor_row, mut cursor_column) = (0usize, 0usize);
+        for index in 0..total {
+            let columns = grid.spans[index].clamp(1, count);
+            let rows = grid.row_spans[index];
+            let (mut row, mut column) = if grid.dense {
+                (0, 0)
+            } else {
+                (cursor_row, cursor_column)
+            };
+            if let Some(pinned) = grid.row_starts[index] {
+                row = pinned;
+                column = 0;
+            }
+            let pinned_column = grid.starts[index].map(|c| c.min(count - columns));
+            let mut guard = 0;
+            let spot = loop {
+                guard += 1;
+                let candidates: Box<dyn Iterator<Item = usize>> = match pinned_column {
+                    Some(fixed) => Box::new(std::iter::once(fixed)),
+                    None => Box::new(column..=count - columns),
+                };
+                let found = candidates
+                    .into_iter()
+                    .find(|&x| free(&occupied, row, x, rows, columns));
+                if let Some(x) = found {
+                    break (row, x);
+                }
+                if guard > 4096 || grid.row_starts[index].is_some() && guard > 1 {
+                    // A pinned row that is taken: stack below instead of dropping the item.
+                    row = occupied.len();
+                    column = 0;
+                    if guard > 4096 {
+                        break (row, pinned_column.unwrap_or(0));
+                    }
+                    continue;
+                }
+                row += 1;
+                column = 0;
+            };
+            while occupied.len() < spot.0 + rows {
+                occupied.push(vec![false; count]);
+            }
+            for line in occupied.iter_mut().skip(spot.0).take(rows) {
+                for cell in line.iter_mut().skip(spot.1).take(columns) {
+                    *cell = true;
+                }
+            }
+            spots.push((spot.0, spot.1, rows, columns));
+            cursor_row = spot.0;
+            cursor_column = spot.1 + columns;
+            if cursor_column >= count {
+                cursor_row += 1;
+                cursor_column = 0;
+            }
+        }
+        // Bands: runs of rows that no span crosses.
+        let mut order: Vec<usize> = (0..total).collect();
+        order.sort_by_key(|&i| (spots[i].0, spots[i].1));
+        let mut bands: Vec<Vec<usize>> = Vec::new();
+        let mut reach = 0;
+        for index in order {
+            let (row, _, rows, _) = spots[index];
+            if bands.is_empty() || row >= reach {
+                bands.push(Vec::new());
+            }
+            bands.last_mut().expect("a band exists").push(index);
+            reach = reach.max(row + rows);
+        }
+        let separator = " ".repeat(grid.gap);
+        let span_width = |column: usize, columns: usize| {
+            grid.widths[column..column + columns].iter().sum::<usize>() + grid.gap * (columns - 1)
+        };
+        for (band_index, band) in bands.into_iter().enumerate() {
+            // One stack per starting column, items in row order.
+            let mut stacks: std::collections::BTreeMap<usize, Vec<usize>> =
+                std::collections::BTreeMap::new();
+            for &index in &band {
+                stacks.entry(spots[index].1).or_default().push(index);
+            }
+            let reach_of =
+                |stack: &Vec<usize>| stack.iter().map(|&i| spots[i].3).max().unwrap_or(1);
+            let mut end = 0;
+            let overlapping = stacks.iter().any(|(&column, stack)| {
+                let clash = column < end;
+                end = column + reach_of(stack);
+                clash
+            });
+            let (saved_left, saved_width) = (self.left, self.width);
+            if band_index > 0 {
+                self.boundary()?;
+                for _ in 0..style.row_gap {
+                    self.flush()?;
+                }
+            }
+            if overlapping {
+                // Column ranges collide (a wide item above two stacks): keep every item, one
+                // below the other, at the width of its own columns.
+                for index in band {
+                    let (_, column, _, columns) = spots[index];
+                    let skipped = span_width(0, column) + grid.gap * usize::from(column > 0);
+                    self.left = saved_left + skipped;
+                    self.width = saved_width.saturating_sub(skipped).max(1);
+                    self.columns(
+                        std::iter::once((&grid.children[index..=index], style)),
+                        depth,
+                        vec![span_width(column, columns)],
+                        &separator,
+                        0,
+                        Cells {
+                            places: &grid.places[index..=index],
+                            ..Cells::default()
+                        },
+                    )?;
+                }
+            } else {
+                let first = *stacks.keys().next().expect("a band holds an item");
+                let skipped = if first == 0 {
+                    0
+                } else {
+                    span_width(0, first) + grid.gap
+                };
+                let leaders: Vec<ElementRef<'_>> = stacks
+                    .values()
+                    .map(|stack| grid.children[stack[0]])
+                    .collect();
+                let extras: Vec<Vec<ElementRef<'_>>> = stacks
+                    .values()
+                    .map(|stack| stack[1..].iter().map(|&i| grid.children[i]).collect())
+                    .collect();
+                let places: Vec<Place> =
+                    stacks.values().map(|stack| grid.places[stack[0]]).collect();
+                let widths: Vec<usize> = stacks
+                    .iter()
+                    .map(|(&column, stack)| span_width(column, reach_of(stack)))
+                    .collect();
+                self.left = saved_left + skipped;
+                self.width = saved_width.saturating_sub(skipped).max(1);
+                self.columns(
+                    std::iter::once((&leaders[..], style)),
+                    depth,
+                    widths,
+                    &separator,
+                    0,
+                    Cells {
+                        places: &places,
+                        stacked: &extras,
+                    },
+                )?;
+            }
+            self.left = saved_left;
+            self.width = saved_width;
+        }
+        Ok(())
     }
 }

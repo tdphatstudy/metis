@@ -1,0 +1,195 @@
+//! A DNS resolver for requests a public page makes: it never hands back an address on the
+//! reader's own machine or network, so a name that is public in text cannot be pointed at a
+//! private address (DNS rebinding) after the page has loaded.
+use std::future::Future;
+use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
+use std::pin::Pin;
+use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll, Waker};
+
+pub(super) struct PublicOnly;
+
+impl reqwest::dns::Resolve for PublicOnly {
+    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        let host = name.as_str().to_string();
+        Box::pin(Lookup::start(move || public_addresses(&host)))
+    }
+}
+
+/// The addresses of `host` that are not private; an error when it only has private ones.
+fn public_addresses(host: &str) -> Result<Vec<SocketAddr>, std::io::Error> {
+    let all: Vec<SocketAddr> = (host, 0).to_socket_addrs()?.collect();
+    let kept: Vec<SocketAddr> = all
+        .iter()
+        .copied()
+        .filter(|address| !super::private_ip(address.ip()))
+        .collect();
+    if kept.is_empty() && !all.is_empty() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            format!("{host} resolves to a private address"),
+        ));
+    }
+    Ok(kept)
+}
+
+type Outcome = Result<Vec<SocketAddr>, std::io::Error>;
+struct Shared {
+    outcome: Option<Outcome>,
+    waker: Option<Waker>,
+}
+
+/// A lookup that runs on its own thread, so a slow name server never stalls the other
+/// requests the client is driving.
+struct Lookup(Arc<Mutex<Shared>>);
+
+impl Lookup {
+    fn start(work: impl FnOnce() -> Outcome + Send + 'static) -> Self {
+        let shared = Arc::new(Mutex::new(Shared {
+            outcome: None,
+            waker: None,
+        }));
+        let handle = shared.clone();
+        std::thread::spawn(move || {
+            let outcome = work();
+            let mut state = handle.lock().unwrap_or_else(|e| e.into_inner());
+            state.outcome = Some(outcome);
+            if let Some(waker) = state.waker.take() {
+                waker.wake();
+            }
+        });
+        Self(shared)
+    }
+}
+
+impl Future for Lookup {
+    type Output = Result<reqwest::dns::Addrs, Box<dyn std::error::Error + Send + Sync>>;
+    fn poll(self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Self::Output> {
+        let mut state = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        match state.outcome.take() {
+            Some(Ok(addresses)) => Poll::Ready(Ok(Box::new(addresses.into_iter()))),
+            Some(Err(error)) => Poll::Ready(Err(Box::new(error))),
+            None => {
+                state.waker = Some(context.waker().clone());
+                Poll::Pending
+            }
+        }
+    }
+}
+
+pub(super) fn is_private(address: IpAddr) -> bool {
+    match address {
+        IpAddr::V4(v4) => super::private_v4(v4),
+        IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
+            Some(mapped) => super::private_v4(mapped),
+            None => {
+                v6.is_loopback()
+                    || v6.is_unspecified()
+                    || v6.is_unique_local()
+                    || v6.is_unicast_link_local()
+            }
+        },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::task::Wake;
+
+    struct Unpark(std::thread::Thread);
+    impl Wake for Unpark {
+        fn wake(self: Arc<Self>) {
+            self.0.unpark();
+        }
+    }
+    fn block_on<F: Future>(future: F) -> F::Output {
+        let mut future = Box::pin(future);
+        let waker = Waker::from(Arc::new(Unpark(std::thread::current())));
+        let mut context = Context::from_waker(&waker);
+        loop {
+            if let Poll::Ready(value) = future.as_mut().poll(&mut context) {
+                return value;
+            }
+            std::thread::park_timeout(std::time::Duration::from_secs(5));
+        }
+    }
+    fn lookup(host: &'static str) -> Result<Vec<SocketAddr>, String> {
+        block_on(Lookup::start(move || public_addresses(host)))
+            .map(|addresses| addresses.collect())
+            .map_err(|error| error.to_string())
+    }
+
+    #[test]
+    fn a_name_that_resolves_to_the_local_machine_is_refused() {
+        let error = lookup("localhost").unwrap_err();
+        assert!(error.contains("resolves to a private address"), "{error}");
+    }
+
+    #[test]
+    fn address_literals_are_judged_by_the_address() {
+        for host in [
+            "127.0.0.1",
+            "10.1.2.3",
+            "192.168.0.9",
+            "169.254.1.1",
+            "100.64.0.1",
+            "::1",
+        ] {
+            assert!(lookup(host).is_err(), "{host}");
+        }
+        assert_eq!(
+            lookup("93.184.216.34").unwrap(),
+            vec!["93.184.216.34:0".parse::<SocketAddr>().unwrap()]
+        );
+        assert_eq!(
+            lookup("2606:2800:220:1::1").unwrap().len(),
+            1,
+            "public IPv6 passes"
+        );
+    }
+
+    #[test]
+    fn a_name_that_does_not_exist_fails_without_a_panic() {
+        assert!(lookup("no-such-host.invalid").is_err());
+    }
+
+    #[test]
+    fn private_addresses_cover_the_ranges_a_rebinding_attack_aims_at() {
+        let private = |text: &str| is_private(text.parse().unwrap());
+        for address in [
+            "127.0.0.1",
+            "127.9.9.9",
+            "10.0.0.1",
+            "172.16.0.1",
+            "172.31.255.255",
+            "192.168.1.1",
+            "169.254.169.254",
+            "0.0.0.0",
+            "255.255.255.255",
+            "100.64.0.1",
+            "100.127.255.255",
+            "::1",
+            "::",
+            "fc00::1",
+            "fd12::1",
+            "fe80::1",
+            "::ffff:127.0.0.1",
+            "::ffff:10.0.0.1",
+        ] {
+            assert!(private(address), "{address} should be private");
+        }
+        for address in [
+            "8.8.8.8",
+            "172.32.0.1",
+            "172.15.255.255",
+            "100.63.255.255",
+            "100.128.0.1",
+            "93.184.216.34",
+            "2606:4700::1111",
+            "::ffff:8.8.8.8",
+        ] {
+            assert!(!private(address), "{address} should be public");
+        }
+    }
+}

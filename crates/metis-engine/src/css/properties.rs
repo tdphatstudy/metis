@@ -108,6 +108,25 @@ pub(super) fn apply_declarations(
             }
             "grid-auto-flow" => {
                 style.grid_flow_column = value.split_whitespace().any(|part| part == "column");
+                style.grid_dense = value.split_whitespace().any(|part| part == "dense");
+            }
+            "grid-row" => {
+                if let Some(n) = grid_span(&value) {
+                    style.grid_row_span = n;
+                }
+                let (start, end) = value.split_once('/').unwrap_or((&value, ""));
+                style.grid_row_start = grid_line(start);
+                style.grid_row_end = grid_line(end);
+            }
+            "grid-row-start" | "grid-row-end" => {
+                if let Some(n) = grid_span(&value) {
+                    style.grid_row_span = n;
+                }
+                if name == "grid-row-start" {
+                    style.grid_row_start = grid_line(&value);
+                } else {
+                    style.grid_row_end = grid_line(&value);
+                }
             }
             "grid-template-areas" => style.grid_areas = area_rows(&value),
             "grid-template" => {

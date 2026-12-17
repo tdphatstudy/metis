@@ -1837,3 +1837,98 @@ fn a_min_content_grid_track_takes_the_width_its_item_states() {
     let right = shared[0].find("right").unwrap();
     assert!((20..=40).contains(&right), "{shared:?}");
 }
+#[test]
+fn grid_items_spanning_rows_stand_beside_the_rows_they_cover() {
+    let rows = |html: &str, width: usize| {
+        render(html.as_bytes(), width)
+            .unwrap()
+            .text()
+            .lines()
+            .map(|line| line.trim_end().to_string())
+            .filter(|line| !line.trim().is_empty())
+            .collect::<Vec<_>>()
+    };
+    // A sidebar that spans the two rows beside it.
+    let side = rows(
+        "<div style='display:grid;grid-template-columns:10ch 1fr'>\
+         <div style='grid-row:span 2'>Side<br>bar<br>text</div><div>Top</div><div>Bottom</div></div>",
+        40,
+    );
+    assert_eq!(side.len(), 3, "{side:?}");
+    assert!(
+        side[0].starts_with("Side") && side[0].contains("Top"),
+        "{side:?}"
+    );
+    assert!(
+        side[1].starts_with("bar") && side[1].contains("Bottom"),
+        "{side:?}"
+    );
+    assert!(side[2].starts_with("text"), "{side:?}");
+    let top = side[0].find("Top").unwrap();
+    assert_eq!(side[1].find("Bottom"), Some(top), "{side:?}");
+    // `grid-row: 1 / 3` and `grid-row-end: span 2` say the same thing.
+    for rule in ["grid-row:1 / 3", "grid-row-start:1;grid-row-end:span 2"] {
+        let lines = rows(
+            &format!(
+                "<div style='display:grid;grid-template-columns:10ch 1fr'>\
+                 <div style='{rule}'>Side<br>bar</div><div>Top</div><div>Bottom</div></div>"
+            ),
+            40,
+        );
+        assert!(
+            lines[0].contains("Top") && lines[1].contains("Bottom"),
+            "{rule}: {lines:?}"
+        );
+    }
+    // A named area taller than one row, as in Wikipedia's article skin.
+    let area = rows(
+        "<div style='display:grid;grid-template-columns:1fr 12ch;grid-template-areas:\"head .\" \"body panel\" \"foot panel\"'>\
+         <div style='grid-area:head'>Head</div><div style='grid-area:body'>Body text</div>\
+         <div style='grid-area:foot'>Foot text</div><div style='grid-area:panel'>Panel<br>of tools</div></div>",
+        40,
+    );
+    assert_eq!(area.len(), 3, "{area:?}");
+    assert_eq!(area[0].trim(), "Head");
+    assert!(
+        area[1].starts_with("Body text") && area[1].contains("Panel"),
+        "{area:?}"
+    );
+    assert!(
+        area[2].starts_with("Foot text") && area[2].contains("of tools"),
+        "{area:?}"
+    );
+    let panel = area[1].find("Panel").unwrap();
+    assert_eq!(area[2].find("of tools"), Some(panel), "{area:?}");
+    // Rows after the span start a new band below it.
+    let below = rows(
+        "<div style='display:grid;grid-template-columns:10ch 1fr'>\
+         <div style='grid-row:span 2'>Side</div><div>One</div><div>Two</div><div>Three</div><div>Four</div></div>",
+        40,
+    );
+    assert_eq!(below.len(), 3, "{below:?}");
+    assert!(
+        below[2].starts_with("Three") && below[2].contains("Four"),
+        "{below:?}"
+    );
+}
+#[test]
+fn grid_auto_flow_dense_fills_holes_left_by_wide_items() {
+    let rows = |flow: &str| {
+        render(
+            format!(
+                "<div style='display:grid;grid-template-columns:1fr 1fr 1fr;{flow}'>\
+                 <div style='grid-column:span 2'>A</div><div style='grid-column:span 2'>B</div><div>C</div></div>"
+            )
+            .as_bytes(),
+            30,
+        )
+        .unwrap()
+        .text()
+        .lines()
+        .map(|line| line.split_whitespace().collect::<Vec<_>>().join(" "))
+        .filter(|line| !line.is_empty())
+        .collect::<Vec<_>>()
+    };
+    assert_eq!(rows(""), ["A", "B C"]);
+    assert_eq!(rows("grid-auto-flow:row dense"), ["A C", "B"]);
+}

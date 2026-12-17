@@ -30,11 +30,21 @@ pub struct Clients {
     /// Requests without cookies. Separate connections, so a server cannot link
     /// them to a signed-in session by the connection they arrive on.
     pub anonymous: Client,
+    /// The same two, for requests a public page makes: their DNS lookups drop private
+    /// addresses, so a public name cannot be rebound to the reader's own network.
+    guarded_site: Client,
+    guarded_anonymous: Client,
 }
 impl Clients {
     pub fn new() -> Result<Self> {
-        let build = || {
-            http_client()
+        let build = |guarded: bool| {
+            let builder = http_client();
+            let builder = if guarded {
+                builder.dns_resolver(Arc::new(super::guard::PublicOnly))
+            } else {
+                builder
+            };
+            builder
                 .connect_timeout(Duration::from_secs(10))
                 // Everything for one site may share a connection. When the network drops
                 // it silently, close it instead of letting each request wait on it.
@@ -47,9 +57,22 @@ impl Clients {
                 .build()
         };
         Ok(Self {
-            site: build()?,
-            anonymous: build()?,
+            site: build(false)?,
+            anonymous: build(false)?,
+            guarded_site: build(true)?,
+            guarded_anonymous: build(true)?,
         })
+    }
+    /// The client for a request a document makes. A document on a public address gets the
+    /// guarded one; a local development page keeps plain DNS, since its neighbours are private.
+    pub fn for_document(&self, document: &Url, credentials: bool) -> &Client {
+        let guarded = !super::is_private_host(document);
+        match (guarded, credentials) {
+            (true, true) => &self.guarded_site,
+            (true, false) => &self.guarded_anonymous,
+            (false, true) => &self.site,
+            (false, false) => &self.anonymous,
+        }
     }
 }
 

@@ -23,6 +23,7 @@ pub(super) struct FetchEnv<'a> {
     pub(super) cache: &'a crate::resource_cache::Cache,
     pub(super) clients: &'a exchange::Clients,
     pub(super) cookies: &'a Arc<crate::cookies::Jar>,
+    pub(super) document: &'a url::Url,
     pub(super) document_origin: &'a str,
     pub(super) allowed_origin: &'a url::Origin,
     pub(super) resource_bytes: usize,
@@ -138,6 +139,7 @@ fn fetch_resource(
         cache: resource_cache,
         clients,
         cookies,
+        document,
         document_origin,
         allowed_origin,
         resource_bytes,
@@ -211,11 +213,7 @@ fn fetch_resource(
             crate::resource_cache::Lookup::Miss => None,
         };
         let expected_origin = target.origin();
-        let client = if cross_origin {
-            &clients.anonymous
-        } else {
-            &clients.site
-        };
+        let client = clients.for_document(document, !cross_origin);
         let mut outgoing = Exchange::new(client, reqwest::Method::GET, target.clone(), remaining);
         if needs_grant {
             outgoing = outgoing.header(reqwest::header::ORIGIN, document_origin)?;

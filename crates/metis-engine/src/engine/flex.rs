@@ -256,7 +256,10 @@ impl Layout {
                 sizes,
                 &" ".repeat(separator),
                 0,
-                &places,
+                Cells {
+                    places: &places,
+                    ..Cells::default()
+                },
             );
             self.left = left;
             self.fill_items

@@ -1,5 +1,14 @@
 use super::*;
 
+/// What a row of `Layout::columns` holds besides its first items.
+#[derive(Default)]
+pub(super) struct Cells<'x, 'a> {
+    /// Alignment of each cell, in drawing order across all rows.
+    pub(super) places: &'x [Place],
+    /// More items stacked below the first one of a cell, by column; only for a single row.
+    pub(super) stacked: &'x [Vec<ElementRef<'a>>],
+}
+
 impl Layout {
     pub(super) fn table(
         &mut self,
@@ -234,7 +243,7 @@ impl Layout {
             widths,
             separator,
             0,
-            &[],
+            Cells::default(),
         );
         (self.left, self.width) = saved;
         result?;
@@ -247,7 +256,7 @@ impl Layout {
         mut widths: Vec<usize>,
         separator: &str,
         row_gap: usize,
-        places: &[Place],
+        extra: Cells<'_, 'a>,
     ) -> Result<()>
     where
         'a: 'b,
@@ -272,7 +281,7 @@ impl Layout {
         for (row, parent) in rows {
             let mut cells = Vec::new();
             for (column, cell) in row.iter().enumerate() {
-                let place = places.get(ordinal).copied().unwrap_or_default();
+                let place = extra.places.get(ordinal).copied().unwrap_or_default();
                 ordinal += 1;
                 let first_run = self.page.runs.len();
                 let first_link = self.page.links.len();
@@ -286,6 +295,13 @@ impl Layout {
                 let walked = self.walk(**cell, depth, parent);
                 self.nested -= 1;
                 walked?;
+                for more in extra.stacked.get(column).into_iter().flatten() {
+                    self.boundary()?;
+                    self.nested += 1;
+                    let walked = self.walk(**more, depth, parent);
+                    self.nested -= 1;
+                    walked?;
+                }
                 self.boundary()?;
                 let mut lines = self.page.lines.split_off(table_base);
                 if lines.is_empty() {

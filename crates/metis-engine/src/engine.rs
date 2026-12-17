@@ -10,6 +10,7 @@ use postprocess::{
 mod scopes;
 mod sizing;
 mod table;
+use table::Cells;
 #[cfg(test)]
 mod tests;
 mod text;
