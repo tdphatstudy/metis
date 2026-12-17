@@ -335,7 +335,7 @@ Reading
 Links
   Tab / Shift+Tab  next / previous link   Enter        follow the link
   1-9, l           open a link by number  Mouse click  follow the link
-  O                open the link in a new tab
+  O                open in a new tab      Enter        edit or toggle inputs
   d / D            save link / page       p / t        play in mpv / here
 Pages and tabs
   Ctrl+L or o      address or search      r            reload

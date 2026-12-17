@@ -46,13 +46,27 @@ impl Session {
         })
     }
     pub fn event(&mut self, target: usize, kind: &str, value: Option<&str>) -> Result<bool> {
+        self.dispatch_input("event", target, kind, value)
+    }
+
+    pub fn edit_control(&mut self, target: usize, kind: &str, value: &str) -> Result<bool> {
+        self.dispatch_input("editControl", target, kind, Some(value))
+    }
+
+    fn dispatch_input(
+        &mut self,
+        method: &str,
+        target: usize,
+        kind: &str,
+        value: Option<&str>,
+    ) -> Result<bool> {
         #[cfg(test)]
         let _test_vm = isolate_test_vm();
         self.reset_deadline();
         self.rearm_collection();
         self.context.with(|ctx| -> Result<bool> {
             let bridge = self.bridge.clone().restore(&ctx)?;
-            let event: rquickjs::Function = bridge.get("event")?;
+            let event: rquickjs::Function = bridge.get(method)?;
             let result = event.call((target, kind, value));
             if result.is_err() {
                 ctx.catch();

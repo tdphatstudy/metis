@@ -3,7 +3,7 @@
 DISTRO_TESTS = (
     'startup.py', 'browsing.py', 'security_browser.py', 'terminals.py', 'limits.py',
     'resources.py', 'script_http.py', 'player.py', 'navigation.py', 'resize_input.py',
-    'notices.py', 'capacity.py', 'events.py', 'borders.py', 'experience.py', 'ux.py',
+    'notices.py', 'capacity.py', 'events.py', 'modern_web.py', 'borders.py', 'experience.py', 'ux.py',
     'history.py', 'cookies.py', 'downloads.py', 'images.py', 'videos.py',
     'suggestions.py', 'unicode_input.py',
 )

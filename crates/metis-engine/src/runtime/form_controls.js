@@ -186,5 +186,62 @@
   });
   attribute(form,'length',function(){requireTag(this,'form');return this.elements.length;});
 
-  return {Option,HTMLCollection,HTMLFormControlsCollection,HTMLOptionsCollection};
+  // Native value descriptors allow controlled components to observe programmatic
+  // writes separately from a reader's edits. User input bypasses per-instance setters.
+  for(const name of ['HTMLInputElement','HTMLSelectElement','HTMLTextAreaElement'])
+    define(types[name].prototype,'value',dom.value);
+  define(types.HTMLInputElement.prototype,'checked',dom.checked);
+  const inputs=new dom.WeakMap();
+  class InputEvent extends dom.events.UIEvent {
+    constructor(type,init={}) {
+      if(!arguments.length) throw new TypeError('InputEvent requires a type');
+      super(type,init);
+      inputs.set(this,{
+        data:init?.data==null?null:string(init.data),inputType:string(init?.inputType??''),
+        isComposing:!!init?.isComposing,
+      });
+    }
+    get data() { return inputs.get(this).data; }
+    get isComposing() { return inputs.get(this).isComposing; }
+    get inputType() { return inputs.get(this).inputType; }
+    get dataTransfer() { return null; }
+    getTargetRanges() { return []; }
+  }
+  define(InputEvent.prototype,Symbol.toStringTag,{value:'InputEvent',configurable:true});
+  const dispatch=dom.events.dispatchTrusted, Keyboard=dom.events.KeyboardEvent, Event=dom.events.Event;
+  function edit(node,kind,value) {
+    function ready() {
+      if(!isHTML(node,'input','textarea','select') || !dom.focusable(node) ||
+         dom.excluded(node) || formOf(node) || node.attrs.form!==undefined) return false;
+      if(isHTML(node,'select')) return kind==='select' && node.attrs.multiple===undefined &&
+        choices(node).some(option=>dom.enabled(option) && dom.optionValue(option)===value);
+      if(isHTML(node,'textarea')) return kind==='textarea' && node.attrs.readonly===undefined;
+      return (dom.inputType(node)||'text')===kind && (kind==='radio' || kind==='checkbox' ||
+        (node.attrs.readonly===undefined && ['text','url','tel','email','number','password','search'].includes(kind)));
+    }
+    if(!ready()) return true;
+    dom.focus(node);
+    if(!ready()) return true;
+    if(kind==='radio' || kind==='checkbox') {
+      dom.click(node);
+      return false;
+    }
+    const dropdown=kind==='select';
+    if(apply(dom.value.get,node,[])!==value) {
+      const init={bubbles:true,composed:true,inputType:'insertReplacementText',data:value};
+      if(!dropdown && !dispatch(node,new InputEvent('beforeinput',{...init,cancelable:true}))) return true;
+      if(!ready()) return true;
+      apply(dom.value.set,node,[value]);
+      dispatch(node,dropdown?new Event('input',{bubbles:true}):new InputEvent('input',init));
+      if(ready()) dispatch(node,new Event('change',{bubbles:true}));
+    }
+    if(!dropdown && kind!=='textarea' && ready()) {
+      const init={key:'Enter',code:'Enter',keyCode:13,bubbles:true,cancelable:true,composed:true,view:globalThis};
+      if(dispatch(node,new Keyboard('keydown',init)) && ready())
+        dispatch(node,new Keyboard('keypress',{...init,charCode:13}));
+      if(ready()) dispatch(node,new Keyboard('keyup',init));
+    }
+    return false;
+  }
+  return {classes:{Option,HTMLCollection,HTMLFormControlsCollection,HTMLOptionsCollection,InputEvent}, edit};
 })

@@ -1,5 +1,6 @@
 mod app;
 mod browse;
+mod control;
 mod draw;
 mod events;
 mod history_view;
@@ -90,6 +91,7 @@ enum Mode {
     Settings,
     SettingValue,
     Form,
+    Control,
     Hints,
     Diagnostics,
     Help,

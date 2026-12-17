@@ -14,6 +14,7 @@ python3 tests/resize_input.py
 python3 tests/notices.py
 python3 tests/capacity.py
 python3 tests/events.py
+python3 tests/modern_web.py
 python3 tests/borders.py
 python3 tests/experience.py
 python3 tests/ux.py

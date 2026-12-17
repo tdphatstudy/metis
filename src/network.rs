@@ -210,6 +210,7 @@ impl Broker {
         let tick = matches!(&command, crate::protocol::Command::Tick { .. });
         let (width, user) = match &command {
             crate::protocol::Command::Event { width, .. }
+            | crate::protocol::Command::Edit { width, .. }
             | crate::protocol::Command::Fields { width, .. } => (*width, true),
             crate::protocol::Command::Tick { width }
             | crate::protocol::Command::Resize { width }

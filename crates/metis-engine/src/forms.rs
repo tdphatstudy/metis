@@ -21,6 +21,27 @@ pub struct Field {
     pub readonly: bool,
     pub options: Vec<(String, String)>,
 }
+impl Field {
+    pub fn standalone(&self) -> bool {
+        self.node_id.is_some_and(|id| id != 0)
+            && !self.disabled
+            && !self.readonly
+            && self.value.len() <= 8192
+            && (matches!(
+                self.kind.as_str(),
+                "text"
+                    | "search"
+                    | "email"
+                    | "tel"
+                    | "url"
+                    | "password"
+                    | "number"
+                    | "textarea"
+                    | "checkbox"
+                    | "radio"
+            ) || self.kind == "select" && !self.options.is_empty())
+    }
+}
 impl Form {
     pub fn params(&self) -> Vec<(String, String)> {
         let mut submitted = false;

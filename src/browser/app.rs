@@ -40,6 +40,7 @@ pub(super) struct App<'a> {
     pub(super) caret: usize,
     pub(super) status: String,
     pub(super) pending: Option<PendingNavigation>,
+    pub(super) control: Option<control::Control>,
     pub(super) editor: crate::forms::Editor,
     pub(super) activation: Option<usize>,
     pub(super) open_new: Option<usize>,
@@ -172,6 +173,7 @@ impl<'a> App<'a> {
             status,
             pending,
             editor,
+            control: None,
             activation,
             open_new,
             last_tick,
@@ -297,6 +299,7 @@ impl<'a> App<'a> {
         stage!(self.video_view_keys(terminal, &k));
         stage!(self.downloads_keys(&k));
         stage!(self.history_keys(terminal, &k));
+        stage!(self.control_keys(terminal, &k));
         stage!(self.form_keys(terminal, &k));
         stage!(self.settings_keys(&k));
         stage!(self.text_mode_keys(&k));

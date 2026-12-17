@@ -16,6 +16,28 @@ def react_input(rows):
     return '[What needs to be done?]' in body
 
 
+def react_task(session):
+    """Require a state update after each interaction, including controlled checkboxes."""
+    def activate(pattern):
+        match = re.search(r'\[(\d+)\]\s*' + pattern, session.screen_text())
+        assert match, session.screen_text()
+        session.send((match.group(1) + '\r').encode())
+
+    activate(r'\[What needs to be done\?\]')
+    session.wait_for('Enter applies')
+    session.send(b'Metis todo\r')
+    session.wait_for('Toggle All Input')
+    session.send(b'G')
+    session.wait_for('1 item left')
+    session.wait_for('Metis todo')
+    activate(r'\[ \] Toggle All Input')
+    session.wait_for('Clear completed')
+    session.wait_for('[x] Metis todo')
+    activate('Clear completed')
+    session.wait_until(lambda: 'Metis todo' not in session.screen_text()
+                       and react_input(session.screen_lines()[4:28]))
+
+
 PAGES = {
     'react': ('https://todomvc.com/examples/react/dist/', react_input),
     'youtube': ('https://www.youtube.com/results?search_query=rust+programming', youtube_result),
@@ -39,13 +61,16 @@ def check(name):
                 session.wait_for('Found: What needs to be done?')
             session.wait_until(lambda: rendered(session.screen_lines()[4:28]), 60, name)
             if name == 'react':
+                react_task(session)
                 session.send(b'\x1b[19~')
                 session.wait_for('No document warnings')
                 session.send(b'\x1b')
-                session.wait_for('[What needs to be done?]')
+                session.wait_until(lambda: 'Page diagnostics' not in session.screen_text()
+                                   and react_input(session.screen_lines()[4:28]))
             session.send(b'q')
             assert session.wait_exit() == 0
-            print(f'PASS: {name} visible in expanded mode', flush=True)
+            outcome = 'created, completed and cleared one React task' if name == 'react' else 'YouTube result visible'
+            print(f'PASS: {outcome} in expanded mode', flush=True)
         finally:
             session.close()
 

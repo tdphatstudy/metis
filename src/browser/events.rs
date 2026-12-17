@@ -29,6 +29,10 @@ impl<'a> App<'a> {
             } else {
                 crate::input::append(&mut self.input, text, 8192);
             }
+        } else if self.mode == Mode::Control {
+            if let Some(control) = &mut self.control {
+                control.paste(text);
+            }
         } else if self.mode == Mode::Form {
             self.editor.paste(text);
         } else if self.mode == Mode::History {

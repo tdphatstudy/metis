@@ -71,9 +71,15 @@ impl<'a> App<'a> {
                             .is_ok_and(|reply| reply.commits.iter().any(|c| !c.same_document))
                     {
                         self.editor.invalidate();
+                        self.control = None;
                     } else if let Ok(reply) = &r.result {
                         if let Some(page) = &reply.page {
                             self.editor.refresh(&t.page.forms, &page.forms);
+                            if self.control.as_ref().is_some_and(|edit| {
+                                !page.controls.iter().any(|field| edit.matches(field))
+                            }) {
+                                self.control = None;
+                            }
                         }
                     }
                 }
@@ -342,7 +348,28 @@ impl<'a> App<'a> {
             let t = &mut self.tabs[self.active];
             if let Some(link) = t.page.links.get(index) {
                 t.link = index;
-                if let Some(form) = link.form {
+                if let Some((id, field)) = link.node_id.filter(|_| link.click_only).and_then(|id| {
+                    t.page
+                        .controls
+                        .iter()
+                        .find(|f| f.node_id == Some(id))
+                        .map(|f| (id, f))
+                }) {
+                    let edit = control::Control::new(id, field);
+                    if matches!(field.kind.as_str(), "checkbox" | "radio") {
+                        if !send_command(
+                            &self.tx,
+                            t,
+                            edit.command(terminal.size()?.width as usize),
+                            None,
+                        ) {
+                            self.status = "Request queue full; try again".into();
+                        }
+                    } else {
+                        self.control = Some(edit);
+                        self.mode = Mode::Control;
+                    }
+                } else if let Some(form) = link.form {
                     if t.page.csp {
                         self.status = "Form blocked by page security policy".into();
                     } else {

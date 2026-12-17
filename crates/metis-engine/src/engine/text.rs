@@ -102,13 +102,13 @@ impl Layout {
         if el.name() == "select" {
             return self.normal(&format!("[{} ▾]", select_text(element)));
         }
-        if el.attr("type") == Some("hidden") {
+        let kind = el.attr("type").unwrap_or("text").to_ascii_lowercase();
+        if kind == "hidden" {
             return Ok(());
         }
 
-        let kind = el.attr("type").unwrap_or("text");
         let value = el.attr("value").unwrap_or("");
-        let display = match kind {
+        let display = match kind.as_str() {
             "password" => "••••••••",
             "checkbox" | "radio" => {
                 if el.attr("checked").is_some() {

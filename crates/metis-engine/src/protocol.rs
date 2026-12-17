@@ -449,6 +449,12 @@ pub enum Command<R = Box<RenderRequest>, S = String> {
         value: Option<String>,
         width: usize,
     },
+    Edit {
+        target: usize,
+        kind: String,
+        value: String,
+        width: usize,
+    },
     Fields {
         fields: Vec<FieldUpdate>,
         submit: Option<usize>,

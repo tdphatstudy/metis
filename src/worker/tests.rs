@@ -431,3 +431,89 @@ fn heavy_changing_pages_are_throttled_but_light_ones_are_not() {
     document.vm.as_mut().unwrap().tick(10).unwrap();
     assert!(document.page(80, true).unwrap().is_some());
 }
+
+#[test]
+fn standalone_edits_require_live_enabled_controls_and_keep_event_order() {
+    let html = r#"
+        <input placeholder="Write here">
+        <input disabled><input readonly><input type="HIDDEN" value="hidden-token">
+        <input type="PASSWORD" value="masked-token">
+        <input form="owned"><form id="owned"><input name="inside"></form>
+        <fieldset disabled><input></fieldset><div inert><input></div>
+        <select multiple><option>no</option></select>
+        <select><optgroup disabled><option>not allowed</option></optgroup></select>
+        <p id="out">waiting</p>
+        <script>
+          const node=document.querySelector('input'),log=[];
+          const native=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value');
+          Object.defineProperty(node,'value',{get:native.get,set(){throw new Error('script setter')}});
+          for(const name of ['focus','beforeinput','input','change','keydown','keypress','keyup'])
+            node.addEventListener(name,e=>{
+              if(!e.isTrusted)throw new Error('untrusted');
+              if(name==='beforeinput' && e.data==='reject'){ e.preventDefault(); return; }
+              log.push(name);
+              if(name==='input' && (!(e instanceof InputEvent)||e.data!==node.value))
+                throw new Error('input mismatch');
+              if(name==='keyup')document.getElementById('out').textContent=log.join(',')+' '+e.key+' '+node.value;
+            });
+        </script>"#;
+    let mut doc = reflow_document(html, true);
+    let page = doc.page(110, false).unwrap().unwrap();
+    assert_eq!(page.controls.len(), 2, "{:?}", page.controls);
+    assert!(!page.text().contains("hidden-token"));
+    assert!(!page.text().contains("masked-token"));
+    let id = page.controls[0].node_id.unwrap();
+    let vm = doc.vm.as_mut().unwrap();
+    assert!(vm.edit_control(id, "password", "wrong").unwrap());
+    assert!(vm.edit_control(id, "text", "reject").unwrap());
+    assert!(!vm.edit_control(id, "text", "Việt").unwrap());
+    let page = doc.page(110, false).unwrap().unwrap();
+    assert!(page.warnings.is_empty(), "{:?}", page.warnings);
+    assert!(
+        page.text()
+            .contains("focus,beforeinput,input,change,keydown,keypress,keyup Enter Việt"),
+        "{}",
+        page.text()
+    );
+    assert_eq!(page.controls[0].value, "Việt");
+    let mut off = reflow_document("<input data-metis-node-id=3>", false);
+    let page = off.page(80, false).unwrap().unwrap();
+    assert!(page.links.is_empty() && page.controls.is_empty());
+}
+
+#[test]
+fn standalone_changes_recheck_ownership_and_cannot_target_removed_nodes() {
+    let mut doc = reflow_document(
+        r#"
+        <textarea>first</textarea>
+        <select><option>one</option><option disabled>two</option></select>
+        <input type=checkbox><script>
+          const text=document.querySelector('textarea'),box=document.querySelector('input');
+          text.addEventListener('beforeinput',()=>text.remove());
+          document.querySelector('select').add(new Option('Three','three'));
+          const native=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'checked');
+          Object.defineProperty(box,'checked',{get:native.get,set(){throw new Error('script setter')}});
+          box.addEventListener('change',()=>document.title='changed '+box.checked);
+        </script>"#,
+        true,
+    );
+    let mut page = doc.page(80, false).unwrap().unwrap();
+    assert_eq!(page.controls.len(), 3);
+    let ids: Vec<_> = page.controls.iter().map(|f| f.node_id.unwrap()).collect();
+    let vm = doc.vm.as_mut().unwrap();
+    assert!(vm.edit_control(ids[0], "textarea", "second").unwrap());
+    assert!(vm.edit_control(ids[0], "textarea", "third").unwrap());
+    assert!(vm.edit_control(ids[1], "select", "two").unwrap());
+    assert!(!vm.edit_control(ids[1], "select", "three").unwrap());
+    assert!(!vm.edit_control(ids[2], "checkbox", "on").unwrap());
+    page.links.clear();
+    assert!(page.validate().is_err());
+    let mut page = doc.page(80, false).unwrap().unwrap();
+    assert!(page.warnings.is_empty(), "{:?}", page.warnings);
+    assert_eq!(page.title, "changed true");
+    assert_eq!(page.controls.len(), 2);
+    assert_eq!(page.controls[0].value, "three");
+    assert!(page.controls[1].checked && page.text().contains("Three"));
+    page.controls[0].options.clear();
+    assert!(page.validate().is_err());
+}

@@ -1538,7 +1538,7 @@
   // The worker has no pixel geometry (every rectangle is empty), so no point is ever over an element.
   methodOf(Document.prototype,'elementFromPoint',function elementFromPoint(x,y){documentData(this);if(arguments.length<2)throw new TypeError('elementFromPoint requires x and y');Number(x);Number(y);return null;});
   methodOf(Document.prototype,'elementsFromPoint',function elementsFromPoint(x,y){documentData(this);if(arguments.length<2)throw new TypeError('elementsFromPoint requires x and y');Number(x);Number(y);return [];});
-  const handlerTypes='click dblclick slotchange submit formdata input change keydown keyup keypress focus blur focusin focusout load error DOMContentLoaded mouseover mouseout mousemove mousedown mouseup wheel resize scroll hashchange popstate animationstart animationend animationiteration animationcancel transitionrun transitionstart transitionend transitioncancel'.split(' ');
+  const handlerTypes='click dblclick slotchange submit formdata beforeinput input change keydown keyup keypress focus blur focusin focusout load error DOMContentLoaded mouseover mouseout mousemove mousedown mouseup wheel resize scroll hashchange popstate animationstart animationend animationiteration animationcancel transitionrun transitionstart transitionend transitioncancel'.split(' ');
   events.defineHandlers(Node.prototype,handlerTypes);
   events.defineHandlers(Document.prototype,['visibilitychange']);
   defineProperty(Document.prototype,'styleSheets',{get(){
@@ -1649,11 +1649,19 @@
       setChoice(this,!!value);
     },
   });
-  Object.assign(globalThis,formControlsFactory(htmlElements.classes,{
+  const nativeValue=Object.getOwnPropertyDescriptor(Node.prototype,'value');
+  const nativeChecked=Object.getOwnPropertyDescriptor(Node.prototype,'checked');
+  const checkedOf=node=>apply(nativeChecked.get,node,[]);
+  const setChecked=(node,value)=>apply(nativeChecked.set,node,[value]);
+  const controls=formControlsFactory(htmlElements.classes,{
+    events,focusable,focus:changeFocus,excluded:excludedControl,click:node=>apply(activateClick,node,[]),
+    enabled:enabledOption,optionValue,
+    value:nativeValue,checked:nativeChecked,
     isHTML,collect:collectElements,parent:parentOf,formOf,selectedOptions,inputType,root:rootOf,
     string:domString,fail,noSelection,setChoice,WeakMap:PrivateWeakMap,insert:insertInternal,detach:detachNode,
     isElement:node=>elementNames.has(node),makeOption:()=>makeNode(elementData(HTML_NS,'option'),document),
-  }));
+  });
+  Object.assign(globalThis,controls.classes);
   function collectFormEntries(form,submitter,append){
     if(!isHTML(form,'form'))throw new TypeError('Expected an HTML form');
     if(submitter!=null){
@@ -1734,24 +1742,25 @@
     if(isHTML(this,'button','input','select','textarea') && ownProperty(this.attrs,'disabled') || clickStates.get(this))return;
     clickStates.set(this,true);
     try{
-      const toggles=isHTML(this,'input') && ['checkbox','radio'].includes(inputType(this)),before=toggles && this.checked;
+      const toggles=isHTML(this,'input') && ['checkbox','radio'].includes(inputType(this)),before=toggles && checkedOf(this);
       let previous=null;
       if(toggles){
         if(inputType(this)==='radio'){
           const form=formOf(this),name=this.attrs.name;
-          if(name)previous=collectElements(this.getRootNode(),other=>other!==this && isHTML(other,'input') && inputType(other)==='radio' && other.attrs.name===name && other.checked && formOf(other)===form)[0]??null;
-          if(previous)previous.checked=false;
-          this.checked=true;
-        }else this.checked=!before;
+          if(name)previous=collectElements(this.getRootNode(),other=>other!==this && isHTML(other,'input') && inputType(other)==='radio' && other.attrs.name===name && checkedOf(other) && formOf(other)===form)[0]??null;
+          if(previous)setChecked(previous,false);
+          setChecked(this,true);
+        }else setChecked(this,!before);
       }
       const allowed=events.dispatchTrusted(this,new MouseEvent('click',{bubbles:true,cancelable:true,composed:true,view:globalThis}));
-      if(!allowed){if(toggles){this.checked=before;if(previous)previous.checked=true;}return;}
-      if(toggles && this.checked===before)return;
+      if(!allowed){if(toggles){setChecked(this,before);if(previous)setChecked(previous,true);}return;}
+      if(toggles && checkedOf(this)===before)return;
       for(let node=this;node;node=parentOf(node)){
         if(isHTML(node,'a','button','input','label') && (!isHTML(node,'a') || node.attrs.href!==undefined) || isHTML(node,'summary')){activate(node,this);return;}
       }
     }finally{clickStates.set(this,false);}
   },configurable:true,writable:true,enumerable:true});
+  const activateClick=HTMLElement.prototype.click;
   // import() of a module the broker still has to deliver. The loader hands QuickJS
   // a stub whose namespace is thenable; the call's promise settles through it.
   const imports=(()=>{
@@ -2306,7 +2315,18 @@
     completeScriptHttp(encoded){const result=JSON.parse(encoded);if(!completeMediaProbe(result))xhr.complete(result);},
     takeNavigation(){return stringify(locations.takeNavigation());},
     commitLocation(encoded){const event=locations.commit(JSON.parse(encoded));if(event)events.dispatchTrusted(globalThis,event);},
-    setField(id,value,checked){const node=nodeById(id);if(!node)throw new Error('Unknown field');const changed=node.value!==value || (checked!==null && checked!==undefined && node.checked!==checked);node.value=value;if(checked!==null && checked!==undefined)node.checked=checked;return changed;},
+    setField(id,value,checked){
+      const node=nodeById(id);
+      if(!node)throw new Error('Unknown field');
+      const changed=apply(nativeValue.get,node,[])!==value || (checked!=null && checkedOf(node)!==checked);
+      apply(nativeValue.set,node,[value]);
+      if(checked!=null)setChecked(node,checked);
+      return changed;
+    },
+    editControl(id,kind,value){
+      xhr.activate();
+      return controls.edit(nodeById(id),kind,value);
+    },
     event(id,type,value){
       const node=nodeById(id);if(!node)throw new Error('Unknown event target');
       xhr.activate();

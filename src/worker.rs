@@ -597,6 +597,31 @@ pub fn run(memory_mb: usize, mode: crate::limits::ResourceMode) -> Result<()> {
                         .page(width, false)?,
                     false,
                 )),
+                Command::Edit {
+                    target,
+                    kind,
+                    value,
+                    width,
+                } => {
+                    if target == 0
+                        || target > engine::MAX_NODES
+                        || kind.len() > 16
+                        || value.len() > 8192
+                    {
+                        bail!("Invalid control edit");
+                    }
+                    let doc = document.as_mut().context("No active document")?;
+                    let vm = doc.vm.as_mut().context("No interactive document")?;
+                    doc.interaction = Some(Interaction {
+                        at: Instant::now(),
+                        target,
+                        focused: vm.focused()?,
+                    });
+                    let prevented = vm.edit_control(target, &kind, &value)?;
+                    let mut page = doc.page(width, false)?;
+                    doc.follow_focus(&mut page)?;
+                    Ok((page, prevented))
+                }
                 Command::Fields {
                     fields,
                     submit,
@@ -747,6 +772,7 @@ fn operation_label(command: &Command) -> &'static str {
         Command::Image { .. } => "image",
         Command::Render { .. } => "render",
         Command::Event { .. } => "event",
+        Command::Edit { .. } => "control edit",
         Command::Fields { .. } => "form fields",
         Command::Resize { .. } => "resize",
         Command::Tick { .. } => "background tick",

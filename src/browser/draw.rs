@@ -332,6 +332,9 @@ impl<'a> App<'a> {
                 }),
                 areas[3],
             );
+            if self.mode == Mode::Control {
+                control::Control::draw(self.control.as_ref(),&t.page,f,areas[3]);
+            }
             // The reading position sits on the second status row, right aligned.
             if self.mode == Mode::Browse && t.image.is_none() && t.video.is_none() && !t.page.lines.is_empty() && areas[3].height > 1 {
                 let place = viewport.position();

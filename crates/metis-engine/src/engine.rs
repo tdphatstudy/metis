@@ -39,6 +39,9 @@ pub struct Page {
     pub resources: Vec<Resource>,
     pub url: String,
     pub forms: Vec<crate::forms::Form>,
+    /// Script-driven controls outside forms. They dispatch events but never submit HTTP.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub controls: Vec<crate::forms::Field>,
     pub csp: bool,
     pub policies: Vec<String>,
     pub base_url: String,
@@ -308,26 +311,41 @@ impl Page {
             {
                 bail!("Invalid form");
             }
-            for field in &form.fields {
-                if field.node_id.is_some_and(|id| id > MAX_NODES) {
-                    bail!("Invalid field target");
-                }
-                for value in [&field.name, &field.label, &field.kind, &field.value] {
-                    if value.len() > 65_536
-                        || value
-                            .chars()
-                            .any(|c| c.is_control() && !matches!(c, '\n' | '\t'))
-                    {
-                        bail!("Invalid form field");
-                    }
-                }
-                if field.options.len() > 256
-                    || field.options.iter().any(|(v, l)| {
-                        v.len() > 8192 || l.len() > 8192 || unsafe_text(v) || unsafe_text(l)
+        }
+        if self.controls.len() > 128
+            || self.controls.iter().any(|field| {
+                !field.standalone()
+                    || !self.links.iter().any(|link| {
+                        link.click_only && link.form.is_none() && link.node_id == field.node_id
                     })
+            })
+        {
+            bail!("Invalid standalone control");
+        }
+        for field in self
+            .forms
+            .iter()
+            .flat_map(|form| &form.fields)
+            .chain(&self.controls)
+        {
+            if field.node_id.is_some_and(|id| id > MAX_NODES) {
+                bail!("Invalid field target");
+            }
+            for value in [&field.name, &field.label, &field.kind, &field.value] {
+                if value.len() > 65_536
+                    || value
+                        .chars()
+                        .any(|c| c.is_control() && !matches!(c, '\n' | '\t'))
                 {
-                    bail!("Invalid select options");
+                    bail!("Invalid form field");
                 }
+            }
+            if field.options.len() > 256
+                || field.options.iter().any(|(v, l)| {
+                    v.len() > 8192 || l.len() > 8192 || unsafe_text(v) || unsafe_text(l)
+                })
+            {
+                bail!("Invalid select options");
             }
         }
         let mut previous = (0, 0);
@@ -822,6 +840,39 @@ impl Layout {
                 }
             }
             self.normal(&self.image_text(el, style))?;
+        }
+        if self.live
+            && !style.invisible
+            && el.attr("inert").is_none()
+            && matches!(tag, "input" | "textarea" | "select")
+            && self.page.controls.len() < 128
+            && el.attr("data-metis-node-id").is_some()
+            && el.attr("form").is_none()
+            && !(tag == "select" && el.attr("multiple").is_some())
+            && !element
+                .ancestors()
+                .filter_map(ElementRef::wrap)
+                .any(|parent| {
+                    matches!(parent.value().name(), "form" | "datalist")
+                        || parent.attr("inert").is_some()
+                })
+        {
+            let field = crate::forms::parse_field(element);
+            if field.standalone() {
+                self.page.links.push(Link {
+                    target: format!("Edit {}", field.kind),
+                    line: self.page.lines.len(),
+                    form: None,
+                    node_id: field.node_id,
+                    click_only: true,
+                    download: None,
+                });
+                self.normal(&format!("[{}]", self.page.links.len()))?;
+                if tag == "textarea" && field.value.is_empty() {
+                    self.normal(&format!("[{}]", field.label))?;
+                }
+                self.page.controls.push(field);
+            }
         }
         if matches!(tag, "input" | "select") {
             self.paint_control(node)?;
