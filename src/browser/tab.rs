@@ -1,0 +1,171 @@
+use super::*;
+
+#[derive(Default)]
+pub(super) struct Tab {
+    pub(super) id: u64,
+    pub(super) generation: u64,
+    pub(super) url: String,
+    pub(super) page: Page,
+    pub(super) image: Option<metis_engine::media::Frame>,
+    pub(super) video: Option<crate::video::Playback>,
+    pub(super) scroll: u16,
+    pub(super) horizontal: u16,
+    pub(super) content_width: Option<usize>,
+    pub(super) search: Search,
+    pub(super) link: usize,
+    pub(super) history: Vec<String>,
+    pub(super) position: usize,
+    pub(super) loading: bool,
+    pub(super) busy: bool,
+    pub(super) outstanding: usize,
+    pub(super) reflow: Option<usize>,
+    pub(super) dirty_fields: std::collections::BTreeMap<usize, crate::protocol::FieldUpdate>,
+    pub(super) deferred: Option<After>,
+    pub(super) before_navigation: Option<Navigation>,
+    /// Where each page of this tab was scrolled to when it was left, by address.
+    pub(super) left_at: std::collections::HashMap<String, u16>,
+    /// The row to return to when the page being loaded finishes (back, forward and reload).
+    pub(super) restore: Option<u16>,
+}
+pub(super) struct Navigation {
+    pub(super) url: String,
+    pub(super) history: Vec<String>,
+    pub(super) position: usize,
+}
+impl Tab {
+    pub(super) fn home(id: u64, profile: &str) -> Self {
+        Self {
+            id,
+            page: crate::chrome::home(profile),
+            ..Self::default()
+        }
+    }
+    pub(super) fn set_page(&mut self, page: Page) {
+        self.page = page;
+        self.content_width = None;
+    }
+    pub(super) fn clamp_horizontal(&mut self, width: u16) {
+        if self.horizontal == 0 {
+            return;
+        }
+        let cells = self.content_width.get_or_insert_with(|| {
+            self.page
+                .lines
+                .iter()
+                .map(|line| unicode_width::UnicodeWidthStr::width(line.as_str()))
+                .max()
+                .unwrap_or(0)
+        });
+        self.horizontal =
+            usize::from(self.horizontal).min(cells.saturating_sub(width.into())) as u16;
+    }
+    pub(super) fn link_url(&self, target: &str) -> Result<url::Url, url::ParseError> {
+        let base = if self.page.base_url.is_empty() {
+            &self.url
+        } else {
+            &self.page.base_url
+        };
+        if base.is_empty() {
+            // Built-in bookmarks contain absolute addresses and have no web origin.
+            url::Url::parse(target)
+        } else {
+            url::Url::parse(base)?.join(target)
+        }
+    }
+    pub(super) fn remember_position(&mut self) {
+        if !self.url.is_empty() {
+            if self.left_at.len() >= 64 {
+                self.left_at.clear();
+            }
+            self.left_at.insert(self.url.clone(), self.scroll);
+        }
+    }
+    pub(super) fn rollback_navigation(&mut self) {
+        if let Some(previous) = self.before_navigation.take() {
+            self.url = previous.url;
+            self.history = previous.history;
+            self.position = previous.position;
+        }
+    }
+    pub(super) fn show_builtin(&mut self, page: Page) {
+        self.rollback_navigation();
+        self.remember_position();
+        *self = Self {
+            id: self.id,
+            generation: self.generation + 1,
+            page,
+            position: self.position,
+            history: std::mem::take(&mut self.history),
+            left_at: std::mem::take(&mut self.left_at),
+            ..Self::default()
+        };
+    }
+    pub(super) fn navigate(&mut self, url: String, history_index: Option<usize>) {
+        if self.before_navigation.is_none() {
+            self.remember_position();
+            self.before_navigation = Some(Navigation {
+                url: self.url.clone(),
+                history: self.history.clone(),
+                position: self.position,
+            });
+        }
+        // Back, forward and reload restore the last reading position. A fresh
+        // navigation starts at the top even when the address is unchanged.
+        self.restore = if let Some(index) = history_index {
+            self.position = index;
+            self.left_at.get(&url).copied()
+        } else {
+            if !self.history.is_empty() {
+                self.history.truncate(self.position + 1);
+            }
+            self.history.push(url.clone());
+            self.position = self.history.len() - 1;
+            self.left_at.remove(&url);
+            None
+        };
+        self.url = url;
+        if let Some(video) = &mut self.video {
+            video.pause();
+        }
+        self.generation += 1;
+        self.loading = true;
+    }
+    pub(super) fn accept(
+        &mut self,
+        generation: u64,
+        result: std::result::Result<Page, String>,
+    ) -> bool {
+        if self.generation != generation {
+            return false;
+        }
+        self.loading = false;
+        self.before_navigation = None;
+        self.image = None;
+        self.video = None;
+        self.search.reset_cursor();
+        self.scroll = 0;
+        self.horizontal = 0;
+        self.link = 0;
+        let restore = self.restore.take();
+        if let (Ok(page), Some(row)) = (&result, restore) {
+            self.scroll = row.min(page.lines.len().saturating_sub(1).min(u16::MAX as usize) as u16);
+        }
+        if let Ok(page) = &result {
+            if !page.url.is_empty() {
+                self.url = page.url.clone();
+                if let Some(entry) = self.history.get_mut(self.position) {
+                    *entry = self.url.clone();
+                }
+            }
+        }
+        self.set_page(result.unwrap_or_else(|e| message(&view::load_failure(&e))));
+        true
+    }
+}
+pub(super) fn message(text: &str) -> Page {
+    Page {
+        version: 1,
+        lines: clean(text).lines().map(str::to_owned).collect(),
+        ..Page::default()
+    }
+}

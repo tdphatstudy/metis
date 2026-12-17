@@ -1,0 +1,224 @@
+use super::*;
+
+/// Text drawn over an image or gradient (hero banners, photo cards) keeps its designed colour, but
+/// a terminal shows no image behind it, so light text lands on the light page and vanishes. Where
+/// the colour has almost no contrast against the backdrop the terminal will really show, drop it
+/// so the presentation layer picks a readable one.
+pub(super) fn drop_invisible_text_colors(page: &mut Page) {
+    // Over the bare page only invisible text is dropped (an author may pick a pale colour on
+    // purpose); over an explicit backdrop, which is often an image placeholder, a stricter bar.
+    const ON_PAGE: f32 = 1.2;
+    const ON_BACKDROP: f32 = 2.0;
+    let canvas = page
+        .canvas
+        .background
+        .as_deref()
+        .and_then(crate::colors::rgb)
+        .unwrap_or((255, 255, 255));
+    for run in &mut page.runs {
+        let Some(fg) = run.style.color.as_deref().and_then(crate::colors::rgb) else {
+            continue;
+        };
+        let backdrop = run.style.background.as_deref().and_then(crate::colors::rgb);
+        let minimum = if backdrop.is_some() {
+            ON_BACKDROP
+        } else {
+            ON_PAGE
+        };
+        if crate::colors::contrast(fg, backdrop.unwrap_or(canvas)) < minimum {
+            run.style.color = None;
+        }
+    }
+}
+/// Longest run of empty rows kept as is; taller gaps are tall boxes, ad slots and
+/// spacers whose height means nothing in a terminal.
+pub(super) const BLANK_RUN_LIMIT: usize = 4;
+/// Rows kept from a longer run.
+pub(super) const BLANK_RUN_KEEP: usize = 2;
+/// Shortens long runs of empty rows. A row that anything points at (link, image,
+/// video, style run, background or border) is never removed, so every position
+/// the page records stays attached to what it was.
+pub(super) fn compact_blank_runs(page: &mut Page) {
+    let count = page.lines.len();
+    let mut pinned = vec![false; count + 1];
+    let mut pin = |line: usize| {
+        if let Some(slot) = pinned.get_mut(line) {
+            *slot = true;
+        }
+    };
+    for link in &page.links {
+        pin(link.line);
+    }
+    for image in &page.images {
+        pin(image.line);
+    }
+    for video in &page.videos {
+        pin(video.line);
+    }
+    for run in &page.runs {
+        pin(run.line);
+    }
+    for paint in &page.backgrounds {
+        (paint.line..paint.line + paint.height.max(1)).for_each(&mut pin);
+    }
+    for border in &page.borders {
+        (border.line..border.line + border.height.max(1)).for_each(&mut pin);
+    }
+    let mut keep = vec![true; count];
+    let mut start = 0;
+    while start < count {
+        if !page.lines[start].trim().is_empty() || pinned[start] {
+            start += 1;
+            continue;
+        }
+        let mut end = start;
+        while end < count && page.lines[end].trim().is_empty() && !pinned[end] {
+            end += 1;
+        }
+        if end - start > BLANK_RUN_LIMIT {
+            for slot in &mut keep[start + BLANK_RUN_KEEP..end] {
+                *slot = false;
+            }
+        }
+        start = end;
+    }
+    drop_rows(page, &keep);
+}
+pub(super) fn action_marker(token: &str) -> bool {
+    token
+        .strip_suffix(['+', '-'])
+        .unwrap_or(token)
+        .strip_prefix('[')
+        .and_then(|t| t.strip_suffix(']'))
+        .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// A link marker (`[41]`, optionally behind a bullet) that sits alone on a row while its label
+/// starts on the next one (a grid or flex link whose first track is empty) joins that label.
+pub(super) fn join_stranded_markers(page: &mut Page) {
+    let count = page.lines.len();
+    let mut keep = vec![true; count];
+    let marker = |line: &str| {
+        let text = line.trim().trim_start_matches('•').trim();
+        action_marker(text)
+    };
+    let column_bound = |page: &Page, line: usize| {
+        page.videos.iter().any(|v| v.line == line)
+            || page
+                .borders
+                .iter()
+                .any(|b| (b.line..b.line + b.height.max(1)).contains(&line))
+    };
+    for row in 0..count.saturating_sub(1) {
+        if !marker(&page.lines[row]) {
+            continue;
+        }
+        // The label may start a few empty rows down (a card whose first block is an icon).
+        let pinned = |page: &Page, line: usize| {
+            page.links.iter().any(|l| l.line == line)
+                || page.images.iter().any(|i| i.line == line)
+                || page.runs.iter().any(|r| r.line == line)
+                || column_bound(page, line)
+        };
+        let mut target = row + 1;
+        while target < count.min(row + 9)
+            && page.lines[target].trim().is_empty()
+            && !pinned(page, target)
+        {
+            target += 1;
+        }
+        if target >= count || page.lines[target].trim().is_empty() {
+            continue;
+        }
+        if page.links.iter().filter(|l| l.line == row).count() != 1
+            || page.images.iter().any(|i| i.line == target)
+            || column_bound(page, row)
+            || column_bound(page, target)
+        {
+            continue;
+        }
+        let row_next = target;
+        let head = page.lines[row].trim().to_owned();
+        let next = page.lines[row_next].clone();
+        let lead = next.len() - next.trim_start().len();
+        let tail = next.trim_start();
+        page.lines[row_next] = format!("{head} {tail}");
+        // The label moved right of where the marker used to leave it; keep its colours aligned.
+        let new_lead = head.len() + 1; // style runs are byte offsets
+        let chars_before = lead;
+        let remap = |column: usize| {
+            if column >= chars_before {
+                column - chars_before + new_lead
+            } else {
+                column.min(new_lead)
+            }
+        };
+        for run in page.runs.iter_mut().filter(|r| r.line == row_next) {
+            // The marker now owns the columns before the label.
+            run.start = remap(run.start).max(new_lead);
+            run.end = remap(run.end);
+        }
+        let head_lead = page.lines[row].chars().take_while(|c| *c == ' ').count();
+        for run in page.runs.iter_mut().filter(|r| r.line == row) {
+            run.start = run.start.saturating_sub(head_lead);
+            run.end = run.end.saturating_sub(head_lead).min(head.len());
+            run.line = row_next;
+        }
+        for image in page.images.iter_mut().filter(|i| i.line == row) {
+            image.line = row_next;
+        }
+        for link in page.links.iter_mut().filter(|l| l.line == row) {
+            link.line = row_next;
+        }
+        keep[row] = false;
+    }
+    // A run that only covered the indentation the marker now occupies collapses to nothing.
+    page.runs.retain(|run| run.start < run.end);
+    page.runs.sort_by_key(|run| (run.line, run.start));
+    drop_rows(page, &keep);
+}
+pub(super) fn drop_rows(page: &mut Page, keep: &[bool]) {
+    let count = page.lines.len();
+    if keep.iter().all(|k| *k) {
+        return;
+    }
+    // kept_before[i]: how many rows before row i survive.
+    let mut kept_before = Vec::with_capacity(count + 1);
+    let mut total = 0;
+    for &k in keep {
+        kept_before.push(total);
+        total += usize::from(k);
+    }
+    kept_before.push(total);
+    let at = |line: usize| kept_before[line.min(count)];
+    let mut index = 0;
+    page.lines.retain(|_| {
+        index += 1;
+        keep[index - 1]
+    });
+    for link in &mut page.links {
+        link.line = at(link.line);
+    }
+    for image in &mut page.images {
+        image.line = at(image.line);
+    }
+    for video in &mut page.videos {
+        video.line = at(video.line);
+    }
+    for run in &mut page.runs {
+        run.line = at(run.line);
+    }
+    for paint in &mut page.backgrounds {
+        let end = at(paint.line + paint.height);
+        paint.line = at(paint.line);
+        paint.height = end - paint.line;
+    }
+    for border in &mut page.borders {
+        let end = at(border.line + border.height);
+        border.line = at(border.line);
+        border.height = end - border.line;
+    }
+    page.backgrounds.retain(|paint| paint.height > 0);
+    page.borders.retain(|border| border.height > 0);
+    page.dock = page.dock.map(at).filter(|start| *start < page.lines.len());
+}
