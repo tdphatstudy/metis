@@ -83,10 +83,19 @@
     const index=ready();if(index<0)return;
     const message=queue[index];apply(splice,queue,[index,1]);bytes-=message.bytes;
     running=true;
-    try{dispatch(message.target.object,makeEvent(message.data));}
+    try{dispatch(message.target.object,makeEvent(message.data,message.origin,message.source));}
     finally{running=false;}
     // One message task per bridge tick lets the native VM run its promise /
     // observer checkpoint before another message, and bounds repost loops.
   }
-  return {MessageChannel,MessagePort,isPort:value=>apply(weakHas,ports,[value]),tick,pending:()=>ready()>=0};
+  // window.postMessage: the same queue, so a message to the window is one task like any other,
+  // delivered after the current script and bounded by the same count and byte limits.
+  function postToWindow(win,message,options,origin){
+    transfers(win,options);
+    const copied=clone(message);
+    if(queue.length>=128)quota('Queued message count limit (128)');
+    if(bytes+copied.bytes>1048576)quota('Queued message byte limit (1048576)');
+    append(queue,{target:{object:win,enabled:true,closed:false},data:copied.value,bytes:copied.bytes,origin,source:win});bytes+=copied.bytes;
+  }
+  return {MessageChannel,MessagePort,postToWindow,isPort:value=>apply(weakHas,ports,[value]),tick,pending:()=>ready()>=0};
 })

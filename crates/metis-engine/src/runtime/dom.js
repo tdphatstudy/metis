@@ -2012,6 +2012,18 @@
   }
   globalThis.IntersectionObserver=IntersectionObserver;globalThis.ResizeObserver=ResizeObserver;
   globalThis.MessageChannel=messaging.MessageChannel;globalThis.MessagePort=messaging.MessagePort;
+  defineProperty(globalThis,'postMessage',{value:function postMessage(message,targetOrigin,transfer){
+    if(this!==globalThis && this!==undefined && this!==null)throw new TypeError('Illegal invocation');
+    if(!arguments.length)throw new TypeError("Failed to execute 'postMessage' on 'Window': 1 argument required, but only 0 present.");
+    let target='/',options;
+    if(targetOrigin!==null && typeof targetOrigin==='object')target=targetOrigin.targetOrigin===undefined?'/':String(targetOrigin.targetOrigin),options=targetOrigin;
+    else{if(targetOrigin!==undefined)target=String(targetOrigin);options=transfer;}
+    if(target!=='*' && target!=='/'){
+      let parsed;try{parsed=new URLInterface(target).origin;}catch{throw new DOMException("Invalid target origin '"+target+"' in a call to 'postMessage'.",'SyntaxError');}
+      if(parsed!==locationParts.origin)return;
+    }
+    messaging.postToWindow(globalThis,message,options,locationParts.origin);
+  },writable:true,enumerable:true,configurable:true});
   globalThis.CSSStyleDeclaration=styles.CSSStyleDeclaration;
   globalThis.getComputedStyle=computedStyles.getComputedStyle;
   globalThis.console=Object.freeze({log(){},warn(){},error(){},debug(){},info(){}});
