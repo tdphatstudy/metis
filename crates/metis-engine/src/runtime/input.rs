@@ -1,0 +1,107 @@
+use super::*;
+
+impl Session {
+    pub fn take_navigation(&self) -> Result<Option<crate::protocol::NavigationRequest>> {
+        #[cfg(test)]
+        let _test_vm = isolate_test_vm();
+        self.reset_deadline();
+        self.context.with(|ctx| -> Result<_> {
+            let bridge = self.bridge.clone().restore(&ctx)?;
+            let take: rquickjs::Function = bridge.get("takeNavigation")?;
+            let encoded: String = take.call(())?;
+            let request: Option<crate::protocol::NavigationRequest> =
+                serde_json::from_str(&encoded)?;
+            if let Some(request) = &request {
+                request.validate()?;
+            }
+            Ok(request)
+        })
+    }
+    pub fn commit_location(&mut self, parts: &crate::protocol::LocationParts) -> Result<()> {
+        #[cfg(test)]
+        let _test_vm = isolate_test_vm();
+        parts.validate()?;
+        self.reset_deadline();
+        self.context.with(|ctx| -> Result<_> {
+            let bridge = self.bridge.clone().restore(&ctx)?;
+            let commit: rquickjs::Function = bridge.get("commitLocation")?;
+            commit.call::<_, ()>((serde_json::to_string(parts)?,))?;
+            for _ in 0..100 {
+                if !ctx.execute_pending_job() {
+                    break;
+                }
+            }
+            Self::ensure_budget(&self.deadline)?;
+            Self::drain_errors(&bridge, &mut self.warnings)
+        })
+    }
+    pub fn set_field(&mut self, field: &crate::protocol::FieldUpdate) -> Result<bool> {
+        #[cfg(test)]
+        let _test_vm = isolate_test_vm();
+        self.reset_deadline();
+        self.context.with(|ctx| -> Result<_> {
+            let bridge = self.bridge.clone().restore(&ctx)?;
+            let set: rquickjs::Function = bridge.get("setField")?;
+            Ok(set.call((field.target, field.value.as_str(), field.checked))?)
+        })
+    }
+    pub fn event(&mut self, target: usize, kind: &str, value: Option<&str>) -> Result<bool> {
+        #[cfg(test)]
+        let _test_vm = isolate_test_vm();
+        self.reset_deadline();
+        self.rearm_collection();
+        self.context.with(|ctx| -> Result<bool> {
+            let bridge = self.bridge.clone().restore(&ctx)?;
+            let event: rquickjs::Function = bridge.get("event")?;
+            let result = event.call((target, kind, value));
+            if result.is_err() {
+                ctx.catch();
+            }
+            Self::ensure_budget(&self.deadline)?;
+            let prevented = result?;
+            for _ in 0..100 {
+                if !ctx.execute_pending_job() {
+                    break;
+                }
+            }
+            Self::ensure_budget(&self.deadline)?;
+            Self::drain_errors(&bridge, &mut self.warnings)?;
+            Ok(prevented)
+        })
+    }
+    /// The node the document currently has focused, if any.
+    pub fn focused(&self) -> Result<Option<usize>> {
+        #[cfg(test)]
+        let _test_vm = isolate_test_vm();
+        self.reset_deadline();
+        self.context.with(|ctx| -> Result<_> {
+            let bridge = self.bridge.clone().restore(&ctx)?;
+            let focused: rquickjs::Function = bridge.get("focused")?;
+            Ok(focused.call(())?)
+        })
+    }
+    pub fn set_viewport(&mut self, columns: usize) -> Result<()> {
+        #[cfg(test)]
+        let _test_vm = isolate_test_vm();
+        self.reset_deadline();
+        self.context.with(|ctx| -> Result<()> {
+            let bridge = self.bridge.clone().restore(&ctx)?;
+            let update: rquickjs::Function = bridge.get("viewport")?;
+            let result = update.call::<_, bool>((columns.clamp(10, 240),));
+            if result.is_err() {
+                ctx.catch();
+            }
+            Self::ensure_budget(&self.deadline)?;
+            if result? {
+                for _ in 0..100 {
+                    if !ctx.execute_pending_job() {
+                        break;
+                    }
+                }
+                Self::ensure_budget(&self.deadline)?;
+                Self::drain_errors(&bridge, &mut self.warnings)?;
+            }
+            Ok(())
+        })
+    }
+}

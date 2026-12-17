@@ -1,0 +1,238 @@
+use super::*;
+
+impl Broker {
+    pub(super) fn render_document(
+        &mut self,
+        document: Document,
+        width: usize,
+        height: usize,
+        javascript: bool,
+    ) -> Result<Outcome> {
+        let text = match document {
+            Document::Download(response) => return Ok(Outcome::Download(response)),
+            Document::Image(bytes, final_url) => {
+                self.suspend();
+                let frame = self.remember_image(bytes, final_url.to_string(), width, height)?;
+                self.cache.retain(|(id, _), _| *id != self.key.0);
+                return Ok(Outcome::Image {
+                    frame,
+                    url: final_url.to_string(),
+                });
+            }
+            Document::Video(bytes, final_url) => {
+                self.suspend();
+                let clip = crate::video::decode(&bytes, width, height)?;
+                self.cache.retain(|(id, _), _| *id != self.key.0);
+                self.images.retain(|(id, _), _| *id != self.key.0);
+                return Ok(Outcome::Video {
+                    clip,
+                    url: final_url.to_string(),
+                });
+            }
+            Document::Text(text) => text,
+        };
+        let document::Text {
+            html,
+            is_html,
+            headers,
+            final_url,
+            status,
+            redirected,
+            navigation_start,
+            time_origin_ms,
+            response_start_ms,
+            response_end_ms,
+        } = *text;
+        let elapsed_ms = || navigation_start.elapsed().as_millis().min(120_000) as u32;
+        let html = if is_html {
+            html
+        } else {
+            format!(
+                "<pre>{}</pre>",
+                html.replace('&', "&amp;")
+                    .replace('<', "&lt;")
+                    .replace('>', "&gt;")
+            )
+        };
+        let mut request = RenderRequest {
+            version: 1,
+            html,
+            width,
+            javascript: false,
+            style_imports: Default::default(),
+            resources: Default::default(),
+            limits: self.limits.clone(),
+            base_url: final_url.to_string(),
+            csp: headers.clone(),
+            navigation_timing: None,
+        };
+        // MIME admission and the bounded document read above preserve the old
+        // realm for rejected targets, attachments and failed network reads.
+        // Once a replacement document is admitted, reap its worker before the
+        // discovery pass so the broker never owns two live renderer processes.
+        self.suspend();
+        let mut page = crate::render_request(&request)?;
+        // Standard mode only: start the script worker now and let it compile its libraries
+        // while the subresources download. The discovery worker has already exited, so at
+        // most one renderer is alive. Expanded mode keeps its memory peak as it was. Any
+        // failure here only means the worker is started later, as before. The process is
+        // started on this thread: the sandbox ends it when the thread that started it exits,
+        // so only the compiling, which waits for the worker, runs on another thread.
+        let prewarm = (javascript
+            && is_html
+            && self.limits.mode == crate::limits::ResourceMode::Standard
+            && crate::worker::may_run_script(&request.html))
+        .then(|| crate::worker::Worker::spawn(&self.limits).ok())
+        .flatten()
+        .map(|mut worker| {
+            let limits = self.limits.clone();
+            std::thread::spawn(move || -> Result<crate::worker::Worker> {
+                worker.prepare(&limits)?;
+                Ok(worker)
+            })
+        });
+        append_document_policies(&mut request.csp, &page.policies)?;
+        let policy = crate::csp::Policy::new(final_url.as_str(), &request.csp);
+        let resource_base = url::Url::parse(&page.base_url)?;
+        let resource_base = if policy.base(&resource_base) {
+            resource_base
+        } else {
+            final_url.clone()
+        };
+        let page_cookies = Arc::new(self.cookies.fork(Some(final_url.as_str()), false));
+        let allowed_origin = final_url.origin();
+        let start = std::time::Instant::now();
+        let mut total = 0;
+        let mut warnings = Vec::new();
+        if status.is_client_error() || status.is_server_error() {
+            warnings.push(format!("HTTP {}", status.as_u16()));
+        }
+        let mut resources: Vec<_> = page
+            .resources
+            .iter()
+            .take(self.limits.resource_count)
+            .collect();
+        let document_origin = final_url.origin().ascii_serialization();
+        if javascript {
+            // Under the shared byte ceiling, a large stylesheet must not starve
+            // all classic scripts. This changes fetch priority only: the worker
+            // still executes scripts and cascades styles in document order.
+            resources.sort_by_key(|resource| !resource.script);
+        }
+        // Plan sequentially so policy decisions and warnings keep their order,
+        // then download the admitted resources concurrently.
+        let plan = subresources::plan(&resources, javascript, &resource_base, &policy, &final_url);
+        let resource_bytes = self.limits.resource_bytes;
+        let env = subresources::FetchEnv {
+            start,
+            cache: &self.resource_cache,
+            clients: &self.clients,
+            cookies: &page_cookies,
+            document_origin: &document_origin,
+            allowed_origin: &allowed_origin,
+            resource_bytes,
+            limit_mode: self.limits.mode,
+        };
+        // Stylesheets are small and block first paint; scripts start after them.
+        let outputs = subresources::download_all(&env, &resources, &plan.jobs);
+        total = subresources::charge(
+            plan,
+            &resources,
+            outputs,
+            &env,
+            &mut request,
+            &mut warnings,
+            total,
+        );
+        let mut worker = match prewarm
+            .and_then(|thread| thread.join().ok())
+            .and_then(Result::ok)
+        {
+            Some(worker) if worker.healthy() => worker,
+            _ => crate::worker::Worker::spawn(&request.limits)?,
+        };
+        {
+            let mut budget = resource_bytes.saturating_sub(total);
+            let sheets: Vec<(String, url::Url)> = page
+                .resources
+                .iter()
+                .filter(|r| !r.script && request.resources.contains_key(&r.target))
+                .filter_map(|r| Some((r.target.clone(), resource_base.join(&r.target).ok()?)))
+                .collect();
+            let mut fetcher = imports::ImportFetcher {
+                client: &self.clients.site,
+                cookies: &page_cookies,
+                policy: &policy,
+                cache: &self.resource_cache,
+                partition: &document_origin,
+                origin: final_url.origin(),
+                started: start,
+                budget: &mut budget,
+                fetched: 0,
+                warnings: &mut warnings,
+            };
+            for (target, base) in sheets {
+                if request.style_imports.roots.contains_key(&target) || http_url(&base).is_err() {
+                    continue;
+                }
+                let css = &request.resources[&target];
+                if fetcher.discover(
+                    &mut worker,
+                    css,
+                    &base,
+                    0,
+                    &mut request.style_imports.bodies,
+                )? {
+                    request.style_imports.roots.insert(target, base.into());
+                }
+            }
+        }
+        request.javascript = javascript && is_html;
+        if let Some(time_origin_ms) = time_origin_ms.filter(|_| request.javascript && !redirected) {
+            request.navigation_timing = Some(crate::protocol::NavigationTiming {
+                time_origin_ms,
+                response_start_ms,
+                response_end_ms,
+                script_start_ms: elapsed_ms(),
+            });
+        }
+        let mut reply = worker.render_reply(&request)?;
+        self.navigation = reply.navigation.take();
+        page = reply.page.context("Missing rendered page")?;
+        // Meta policies inserted by initial scripts must also constrain broker fetches.
+        for policy in &page.policies {
+            if !request.csp.contains(policy) {
+                if request.csp.len() >= 32 {
+                    bail!("Too many document security policies");
+                }
+                request.csp.push(policy.clone());
+            }
+        }
+        self.active = Some((self.key, worker));
+        self.documents += 1;
+        self.cache.retain(|(id, _), _| *id != self.key.0);
+        self.images.retain(|(id, _), _| *id != self.key.0);
+        self.cache.insert(
+            self.key,
+            Cached {
+                request,
+                url: final_url.to_string(),
+                warnings: warnings.clone(),
+                script_http_requests: 0,
+                module_requests: 0,
+                script_http_bytes: Default::default(),
+                dynamic_script_bytes: Default::default(),
+                document: self.documents,
+                script_realm: 0,
+                script_posts: Default::default(),
+            },
+        );
+        while self.cache.len() > 5 {
+            self.cache.pop_first();
+        }
+        page.warnings.extend(warnings);
+        page.url = final_url.into();
+        page.validate()?;
+        Ok(Outcome::Page(Box::new(page)))
+    }
+}

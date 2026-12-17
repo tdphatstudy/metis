@@ -1,0 +1,203 @@
+use super::*;
+
+impl Session {
+    pub(super) fn drain_background_jobs(
+        ctx: &rquickjs::Ctx<'_>,
+        yield_at: Instant,
+        remaining: &mut usize,
+    ) -> bool {
+        while *remaining > 0 && Instant::now() < yield_at {
+            if !ctx.execute_pending_job() {
+                return true;
+            }
+            *remaining -= 1;
+        }
+        false
+    }
+    pub(super) fn run_background_callbacks(
+        bridge: &rquickjs::Object<'_>,
+        milliseconds: u32,
+        yield_at: Instant,
+        deadline: &Cell<Instant>,
+        mut checkpoint: impl FnMut() -> Result<bool>,
+    ) -> Result<()> {
+        let check = |result: rquickjs::Result<()>, phase: &'static str| {
+            if cpu_budget::overdue(deadline) {
+                bail!("JavaScript execution deadline exceeded ({phase} callback deadline)");
+            }
+            result.context(phase)
+        };
+        let start: rquickjs::Function = bridge.get("startTimerTurn")?;
+        let run: rquickjs::Function = bridge.get("runDueTimer")?;
+        check(start.call::<_, ()>((milliseconds,)), "timer")?;
+        for _ in 0..8 {
+            if Instant::now() >= yield_at {
+                break;
+            }
+            let ran = run.call::<_, bool>(());
+            if cpu_budget::overdue(deadline) {
+                bail!("JavaScript execution deadline exceeded (timer callback deadline)");
+            }
+            if !ran.context("timer")? {
+                break;
+            }
+            if !checkpoint()? {
+                return Ok(());
+            }
+        }
+        if Instant::now() < yield_at {
+            check(
+                (|| {
+                    let start: rquickjs::Function = bridge.get("startFrame")?;
+                    let run: rquickjs::Function = bridge.get("runFrameCallback")?;
+                    if start.call::<_, bool>(())? {
+                        while Instant::now() < yield_at && run.call::<_, bool>(())? {}
+                    }
+                    Ok(())
+                })(),
+                "animation frame",
+            )?;
+        }
+        for (name, phase) in [("runMessageTask", "message"), ("runHistoryTask", "history")] {
+            if Instant::now() >= yield_at {
+                break;
+            }
+            check(
+                bridge
+                    .get::<_, rquickjs::Function>(name)
+                    .and_then(|task| task.call(())),
+                phase,
+            )?;
+        }
+        Ok(())
+    }
+    pub fn tick(&mut self, milliseconds: u32) -> Result<()> {
+        #[cfg(test)]
+        let _test_vm = isolate_test_vm();
+        let allowance = tick_allowance(self.ticks_run, self.startup_tick_budget, self.budget);
+        self.ticks_run = self.ticks_run.saturating_add(1);
+        if allowance > self.budget {
+            cpu_budget::arm(&self.deadline, allowance);
+        } else {
+            self.reset_deadline();
+        }
+        let yield_at = self.deadline.get() - allowance / 2;
+        self.rearm_collection();
+        let resume_checkpoint = self._runtime.is_job_pending();
+        let mut heap_pressure = false;
+        let result = self.context.with(|ctx| -> Result<()> {
+            let result = (|| -> Result<()> {
+                let bridge = self
+                    .bridge
+                    .clone()
+                    .restore(&ctx)
+                    .context("runtime bridge")?;
+                let mut remaining_jobs = 32;
+                let mut checkpoint = || {
+                    let drained = Self::drain_background_jobs(&ctx, yield_at, &mut remaining_jobs);
+                    Self::ensure_budget(&self.deadline)
+                        .context("JavaScript execution deadline exceeded (microtask deadline)")?;
+                    Ok(drained)
+                };
+                if resume_checkpoint {
+                    // A pending checkpoint belongs to the previous task. Advance
+                    // the clock for jobs without starting another callback.
+                    bridge
+                        .get::<_, rquickjs::Function>("startTimerTurn")?
+                        .call::<_, ()>((milliseconds,))?;
+                } else {
+                    Self::run_background_callbacks(
+                        &bridge,
+                        milliseconds,
+                        yield_at,
+                        &self.deadline,
+                        &mut checkpoint,
+                    )?;
+                }
+                // Do not start another job late in this tick. A job that does
+                // start still runs under the original hard execution deadline.
+                let jobs_drained = checkpoint()?;
+                if jobs_drained
+                    && Instant::now() < yield_at
+                    && !self.promise_rejections.borrow().is_empty()
+                {
+                    let notify: rquickjs::Function = bridge
+                        .get("promiseRejection")
+                        .context("Promise rejection bridge")?;
+                    // A handler may reject or handle a promise while being called.
+                    // Remove one event before calling it and release the Rust borrow.
+                    let count = self.promise_rejections.borrow().len();
+                    for _ in 0..count {
+                        if Instant::now() >= yield_at {
+                            break;
+                        }
+                        let event = {
+                            let mut pending = self.promise_rejections.borrow_mut();
+                            (!pending.is_empty()).then(|| pending.remove(0))
+                        };
+                        let Some((promise, reason, handled)) = event else {
+                            break;
+                        };
+                        notify
+                            .call::<_, ()>((promise.restore(&ctx)?, reason.restore(&ctx)?, handled))
+                            .context("Promise rejection dispatch")?;
+                    }
+                    Self::ensure_budget(&self.deadline)
+                        .context("Promise rejection event deadline")?;
+                }
+                Self::drain_errors(&bridge, &mut self.warnings).context("diagnostic collection")?;
+                Ok(())
+            })();
+            if let Err(error) = &result {
+                match error.downcast_ref::<rquickjs::Error>() {
+                    Some(error) => heap_pressure = Self::is_heap_pressure(&ctx, error),
+                    None => {
+                        ctx.catch();
+                    }
+                }
+            }
+            result
+        });
+        if result.is_ok() {
+            self.background_heap_recovered = false;
+        } else if heap_pressure && !self.background_heap_recovered {
+            return self.recover_heap();
+        }
+        result
+    }
+    /// A callback may already have changed the DOM. Never re-run it during
+    /// recovery; the next tick can continue pending work.
+    pub(super) fn recover_heap(&mut self) -> Result<()> {
+        self.background_heap_recovered = true;
+        self._runtime.run_gc();
+        Self::ensure_budget(&self.deadline).context("Background heap recovery deadline")?;
+        let warning = "JavaScript background heap pressure; deferred remaining tasks";
+        if self.warnings.len() < 100 && !self.warnings.iter().any(|entry| entry == warning) {
+            self.warnings.push(warning.into());
+        }
+        Ok(())
+    }
+    pub fn has_timers(&self) -> Result<bool> {
+        #[cfg(test)]
+        let _test_vm = isolate_test_vm();
+        self.reset_deadline();
+        let jobs = self._runtime.is_job_pending() || !self.promise_rejections.borrow().is_empty();
+        self.context.with(|ctx| -> Result<_> {
+            let bridge = self.bridge.clone().restore(&ctx)?;
+            let pending: rquickjs::Function = bridge.get("pending")?;
+            Ok(jobs || self.graph.busy() || pending.call::<_, bool>(())?)
+        })
+    }
+    pub(super) fn is_heap_pressure(ctx: &rquickjs::Ctx<'_>, error: &rquickjs::Error) -> bool {
+        if !matches!(error, rquickjs::Error::Exception) {
+            return false;
+        }
+        let exception = ctx.catch();
+        // QuickJS returns null when it cannot allocate its error object.
+        exception.is_null()
+            || exception
+                .as_exception()
+                .and_then(|error| error.message())
+                .is_some_and(|message| message == "out of memory")
+    }
+}
