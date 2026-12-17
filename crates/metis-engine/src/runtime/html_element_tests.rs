@@ -146,7 +146,7 @@ fn interface_selection_handles_unknown_custom_obsolete_and_namespaced_element_na
       for(const name of ['unknown','applet','bgsound','blink','isindex','keygen','multicol','nextid','spacer','font-face','annotation-xml'])check(document.createElement(name) instanceof HTMLUnknownElement,'unknown '+name);
       for(const name of ['section','article','abbr','basefont','noembed','plaintext','search','my-card'])check(Object.getPrototypeOf(document.createElement(name))===HTMLElement.prototype,'generic/custom '+name);
       const parsed=document.getElementById('custom-name');check(Object.getPrototypeOf(parsed)===HTMLElement.prototype,'valid parsed custom-name grammar');parsed.remove();
-      reject(()=>document.createElement('a.b_card-one'),'NotSupportedError');
+      const dotted=document.createElement('a.b_card-one');check(dotted.localName==='a.b_card-one','dotted names are valid DOM names');reject(()=>document.body.append(dotted),'NotSupportedError');
       check(document.createElement('xmp') instanceof HTMLPreElement && document.createElement('listing') instanceof HTMLPreElement,'obsolete aliases');
       const xml=new Document(),ns='http://www.w3.org/1999/xhtml';
       check(xml.createElement('div') instanceof Element && !(xml.createElement('div') instanceof HTMLElement),'XML default namespace');

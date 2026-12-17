@@ -301,6 +301,8 @@ pub(super) fn declarations(text: &str) -> Vec<(String, Value, bool)> {
                 | "background-color"
                 | "background"
                 | "grid-template-columns"
+                | "grid-template-rows"
+                | "grid-auto-flow"
                 | "grid-template-areas"
                 | "grid-template"
                 | "grid-area"

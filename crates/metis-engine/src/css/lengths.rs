@@ -207,7 +207,9 @@ pub(super) fn tracks(value: &str) -> Option<Vec<Track>> {
         }
         result.push(if let Some(fraction) = part.strip_suffix("fr") {
             Track::Fraction(fraction.parse::<usize>().ok()?.clamp(1, 100))
-        } else if matches!(part, "auto" | "min-content" | "max-content") {
+        } else if matches!(part, "min-content" | "max-content") {
+            Track::Content
+        } else if part == "auto" {
             Track::Fraction(1)
         } else {
             Track::Fixed(box_length(part)?)

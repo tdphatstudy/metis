@@ -81,7 +81,7 @@ fn invalid_namespace_calls_fail_without_allocating_or_mutating_the_document() {
         reject(()=>document.createElementNS('x'.repeat(4097),'div'),'QuotaExceededError');
         reject(()=>document.createElementNS(null,'div',{is:'fancy-div'}),'NotSupportedError');
         reject(()=>document.createElementNS(null,'div',{customElementRegistry:{}}),'NotSupportedError');
-        reject(()=>document.createElementNS(null,'name.with.dots'),'NotSupportedError');
+        const dotted=document.createElementNS(null,'name.with.dots');reject(()=>document.body.append(dotted),'NotSupportedError');
         check(document.body.childNodes.length===before,'failures leave document intact');
         const recovered=document.createElementNS('http://www.w3.org/1999/xhtml','p');recovered.textContent='Recovered';document.body.append(recovered);
         "#,

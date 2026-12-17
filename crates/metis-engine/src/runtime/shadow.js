@@ -42,6 +42,9 @@
     get innerHTML(){return fragments.get(hostOf(this),this);}
     set innerHTML(value){fragments.set(hostOf(this),value,this);}
     get activeElement(){hostOf(this);return dom.focus(this);}
+    // No pixel geometry exists in the worker, so no point is over an element.
+    elementFromPoint(x,y){hostOf(this);if(arguments.length<2)throw new TypeErrorClass('elementFromPoint requires x and y');Number(x);Number(y);return null;}
+    elementsFromPoint(x,y){hostOf(this);if(arguments.length<2)throw new TypeErrorClass('elementsFromPoint requires x and y');Number(x);Number(y);return [];}
   }
   define(ShadowRoot.prototype,Symbol.toStringTag,{value:'ShadowRoot',configurable:true});
   define(Element.prototype,'shadowRoot',{enumerable:true,configurable:true,get(){

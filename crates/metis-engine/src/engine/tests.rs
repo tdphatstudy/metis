@@ -1737,3 +1737,103 @@ fn malformed_html_and_limits() {
         .contains("brokenbut readable"));
     assert!(render(&vec![b'x'; MAX_INPUT + 1], 80).is_err());
 }
+#[test]
+fn flex_column_reverse_stacks_children_from_the_last_to_the_first() {
+    let text = |html: &str| {
+        render(html.as_bytes(), 40)
+            .unwrap()
+            .text()
+            .lines()
+            .map(|line| line.trim().to_string())
+            .filter(|line| !line.is_empty())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        text("<div style='display:flex;flex-direction:column-reverse'><p>one</p><p>two</p><p>three</p></div>"),
+        ["three", "two", "one"]
+    );
+    assert_eq!(
+        text("<div style='display:flex;flex-flow:column-reverse wrap'><p>one</p><p>two</p></div>"),
+        ["two", "one"]
+    );
+    // Plain column and row-reverse keep their own meaning.
+    assert_eq!(
+        text("<div style='display:flex;flex-direction:column'><p>one</p><p>two</p></div>"),
+        ["one", "two"]
+    );
+    assert_eq!(
+        text("<div style='display:block;flex-direction:column-reverse'><p>one</p><p>two</p></div>"),
+        ["one", "two"]
+    );
+}
+#[test]
+fn grid_auto_flow_column_fills_each_column_before_the_next() {
+    let rows = |html: &str| {
+        render(html.as_bytes(), 40)
+            .unwrap()
+            .text()
+            .lines()
+            .map(|line| line.split_whitespace().collect::<Vec<_>>().join(" "))
+            .filter(|line| !line.is_empty())
+            .collect::<Vec<_>>()
+    };
+    let items = "<a>A</a><a>B</a><a>C</a><a>D</a><a>E</a>";
+    assert_eq!(
+        rows(&format!("<div style='display:grid;grid-template-rows:repeat(2,auto);grid-auto-flow:column'>{items}</div>")),
+        ["A C E", "B D"]
+    );
+    // `column dense` and three rows behave the same way.
+    assert_eq!(
+        rows(&format!("<div style='display:grid;grid-template-rows:auto auto auto;grid-auto-flow:column dense'>{items}</div>")),
+        ["A D", "B E", "C"]
+    );
+    // Without explicit rows, or with the default flow, the grid fills rows first.
+    assert_eq!(
+        rows(&format!("<div style='display:grid;grid-template-columns:1fr 1fr 1fr;grid-template-rows:auto auto'>{items}</div>")),
+        ["A B C", "D E"]
+    );
+    // Fewer items than rows leaves one item per row without empty ones.
+    assert_eq!(
+        rows("<div style='display:grid;grid-template-rows:repeat(5,auto);grid-auto-flow:column'><a>A</a><a>B</a></div>"),
+        ["A", "B"]
+    );
+}
+#[test]
+fn a_min_content_grid_track_takes_the_width_its_item_states() {
+    let lines = |html: &str| {
+        render(html.as_bytes(), 60)
+            .unwrap()
+            .text()
+            .lines()
+            .map(|line| line.trim_end().to_string())
+            .filter(|line| !line.trim().is_empty())
+            .collect::<Vec<_>>()
+    };
+    // Wikipedia's page body: a wide fixed track beside a `min-content` side panel. The panel is
+    // 20 cells wide, and the main column gives way instead of leaving it one cell.
+    let page = lines(
+        "<div style='display:grid;grid-template-columns:minmax(0,50rem) min-content;grid-template-areas:\"main side\"'>\
+         <div style='grid-area:main'>Main column text that is fairly long indeed</div>\
+         <div style='grid-area:side;width:12.5rem'>Appearance panel with several words</div></div>",
+    );
+    let side = page[0]
+        .find("Appearance")
+        .expect("side panel on the first row");
+    assert!((20..=40).contains(&side), "{page:?}");
+    assert!(page.iter().all(|line| line.len() <= 60), "{page:?}");
+    assert!(
+        page.iter()
+            .any(|line| line.trim_start().contains("with several words")),
+        "{page:?}"
+    );
+    // With no stated width the track shares the row like `1fr`.
+    let shared = lines(
+        "<div style='display:grid;grid-template-columns:1fr min-content'><div>left side words</div><div>right side words</div></div>",
+    );
+    assert!(
+        shared[0].contains("left side words") && shared[0].contains("right side words"),
+        "{shared:?}"
+    );
+    let right = shared[0].find("right").unwrap();
+    assert!((20..=40).contains(&right), "{shared:?}");
+}

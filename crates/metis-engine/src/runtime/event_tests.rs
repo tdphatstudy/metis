@@ -771,3 +771,34 @@ fn an_abort_signal_removes_a_listener_and_an_aborted_one_adds_nothing() {
         .text()
         .contains("Abort signal behavior verified"));
 }
+
+#[test]
+fn a_wordless_type_error_names_the_place_it_came_from() {
+    let source = br#"<p id='result'>pending</p><script>
+      function callMissing(){ const holder={}; holder.nothing(); }
+      setTimeout(callMissing,0);
+      setTimeout(()=>{ throw new Error('plain failure'); },0);
+      setTimeout(()=>{ undefinedName; },0);
+      </script>"#;
+    let (_, warnings) = execute(source).unwrap();
+    let late: Vec<_> = warnings
+        .iter()
+        .filter(|warning| warning.starts_with("Timer callback"))
+        .collect();
+    assert!(late.len() >= 3, "{warnings:?}");
+    assert!(
+        late.iter()
+            .any(|w| w.contains("not a function @ callMissing (")),
+        "{warnings:?}"
+    );
+    assert!(
+        late.iter()
+            .any(|w| w.contains("undefinedName") && w.contains(" @ ")),
+        "{warnings:?}"
+    );
+    // A message the page wrote itself is shown as written.
+    assert!(
+        late.iter().any(|w| *w == "Timer callback: plain failure"),
+        "{warnings:?}"
+    );
+}

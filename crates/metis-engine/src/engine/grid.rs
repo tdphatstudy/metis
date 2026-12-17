@@ -1,6 +1,34 @@
 use super::*;
 
 impl Layout {
+    /// `flex-direction: column-reverse`: block children stack from the last to the first.
+    /// Loose text keeps the ordinary flow, since it has no box to move.
+    fn column_reverse(
+        &mut self,
+        node: NodeRef<'_, Node>,
+        style: &crate::css::Style,
+        depth: usize,
+    ) -> Result<bool> {
+        if node
+            .children()
+            .any(|child| matches!(child.value(),Node::Text(text) if !text.trim().is_empty()))
+        {
+            return self.float_runs(node, style, depth);
+        }
+        let children: Vec<_> = node
+            .children()
+            .filter_map(ElementRef::wrap)
+            .filter(|child| !skips_layout(*child))
+            .collect();
+        if children.is_empty() || children.len() > 1024 {
+            return self.float_runs(node, style, depth);
+        }
+        for child in children.into_iter().rev() {
+            self.walk(*child, depth, style)?;
+        }
+        Ok(true)
+    }
+
     pub(super) fn grid(
         &mut self,
         node: NodeRef<'_, Node>,
@@ -8,6 +36,9 @@ impl Layout {
         depth: usize,
     ) -> Result<bool> {
         use crate::css::Track;
+        if style.column_reverse && !style.grid {
+            return self.column_reverse(node, style, depth);
+        }
         if !style.flex && !style.grid {
             return self.float_runs(node, style, depth);
         }
@@ -136,6 +167,76 @@ impl Layout {
         if available < tracks.len() * 8 + style.column_gap * tracks.len().saturating_sub(1) {
             tracks = vec![Track::Fraction(1)];
         }
+        // `grid-auto-flow: column` over explicit rows: item i goes to row i % rows and column
+        // i / rows. Rows are then laid out in that order, the last ones one cell short.
+        let mut row_lengths: Option<Vec<usize>> = None;
+        let plain = child_styles
+            .iter()
+            .all(|c| c.grid_span <= 1 && c.grid_start == 0 && c.grid_end == 0);
+        if style.grid
+            && style.grid_flow_column
+            && style.grid_rows > 0
+            && plain
+            && area_rows.iter().all(Option::is_none)
+        {
+            let rows = style.grid_rows.min(children.len());
+            let columns = children.len().div_ceil(rows);
+            let wanted = vec![Track::Fraction(1); columns];
+            if tracks.len() != columns {
+                tracks = wanted;
+            }
+            if available >= columns * 8 + style.column_gap * (columns - 1) {
+                let order: Vec<usize> = (0..rows)
+                    .flat_map(|row| (0..columns).map(move |column| column * rows + row))
+                    .filter(|&index| index < children.len())
+                    .collect();
+                row_lengths = Some(
+                    (0..rows)
+                        .map(|row| {
+                            (0..columns)
+                                .filter(|c| c * rows + row < children.len())
+                                .count()
+                        })
+                        .collect(),
+                );
+                children = order.iter().map(|&i| children[i]).collect();
+                child_styles = order.iter().map(|&i| child_styles[i].clone()).collect();
+            } else {
+                tracks = vec![Track::Fraction(1)];
+            }
+        }
+        // A `min-content` track takes the width its items state; with none stated it shares
+        // the remainder like `1fr`.
+        if tracks.contains(&Track::Content) {
+            let count = tracks.len();
+            let mut stated = vec![0usize; count];
+            let pinned = |index: usize| -> usize {
+                area_cols[index]
+                    .map(|(first, _)| first)
+                    .or_else(|| {
+                        let c = &child_styles[index];
+                        (c.grid_start != 0 && c.grid_span <= 1)
+                            .then(|| c.grid_start.max(1) as usize - 1)
+                    })
+                    .unwrap_or(index % count)
+                    .min(count - 1)
+            };
+            for (index, c) in child_styles.iter().enumerate() {
+                if let Some(length) = c.width {
+                    let column = pinned(index);
+                    stated[column] = stated[column].max(length.resolve(available));
+                }
+            }
+            for (track, width) in tracks.iter_mut().zip(stated) {
+                if *track == Track::Content {
+                    *track = if width > 0 {
+                        Track::Fixed(crate::css::Length::Cells(width))
+                    } else {
+                        Track::Fraction(1)
+                    };
+                }
+            }
+        }
         let count = tracks.len();
         let gap = style
             .column_gap
@@ -161,7 +262,7 @@ impl Layout {
             .map(|t| match t {
                 Track::Fixed(n) => n.resolve(content).max(1),
                 Track::Fraction(n) => (remaining * n / fractions.max(1)).max(1),
-                Track::Auto(_) => 1,
+                Track::Auto(_) | Track::Content => 1,
             })
             .collect();
         while widths.iter().sum::<usize>() > content {
@@ -209,7 +310,16 @@ impl Layout {
             })
             .collect();
         let separator = " ".repeat(gap);
-        if spans.iter().all(|&n| n == 1)
+        if let Some(lengths) = row_lengths {
+            let mut rest = &children[..];
+            let mut rows = Vec::new();
+            for length in lengths {
+                let (row, tail) = rest.split_at(length);
+                rows.push((row, style));
+                rest = tail;
+            }
+            self.columns(rows, depth, widths, &separator, style.row_gap, &places)?;
+        } else if spans.iter().all(|&n| n == 1)
             && starts.iter().all(Option::is_none)
             && area_rows.iter().all(Option::is_none)
         {

@@ -101,16 +101,30 @@ pub(super) fn apply_declarations(
                     style.columns = Some(parsed);
                 }
             }
+            "grid-template-rows" => {
+                if let Some(parsed) = tracks(&value) {
+                    style.grid_rows = parsed.len();
+                }
+            }
+            "grid-auto-flow" => {
+                style.grid_flow_column = value.split_whitespace().any(|part| part == "column");
+            }
             "grid-template-areas" => style.grid_areas = area_rows(&value),
             "grid-template" => {
                 // `rows / columns`, where a row may carry an area string.
                 let (rows, columns) = value.split_once('/').unwrap_or((&value, ""));
                 let areas = area_rows(rows);
-                if !areas.is_empty() {
+                let has_areas = !areas.is_empty();
+                if has_areas {
                     style.grid_areas = areas;
                 }
                 if let Some(parsed) = tracks(columns) {
                     style.columns = Some(parsed);
+                }
+                if !has_areas {
+                    if let Some(parsed) = tracks(rows) {
+                        style.grid_rows = parsed.len();
+                    }
                 }
             }
             "grid-area" if !value.contains('/') => {
