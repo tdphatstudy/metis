@@ -1155,6 +1155,10 @@
     return state.templateDocument;
   }
   class SVGElement extends Element {constructor(){throw new TypeError('Illegal constructor');}}
+  globalThis.SVGAnimatedString=globalThis.__metisSVGFactory(SVGElement,Element,{
+    WeakMap:PrivateWeakMap,parent:parentOf,name:elementName,element:node=>elementNames.get(node),
+  });
+  delete globalThis.__metisSVGFactory;
   class MathMLElement extends Element {constructor(){throw new TypeError('Illegal constructor');}}
   const focusableControls=new Set(['button','input','select','textarea','summary']);
   function focusable(node){

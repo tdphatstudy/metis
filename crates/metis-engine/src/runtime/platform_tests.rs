@@ -466,3 +466,30 @@ fn removing_select_without_an_index_removes_the_control_itself() {
     ));
     assert!(text.contains("verified"));
 }
+
+#[test]
+fn svg_animated_strings_reflect_live_attributes_without_animation() {
+    let text = run(r#"
+      const svg=name=>document.createElementNS('http://www.w3.org/2000/svg',name);
+      const root=svg('svg'),use=svg('use'),group=svg('g');
+      root.appendChild(group);group.appendChild(use);document.body.appendChild(root);
+      check(group.ownerSVGElement,root);check(root.ownerSVGElement,null);
+      const value=group.className;
+      check(value instanceof SVGAnimatedString,true);
+      check(value,group.className);check(value.baseVal,'');
+      group.classList.add('expanded');check(value.animVal,'expanded');
+      value.baseVal='open';check(group.classList.contains('open'),true);
+      check(root.querySelector('.open'),group);
+      group.removeAttribute('class');check(value.animVal,'');
+      use.setAttribute('xlink:href','#a');const href=use.href;
+      check(href.baseVal,'#a');href.baseVal='#b';check(href.animVal,'#b');
+      check(use.getAttribute('href'),'#b');
+      check(document.body.className,'');
+      fails('TypeError',()=>new SVGAnimatedString());
+      fails('TypeError',()=>Object.getOwnPropertyDescriptor(SVGAnimatedString.prototype,'baseVal').get.call({}));
+      fails('TypeError',()=>{'use strict';value.animVal='write'});
+      check(typeof __metisSVGFactory,'undefined');
+      document.getElementById('result').textContent='verified';
+    "#);
+    assert!(text.contains("verified"));
+}

@@ -93,6 +93,8 @@ pub(super) fn install<'js>(
         .set("__metisCharacterDataFactory", character_data)?;
     let computed: rquickjs::Function = ctx.eval(include_str!("computed_style.js"))?;
     ctx.globals().set("__metisComputedStyleFactory", computed)?;
+    let svg: rquickjs::Function = ctx.eval(include_str!("svg.js"))?;
+    ctx.globals().set("__metisSVGFactory", svg)?;
     let controls: rquickjs::Function = ctx.eval(include_str!("form_controls.js"))?;
     ctx.globals().set("__metisFormControlsFactory", controls)?;
     let styles: rquickjs::Function = ctx.eval(include_str!("style.js"))?;
