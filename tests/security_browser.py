@@ -43,6 +43,15 @@ class Handler(BaseHTTPRequestHandler):
                 if(blocked!==6 || window.metisSloppyUnderCsp!==7)throw new Error('CSP/sloppy behavior');
                 document.querySelector('p[id=result]').textContent='Sloppy script preserved CSP';
                 </script>'''
+        elif self.path=='/typed-resources':
+            body=b"""<link rel="stylesheet" href="/same-resource">
+                <p id="typed">Loading typed resources</p>
+                <script src="/same-resource"></script>
+                <script>document.getElementById("typed").textContent=globalThis.executedCSS?
+                    "Unexpected stylesheet execution":"CSS script isolation verified";</script>"""
+        elif self.path=='/same-resource':
+            mime='text/css'
+            body=b"globalThis.executedCSS=true;"
         elif self.path=='/bad-integrity':
             body=b"<p id='result'>Integrity mismatch blocked</p><script src='/trusted.js' integrity='sha256-wrong'></script>"
         elif self.path=='/html-fragment':
@@ -199,6 +208,8 @@ try:
             navigate('/html-fragment','Fragment quota and CSP preserved')
             session.wait_for('Parsed content survived CSP');session.send(b'\r');session.wait_for('Fragment scripts stayed inert')
             navigate('/integrity','Integrity script allowed')
+            navigate('/typed-resources','CSS script isolation verified')
+            assert 'Unexpected stylesheet execution' not in session.screen_text()
             navigate('/bad-integrity','Integrity mismatch blocked')
             assert 'Integrity script allowed' not in session.screen_text()
             navigate('/meta','Meta policy enforced')

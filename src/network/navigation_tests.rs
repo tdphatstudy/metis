@@ -8,6 +8,7 @@ fn cached() -> Cached {
             width: 80,
             rows: 24,
             javascript: true,
+            script_sources: Default::default(),
             style_imports: Default::default(),
             resources: Default::default(),
             base_url: "https://document.invalid/dir/page?old=1#start".into(),

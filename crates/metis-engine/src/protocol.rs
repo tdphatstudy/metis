@@ -121,7 +121,11 @@ pub struct RenderRequest {
     #[serde(default = "default_document_rows")]
     pub rows: usize,
     pub javascript: bool,
+    /// Linked stylesheets only. A URL can also name a script, whose
+    /// response must independently pass its own MIME and policy checks.
     pub resources: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub script_sources: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "StyleImports::is_empty")]
     pub style_imports: StyleImports,
     pub base_url: String,
@@ -160,6 +164,7 @@ impl RenderRequest {
     pub fn resource_size(&self) -> usize {
         self.resources
             .values()
+            .chain(self.script_sources.values())
             .chain(self.style_imports.bodies.values())
             .map(String::len)
             .sum()
@@ -197,10 +202,11 @@ impl RenderRequest {
         }
         if self.version != 1
             || self.html.len() > self.limits.page_bytes
-            || self.resources.len() > self.limits.resource_count
+            || self.resources.len() + self.script_sources.len() > self.limits.resource_count
             || self
                 .resources
                 .iter()
+                .chain(&self.script_sources)
                 .any(|(key, value)| key.len() > 8192 || value.len() > self.limits.resource_bytes)
             || self.style_imports.roots.len() > self.resources.len()
             || self.style_imports.bodies.len() > MAX_STYLE_IMPORTS
@@ -612,6 +618,7 @@ mod tests {
             width: 80,
             rows: 24,
             javascript: false,
+            script_sources: Default::default(),
             style_imports: Default::default(),
             resources: BTreeMap::from([("/large.js".into(), "x".repeat(3_000_000))]),
             base_url: "https://example.com/".into(),
@@ -674,6 +681,7 @@ mod tests {
             width: 80,
             rows: 24,
             javascript: true,
+            script_sources: Default::default(),
             style_imports: Default::default(),
             resources: BTreeMap::from([("/large.js".into(), "x".repeat(1_210_000))]),
             base_url: "https://example.com/".into(),
@@ -687,6 +695,23 @@ mod tests {
             .insert("/second.js".into(), "x".repeat(800_000));
         assert!(request.validate().is_err());
         request.resources.remove("/second.js");
+        request
+            .script_sources
+            .insert("/large.js".into(), "x".repeat(800_000));
+        assert_eq!(request.resource_size(), 2_010_000);
+        assert!(
+            request.validate().is_err(),
+            "CSS and script share the byte budget"
+        );
+        request
+            .script_sources
+            .insert("/large.js".into(), "tiny".into());
+        request.limits.resource_count = 1;
+        assert!(
+            request.validate().is_err(),
+            "CSS and script at the same URL count twice"
+        );
+        request.script_sources.clear();
         request.limits.resource_bytes = 1_000_000;
         assert!(request.validate().is_err());
         request.resources.clear();
@@ -892,6 +917,7 @@ mod tests {
             width: 80,
             rows: 24,
             javascript: false,
+            script_sources: Default::default(),
             style_imports: Default::default(),
             resources: Default::default(),
             limits: Default::default(),

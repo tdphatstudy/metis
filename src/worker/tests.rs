@@ -31,6 +31,7 @@ fn serialized_document_cannot_raise_trusted_worker_capacity() {
         width: 80,
         rows: 24,
         javascript: false,
+        script_sources: Default::default(),
         style_imports: Default::default(),
         resources: Default::default(),
         base_url: "https://fixture.invalid/".into(),
@@ -52,6 +53,7 @@ fn failed_script_initialization_reports_bounded_cause_and_keeps_original_html() 
         width: 80,
         rows: 24,
         javascript: true,
+        script_sources: Default::default(),
         style_imports: Default::default(),
         resources: Default::default(),
         base_url: "https://fixture.invalid/".into(),
@@ -89,6 +91,7 @@ fn idle_timer_and_message_queues_publish_their_final_pending_state_without_dom_c
     ] {
         let request=RenderRequest {
             version:1,html:format!("<p>Stable content</p><script>{script}</script>"),width:80, rows:24,javascript:true,
+            script_sources: Default::default(),
             style_imports: Default::default(),
             resources: Default::default(),base_url:"https://fixture.invalid/".into(),navigation_timing:None,csp:vec![],limits:Default::default(),
         };
@@ -109,6 +112,7 @@ fn reflow_document(html: &str, javascript: bool) -> Document {
         width: 60,
         rows: 24,
         javascript,
+        script_sources: Default::default(),
         style_imports: Default::default(),
         resources: Default::default(),
         base_url: "https://fixture.invalid/".into(),
@@ -117,6 +121,39 @@ fn reflow_document(html: &str, javascript: bool) -> Document {
         limits: Default::default(),
     })
     .unwrap()
+}
+
+#[test]
+fn stylesheet_responses_never_become_classic_or_module_script_sources() {
+    let html = r#"<link rel=stylesheet href="/both"><script src="/both"></script>
+        <script type="module">import '/both';</script>
+        <p id="r">pending</p><script>document.getElementById('r').textContent=globalThis.label||'safe';</script>"#;
+    let mut request = reflow_document("<p>initial</p>", false).request;
+    request.html = html.into();
+    request.javascript = true;
+    request
+        .resources
+        .insert("/both".into(), "globalThis.label='stylesheet ran'".into());
+    let mut doc = Document::new(request.clone()).unwrap();
+    let page = doc.page(60, false).unwrap().unwrap();
+    assert!(page.text().contains("safe"), "{:?}", page.lines);
+    // A fresh broker request must be made for the import.
+    let pending = doc
+        .vm
+        .as_mut()
+        .unwrap()
+        .take_script_http()
+        .unwrap()
+        .unwrap();
+    assert_eq!(pending.target, "https://fixture.invalid/both");
+    assert!(pending.script.unwrap().module);
+    drop(doc);
+    request
+        .script_sources
+        .insert("/both".into(), "globalThis.label='script ran'".into());
+    let mut doc = Document::new(request).unwrap();
+    let page = doc.page(60, false).unwrap().unwrap();
+    assert!(page.text().contains("script ran"), "{:?}", page.lines);
 }
 
 #[test]
@@ -410,6 +447,7 @@ fn heavy_changing_pages_are_throttled_but_light_ones_are_not() {
         html: "<p id=a>one</p><script>setInterval(()=>{document.getElementById('a').textContent=String(Math.random())},1);</script>".into(),
         width: 80, rows:24,
         javascript: true,
+        script_sources: Default::default(),
         style_imports: Default::default(),
         resources: Default::default(),
         base_url: "https://fixture.invalid/".into(),

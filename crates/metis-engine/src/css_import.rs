@@ -6,7 +6,7 @@ use url::Url;
 
 pub type Sheets = BTreeMap<String, String>;
 
-/// Keep the original bytes for integrity checks and for script lookups.
+/// Keep the original stylesheet bytes for integrity checks.
 #[derive(Clone, Copy)]
 pub struct Sources<'a> {
     pub raw: &'a Sheets,

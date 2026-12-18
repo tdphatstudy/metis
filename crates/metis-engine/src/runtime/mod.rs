@@ -112,6 +112,12 @@ impl rquickjs::loader::Loader for ModuleSet {
     }
 }
 
+/// Bodies admitted by the broker for one document, segregated by use.
+pub struct DocumentSources<'a> {
+    pub scripts: &'a BTreeMap<String, String>,
+    pub styles: crate::css_import::Sources<'a>,
+}
+
 struct ClassicScript<'a> {
     source: Option<Cow<'a, str>>,
     slot: usize,
@@ -216,11 +222,16 @@ impl Session {
         columns: usize,
         timing: Option<crate::protocol::NavigationTiming>,
     ) -> Result<Self> {
-        Self::new_document_with_styles(
+        // Synthetic fixtures and diagnostic replays supply a single offline
+        // corpus. Live documents always use distinct broker-admitted sources.
+        Self::new_document_with_sources(
             html,
-            crate::css_import::Sources {
-                raw: resources,
-                expanded: &BTreeMap::new(),
+            DocumentSources {
+                scripts: resources,
+                styles: crate::css_import::Sources {
+                    raw: resources,
+                    expanded: &BTreeMap::new(),
+                },
             },
             base,
             headers,
@@ -229,17 +240,17 @@ impl Session {
             timing,
         )
     }
-    pub fn new_document_with_styles(
+    pub fn new_document_with_sources(
         html: &[u8],
-        sources: crate::css_import::Sources<'_>,
+        sources: DocumentSources<'_>,
         base: &str,
         headers: &[String],
         limits: &crate::limits::Limits,
         viewport: impl Into<crate::Viewport>,
         timing: Option<crate::protocol::NavigationTiming>,
     ) -> Result<Self> {
-        let resources = sources.raw;
-        let expanded = sources.expanded;
+        let resources = sources.scripts;
+        let expanded = sources.styles.expanded;
         #[cfg(test)]
         let _test_vm = isolate_test_vm();
         if html.len() > limits.page_bytes.min(limits.mode.page_bytes_ceiling()) {
@@ -379,10 +390,10 @@ impl Session {
         }
         scripts.sort_by_key(|script| script.deferred);
         // Seed the module graph before requesting missing imports from the broker.
-        let sources =
+        let module_sources =
             Selector::parse("script[src], link[rel~=modulepreload]").expect("static selector");
         for node in document
-            .select(&sources)
+            .select(&module_sources)
             .filter(|n| crate::html_tree::active(*n))
         {
             let attrs = node.value();
@@ -415,7 +426,7 @@ impl Session {
             &mut computed_style::Styles {
                 policy: &policy,
                 base: resource_base,
-                resources,
+                resources: sources.styles.raw,
                 expanded,
                 unrestricted_inline: policy.unrestricted_style_attributes(),
                 remaining_rules: 2048,

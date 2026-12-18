@@ -294,11 +294,14 @@ impl Document {
         request.style_imports = Default::default();
         let mut warnings = Vec::new();
         let vm = if request.javascript {
-            match runtime::Session::new_document_with_styles(
+            match runtime::Session::new_document_with_sources(
                 request.html.as_bytes(),
-                metis_engine::css_import::Sources {
-                    raw: &request.resources,
-                    expanded: &expanded,
+                runtime::DocumentSources {
+                    scripts: &request.script_sources,
+                    styles: metis_engine::css_import::Sources {
+                        raw: &request.resources,
+                        expanded: &expanded,
+                    },
                 },
                 &request.base_url,
                 &request.csp,

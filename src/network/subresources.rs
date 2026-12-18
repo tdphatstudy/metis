@@ -360,7 +360,12 @@ pub(super) fn charge(
                 });
         match result {
             Ok(body) => {
-                request.resources.insert(resource.target.clone(), body);
+                let sources = if resource.script {
+                    &mut request.script_sources
+                } else {
+                    &mut request.resources
+                };
+                sources.insert(resource.target.clone(), body);
             }
             Err(error) => {
                 // reqwest errors may contain full URLs (including credentials

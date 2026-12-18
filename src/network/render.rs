@@ -61,6 +61,7 @@ impl Broker {
             // Media previews reserve one extra line for their controls.
             rows: height.saturating_add(1).clamp(1, 240),
             javascript: false,
+            script_sources: Default::default(),
             style_imports: Default::default(),
             resources: Default::default(),
             limits: self.limits.clone(),
