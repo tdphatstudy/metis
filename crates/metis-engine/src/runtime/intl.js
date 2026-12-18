@@ -84,6 +84,100 @@
   };
   const join=parts=>parts.map(part=>part.value).join('');
 
+  // Display names follow the formatting locales. Unknown but well-formed
+  // codes use the caller's fallback, never a fabricated translation.
+  const labels={
+    language:{
+      en:['English','Tiếng Anh'],vi:['Vietnamese','Tiếng Việt'],es:['Spanish','Tiếng Tây Ban Nha'],
+      fr:['French','Tiếng Pháp'],de:['German','Tiếng Đức'],it:['Italian','Tiếng Ý'],
+      pt:['Portuguese','Tiếng Bồ Đào Nha'],ja:['Japanese','Tiếng Nhật'],ko:['Korean','Tiếng Hàn'],
+      zh:['Chinese','Tiếng Trung'],th:['Thai','Tiếng Thái'],id:['Indonesian','Tiếng Indonesia'],
+      ms:['Malay','Tiếng Mã Lai'],hi:['Hindi','Tiếng Hindi'],ar:['Arabic','Tiếng Ả Rập'],
+      ru:['Russian','Tiếng Nga'],uk:['Ukrainian','Tiếng Ukraina'],nl:['Dutch','Tiếng Hà Lan'],
+      pl:['Polish','Tiếng Ba Lan'],sv:['Swedish','Tiếng Thụy Điển'],da:['Danish','Tiếng Đan Mạch'],
+      fi:['Finnish','Tiếng Phần Lan'],tr:['Turkish','Tiếng Thổ Nhĩ Kỳ'],cs:['Czech','Tiếng Séc'],
+      'en-US':['American English','Tiếng Anh (Mỹ)'],'en-GB':['British English','Tiếng Anh (Anh)'],
+      'zh-Hans':['Simplified Chinese','Tiếng Trung giản thể'],'zh-Hant':['Traditional Chinese','Tiếng Trung phồn thể'],
+      'pt-BR':['Brazilian Portuguese','Tiếng Bồ Đào Nha (Brazil)'],
+    },
+    region:{
+      US:['United States','Hoa Kỳ'],GB:['United Kingdom','Vương quốc Anh'],VN:['Vietnam','Việt Nam'],
+      CA:['Canada','Canada'],MX:['Mexico','Mexico'],BR:['Brazil','Brazil'],AR:['Argentina','Argentina'],
+      ES:['Spain','Tây Ban Nha'],FR:['France','Pháp'],IT:['Italy','Ý'],DE:['Germany','Đức'],
+      NL:['Netherlands','Hà Lan'],BE:['Belgium','Bỉ'],CH:['Switzerland','Thụy Sĩ'],PT:['Portugal','Bồ Đào Nha'],
+      UA:['Ukraine','Ukraina'],RU:['Russia','Nga'],PL:['Poland','Ba Lan'],SE:['Sweden','Thụy Điển'],
+      IN:['India','Ấn Độ'],CN:['China','Trung Quốc'],JP:['Japan','Nhật Bản'],KR:['South Korea','Hàn Quốc'],
+      SG:['Singapore','Singapore'],MY:['Malaysia','Malaysia'],TH:['Thailand','Thái Lan'],ID:['Indonesia','Indonesia'],
+      PH:['Philippines','Philippines'],TW:['Taiwan','Đài Loan'],HK:['Hong Kong SAR China','Đặc khu Hành chính Hồng Kông, Trung Quốc'],
+      AU:['Australia','Australia'],NZ:['New Zealand','New Zealand'],EU:['European Union','Liên minh Châu Âu'],
+      '001':['world','Thế giới'],'142':['Asia','Châu Á'],'150':['Europe','Châu Âu'],
+    },
+    currency:{
+      USD:['US Dollar','Đô la Mỹ'],EUR:['Euro','Euro'],GBP:['British Pound','Bảng Anh'],
+      VND:['Vietnamese Dong','Đồng Việt Nam'],JPY:['Japanese Yen','Yên Nhật'],CNY:['Chinese Yuan','Nhân dân tệ'],
+      KRW:['South Korean Won','Won Hàn Quốc'],INR:['Indian Rupee','Rupee Ấn Độ'],
+    },
+    script:{Latn:['Latin','Chữ La tinh'],Cyrl:['Cyrillic','Chữ Kirin'],Hans:['Simplified','Giản thể'],
+      Hant:['Traditional','Phồn thể'],Arab:['Arabic','Chữ Ả Rập'],Jpan:['Japanese','Chữ Nhật']},
+    calendar:{gregory:['Gregorian Calendar','Lịch Gregory'],buddhist:['Buddhist Calendar','Phật lịch'],iso8601:['ISO-8601 Calendar','Lịch ISO-8601']},
+    dateTimeField:{year:['year','năm'],month:['month','tháng'],day:['day','ngày'],hour:['hour','giờ'],
+      minute:['minute','phút'],second:['second','giây'],era:['era','thời đại'],quarter:['quarter','quý'],
+      weekOfYear:['week','tuần'],weekday:['day of the week','ngày trong tuần'],dayPeriod:['AM/PM','SA/CH'],timeZoneName:['time zone','múi giờ']},
+  };
+  class DisplayNames{
+    #options;
+    constructor(locales,settings){
+      const locale=resolve(locales),opts=options(settings);
+      choice(opts,'localeMatcher',['lookup','best fit'],'best fit');
+      const style=choice(opts,'style',['long','short','narrow'],'long');
+      const type=choice(opts,'type',Object.keys(labels));
+      if(!type)throw new TypeError('DisplayNames requires a type');
+      const fallback=choice(opts,'fallback',['code','none'],'code');
+      const languageDisplay=choice(opts,'languageDisplay',['dialect','standard'],'dialect');
+      this.#options={locale,style,type,fallback};
+      if(type==='language')this.#options.languageDisplay=languageDisplay;
+    }
+    resolvedOptions(){return {...this.#options};}
+    of(code){
+      const {locale,style,type,fallback,languageDisplay}=this.#options;
+      if(typeof code==='symbol')throw new TypeError('Invalid display code');
+      const value=String(code),index=locale==='vi'?1:0;
+      const lookup=(category,key)=>Object.hasOwn(labels[category],key)?labels[category][key][index]:undefined;
+      const invalid=()=>{throw new RangeError('Invalid display code');};
+      if(value.length>128)invalid();
+      let key=value;
+      if(type==='language'){
+        key=canonical(value);
+        if(!/^[a-z]{2,3}(?:-[A-Z][a-z]{3})?(?:-(?:[A-Z]{2}|\d{3}))?$/.test(key))invalid();
+        const name=languageDisplay==='dialect'?lookup(type,key):undefined;
+        if(name!==undefined)return name;
+        const [language,...parts]=key.split('-'),main=lookup('language',language);
+        if(main){
+          const details=parts.map(part=>lookup(part.length===4?'script':'region',part));
+          if(!details.length)return main;
+          if(details.every(Boolean))return main+' ('+details.join(', ')+')';
+        }
+        return fallback==='code'?key:undefined;
+      }
+      if(type==='region'){
+        if(!/^(?:[a-z]{2}|\d{3})$/i.test(value))invalid();
+        key=value.toUpperCase();
+        if(style!=='long' && index===0 && (key==='US'||key==='GB'))return key==='GB'?'UK':'US';
+      }else if(type==='currency'){
+        if(!/^[a-z]{3}$/i.test(value))invalid();
+        key=value.toUpperCase();
+      }else if(type==='script'){
+        if(!/^[a-z]{4}$/i.test(value))invalid();
+        key=value[0].toUpperCase()+value.slice(1).toLowerCase();
+      }else if(type==='calendar'){
+        if(!/^[a-z0-9]{3,8}(?:-[a-z0-9]{3,8})*$/i.test(value))invalid();
+        key=value.toLowerCase();
+      }else if(!Object.hasOwn(labels.dateTimeField,value))invalid();
+      return lookup(type,key)??(fallback==='code'?key:undefined);
+    }
+  }
+  define(DisplayNames,'DisplayNames');
+
   class Locale{
     #tag;
     constructor(tag,settings){
@@ -483,7 +577,7 @@
   for(const [name,constructor] of Object.entries({NumberFormat,DateTimeFormat,Collator})){
     const exposed=callable(constructor);hide(constructor.prototype,'constructor',exposed);hide(Intl,name,exposed);
   }
-  for(const [name,constructor] of Object.entries({PluralRules,RelativeTimeFormat,ListFormat,Locale}))hide(Intl,name,constructor);
+  for(const [name,constructor] of Object.entries({PluralRules,RelativeTimeFormat,ListFormat,DisplayNames,Locale}))hide(Intl,name,constructor);
   hide(Intl,'getCanonicalLocales',function getCanonicalLocales(locales){return canonicalList(locales);});
   hide(Intl,'supportedValuesOf',function supportedValuesOf(key){
     key=String(key);

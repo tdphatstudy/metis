@@ -495,3 +495,32 @@ fn svg_animated_strings_reflect_live_attributes_without_animation() {
     "#);
     assert!(text.contains("verified"));
 }
+
+#[test]
+fn intl_display_names_supply_labels_for_server_rendered_locale_switchers() {
+    let text = run(r#"
+      const languages=new Intl.DisplayNames(['en-US'],{type:'language'});
+      check(languages.of('en'), 'English');
+      check(languages.of('vi'), 'Vietnamese');
+      check(languages.of('en-gb'), 'British English');
+      check(new Intl.DisplayNames('en',{type:'language',languageDisplay:'standard'}).of('en-US'),'English (United States)');
+      check(new Intl.DisplayNames('vi-VN',{type:'language'}).of('en'),'Tiếng Anh');
+      const region=new Intl.DisplayNames('vi',{type:'region',fallback:'none'});
+      check(region.of('vn'),'Việt Nam');check(region.of('QQ'),undefined);
+      check(region.resolvedOptions().locale,'vi');
+      check(new Intl.DisplayNames('en',{type:'region'}).of('qq'),'QQ');
+      check(new Intl.DisplayNames('en',{type:'script'}).of('latn'),'Latin');
+      check(new Intl.DisplayNames('en',{type:'currency'}).of('vnd'),'Vietnamese Dong');
+      check(new Intl.DisplayNames('vi',{type:'dateTimeField'}).of('year'),'năm');
+      check(new Intl.DisplayNames('en',{type:'calendar'}).of('gregory'),'Gregorian Calendar');
+      check(Intl.DisplayNames.supportedLocalesOf(['vi','en-GB','ja']).join(','),'vi,en-GB');
+      check(Object.prototype.toString.call(region),'[object Intl.DisplayNames]');
+      fails('TypeError',()=>new Intl.DisplayNames('en'));
+      fails('TypeError',()=>Intl.DisplayNames.prototype.of.call({},'us'));
+      fails('RangeError',()=>new Intl.DisplayNames('en',{type:'bad'}));
+      fails('RangeError',()=>region.of('US-test'));
+      fails('RangeError',()=>languages.of('en-xx-123'));
+      document.getElementById('result').textContent=languages.of('en');
+    "#);
+    assert!(text.contains("English"));
+}
