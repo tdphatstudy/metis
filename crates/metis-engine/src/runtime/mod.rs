@@ -345,6 +345,15 @@ impl Session {
                 }
                 unavailable += 1;
             }
+            if !module && source.is_some() {
+                let address = src
+                    .and_then(|src| resource_base.join(src).ok())
+                    .unwrap_or_else(|| resource_base.clone());
+                modules
+                    .script_bases
+                    .borrow_mut()
+                    .insert(format!("metis-script-{executable}"), address.into());
+            }
             let slot = scripts.len() + 1;
             script_indices.insert(script.id(), slot);
             scripts.push(ClassicScript {
@@ -1054,7 +1063,7 @@ mod tests {
     }
     /// Runs a page the way the worker does, answering module requests from `lazy` and refusing
     /// everything else with a 404. Returns the final HTML, the warnings and every request seen.
-    fn execute_with_broker(
+    pub(super) fn execute_with_broker(
         html: &[u8],
         resources: &BTreeMap<String, String>,
         lazy: &BTreeMap<String, String>,
@@ -1390,6 +1399,46 @@ mod tests {
         assert!(requested
             .iter()
             .all(|r| r.target.starts_with("https://example.test/vendor/")));
+    }
+
+    #[test]
+    fn classic_scripts_use_their_own_referrers_and_dynamic_targets_are_mapped_once() {
+        let html = br#"
+            <base href="https://example.test/app/">
+            <script type="importmap">{
+              "imports":{"./original.js":"./mapped.js","./mapped.js":"/must-not-run.js"},
+              "scopes":{"/features/":{"lib":"/feature.js"}}
+            }</script>
+            <p id="r">waiting</p>
+            <script src="/features/classic.js"></script>
+            <script>
+                Promise.all([external,import('./original.js')]).then(([a,b])=>{
+                    document.getElementById("r").textContent=a.default+'+'+b.default;
+                });
+            </script>
+        "#;
+        let resources = BTreeMap::from([(
+            "/features/classic.js".into(),
+            "globalThis.external=import('lib');".into(),
+        )]);
+        let lazy = BTreeMap::from([
+            (
+                "https://example.test/feature.js".into(),
+                "export default 'FEATURE'".into(),
+            ),
+            (
+                "https://example.test/app/mapped.js".into(),
+                "export default 'MAPPED'".into(),
+            ),
+        ]);
+        let (out, warnings, requests) = execute_with_broker(html, &resources, &lazy);
+        assert!(
+            out.contains("FEATURE+MAPPED"),
+            "{out} {warnings:?} {requests:?}"
+        );
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(requests.len(), 2);
+        assert!(requests.iter().all(|r| lazy.contains_key(&r.target)));
     }
 
     #[test]

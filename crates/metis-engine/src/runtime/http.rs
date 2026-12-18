@@ -146,8 +146,7 @@ impl Session {
                 } else {
                     shared.load(&ctx, &entry.address).map(|_| ())
                 };
-                let outcome =
-                    linked.and_then(|()| rquickjs::Module::import(&ctx, entry.address.as_str()));
+                let outcome = linked.and_then(|()| shared.resume_import(&ctx, &entry.address));
                 Self::ensure_budget(&self.deadline).context("dynamic import")?;
                 match outcome {
                     Ok(promise) => settle.call::<_, ()>((entry.id, promise))?,
@@ -222,7 +221,13 @@ impl Session {
                 if loaded {
                     let mut options = rquickjs::context::EvalOptions::default();
                     options.strict = false;
-                    options.filename = Some(format!("metis-dynamic-script-{}", result.id));
+                    let filename = format!("metis-dynamic-script-{}", result.id);
+                    self.graph
+                        .shared
+                        .script_bases
+                        .borrow_mut()
+                        .insert(filename.clone(), result.url.clone());
+                    options.filename = Some(filename);
                     let evaluation =
                         ctx.eval_with_options::<(), _>(result.text.as_bytes().to_vec(), options);
                     if let Err(error) = evaluation {

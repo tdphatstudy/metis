@@ -38,6 +38,15 @@ def pages(other_base):
                      '<p id=r>WAITING_MAP</p><script type=module>import {dep} from "mapped";'
                      'import {leaf} from "pre/leaf.js";'
                      'document.getElementById("r").textContent="MAP_"+dep+leaf;</script>'),
+        '/scoped': page("""<script type="importmap">{
+                "imports":{"feature":"/wrong.js","blocked":"/wrong.js","pre/":"/lib/",
+                           "/ui/check.js":"/lib/leaf.js","/lib/later.js":"/wrong.js"},
+                "scopes":{"/ui/":{"feature":"/lib/dep.js","later":"/lib/later.js","blocked":null}}
+            }</script>
+            <p id=r>WAITING_SCOPED</p>
+            <script type=module>import {ready} from "/ui/main.js";
+              ready.then(text=>{document.getElementById('r').textContent='SCOPED_'+text});
+            </script>"""),
         # A mapped cross-origin target is still a CORS-mode request: without the header nothing runs.
         '/map-cross': page('<script type="importmap">{"imports":{"far":"' + other_base + '/nocors.js"}}</script>'
                            '<p id=r>WAITING_MAPX</p><script type=module>import "far";'
@@ -53,6 +62,11 @@ SCRIPTS = {
     '/lib/dep.js': 'import {leaf} from "./leaf.js"; export const dep="OK"+leaf;',
     '/lib/leaf.js': 'export const leaf="_LEAF";',
     '/lib/blocked.js': 'export default 1;',
+    '/ui/main.js': """import {dep} from 'feature'; import {leaf} from './check.js';
+        const denied=name=>import(name).then(()=>'BAD',()=>'DENIED');
+        export const ready=Promise.all([import('later'),denied('blocked'),denied('pre/../escape.js')])
+            .then(([loaded,a,b])=>[dep,leaf,loaded.default,a,b].join(':'));""",
+    '/lib/later.js': 'export default "DYNAMIC";',
 }
 
 
@@ -135,6 +149,12 @@ with tempfile.TemporaryDirectory(prefix='metis-modules-') as data:
         assert 'LEAKED_BARE' not in s.screen_text()
         assert not [p for p in requested[len(before):] if p != '/bare'], requested[len(before):]
         visit(s, '/map', 'MAP_OK_LEAF_LEAF')
+        start = len(requested)
+        visit(s, '/scoped', 'SCOPED_OK_LEAF:_LEAF:DYNAMIC:DENIED:DENIED')
+        actual = requested[start:]
+        assert sorted(actual) == sorted([
+            '/scoped', '/ui/main.js', '/lib/dep.js', '/lib/leaf.js', '/lib/later.js',
+        ]), actual
         visit(s, '/map-cross', 'VISIBLE_MAPX')
         assert 'LEAKED_MAPX' not in s.screen_text(), 'a mapped cross-origin module without CORS ran'
         # Import fan-out is bounded by the per-document module budget.
@@ -146,4 +166,4 @@ with tempfile.TemporaryDirectory(prefix='metis-modules-') as data:
         assert 0 < count <= 128, f'{count} module requests for one document'
     finally:
         s.close()
-print('PASS: lazy module graph, import maps, CORS, CSP, bare specifiers and the per-document module cap through the real broker')
+print('PASS: lazy module graph, scoped import maps, CORS, CSP, bare specifiers and the per-document module cap through the real broker')

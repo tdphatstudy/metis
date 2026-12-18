@@ -114,17 +114,26 @@ fn fragment_scripts_and_event_attributes_never_compile_or_execute_during_inserti
 
 #[test]
 fn embedded_parser_does_not_install_file_or_network_module_loading() {
-    verify(
-        r#"
-      // An https import is a broker request; see dynamic_imports_* in mod.rs.
+    let html = br#"<p id="result">pending</p><script>
+      const check=(ok,msg)=>{if(!ok)throw new Error(msg)};
+      // An absolute path is an HTTPS request to the document origin. The
+      // simulated broker refuses it. No filesystem or data load is permitted.
       Promise.all(['file:///etc/passwd','data:text/javascript,1','/etc/passwd'].map(name=>import(name).then(()=>{throw new Error('External module was loaded');},()=>true))).then(values=>{
         check(values.every(Boolean),'external module imports denied');
         const element=document.createElement('div');element.innerHTML='<p>Still usable</p>';
         check(element.firstChild.textContent==='Still usable','parser survives failed imports');
         document.getElementById('result').textContent='Fragment behavior verified';
       });
-    "#,
-    );
+    </script>"#;
+    let (out, warnings, requests) =
+        super::tests::execute_with_broker(html, &BTreeMap::new(), &BTreeMap::new());
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].target, "https://metis.invalid/etc/passwd");
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert!(crate::engine::render(out.as_bytes(), 100)
+        .unwrap()
+        .text()
+        .contains("Fragment behavior verified"));
 }
 
 #[test]

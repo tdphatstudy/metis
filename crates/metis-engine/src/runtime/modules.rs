@@ -31,6 +31,12 @@ pub(super) struct Shared {
     pub armed: Cell<bool>,
     /// The page's import map, empty when it has none.
     pub map: RefCell<ImportMap>,
+    /// Classic scripts retain synthetic filenames in stack traces. Dynamic
+    /// imports still resolve relative to their actual script or document.
+    pub script_bases: RefCell<HashMap<String, String>>,
+    /// The broker has already resolved this import. A second pass through the
+    /// URL map here could select a different module or start an import cycle.
+    resuming: Cell<bool>,
     /// Addresses QuickJS already has a module for.
     pub declared: RefCell<HashSet<String>>,
     /// Above zero while a module is being declared. Its static imports must link at once, unlike
@@ -56,69 +62,8 @@ unsafe impl<'js> rquickjs::JsLifetime<'js> for ImportBridge<'js> {
     type Changed<'to> = ImportBridge<'to>;
 }
 
-/// The import map is read from the document before any script runs and never changes afterwards.
-const MAX_MAP_BYTES: usize = 64 * 1024;
-const MAX_MAP_ENTRIES: usize = 512;
-const MAX_MAP_KEY: usize = 512;
-
-/// `imports` of a page's `<script type=importmap>`, longest key first. `scopes` and nested maps are
-/// not supported: a bare specifier is looked up in the top-level table only.
-#[derive(Default, Debug, PartialEq)]
-pub(super) struct ImportMap {
-    entries: Vec<(String, String)>,
-}
-
-impl ImportMap {
-    /// Entries that are not strings, resolve to something other than http(s), or break the
-    /// trailing-slash pairing rule are dropped; one bad entry never discards the others.
-    pub fn parse(source: &str, base: &url::Url) -> Result<Self, String> {
-        if source.len() > MAX_MAP_BYTES {
-            return Err("Import map exceeds the size limit".into());
-        }
-        let value: serde_json::Value =
-            serde_json::from_str(source).map_err(|_| "Import map is not valid JSON".to_string())?;
-        let Some(imports) = value.as_object().and_then(|o| o.get("imports")) else {
-            return Ok(Self::default());
-        };
-        let Some(imports) = imports.as_object() else {
-            return Err("Import map `imports` is not an object".into());
-        };
-        let mut entries = Vec::new();
-        for (key, target) in imports {
-            if entries.len() >= MAX_MAP_ENTRIES {
-                break;
-            }
-            let Some(target) = target.as_str() else {
-                continue;
-            };
-            if key.is_empty() || key.len() > MAX_MAP_KEY {
-                continue;
-            }
-            let Ok(resolved) = base.join(target) else {
-                continue;
-            };
-            if !matches!(resolved.scheme(), "http" | "https")
-                || key.ends_with('/') != resolved.as_str().ends_with('/')
-            {
-                continue;
-            }
-            entries.push((key.clone(), resolved.to_string()));
-        }
-        entries.sort_by_key(|(key, _)| std::cmp::Reverse(key.len()));
-        Ok(Self { entries })
-    }
-
-    /// An exact key wins; otherwise the longest `prefix/` key that the specifier starts with.
-    pub fn lookup(&self, specifier: &str) -> Option<String> {
-        if let Some((_, target)) = self.entries.iter().find(|(key, _)| key == specifier) {
-            return Some(target.clone());
-        }
-        self.entries
-            .iter()
-            .find(|(key, _)| key.ends_with('/') && specifier.starts_with(key.as_str()))
-            .map(|(key, target)| format!("{target}{}", &specifier[key.len()..]))
-    }
-}
+mod import_map;
+pub(super) use import_map::ImportMap;
 
 impl Shared {
     /// The name QuickJS should load for an import. A dynamic import of a module that is not in the
@@ -182,26 +127,26 @@ impl Shared {
         Err(rquickjs::Error::new_loading(name))
     }
 
-    /// The one place a specifier becomes an address: relative ones against the importing module,
-    /// absolute ones as written, bare ones through the import map. Anything else is refused.
+    pub fn resume_import<'js>(
+        &self,
+        ctx: &rquickjs::Ctx<'js>,
+        address: &str,
+    ) -> rquickjs::Result<rquickjs::Promise<'js>> {
+        self.resuming.set(true);
+        let result = rquickjs::Module::import(ctx, address);
+        self.resuming.set(false);
+        result
+    }
+
+    /// Static imports, dynamic imports and prefetch hints share this resolver.
     pub fn resolve(&self, base: &str, name: &str) -> Option<String> {
-        let relative = name.starts_with("./") || name.starts_with("../") || name.starts_with('/');
-        let resolved = if relative {
-            url::Url::parse(base).and_then(|base| base.join(name)).ok()
-        } else if let Ok(absolute) = url::Url::parse(name) {
-            Some(absolute)
-        } else {
-            self.map
-                .borrow()
-                .lookup(name)
-                .and_then(|target| url::Url::parse(&target).ok())
-        };
-        resolved
-            .filter(|url| matches!(url.scheme(), "http" | "https"))
-            .map(|mut url| {
-                url.set_fragment(None);
-                url.to_string()
-            })
+        if base.is_empty() && self.resuming.get() && self.declared.borrow().contains(name) {
+            return Some(name.to_owned());
+        }
+        let bases = self.script_bases.borrow();
+        let importer = bases.get(base).map_or(base, String::as_str);
+        let target = self.map.borrow().resolve(importer, name)?;
+        Some(target.split('#').next()?.to_owned())
     }
 }
 
@@ -398,72 +343,6 @@ fn import_literals(source: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn map(json: &str) -> ImportMap {
-        ImportMap::parse(
-            json,
-            &url::Url::parse("https://example.test/app/page").unwrap(),
-        )
-        .unwrap()
-    }
-
-    #[test]
-    fn import_maps_resolve_exact_keys_then_the_longest_slash_prefix() {
-        let map = map(
-            r#"{"imports":{"react":"https://cdn.test/react.js","lodash/":"/vendor/lodash/",
-                "lodash/fp/":"https://cdn.test/fp/","rel":"./local.js"}}"#,
-        );
-        assert_eq!(
-            map.lookup("react").as_deref(),
-            Some("https://cdn.test/react.js")
-        );
-        assert_eq!(
-            map.lookup("rel").as_deref(),
-            Some("https://example.test/app/local.js")
-        );
-        assert_eq!(
-            map.lookup("lodash/map.js").as_deref(),
-            Some("https://example.test/vendor/lodash/map.js")
-        );
-        assert_eq!(
-            map.lookup("lodash/fp/get.js").as_deref(),
-            Some("https://cdn.test/fp/get.js")
-        );
-        assert_eq!(map.lookup("reactdom"), None);
-        assert_eq!(map.lookup("react/jsx"), None);
-        assert_eq!(map.lookup("unknown"), None);
-    }
-
-    #[test]
-    fn import_maps_drop_bad_entries_but_keep_the_rest_and_enforce_limits() {
-        let map = map(
-            r#"{"imports":{"ok":"https://cdn.test/ok.js","num":5,"file":"file:///etc/passwd",
-                "data":"data:text/javascript,1","js":"javascript:alert(1)","":"https://cdn.test/x.js",
-                "slash/":"https://cdn.test/no-slash","noslash":"https://cdn.test/dir/"}}"#,
-        );
-        assert_eq!(map.lookup("ok").as_deref(), Some("https://cdn.test/ok.js"));
-        for dropped in ["num", "file", "data", "js", "slash/x", "noslash"] {
-            assert_eq!(map.lookup(dropped), None, "{dropped}");
-        }
-        let base = url::Url::parse("https://example.test/").unwrap();
-        assert!(ImportMap::parse("not json", &base).is_err());
-        assert!(ImportMap::parse(r#"{"imports":[]}"#, &base).is_err());
-        assert_eq!(
-            ImportMap::parse(r#"{"scopes":{}}"#, &base).unwrap(),
-            ImportMap::default()
-        );
-        let huge = format!(
-            r#"{{"imports":{{"k":"https://a.test/{}"}}}}"#,
-            "x".repeat(MAX_MAP_BYTES)
-        );
-        assert!(ImportMap::parse(&huge, &base).is_err());
-        let many: String = (0..MAX_MAP_ENTRIES + 50)
-            .map(|n| format!(r#""k{n}":"https://a.test/{n}.js""#))
-            .collect::<Vec<_>>()
-            .join(",");
-        let capped = ImportMap::parse(&format!(r#"{{"imports":{{{many}}}}}"#), &base).unwrap();
-        assert_eq!(capped.entries.len(), MAX_MAP_ENTRIES);
-    }
 
     #[test]
     fn literal_scan_finds_static_and_dynamic_specifiers_and_skips_identifiers() {
