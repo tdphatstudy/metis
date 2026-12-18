@@ -1,0 +1,7 @@
+#!/bin/sh
+# Enable once per clone: git config core.hooksPath .githooks
+# Checks the working tree, so commit or stash unrelated edits first.
+set -eu
+cargo fmt --all --check
+cargo clippy --workspace --locked --all-targets -- -D warnings
+cargo test --workspace --locked

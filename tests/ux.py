@@ -1,5 +1,4 @@
 """Reading, pointer and help behavior through the real TUI, sandbox and a local origin."""
-import base64
 import tempfile
 import time
 import threading
@@ -108,8 +107,7 @@ def main():
             # y copies the address through OSC 52 and says so.
             session.send(b'y')
             session.wait_for('Address copied')
-            expected = base64.b64encode(url.encode())
-            assert b'\x1b]52;c;' + expected + b'\x07' in session.output + session.screen_bytes, 'clipboard sequence'
+            assert session.clipboard() == url, 'clipboard sequence'
 
             # The key reference is announced, and the reading position starts at the top.
             assert '? help' in session.screen_lines()[28], session.screen_lines()[28]

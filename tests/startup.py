@@ -1,5 +1,6 @@
 """PTY smoke test. Run after cargo build: python3 tests/startup.py."""
 import errno
+import base64
 import codecs
 import fcntl
 import os
@@ -69,6 +70,16 @@ class Session:
 
     def wait_loaded(self, address, timeout=30):
         self.wait_until(lambda: address in self.screen_lines()[2] and "Ctrl+L address" in self.screen_lines()[1] and "Loading…" not in self.screen_lines()[29], timeout, "loaded " + address)
+
+    def clipboard(self, timeout=10):
+        """The text of the OSC 52 copy made since the last send().
+
+        Wait for its bytes, not for a status line that an earlier copy may have
+        left on screen.
+        """
+        start = b'\x1b]52;c;'
+        self.wait_until(lambda: b'\x07' in self.output.partition(start)[2], timeout, 'clipboard sequence')
+        return base64.b64decode(self.output.partition(start)[2].partition(b'\x07')[0], validate=True).decode()
 
     def screen_lines(self):
         # Replay only new bytes. Replaying the full RGB video transcript on every

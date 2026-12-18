@@ -1,6 +1,6 @@
 # Development workflow
 
-Use a stable Rust toolchain and keep Cargo.lock committed. Start with a small behavior change and a reproducible test. Separate changes to sandbox/protocol/network/storage for review and describe what they allow, what they reject, and how failures recover.
+`rust-toolchain.toml` pins the Rust toolchain; rustup installs it on first use. Keep Cargo.lock committed. Run `git config core.hooksPath .githooks` once per clone so that formatting, Clippy and the Rust tests run before every push. Start with a small behavior change and a reproducible test. Separate changes to sandbox/protocol/network/storage for review and describe what they allow, what they reject, and how failures recover.
 
 ```sh
 cargo fmt --all --check

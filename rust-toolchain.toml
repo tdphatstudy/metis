@@ -1,0 +1,4 @@
+# Pinned so a new stable release cannot break CI unannounced. Raise it deliberately.
+[toolchain]
+channel = "1.100.0"
+components = ["rustfmt", "clippy"]

@@ -231,7 +231,8 @@ def command(name,args,build=False,root_user=False):
     if not build and 'METIS_TEST_INNER_PATH' in os.environ:
         flags+=['--setenv','PATH',os.environ['METIS_TEST_INNER_PATH']]
     if build:
-        toolchain=Path.home()/'.rustup/toolchains/stable-x86_64-unknown-linux-gnu'
+        # The pinned toolchain from rust-toolchain.toml, not whatever `stable` is today.
+        toolchain=Path(subprocess.check_output(['rustc','--print','sysroot'],cwd=REPO,text=True).strip())
         cargo=CACHE/name/'cargo';cargo.mkdir(exist_ok=True)
         target=CACHE/name/'target';target.mkdir(exist_ok=True)
         flags+=['--ro-bind',str(toolchain),'/toolchain','--bind',str(cargo),'/cargo','--ro-bind',str(Path.home()/'.cargo/registry'),'/cargo/registry','--bind',str(target),'/buildtarget','--setenv','CARGO_HOME','/cargo','--setenv','CARGO_TARGET_DIR','/buildtarget','--setenv','CARGO_BUILD_JOBS','2','--setenv','RUSTC','/toolchain/bin/rustc','--setenv','PATH','/toolchain/bin:/usr/bin:/bin']

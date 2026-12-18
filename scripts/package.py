@@ -16,7 +16,7 @@ import tarfile
 import tomllib
 
 REPO=Path(__file__).resolve().parents[1]
-SOURCE=['Cargo.toml','Cargo.lock','LICENSE','README.md','AGENTS.md','SECURITY.md','CONTRIBUTING.md','.gitignore','.github','src','crates','tests','scripts','docs']
+SOURCE=['Cargo.toml','Cargo.lock','LICENSE','README.md','AGENTS.md','SECURITY.md','CONTRIBUTING.md','rust-toolchain.toml','.gitignore','.github','.githooks','src','crates','tests','scripts','docs']
 
 def source_files():
     for name in SOURCE:
@@ -29,7 +29,7 @@ def fingerprint():
     hasher=hashlib.sha256()
     for path in source_files():
         relative=path.relative_to(REPO)
-        if relative.parts[0] not in ['src','crates','Cargo.toml','Cargo.lock']:continue
+        if relative.parts[0] not in ['src','crates','Cargo.toml','Cargo.lock','rust-toolchain.toml']:continue
         hasher.update(str(relative).encode()+b'\0'+path.read_bytes()+b'\0')
     return hasher.hexdigest()
 
