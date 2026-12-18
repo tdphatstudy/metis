@@ -1,0 +1,404 @@
+//! Parse a document and lay it out for one viewport.
+use super::*;
+
+#[cfg(test)]
+pub fn render(html: &[u8], width: usize) -> Result<Page> {
+    render_resources(html, width, &Default::default())
+}
+#[cfg(test)]
+pub fn render_resources(
+    html: &[u8],
+    width: usize,
+    resources: &std::collections::BTreeMap<String, String>,
+) -> Result<Page> {
+    render_with_policy(html, width, resources, "https://metis.invalid/", &[])
+}
+pub fn render_with_policy(
+    html: &[u8],
+    width: usize,
+    resources: &std::collections::BTreeMap<String, String>,
+    document_url: &str,
+    headers: &[String],
+) -> Result<Page> {
+    render_with_policy_in_mode(
+        html,
+        width,
+        resources,
+        document_url,
+        headers,
+        crate::limits::ResourceMode::Standard,
+    )
+}
+pub fn render_with_policy_in_mode(
+    html: &[u8],
+    width: usize,
+    resources: &std::collections::BTreeMap<String, String>,
+    document_url: &str,
+    headers: &[String],
+    mode: crate::limits::ResourceMode,
+) -> Result<Page> {
+    render_with_styles(
+        html,
+        width,
+        crate::css_import::Sources {
+            raw: resources,
+            expanded: &Default::default(),
+        },
+        document_url,
+        headers,
+        mode,
+    )
+}
+pub fn render_with_styles(
+    html: &[u8],
+    width: usize,
+    sources: crate::css_import::Sources<'_>,
+    document_url: &str,
+    headers: &[String],
+    mode: crate::limits::ResourceMode,
+) -> Result<Page> {
+    let parsed = ParsedDocument::parse(html, mode)?;
+    render_parsed(&parsed, width, sources, document_url, headers)
+}
+
+/// Parsed layout input. Recompute CSS and page state for each viewport.
+pub struct ParsedDocument {
+    pub(super) document: Html,
+    pub(super) link_index: std::rc::Rc<links::Index>,
+    pub(super) text_cache: Option<std::rc::Rc<std::cell::RefCell<incremental::TextCache>>>,
+    pub(super) inline_position: bool,
+    pub(super) has_scopes: bool,
+    pub(super) live: bool,
+    pub(super) bytes: usize,
+    pub(super) nodes: usize,
+}
+
+impl ParsedDocument {
+    pub fn parse(html: &[u8], mode: crate::limits::ResourceMode) -> Result<Self> {
+        if html.len() > mode.page_bytes_ceiling() {
+            bail!("HTML exceeds input limit");
+        }
+        let text = String::from_utf8_lossy(html);
+        let document = Html::parse_document(&text);
+        let nodes = document.tree.nodes().count();
+        if nodes > MAX_NODES {
+            bail!("DOM node limit exceeded");
+        }
+        Ok(Self {
+            link_index: std::rc::Rc::new(links::Index::new(&document)),
+            text_cache: None,
+            // Text-only snapshot updates cannot change style attributes.
+            inline_position: document
+                .tree
+                .nodes()
+                .filter_map(ElementRef::wrap)
+                .any(|el| {
+                    el.value().attr("style").is_some_and(|s| {
+                        s.as_bytes()
+                            .windows(8)
+                            .any(|w| w.eq_ignore_ascii_case(b"position"))
+                    })
+                }),
+            document,
+            has_scopes: false,
+            live: false,
+            // Limit both markup size and expansion from many small elements.
+            bytes: html.len(),
+            nodes,
+        })
+    }
+
+    /// Keep the last good snapshot and its style scopes after a script failure.
+    /// Disclosures now use the same readable fallback as static documents.
+    pub fn detach_runtime(&mut self) {
+        self.live = false;
+    }
+
+    pub fn cacheable(&self) -> bool {
+        self.bytes <= 512 * 1024 && self.nodes <= 6000
+    }
+
+    /// Larger trees are only retained after the worker sees repeated layout
+    /// requests for a static document with no JavaScript heap to compete with.
+    pub fn cacheable_for_static_reflow(&self) -> bool {
+        self.bytes <= 1536 * 1024 && self.nodes <= 32_000
+    }
+}
+
+pub fn render_parsed(
+    parsed: &ParsedDocument,
+    viewport: impl Into<crate::Viewport>,
+    sources: crate::css_import::Sources<'_>,
+    document_url: &str,
+    headers: &[String],
+) -> Result<Page> {
+    render_parsed_view(
+        parsed,
+        viewport.into(),
+        sources,
+        document_url,
+        headers,
+        false,
+    )
+}
+
+pub fn render_parsed_view(
+    parsed: &ParsedDocument,
+    viewport: crate::Viewport,
+    sources: crate::css_import::Sources<'_>,
+    document_url: &str,
+    headers: &[String],
+    reader: bool,
+) -> Result<Page> {
+    let width = viewport.columns;
+    let document = &parsed.document;
+    let resources = sources.raw;
+    let policies = crate::csp::combined(document, headers)?;
+    let policy = crate::csp::Policy::new(document_url, &policies);
+    let mut base_url = document_url.to_owned();
+    if let Some(base) = document
+        .select(&Selector::parse("base[href]").expect("selector"))
+        .find(|node| crate::html_tree::active(*node))
+    {
+        if let Some(href) = base.value().attr("href") {
+            if let Ok(target) = url::Url::parse(document_url).and_then(|u| u.join(href)) {
+                if policy.base(&target) {
+                    base_url = target.to_string();
+                }
+            }
+        }
+    }
+    let title = Selector::parse("title")
+        .ok()
+        .and_then(|s| {
+            document
+                .select(&s)
+                .find(|node| crate::html_tree::active(*node))
+                .map(|e| {
+                    safe_text(&e.text().collect::<String>())
+                        .replace(['\n', '\t'], " ")
+                        .chars()
+                        .take(512)
+                        .collect()
+                })
+        })
+        .unwrap_or_default();
+    let has_script = document.tree.nodes().any(|n| {
+        ElementRef::wrap(n)
+            .is_some_and(|e| e.value().name() == "script" && crate::html_tree::active(e))
+    });
+    let mut sheet = scopes::Sheets::new(viewport, document, parsed.has_scopes);
+    let mut requested = Vec::new();
+    // Module hints only use request slots the stylesheets and scripts left over.
+    let mut hints = Vec::new();
+    for node in document
+        .select(&Selector::parse("style,link,script[src]").expect("static selector"))
+        .filter(|node| crate::html_tree::active(*node))
+    {
+        match node.value().name() {
+            "style" if sheet.matches_media(node.value().attr("media")) => {
+                let text = node.text().collect::<String>();
+                if policy.inline(&text, false, false, node.value().attr("nonce")) {
+                    sheet.add_inline(node, &text);
+                }
+            }
+            // Module graph hints: fetched like scripts so the worker can resolve `import`
+            // from this prefetched set without any network access of its own.
+            "link"
+                if node.value().attr("rel").is_some_and(|r| {
+                    r.split_whitespace()
+                        .any(|s| s.eq_ignore_ascii_case("modulepreload"))
+                }) =>
+            {
+                if let Some(href) = node.value().attr("href") {
+                    hints.push(Resource {
+                        target: href.into(),
+                        script: true,
+                        nonce: node.value().attr("nonce").map(str::to_owned),
+                        integrity: node.value().attr("integrity").map(str::to_owned),
+                        use_credentials: node
+                            .value()
+                            .attr("crossorigin")
+                            .is_some_and(|value| value.eq_ignore_ascii_case("use-credentials")),
+                        cors: true,
+                    });
+                }
+            }
+            "link"
+                if node.value().attr("rel").is_some_and(|r| {
+                    r.split_whitespace()
+                        .any(|s| s.eq_ignore_ascii_case("stylesheet"))
+                }) =>
+            {
+                if let Some(href) = node.value().attr("href") {
+                    if url::Url::parse(&base_url)
+                        .and_then(|u| u.join(href))
+                        .is_ok_and(|u| policy.resource(&u, false, node.value().attr("nonce")))
+                    {
+                        if let Some(content) = resources.get(href).filter(|body| {
+                            node.value().attr("disabled").is_none()
+                                && sheet.matches_media(node.value().attr("media"))
+                                && node
+                                    .value()
+                                    .attr("integrity")
+                                    .is_none_or(|s| crate::csp::integrity_matches(s, body))
+                        }) {
+                            sheet
+                                .document
+                                .add(sources.expanded.get(href).unwrap_or(content));
+                        }
+                    }
+                    if requested.len() < 32 {
+                        requested.push(Resource {
+                            target: href.into(),
+                            script: false,
+                            nonce: node.value().attr("nonce").map(str::to_owned),
+                            integrity: node.value().attr("integrity").map(str::to_owned),
+                            use_credentials: node
+                                .value()
+                                .attr("crossorigin")
+                                .is_some_and(|value| value.eq_ignore_ascii_case("use-credentials")),
+                            cors: node.value().attr("crossorigin").is_some(),
+                        });
+                    }
+                }
+            }
+            "script" => {
+                if let Some(src) = node.value().attr("src") {
+                    if requested.len() < 32 {
+                        requested.push(Resource {
+                            target: src.into(),
+                            script: true,
+                            nonce: node.value().attr("nonce").map(str::to_owned),
+                            integrity: node.value().attr("integrity").map(str::to_owned),
+                            use_credentials: node
+                                .value()
+                                .attr("crossorigin")
+                                .is_some_and(|v| v.eq_ignore_ascii_case("use-credentials")),
+                            cors: node.value().attr("crossorigin").is_some()
+                                || node
+                                    .value()
+                                    .attr("type")
+                                    .is_some_and(|v| v.eq_ignore_ascii_case("module")),
+                        });
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    for hint in hints {
+        if requested.len() < 32 {
+            requested.push(hint);
+        }
+    }
+    let mut layout = Layout {
+        page: Page {
+            version: 1,
+            title,
+            resources: requested,
+            csp: false,
+            policies,
+            base_url,
+            url: document_url.into(),
+            warnings: if has_script {
+                vec!["JavaScript not executed yet".into()]
+            } else {
+                vec![]
+            },
+            ..Page::default()
+        },
+        line: String::new(),
+        cells: 0,
+        width: width.clamp(10, 240),
+        page_width: width.clamp(10, 240),
+        nested: 0,
+        link_index: parsed.link_index.clone(),
+        text_cache: parsed.text_cache.clone(),
+        left: 0,
+        space: false,
+        visited: 0,
+        visible_glyphs: 0,
+        painting: true,
+        sheet: std::rc::Rc::new(sheet),
+        style: TextStyle::default(),
+        policy,
+        fill_items: Vec::new(),
+        hoisted: Vec::new(),
+        header_rows: 0,
+        sunk: Vec::new(),
+        hoisting: None,
+        live: parsed.live,
+    };
+    if let Some((root, parent, depth)) = reader.then(|| layout.reading_root(document)).flatten() {
+        layout.page.reader = true;
+        layout.text_cache = None;
+        layout.left = width.saturating_sub(88).min(16) / 2;
+        layout.width = layout.width.min(layout.left + 88);
+        layout.walk(*root, depth, &parent)?;
+        if layout.visible_glyphs == 0 {
+            drop(layout);
+            return render_parsed(parsed, viewport, sources, document_url, headers);
+        }
+    } else {
+        if parsed.inline_position || layout.sheet.may_have_fixed() {
+            layout.hoist_top_fixed(document)?;
+            layout.header_rows = layout.page.lines.len();
+        }
+        layout.walk(document.tree.root(), 0, &crate::css::Style::default())?;
+    }
+    // Banners first, then the pinned launchers, so that the pinned rows are the last ones.
+    let mut sunk = std::mem::take(&mut layout.sunk);
+    sunk.sort_by_key(|item| item.3);
+    let mut dock = None;
+    for (id, parent, depth, pinned) in sunk {
+        if let Some(node) = document.tree.get(id) {
+            layout.boundary()?;
+            if pinned && dock.is_none() {
+                dock = Some(layout.page.lines.len());
+            }
+            layout.hoisting = Some(id);
+            layout.walk(node, depth, &parent)?;
+            layout.hoisting = None;
+        }
+    }
+    layout.boundary()?;
+    // At most eight rows (a launcher with its invitation bubble), and only if something was laid out there.
+    layout.page.dock = dock.filter(|&start| {
+        start < layout.page.lines.len() && layout.page.lines.len() - start <= MAX_DOCK_ROWS
+    });
+    // An empty trailing link can still point to the current line.
+    if layout.page.lines.is_empty()
+        || layout
+            .page
+            .links
+            .iter()
+            .any(|l| l.line >= layout.page.lines.len())
+        || layout
+            .page
+            .images
+            .iter()
+            .any(|i| i.line >= layout.page.lines.len())
+    {
+        layout.flush()?;
+    }
+    layout.page.headings.sort_unstable();
+    layout.page.headings.dedup();
+    // A cosmetic pass must never be able to invalidate a page: keep the result only if it validates.
+    if layout
+        .page
+        .lines
+        .iter()
+        .any(|line| line.trim_start().starts_with('[') || line.contains('•'))
+    {
+        let mut joined = layout.page.clone();
+        join_stranded_markers(&mut joined);
+        if joined.validate().is_ok() {
+            layout.page = joined;
+        }
+    }
+    compact_blank_runs(&mut layout.page);
+    drop_invisible_text_colors(&mut layout.page);
+    layout.page.validate()?;
+    Ok(layout.page)
+}
