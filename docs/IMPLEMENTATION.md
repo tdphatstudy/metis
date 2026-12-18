@@ -75,8 +75,20 @@ The metrics catch symptoms, not whether text sits in the right place. This is su
 Checked on 2026-12-18. None of this changes the status of the alpha requirements above.
 
 - The release evidence binds to the alpha binary. Current source has no new release artifacts and no distro, console VM or transport evidence.
-- Google search results and YouTube browsing and playback remain open. See [EXPERIENCE_UPGRADE.md](EXPERIENCE_UPGRADE.md). The live probes were not rerun on this date.
+- Google search results remain blocked; see [Google search](#google-search) below.
+- YouTube browsing and playback remain open. See [EXPERIENCE_UPGRADE.md](EXPERIENCE_UPGRADE.md). `tests/live_pages.py youtube` showed a result on this date; playback was not probed.
 - Render corpus, 41 locally cached sites: the static run passes. The script run fails on `youtube@js` only (blank rows 19% to 25%, seven more rows around the player). It starts at `54bd694`, which added media state properties such as `paused`, `duration` and `videoWidth`; the page's player then reserves a taller box. The baseline is unchanged. The corpus holds captured third-party pages, so CI does not run it.
 - The YouTube masthead search box is still built more than once. See [the log](DEVELOPMENT_LOG.md).
 - DNS rebinding has no end-to-end negative test over a public document.
 - Reader view is a development feature outside the v0.1 contract. Its evidence is the worker and browser unit tests and `tests/modern_web.py`. It recognises only a visible `main` landmark or a single article.
+
+## Google search
+
+**Not working.** A live query in expanded mode ends on `google.com/sorry/index`, HTTP 429, a CAPTCHA about unusual traffic from the network. No result title or link is shown. `python3 tests/live_pages.py google` reproduces it and fails.
+
+Found on 2026-12-18, from the live broker and a sandbox replay of the captured response:
+
+1. `/search` answers 200 with a script challenge. Its token program appends a hidden sourceless `iframe` and reads `contentWindow`. Metis had none, so the program disabled itself and sent the text of its own error as the token, which Google answered with 429. This gap is fixed: blank frames now have a separate realm (`runtime/frame_tests.rs`), and the unmodified captured challenge produces a token.
+2. With a token, the live request still gets `302` to the CAPTCHA page. The challenge stores the token in a script cookie and, when it cannot, puts it in the URL; Metis takes the second path because page scripts get no cookies. A one-off broker patch that sent the same token as the `SG_SS` cookie got the same 429, so script cookies would not have changed the answer in that run.
+
+**Unknown.** Whether Google rejects this client or this network address. Several automated queries, some with the broken token, had been sent from the same address that day, and no control query from another browser on that address was made. The CAPTCHA was not attempted, and the browser identifies itself as Metis; neither should change. To tell the two apart, run `tests/live_pages.py google` from an address with no recent automated queries, or compare with an ordinary browser on the same one. Results pages have not been reached, so their layout and link following are unverified.

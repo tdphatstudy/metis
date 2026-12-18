@@ -11,6 +11,11 @@ def youtube_result(rows):
     return any(re.search(r'\[\d+\]\s*[^\[\]]*\brust\b', row, re.I) for row in rows)
 
 
+def google_result(rows):
+    # A numbered result title or link. The "unusual traffic" CAPTCHA page has neither.
+    return any(re.search(r'\[\d+\]\s*[^\[\]]*\brust\b', row, re.I) for row in rows)
+
+
 def react_input(rows):
     body = '\n'.join(rows)
     return '[What needs to be done?]' in body
@@ -39,6 +44,7 @@ def react_task(session):
 
 
 PAGES = {
+    'google': ('https://www.google.com/search?q=rust+programming+language&hl=vi', google_result),
     'react': ('https://todomvc.com/examples/react/dist/', react_input),
     'youtube': ('https://www.youtube.com/results?search_query=rust+programming', youtube_result),
 }
@@ -69,7 +75,8 @@ def check(name):
                                    and react_input(session.screen_lines()[4:28]))
             session.send(b'q')
             assert session.wait_exit() == 0
-            outcome = 'created, completed and cleared one React task' if name == 'react' else 'YouTube result visible'
+            outcome = {'react': 'created, completed and cleared one React task',
+                       'google': 'Google result visible', 'youtube': 'YouTube result visible'}[name]
             print(f'PASS: {outcome} in expanded mode', flush=True)
         finally:
             session.close()

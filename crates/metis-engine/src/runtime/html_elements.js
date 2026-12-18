@@ -215,6 +215,13 @@
       define(prototype,part,descriptor);
     }
   }
+  for(const [property,read] of [
+    ['contentWindow',node=>dom.frameWindow(node)],
+    // Frames never load a document.
+    ['contentDocument',()=>null],
+  ])define(classes.HTMLIFrameElement.prototype,property,{
+    enumerable:true,configurable:true,get(){check(this,'HTMLIFrameElement');return read(this);},
+  });
   const mediaPrototype=classes.HTMLMediaElement.prototype;
   define(mediaPrototype,'canPlayType',{
     enumerable:true,configurable:true,writable:true,

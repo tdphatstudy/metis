@@ -777,3 +777,11 @@ Follow-up to the hardening checkpoint above: the open script-compatibility failu
 **window.postMessage.** The window had no `postMessage` (only `MessagePort` did). dantri's ad tag (`cdn.dtadnetwork.com`) calls `window.postMessage("done_init_ads","*")` from a timer and failed with "not a function"; the frame suffix added in the first pass is what located it. The window now queues the message on the same bounded queue as `MessageChannel` and delivers it as one task with the document's origin and the window as source. Test: `window_post_message_delivers_a_task_with_the_documents_origin_and_honours_the_target`. dantri@js now reports no script warnings; the JS corpus gate passes.
 
 **Still open on vnexpress.** Google Publisher Tag's wrapper reads `iframe.contentWindow.console` of an iframe it appends to `<head>`, and Metis has no `contentWindow` because frames are not loaded, so that script stops. Handing out an inert window object was considered and left alone: scripts treat such an object as a live frame, and the page has no ad slots to show in a terminal anyway.
+
+## Blank frame windows (2026-12-18)
+
+A connected sourceless or `about:blank` `iframe` now has a `contentWindow`, a separate QuickJS context in the same runtime. Four contexts are built with each prepared runtime (about 210 KB of heap and under 1 ms in a test-profile measurement; no measurable change in the `tests/memory.py` peak) because scripts read the property synchronously and there is no native binding to call back through. The CSP `eval` lockdown is applied to each, so a frame is not a way around it. Frame documents are still not loaded. This also covers the `contentWindow.console` read that stopped the publisher ad script on vnexpress; the page was not rechecked.
+
+This was found through Google's search challenge, which needs such a window. The live search still ends on Google's CAPTCHA page; the evidence and what is unknown are in [IMPLEMENTATION.md](IMPLEMENTATION.md#google-search). The challenge reports its own failure as `sg_ss=E:<message and stack>` in the URL it navigates to, which is the quickest way to see what a later runtime gap breaks.
+
+Formatting, Clippy, all Rust tests, startup, browsing, security_browser, events, memory, limits, resources and experience passed. Live `react` and `youtube` page checks passed.

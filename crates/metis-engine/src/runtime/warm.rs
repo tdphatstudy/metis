@@ -6,6 +6,9 @@ use super::*;
 /// cold start. It is used only when the limits that shaped it equal the document's.
 pub(super) struct Warm {
     pub(super) build_dom: rquickjs::Persistent<rquickjs::Function<'static>>,
+    /// Spare global objects for blank frames. Declared before their contexts.
+    pub(super) frame_globals: Vec<rquickjs::Persistent<rquickjs::Object<'static>>>,
+    pub(super) frames: Vec<rquickjs::Context>,
     pub(super) context: rquickjs::Context,
     pub(super) runtime: rquickjs::Runtime,
     pub(super) deadline: Rc<Cell<Instant>>,
@@ -13,6 +16,8 @@ pub(super) struct Warm {
     pub(super) modules: Rc<modules::Shared>,
     pub(super) key: (crate::limits::ResourceMode, usize, u64),
 }
+/// Blank frames one document may open. A realm serves one element and is never reused.
+const FRAME_REALMS: usize = 4;
 pub(super) fn warm_key(
     limits: &crate::limits::Limits,
 ) -> (crate::limits::ResourceMode, usize, u64) {
@@ -96,8 +101,20 @@ impl Warm {
             let build_dom = bootstrap::install(&ctx, &deadline, budget)?;
             Ok(rquickjs::Persistent::save(&ctx, build_dom))
         })?;
+        // Scripts read `iframe.contentWindow` synchronously and there is no native binding to
+        // call back into, so the realms exist before the first script runs.
+        let mut frames = Vec::with_capacity(FRAME_REALMS);
+        let mut frame_globals = Vec::with_capacity(FRAME_REALMS);
+        for _ in 0..FRAME_REALMS {
+            let frame =
+                rquickjs::Context::full(&runtime).context("Frame realm allocation failed")?;
+            frame_globals.push(frame.with(|ctx| rquickjs::Persistent::save(&ctx, ctx.globals())));
+            frames.push(frame);
+        }
         Ok(Self {
             build_dom,
+            frame_globals,
+            frames,
             context,
             runtime,
             deadline,

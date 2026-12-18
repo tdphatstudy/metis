@@ -161,6 +161,8 @@ pub struct Session {
     bridge: rquickjs::Persistent<rquickjs::Object<'static>>,
     promise_rejections: Rc<PromiseRejections>,
     context: rquickjs::Context,
+    /// Realms of blank frames, which script objects in them may outlive their elements in.
+    _frames: Vec<rquickjs::Context>,
     _runtime: rquickjs::Runtime,
     deadline: Rc<Cell<Instant>>,
     pub warnings: Vec<String>,
@@ -499,12 +501,23 @@ impl Session {
         let budget = Duration::from_millis(limits.javascript_timeout_ms);
         let Warm {
             build_dom,
+            frame_globals,
+            frames,
             context,
             runtime,
             deadline,
             promise_rejections,
             ..
         } = warm.map_or_else(|| Warm::new(limits, modules.clone()), Ok)?;
+        // A frame inherits its parent's policy: its realm must not be a way to compile strings.
+        if !policy.eval() {
+            for frame in &frames {
+                frame.with(|ctx| {
+                    ctx.eval::<(), _>(include_str!("lockdown.js"))
+                        .context("CSP lockdown failed")
+                })?;
+            }
+        }
         let bridge = context.with(|ctx| -> Result<_> {
             let build_dom = build_dom
                 .restore(&ctx)
@@ -559,6 +572,10 @@ impl Session {
             if !policy.eval() {
                 ctx.eval::<(), _>(include_str!("lockdown.js"))
                     .context("CSP lockdown failed")?;
+            }
+            let add_frame: rquickjs::Function = bridge.get("addFrameRealm")?;
+            for global in frame_globals {
+                add_frame.call::<_, ()>((global.restore(&ctx)?,))?;
             }
             let emit_script_error: rquickjs::Function = bridge.get("emitScriptError")?;
             let script_state: rquickjs::Object = bridge.get("scriptState")?;
@@ -736,6 +753,7 @@ impl Session {
             bridge,
             promise_rejections,
             context,
+            _frames: frames,
             _runtime: runtime,
             deadline,
             warnings,
@@ -787,6 +805,8 @@ mod custom_element_tests;
 mod document_tests;
 #[cfg(test)]
 mod event_tests;
+#[cfg(test)]
+mod frame_tests;
 #[cfg(test)]
 mod html_element_tests;
 #[cfg(test)]

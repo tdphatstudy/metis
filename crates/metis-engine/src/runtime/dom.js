@@ -1152,6 +1152,7 @@
     readLinkPart:(node,part)=>readLinkPart(node,part),
     loadMedia:node=>loadMedia(node),mediaState:(node,property)=>readMediaState(node,property),
     volumeChanged:node=>scheduling.queueMicrotask(()=>events.dispatchTrusted(node,new Event('volumechange'))),
+    frameWindow:node=>frameWindow(node),
     writeLinkPart:(node,part,value)=>writeLinkPart(node,part,value),
     get:(node,name)=>apply(elementGetAttribute,node,[name]),
     set:(node,name,value)=>apply(elementSetAttribute,node,[name,value]),
@@ -2110,6 +2111,33 @@
   globalThis.clearInterval=globalThis.clearTimeout;
   const scheduling=schedulingFactory({now:()=>now+navigationOffset,window:globalThis,reportError:events.reportError,timeOrigin,navigationTiming,documentURL:locationParts.href});
   globalThis.performance=scheduling.performance;
+  // ---- Blank frames. A connected iframe with no document of its own still has a window in every
+  // browser, with built-ins the page has not patched, and scripts create one to get them. Frame
+  // documents are never loaded, so this window has no document. The host makes the realms.
+  const spareFrames=[],frameWindows=new PrivateWeakMap(),frameExec=RegExp.prototype.exec;
+  let spareFrameCount=0,frameGlobals=null;
+  function blankFrame(node){
+    const source=apply(elementGetAttribute,node,['src']),sandbox=apply(elementGetAttribute,node,['sandbox']);
+    if(apply(elementGetAttribute,node,['srcdoc'])!==null)return false;
+    if(sandbox!==null && !apply(frameExec,/(?:^|[\t\n\f\r ])allow-same-origin(?:[\t\n\f\r ]|$)/i,[sandbox]))return false;
+    return source===null || !!apply(frameExec,/^[\t\n\f\r ]*(?:about:blank(?:[?#][^]*)?)?[\t\n\f\r ]*$/i,[source]);
+  }
+  function frameWindow(frame){
+    if(rootOf(frame,true)!==document || !blankFrame(frame))return null;
+    let view=frameWindows.get(frame);
+    if(view)return view;
+    if(!spareFrameCount)return null;
+    view=spareFrames[--spareFrameCount];spareFrames[spareFrameCount]=undefined;
+    const define=(name,descriptor)=>defineProperty(view,name,{configurable:true,enumerable:true,...descriptor});
+    const location=Object.freeze({href:'about:blank',protocol:'about:',pathname:'blank',host:'',hostname:'',
+      port:'',search:'',hash:'',origin:locations.location.origin,toString(){return 'about:blank';}});
+    for(const [name,value] of [['window',view],['self',view],['frames',view],['parent',globalThis],
+      ['top',globalThis],['frameElement',frame],['location',location],['length',0],['closed',false]])
+      define(name,{value,writable:true});
+    for(let index=0;index<frameGlobals.length;index++)define(frameGlobals[index][0],frameGlobals[index][1]);
+    frameWindows.set(frame,view);
+    return view;
+  }
   // ---- Web Storage: in memory for the lifetime of the document only. Nothing is persisted or
   // shared between documents, so no profile data leaves the broker and nothing can track across visits.
   const STORAGE_KEY_LIMIT=1024,STORAGE_CHAR_LIMIT=1048576;
@@ -2351,6 +2379,11 @@
     return false;
   }
   let outboundScriptHttp=null;
+  // What a blank frame shares with this window, taken before page scripts can replace it.
+  // Each of these works the same whichever realm calls it.
+  frameGlobals=['navigator','clientInformation','Navigator','performance','console','crypto','Crypto',
+    'setTimeout','clearTimeout','setInterval','clearInterval','requestAnimationFrame','cancelAnimationFrame','queueMicrotask']
+    .flatMap(name=>{const descriptor=Object.getOwnPropertyDescriptor(globalThis,name);return descriptor?[[name,descriptor]]:[];});
   return {
     scriptState,
     scriptEvent(slot,type){
@@ -2381,6 +2414,7 @@
     },
     completeScriptHttp(encoded){const result=JSON.parse(encoded);if(!completeMediaProbe(result))xhr.complete(result);},
     takeNavigation(){return stringify(locations.takeNavigation());},
+    addFrameRealm(view){spareFrames[spareFrameCount++]=view;},
     commitLocation(encoded){const event=locations.commit(JSON.parse(encoded));if(event)events.dispatchTrusted(globalThis,event);},
     setField(id,value,checked){
       const node=nodeById(id);
