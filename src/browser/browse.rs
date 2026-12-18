@@ -134,6 +134,21 @@ impl<'a> App<'a> {
                         Some(PendingNavigation::history(t.history[index].clone(), index));
                 }
             }
+            KeyCode::Char('R')
+                if !k.ctrl && !t.page.url.is_empty() && t.image.is_none() && t.video.is_none() =>
+            {
+                let enabled = !t.page.reader;
+                let command = crate::protocol::Command::Reader {
+                    width: terminal.size()?.width as usize,
+                    enabled,
+                };
+                self.status = if send_command(&self.tx, t, command, Some(After::Reader(enabled))) {
+                    "Changing reading view…"
+                } else {
+                    "Page busy. Try reader mode again after loading."
+                }
+                .into();
+            }
             KeyCode::Char('r') if !t.url.is_empty() => {
                 self.pending = Some(PendingNavigation::history(t.url.clone(), t.position));
             }

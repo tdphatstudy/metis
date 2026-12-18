@@ -26,6 +26,17 @@ fn page_text(lines: &[String]) -> (String, bool) {
 }
 
 impl Tab {
+    pub(super) fn change_reading_view(&mut self, reader: bool) {
+        if reader {
+            self.full_view = Some((self.scroll, self.horizontal, self.link));
+            (self.scroll, self.horizontal, self.link) = (0, 0, 0);
+        } else {
+            (self.scroll, self.horizontal, self.link) = self.full_view.take().unwrap_or_default();
+        }
+        self.heading = None;
+        self.search.reset_cursor();
+    }
+
     pub(super) fn copy_page(&self) -> &'static str {
         let (text, clipped) = page_text(&self.page.lines);
         if text.trim().is_empty() {

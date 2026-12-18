@@ -31,6 +31,7 @@ fn serialized_document_cannot_raise_trusted_worker_capacity() {
         width: 80,
         rows: 24,
         javascript: false,
+        reader: false,
         script_sources: Default::default(),
         style_imports: Default::default(),
         resources: Default::default(),
@@ -53,6 +54,7 @@ fn failed_script_initialization_reports_bounded_cause_and_keeps_original_html() 
         width: 80,
         rows: 24,
         javascript: true,
+        reader: false,
         script_sources: Default::default(),
         style_imports: Default::default(),
         resources: Default::default(),
@@ -91,6 +93,7 @@ fn idle_timer_and_message_queues_publish_their_final_pending_state_without_dom_c
     ] {
         let request=RenderRequest {
             version:1,html:format!("<p>Stable content</p><script>{script}</script>"),width:80, rows:24,javascript:true,
+            reader: false,
             script_sources: Default::default(),
             style_imports: Default::default(),
             resources: Default::default(),base_url:"https://fixture.invalid/".into(),navigation_timing:None,csp:vec![],limits:Default::default(),
@@ -112,6 +115,7 @@ fn reflow_document(html: &str, javascript: bool) -> Document {
         width: 60,
         rows: 24,
         javascript,
+        reader: false,
         script_sources: Default::default(),
         style_imports: Default::default(),
         resources: Default::default(),
@@ -450,6 +454,7 @@ fn heavy_changing_pages_are_throttled_but_light_ones_are_not() {
         html: "<p id=a>one</p><script>setInterval(()=>{document.getElementById('a').textContent=String(Math.random())},1);</script>".into(),
         width: 80, rows:24,
         javascript: true,
+        reader: false,
         script_sources: Default::default(),
         style_imports: Default::default(),
         resources: Default::default(),
@@ -593,4 +598,112 @@ fn css_and_script_reflow_share_both_viewport_dimensions() {
     assert!(!page.text().contains("Landscape content"));
     let page = doc.page(100, false).unwrap().unwrap();
     assert!(page.text().contains("Landscape content") && page.text().contains("1000 by 800"));
+}
+
+#[test]
+fn reading_view_preserves_the_live_document_and_links_across_reflow() {
+    let mut document = reflow_document(
+        r#"<style>
+        .columns { display:grid;grid-template-columns:1fr 1fr; width: 25ch }
+        .only-wide { display:none } @media(min-width:600px){.only-wide{display:block}}
+        </style>
+        <header><a href='/home'>Navigation</a></header>
+        <main class=columns><h1>Chapter title</h1>
+         <nav><a href='/skip'>Menu</a></nav><aside>Promotion</aside>
+         <div class=only-wide>Large viewport</div>
+         <div style="position:fixed;right:0;bottom:0">Floating action</div>
+         <p>Original content</p><button>Count</button><a href='/next'>Next</a>
+        </main>
+        <footer>Footer</footer>
+        <script>let times=0;document.querySelector('button').onclick=()=>{
+           document.querySelector('p').textContent='Counted '+(++times);
+        };</script>"#,
+        true,
+    );
+    let full = document.page(100, false).unwrap().unwrap();
+    assert!(!full.reader && full.text().contains("Navigation"));
+    assert!(full.dock.is_some(), "{:?}", full.lines);
+    let id = full
+        .links
+        .iter()
+        .find(|l| l.click_only)
+        .unwrap()
+        .node_id
+        .unwrap();
+    document.request.reader = true;
+    let reading = document.page(100, false).unwrap().unwrap();
+    assert!(
+        reading.reader && reading.text().contains("Large viewport"),
+        "{:?}",
+        reading.lines
+    );
+    for omitted in [
+        "Menu",
+        "Promotion",
+        "Navigation",
+        "Floating action",
+        "Footer",
+    ] {
+        assert!(!reading.text().contains(omitted), "{:?}", reading.lines);
+    }
+    assert_eq!(reading.headings.len(), 1);
+    assert!(reading.dock.is_none());
+    assert_eq!(reading.links.len(), 2);
+    assert_eq!(reading.links[0].node_id, Some(id));
+    assert_eq!(reading.links[1].target, "/next");
+    assert_eq!(document.parses, 1);
+    document
+        .vm
+        .as_mut()
+        .unwrap()
+        .event(id, "click", None)
+        .unwrap();
+    let narrow = document.page(38, false).unwrap().unwrap();
+    assert!(narrow.reader && narrow.text().contains("Counted 1"));
+    assert!(!narrow.text().contains("Large viewport"));
+    document.request.reader = false;
+    document
+        .vm
+        .as_mut()
+        .unwrap()
+        .event(id, "click", None)
+        .unwrap();
+    let restored = document.page(100, false).unwrap().unwrap();
+    assert!(!restored.reader && restored.text().contains("Navigation"));
+    assert!(
+        restored.text().contains("Counted 2"),
+        "{:?}",
+        restored.lines
+    );
+    assert!(restored.dock.is_some());
+}
+
+#[test]
+fn reader_requires_an_unambiguous_visible_landmark_and_stays_out_of_closed_content() {
+    for fixture in [
+        "<main hidden>Hidden</main>",
+        "<div style='display:none'><main>Hidden</main></div>",
+        "<template><article>Hidden</article></template>",
+        "<main><aside>Promotion</aside></main>",
+        "<article>First teaser</article><article>Another teaser</article>",
+        "<details><summary>Open</summary><main>Hidden</main></details>",
+    ] {
+        let mut doc = reflow_document(&format!("<p>Normal page</p>{fixture}"), true);
+        doc.request.reader = true;
+        let page = doc.page(70, false).unwrap().unwrap();
+        assert!(!page.reader && !doc.request.reader, "{fixture}");
+        assert!(
+            page.text().contains("Normal page") && !page.text().contains("Hidden"),
+            "{fixture}"
+        );
+    }
+    for fixture in [
+        "<article>Article</article>",
+        "<section role='main'>Article</section>",
+    ] {
+        let mut doc = reflow_document(&format!("<p>Outer</p>{fixture}"), false);
+        doc.request.reader = true;
+        let page = doc.page(70, false).unwrap().unwrap();
+        assert!(page.reader && page.text().contains("Article") && !page.text().contains("Outer"));
+    }
 }

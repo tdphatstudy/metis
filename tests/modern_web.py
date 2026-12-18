@@ -70,6 +70,12 @@ document.querySelector('textarea').oninput=e=>result.textContent='Notes '+e.targ
 ARTICLE = ("""<!doctype html><title>Reading</title>
 <header>Outer navigation</header><main><article>
 <h1>Reading guide</h1>
+<p id="columns"></p>
+<script>
+function showColumns(){ document.getElementById('columns').textContent = 'Reader width ' + innerWidth; }
+addEventListener('resize', showColumns);
+showColumns();
+</script>
 <nav>Article menu</nav>
 <h2 hidden>Invisible heading</h2>""" +
     "".join(f'<p>Introduction {i}</p>' for i in range(28)) +
@@ -149,6 +155,9 @@ def test_inputs(session, url):
     session.send(b'\x1b')
     session.wait_until(lambda: 'Page diagnostics' not in session.screen_text()
                        and 'Notes one two' in session.screen_text())
+    session.send(b'R')
+    session.wait_for('No visible main')
+    session.wait_for('Notes one two')
     session.send(b'\x0c' + (url + 'article\r').encode())
     session.wait_loaded(url + 'article')
     session.wait_for('Outer navigation')
@@ -167,6 +176,29 @@ def test_inputs(session, url):
     copied = base64.b64decode(data, validate=True).decode()
     assert 'Đọc bài viết' in copied and 'Outer footer' in copied, copied
     assert 'Invisible heading' not in copied and 'notvisible' not in copied
+    session.wait_for('Outer footer')
+    session.send(b'R')
+    session.wait_for('Reader mode')
+    session.wait_for('Reading guide')
+    assert 'Article menu' not in session.screen_text() and 'Outer navigation' not in session.screen_text()
+    for columns in (80, 120, 200):
+        fcntl.ioctl(session.master, termios.TIOCSWINSZ, struct.pack('HHHH', 30, columns, 0, 0))
+        os.kill(session.process.pid, signal.SIGWINCH)
+        session.wait_for(f'Reader width {columns * 10}')
+        session.wait_for('Reading guide')
+        session.send(b'Y')
+        # The status from the previous width is still on screen: wait for this copy's bytes.
+        session.wait_until(lambda: b'\x07' in session.output.partition(b'\x1b]52;c;')[2],
+                           label='clipboard sequence')
+        data = session.output.split(b'\x1b]52;c;', 1)[1].split(b'\x07', 1)[0]
+        text = base64.b64decode(data, validate=True).decode()
+        assert 'Đọc bài viết' in text and 'Next chapter' in text
+        for label in ['Article menu', 'Outer navigation', 'Outer footer', 'Side promotion']:
+            assert label not in text
+    session.send(b'R')
+    session.wait_for('Full page')
+    session.wait_for('Outer footer')
+    assert 'Outer navigation' not in session.screen_text(), 'failed to restore scroll position'
     session.send(b'q')
     assert session.wait_exit() == 0
 
@@ -188,7 +220,7 @@ def main():
         server.shutdown()
         server.server_close()
         thread.join()
-    print('PASS: standalone controls, controlled inputs, cancellation, masked editing, heading navigation and text copy')
+    print('PASS: standalone controls, controlled inputs, cancellation, masked editing, heading navigation, text copy and reader reflow')
 
 
 if __name__ == '__main__':

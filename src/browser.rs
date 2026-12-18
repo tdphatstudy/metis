@@ -160,6 +160,7 @@ impl PendingNavigation {
     }
 }
 enum After {
+    Reader(bool),
     Navigate(String, String),
     Download(String, String, String),
     Submit(String, crate::network::Submission, Option<usize>),

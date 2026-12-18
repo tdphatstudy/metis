@@ -8,6 +8,7 @@ fn cached() -> Cached {
             width: 80,
             rows: 24,
             javascript: true,
+            reader: false,
             script_sources: Default::default(),
             style_imports: Default::default(),
             resources: Default::default(),

@@ -326,8 +326,7 @@ pub(super) fn window_title(title: &str, url: &str) -> String {
 /// Keys that work on a page. Shown by `?` and F1.
 pub(super) const HELP: &str = "\
 Metis keys · Esc, q, ? or F1 closes · Up/Down scroll
-
-Reading
+Reading                                 R            reader / full page
   j/k Up/Down      scroll a line          Space PgDn   a page down
   PgUp             a page up              Ctrl+D/U     half a page
   g / Home         top                    G / End      bottom
@@ -662,7 +661,15 @@ mod tests {
 
     #[test]
     fn help_lists_every_key_this_module_promises() {
-        for key in ["Ctrl+D/U", "Space", "Mouse click", "F1", "H ", "Shift"] {
+        for key in [
+            "Ctrl+D/U",
+            "Space",
+            "Mouse click",
+            "F1",
+            "H ",
+            "Shift",
+            "R ",
+        ] {
             assert!(HELP.contains(key), "{key}");
         }
         assert!(

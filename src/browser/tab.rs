@@ -13,6 +13,7 @@ pub(super) struct Tab {
     pub(super) content_width: Option<usize>,
     pub(super) search: Search,
     pub(super) heading: Option<usize>,
+    pub(super) full_view: Option<(u16, u16, usize)>,
     pub(super) link: usize,
     pub(super) history: Vec<String>,
     pub(super) position: usize,
@@ -144,6 +145,8 @@ impl Tab {
         }
         self.loading = false;
         self.before_navigation = None;
+        self.full_view = None;
+        self.heading = None;
         self.image = None;
         self.video = None;
         self.search.reset_cursor();

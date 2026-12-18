@@ -485,7 +485,7 @@ impl Document {
         if self.vm.is_none() {
             parsed.detach_runtime();
         }
-        let mut page = engine::render_parsed(
+        let mut page = engine::render_parsed_view(
             &parsed,
             metis_engine::Viewport::new(width, self.request.rows),
             metis_engine::css_import::Sources {
@@ -494,7 +494,9 @@ impl Document {
             },
             &self.request.base_url,
             &self.request.csp,
+            self.request.reader,
         )?;
+        self.request.reader = page.reader;
         let static_reflow = !self.request.javascript
             && self.request.limits.worker_memory_mb >= 192
             && self.last_page_end.is_some()
@@ -593,6 +595,18 @@ pub fn run(memory_mb: usize, mode: crate::limits::ResourceMode) -> Result<()> {
                             .page(width, false)?,
                         false,
                     ))
+                }
+                Command::Reader { width, enabled } => {
+                    let doc = document.as_mut().context("No active document")?;
+                    let previous = doc.request.reader;
+                    doc.request.reader = enabled;
+                    match doc.page(width, false) {
+                        Ok(page) => Ok((page, false)),
+                        Err(error) => {
+                            doc.request.reader = previous;
+                            Err(error)
+                        }
+                    }
                 }
                 Command::Resize { width, rows } => {
                     let doc = document.as_mut().context("No active document")?;
@@ -779,6 +793,7 @@ fn operation_label(command: &Command) -> &'static str {
         Command::Edit { .. } => "control edit",
         Command::Fields { .. } => "form fields",
         Command::Resize { .. } => "resize",
+        Command::Reader { .. } => "reader view",
         Command::Tick { .. } => "background tick",
     }
 }

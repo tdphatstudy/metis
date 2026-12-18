@@ -121,6 +121,8 @@ pub struct RenderRequest {
     #[serde(default = "default_document_rows")]
     pub rows: usize,
     pub javascript: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reader: bool,
     /// Linked stylesheets only. A URL can also name a script, whose
     /// response must independently pass its own MIME and policy checks.
     pub resources: BTreeMap<String, String>,
@@ -475,6 +477,10 @@ pub enum Command<R = Box<RenderRequest>, S = String> {
     Tick {
         width: usize,
     },
+    Reader {
+        width: usize,
+        enabled: bool,
+    },
     Resize {
         width: usize,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -618,6 +624,7 @@ mod tests {
             width: 80,
             rows: 24,
             javascript: false,
+            reader: false,
             script_sources: Default::default(),
             style_imports: Default::default(),
             resources: BTreeMap::from([("/large.js".into(), "x".repeat(3_000_000))]),
@@ -681,6 +688,7 @@ mod tests {
             width: 80,
             rows: 24,
             javascript: true,
+            reader: false,
             script_sources: Default::default(),
             style_imports: Default::default(),
             resources: BTreeMap::from([("/large.js".into(), "x".repeat(1_210_000))]),
@@ -917,6 +925,7 @@ mod tests {
             width: 80,
             rows: 24,
             javascript: false,
+            reader: false,
             script_sources: Default::default(),
             style_imports: Default::default(),
             resources: Default::default(),

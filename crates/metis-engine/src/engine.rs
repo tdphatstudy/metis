@@ -4,6 +4,7 @@ mod grid;
 mod incremental;
 mod links;
 mod postprocess;
+mod reader;
 use postprocess::{
     action_marker, compact_blank_runs, drop_invisible_text_colors, join_stranded_markers,
 };
@@ -36,6 +37,9 @@ pub struct Page {
     /// Sorted, unique rendered rows with a visible HTML or ARIA heading.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub headings: Vec<usize>,
+    /// This page is a reflow of a visible main or article landmark.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reader: bool,
     pub links: Vec<Link>,
     pub warnings: Vec<String>,
     pub runs: Vec<TextRun>,
@@ -998,6 +1002,12 @@ impl Layout {
                     self.policy
                         .inline(el.attr("style").unwrap_or(""), false, true, None),
                 );
+                if self.page.reader {
+                    if reader::secondary(element) || style.fixed {
+                        return Ok(());
+                    }
+                    reader::style(&mut style, tag);
+                }
                 self.set_paint(&style);
                 if tag == "html" {
                     self.page.canvas = self.style.clone();
@@ -1196,7 +1206,10 @@ impl Layout {
             self.walk(summary, depth + 1, &style)?;
         } else if name != "select"
             && !(table && self.table(node, &style, depth + 1)?
-                || !table && !terminal_icon_action && self.grid(node, &style, depth + 1)?)
+                || !table
+                    && !self.page.reader
+                    && !terminal_icon_action
+                    && self.grid(node, &style, depth + 1)?)
         {
             for child in node.children() {
                 self.walk(child, depth + 1, &style)?;
@@ -1396,7 +1409,24 @@ pub fn render_parsed(
     document_url: &str,
     headers: &[String],
 ) -> Result<Page> {
-    let viewport = viewport.into();
+    render_parsed_view(
+        parsed,
+        viewport.into(),
+        sources,
+        document_url,
+        headers,
+        false,
+    )
+}
+
+pub fn render_parsed_view(
+    parsed: &ParsedDocument,
+    viewport: crate::Viewport,
+    sources: crate::css_import::Sources<'_>,
+    document_url: &str,
+    headers: &[String],
+    reader: bool,
+) -> Result<Page> {
     let width = viewport.columns;
     let document = &parsed.document;
     let resources = sources.raw;
@@ -1577,11 +1607,23 @@ pub fn render_parsed(
         hoisting: None,
         live: parsed.live,
     };
-    if parsed.inline_position || layout.sheet.may_have_fixed() {
-        layout.hoist_top_fixed(document)?;
-        layout.header_rows = layout.page.lines.len();
+    if let Some((root, parent, depth)) = reader.then(|| layout.reading_root(document)).flatten() {
+        layout.page.reader = true;
+        layout.text_cache = None;
+        layout.left = width.saturating_sub(88).min(16) / 2;
+        layout.width = layout.width.min(layout.left + 88);
+        layout.walk(*root, depth, &parent)?;
+        if layout.visible_glyphs == 0 {
+            drop(layout);
+            return render_parsed(parsed, viewport, sources, document_url, headers);
+        }
+    } else {
+        if parsed.inline_position || layout.sheet.may_have_fixed() {
+            layout.hoist_top_fixed(document)?;
+            layout.header_rows = layout.page.lines.len();
+        }
+        layout.walk(document.tree.root(), 0, &crate::css::Style::default())?;
     }
-    layout.walk(document.tree.root(), 0, &crate::css::Style::default())?;
     // Banners first, then the pinned launchers, so that the pinned rows are the last ones.
     let mut sunk = std::mem::take(&mut layout.sunk);
     sunk.sort_by_key(|item| item.3);

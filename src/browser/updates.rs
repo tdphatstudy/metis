@@ -246,6 +246,9 @@ impl<'a> App<'a> {
                                         params![t.url],
                                     )?;
                                 }
+                                if t.page.reader != page.reader {
+                                    t.change_reading_view(page.reader);
+                                }
                                 t.set_page(page);
                                 t.link = t.link.min(t.page.links.len().saturating_sub(1));
                                 if let Some((index, line)) = t.page.focus.and_then(|index| {
@@ -433,6 +436,16 @@ impl<'a> App<'a> {
         }
         if let Some(after) = self.tabs[self.active].deferred.take() {
             match after {
+                After::Reader(requested) => {
+                    self.status = if self.tabs[self.active].page.reader {
+                        "Reader mode · R for full page"
+                    } else if requested {
+                        "No visible main or single article found."
+                    } else {
+                        "Full page · R for reader mode"
+                    }
+                    .into();
+                }
                 After::Download(url, source, hint) => {
                     let page = &self.tabs[self.active].page;
                     if !crate::csp::Policy::new(&self.tabs[self.active].url, &page.policies)

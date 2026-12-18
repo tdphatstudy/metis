@@ -54,6 +54,7 @@ impl Job {
                 rows: 24,
                 javascript: false,
                 resources: Default::default(),
+                reader: false,
                 script_sources: Default::default(),
                 style_imports: Default::default(),
                 base_url: url.to_owned(),

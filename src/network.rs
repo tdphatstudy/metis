@@ -213,6 +213,7 @@ impl Broker {
             | crate::protocol::Command::Edit { width, .. }
             | crate::protocol::Command::Fields { width, .. } => (*width, true),
             crate::protocol::Command::Tick { width }
+            | crate::protocol::Command::Reader { width, .. }
             | crate::protocol::Command::Resize { width, .. }
             | crate::protocol::Command::CommitLocation { width, .. } => (*width, false),
             _ => (80, false),
@@ -276,6 +277,7 @@ impl Broker {
             page.warnings.extend(cached.warnings.iter().cloned());
             page.validate()?;
             if let Some(current) = self.cache.get_mut(&self.key) {
+                current.request.reader = page.reader;
                 for policy in &page.policies {
                     if !current.request.csp.contains(policy) {
                         if current.request.csp.len() >= 32 {

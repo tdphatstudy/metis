@@ -337,7 +337,8 @@ impl<'a> App<'a> {
             }
             // The reading position sits on the second status row, right aligned.
             if self.mode == Mode::Browse && t.image.is_none() && t.video.is_none() && !t.page.lines.is_empty() && areas[3].height > 1 {
-                let place = viewport.position();
+                let mut place = viewport.position();
+                if t.page.reader {place=format!("Reader · {place}");}
                 let width = unicode_width::UnicodeWidthStr::width(place.as_str()) as u16;
                 if areas[3].width > width + 24 {
                     let slot = ratatui::layout::Rect { x: areas[3].x + areas[3].width - width, y: areas[3].y + 1, width, height: 1 };
