@@ -427,10 +427,17 @@ impl Layout {
                 if self.page.lines.len() >= MAX_LINES {
                     bail!("Table line limit exceeded");
                 }
+                // A cell's block height or padding can leave a whole line empty.
+                // Keep its spacing and paint coordinates, but only draw column
+                // separators alongside content. Preserve byte offsets for runs.
+                let spacer = separator == " | "
+                    && row
+                        .iter()
+                        .all(|cell| cell.lines.get(y).is_none_or(|text| text.trim().is_empty()));
                 let mut line = " ".repeat(left);
                 for (col, cell) in row.iter().enumerate() {
                     if col > 0 {
-                        line.push_str(separator);
+                        line.push_str(if spacer { "   " } else { separator });
                     }
                     let text = cell.lines.get(y).map(String::as_str).unwrap_or("");
                     let width = UnicodeWidthStr::width(text);

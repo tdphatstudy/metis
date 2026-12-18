@@ -1690,6 +1690,29 @@ fn tables_align_columns_and_remap_links_and_styles() {
     page.validate().unwrap();
 }
 #[test]
+fn table_padding_keeps_rows_aligned_without_standalone_column_dividers() {
+    let page = render(
+        br#"<table>
+        <tr><td><div style="height:40px">Name</div></td><td>Value</td><td>Date</td></tr>
+        <tr><td><a href="/one">One</a></td><td><br>42</td><td>Today</td></tr>
+        <tr><td>Two</td><td style="color:blue">23</td><td>Today</td></tr>
+        </table>"#,
+        80,
+    )
+    .unwrap();
+    assert!(page.lines[0].contains(" | Value"));
+    assert!(page.lines[1].trim().is_empty(), "{:?}", page.lines);
+    assert_eq!(page.links[0].line, 2);
+    assert!(page.lines[2].contains("[1]One"));
+    assert!(page.lines[3].contains("| 42"), "{:?}", page.lines);
+    assert!(page
+        .runs
+        .iter()
+        .any(|run| run.style.color.as_deref() == Some("blue")
+            && page.lines[run.line][run.start..run.end].contains("23")));
+    page.validate().unwrap();
+}
+#[test]
 fn csp_controls_styles_forms_and_document_base() {
     let page=render_with_policy(b"<base href='https://evil.test/'><style>p {display:none}</style><p style='color:red'>visible</p><form action='/submit'></form>",80,&Default::default(),"https://example.com/",&["style-src 'none'; form-action 'none'; base-uri 'self'".into()]).unwrap();
     assert_eq!(page.base_url, "https://example.com/");
