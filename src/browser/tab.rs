@@ -13,6 +13,7 @@ pub(super) struct Tab {
     pub(super) content_width: Option<usize>,
     pub(super) search: Search,
     pub(super) heading: Option<usize>,
+    /// The full page's scroll, column and link while the reader view is shown.
     pub(super) full_view: Option<(u16, u16, usize)>,
     pub(super) link: usize,
     pub(super) history: Vec<String>,
@@ -25,9 +26,16 @@ pub(super) struct Tab {
     pub(super) deferred: Option<After>,
     pub(super) before_navigation: Option<Navigation>,
     /// Where each page of this tab was scrolled to when it was left, by address.
-    pub(super) left_at: std::collections::HashMap<String, u16>,
-    /// The row to return to when the page being loaded finishes (back, forward and reload).
-    pub(super) restore: Option<u16>,
+    pub(super) left_at: std::collections::HashMap<String, Place>,
+    /// Where to return to when the page being loaded finishes (back, forward and reload).
+    pub(super) restore: Option<Place>,
+}
+/// A reading position. `full_view` is set when the page was left in reader view,
+/// where `row` counts reader rows.
+#[derive(Clone, Copy, Default)]
+pub(super) struct Place {
+    pub(super) row: u16,
+    pub(super) full_view: Option<(u16, u16, usize)>,
 }
 pub(super) struct Navigation {
     pub(super) url: String,
@@ -82,8 +90,24 @@ impl Tab {
             if self.left_at.len() >= 64 {
                 self.left_at.clear();
             }
-            self.left_at.insert(self.url.clone(), self.scroll);
+            let place = Place {
+                row: self.scroll,
+                full_view: self.page.reader.then(|| self.full_view.unwrap_or_default()),
+            };
+            self.left_at.insert(self.url.clone(), place);
         }
+    }
+    /// Whether a back, forward or reload to `url` should render the reader view.
+    pub(super) fn wants_reader(&self, url: &str, history_index: Option<usize>) -> bool {
+        if history_index.is_none() {
+            return false;
+        }
+        if url == self.url && !self.loading {
+            return self.page.reader;
+        }
+        self.left_at
+            .get(url)
+            .is_some_and(|place| place.full_view.is_some())
     }
     pub(super) fn rollback_navigation(&mut self) {
         if let Some(previous) = self.before_navigation.take() {
@@ -154,8 +178,16 @@ impl Tab {
         self.horizontal = 0;
         self.link = 0;
         let restore = self.restore.take();
-        if let (Ok(page), Some(row)) = (&result, restore) {
+        if let (Ok(page), Some(place)) = (&result, restore) {
+            // A reader row means nothing in the full layout: fall back to the full position.
+            let row = match place.full_view {
+                Some(full) if !page.reader => full.0,
+                _ => place.row,
+            };
             self.scroll = row.min(page.lines.len().saturating_sub(1).min(u16::MAX as usize) as u16);
+            if page.reader {
+                self.full_view = place.full_view;
+            }
         }
         if let Ok(page) = &result {
             if !page.url.is_empty() {

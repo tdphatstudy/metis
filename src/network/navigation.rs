@@ -80,6 +80,9 @@ impl Broker {
                     let document = self
                         .prepare_transfer(target.as_str(), Some(&cached.url), None, true, true)?
                         .run(None)?;
+                    // A script reload keeps the view; a new address starts with the full page.
+                    self.reader_next = navigation.kind == crate::protocol::NavigationKind::Reload
+                        && cached.request.reader;
                     let outcome =
                         self.render_document(document, width, height, cached.request.javascript)?;
                     match outcome {

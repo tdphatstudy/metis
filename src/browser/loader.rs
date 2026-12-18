@@ -53,6 +53,7 @@ impl Transfers {
         }
         let cancel = Arc::new(AtomicBool::new(false));
         let flag = cancel.clone();
+        let reader = request.reader;
         let (id, generation, width, height, javascript) = (
             request.id,
             request.generation,
@@ -74,6 +75,7 @@ impl Transfers {
                         width,
                         height,
                         javascript,
+                        reader,
                         url: String::new(),
                         after: None,
                         initiator: None,
@@ -129,6 +131,7 @@ fn run(
             _ => {}
         }
         broker.select((r.id, r.generation));
+        broker.prefer_reader(r.reader);
         let acknowledged = match &r.task {
             Task::Worker(crate::protocol::Command::Fields { fields, .. }) => fields.clone(),
             _ => Vec::new(),

@@ -174,6 +174,8 @@ struct Request {
     width: usize,
     height: usize,
     javascript: bool,
+    /// Render a new document in reader view (back, forward and reload).
+    reader: bool,
     initiator: Option<String>,
     submission: Option<crate::network::Submission>,
 }
@@ -186,6 +188,7 @@ impl Request {
             width: 0,
             height: 0,
             javascript: false,
+            reader: false,
             initiator: None,
             submission: None,
             task,

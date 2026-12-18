@@ -131,6 +131,8 @@ pub struct Broker {
     clients: exchange::Clients,
     transfers: script_http::Transfers,
     documents: u64,
+    /// Reader view requested for the next document to be rendered.
+    reader_next: bool,
 }
 pub enum Outcome {
     Page(Box<Page>),
@@ -178,6 +180,7 @@ impl Broker {
             navigation: None,
             commits: Vec::new(),
             download: None,
+            reader_next: false,
             chains: Default::default(),
             resource_cache: crate::resource_cache::Cache::open(profile),
             clients: exchange::Clients::new()?,
@@ -187,6 +190,9 @@ impl Broker {
     }
     pub fn select(&mut self, key: (u64, u64)) {
         self.key = key;
+    }
+    pub fn prefer_reader(&mut self, reader: bool) {
+        self.reader_next = reader;
     }
     pub fn suspend(&mut self) {
         self.transfers.abandon();
@@ -257,6 +263,10 @@ impl Broker {
             worker.render(&cached.request)?;
             self.active = Some((self.key, worker));
         }
+        let toggled = match &command {
+            crate::protocol::Command::Reader { enabled, .. } => Some(*enabled),
+            _ => None,
+        };
         let result = self
             .active
             .as_mut()
@@ -277,7 +287,9 @@ impl Broker {
             page.warnings.extend(cached.warnings.iter().cloned());
             page.validate()?;
             if let Some(current) = self.cache.get_mut(&self.key) {
-                current.request.reader = page.reader;
+                if let Some(enabled) = toggled {
+                    current.request.reader = enabled && page.reader;
+                }
                 for policy in &page.policies {
                     if !current.request.csp.contains(policy) {
                         if current.request.csp.len() >= 32 {

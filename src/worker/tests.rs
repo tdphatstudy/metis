@@ -689,8 +689,7 @@ fn reader_requires_an_unambiguous_visible_landmark_and_stays_out_of_closed_conte
         "<details><summary>Open</summary><main>Hidden</main></details>",
     ] {
         let mut doc = reflow_document(&format!("<p>Normal page</p>{fixture}"), true);
-        doc.request.reader = true;
-        let page = doc.page(70, false).unwrap().unwrap();
+        let page = doc.set_reader(70, true).unwrap().unwrap();
         assert!(!page.reader && !doc.request.reader, "{fixture}");
         assert!(
             page.text().contains("Normal page") && !page.text().contains("Hidden"),
@@ -706,4 +705,20 @@ fn reader_requires_an_unambiguous_visible_landmark_and_stays_out_of_closed_conte
         let page = doc.page(70, false).unwrap().unwrap();
         assert!(page.reader && page.text().contains("Article") && !page.text().contains("Outer"));
     }
+}
+
+#[test]
+fn an_accepted_reader_choice_survives_a_landmark_that_comes_and_goes() {
+    let mut document = reflow_document(
+        r#"<style>@media(max-width:400px){main{display:none}}</style>
+        <header>Navigation</header><main><p>Article</p></main>"#,
+        false,
+    );
+    assert!(document.set_reader(100, true).unwrap().unwrap().reader);
+    let narrow = document.page(38, false).unwrap().unwrap();
+    assert!(!narrow.reader && narrow.text().contains("Navigation"));
+    let wide = document.page(100, false).unwrap().unwrap();
+    assert!(wide.reader && !wide.text().contains("Navigation"));
+    assert!(!document.set_reader(100, false).unwrap().unwrap().reader);
+    assert!(!document.page(100, false).unwrap().unwrap().reader);
 }

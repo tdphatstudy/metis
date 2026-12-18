@@ -1,5 +1,4 @@
 """Drive script-managed controls from the terminal, without a third-party site."""
-import base64
 import fcntl
 import os
 import signal
@@ -97,7 +96,7 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
 
-def test_inputs(session, url):
+def test_inputs(session, url, requests):
     session.wait_for('Create profile')
     session.send(b'controls\r')
     session.wait_for('Welcome to Metis')
@@ -171,9 +170,8 @@ def test_inputs(session, url):
     session.send(b'[')
     session.wait_for('Heading 2/3')
     session.send(b'Y')
+    copied = session.clipboard()
     session.wait_for('Sent page text')
-    data = session.output.split(b'\x1b]52;c;', 1)[1].split(b'\x07', 1)[0]
-    copied = base64.b64decode(data, validate=True).decode()
     assert 'Đọc bài viết' in copied and 'Outer footer' in copied, copied
     assert 'Invisible heading' not in copied and 'notvisible' not in copied
     session.wait_for('Outer footer')
@@ -187,14 +185,30 @@ def test_inputs(session, url):
         session.wait_for(f'Reader width {columns * 10}')
         session.wait_for('Reading guide')
         session.send(b'Y')
-        # The status from the previous width is still on screen: wait for this copy's bytes.
-        session.wait_until(lambda: b'\x07' in session.output.partition(b'\x1b]52;c;')[2],
-                           label='clipboard sequence')
-        data = session.output.split(b'\x1b]52;c;', 1)[1].split(b'\x07', 1)[0]
-        text = base64.b64decode(data, validate=True).decode()
+        text = session.clipboard()
         assert 'Đọc bài viết' in text and 'Next chapter' in text
         for label in ['Article menu', 'Outer navigation', 'Outer footer', 'Side promotion']:
             assert label not in text
+    assert requests == ['/', '/article'], ('reader view must not refetch', requests)
+    # Reload, and back from another page, return in reader view. The screen
+    # decoder is 110 columns wide, so return to that size for the status row.
+    fcntl.ioctl(session.master, termios.TIOCSWINSZ, struct.pack('HHHH', 30, 110, 0, 0))
+    os.kill(session.process.pid, signal.SIGWINCH)
+    session.wait_for('Reader width 1100')
+    session.send(b'r')
+    session.wait_for('Loaded')
+    session.wait_for('Reader ·')
+    assert 'Outer navigation' not in session.screen_text()
+    # The home address is a prefix of the article's, and the old page stays on
+    # screen while loading: wait for content that only the new page has.
+    session.send(b'\x0c' + (url + '\r').encode())
+    session.wait_until(lambda: 'Full viewport' in session.screen_text()
+                       and 'Loading' not in session.screen_lines()[29])
+    session.send(b'\x1b[1;3D')
+    session.wait_until(lambda: 'Reading guide' in session.screen_text()
+                       and 'Reader ·' in session.screen_text()
+                       and 'Loading' not in session.screen_lines()[29])
+    assert 'Outer navigation' not in session.screen_text()
     session.send(b'R')
     session.wait_for('Full page')
     session.wait_for('Outer footer')
@@ -212,10 +226,10 @@ def main():
         with tempfile.TemporaryDirectory() as data:
             session = Session(data)
             try:
-                test_inputs(session, f'http://127.0.0.1:{server.server_port}/')
+                test_inputs(session, f'http://127.0.0.1:{server.server_port}/', server.paths)
             finally:
                 session.close()
-        assert server.paths == ['/', '/article'], server.paths
+        assert server.paths == ['/', '/article', '/article', '/', '/article'], server.paths
     finally:
         server.shutdown()
         server.server_close()

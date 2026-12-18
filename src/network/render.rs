@@ -8,6 +8,7 @@ impl Broker {
         height: usize,
         javascript: bool,
     ) -> Result<Outcome> {
+        let reader = std::mem::take(&mut self.reader_next);
         let text = match document {
             Document::Download(response) => return Ok(Outcome::Download(response)),
             Document::Image(bytes, final_url) => {
@@ -193,6 +194,7 @@ impl Broker {
             }
         }
         request.javascript = javascript && is_html;
+        request.reader = reader;
         if let Some(time_origin_ms) = time_origin_ms.filter(|_| request.javascript && !redirected) {
             request.navigation_timing = Some(crate::protocol::NavigationTiming {
                 time_origin_ms,

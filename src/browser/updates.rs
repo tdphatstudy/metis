@@ -248,6 +248,15 @@ impl<'a> App<'a> {
                                 }
                                 if t.page.reader != page.reader {
                                     t.change_reading_view(page.reader);
+                                    // An explicit toggle replaces this with its own status.
+                                    if t.id == self.active_id {
+                                        self.status = if page.reader {
+                                            "Reader mode · R for full page"
+                                        } else {
+                                            "Reader view unavailable now · full page"
+                                        }
+                                        .into();
+                                    }
                                 }
                                 t.set_page(page);
                                 t.link = t.link.min(t.page.links.len().saturating_sub(1));
@@ -490,6 +499,7 @@ impl<'a> App<'a> {
                         width: terminal.size()?.width as usize,
                         height: terminal.size()?.height.saturating_sub(7) as usize,
                         javascript: self.settings.javascript,
+                        reader: t.wants_reader(&url, pending.history_index),
                         initiator,
                         submission: pending.submission,
                     }) {

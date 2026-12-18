@@ -400,6 +400,24 @@ impl Document {
         }
         Ok(())
     }
+    /// An explicit toggle. A request this page cannot satisfy is dropped, so the
+    /// view does not switch on by itself later. Reflows keep an accepted choice
+    /// even while the landmark is temporarily gone.
+    fn set_reader(&mut self, width: usize, enabled: bool) -> Result<Option<Page>> {
+        let previous = self.request.reader;
+        self.request.reader = enabled;
+        match self.page(width, false) {
+            Ok(page) => {
+                self.request.reader = enabled && page.as_ref().is_some_and(|page| page.reader);
+                Ok(page)
+            }
+            Err(error) => {
+                self.request.reader = previous;
+                Err(error)
+            }
+        }
+    }
+
     fn page(&mut self, width: usize, only_if_changed: bool) -> Result<Option<Page>> {
         // Background churn (an application still mounting) would otherwise spend
         // a third or more of every tick re-serializing and re-laying out a DOM
@@ -496,7 +514,6 @@ impl Document {
             &self.request.csp,
             self.request.reader,
         )?;
-        self.request.reader = page.reader;
         let static_reflow = !self.request.javascript
             && self.request.limits.worker_memory_mb >= 192
             && self.last_page_end.is_some()
@@ -598,15 +615,7 @@ pub fn run(memory_mb: usize, mode: crate::limits::ResourceMode) -> Result<()> {
                 }
                 Command::Reader { width, enabled } => {
                     let doc = document.as_mut().context("No active document")?;
-                    let previous = doc.request.reader;
-                    doc.request.reader = enabled;
-                    match doc.page(width, false) {
-                        Ok(page) => Ok((page, false)),
-                        Err(error) => {
-                            doc.request.reader = previous;
-                            Err(error)
-                        }
-                    }
+                    Ok((doc.set_reader(width, enabled)?, false))
                 }
                 Command::Resize { width, rows } => {
                     let doc = document.as_mut().context("No active document")?;

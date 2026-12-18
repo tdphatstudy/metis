@@ -147,7 +147,7 @@ fn builtin_drops_page_work_and_restores_history_before_a_pending_back() {
     assert_eq!(tab.id, 7);
     assert_eq!(tab.history, ["first", "second"]);
     assert_eq!(tab.position, 1);
-    assert_eq!(tab.left_at["second"], 12);
+    assert_eq!(tab.left_at["second"].row, 12);
     assert!(!tab.accept(old, Ok(message("late"))));
     assert!(!tab.loading && !tab.busy && tab.url.is_empty());
     assert!(tab.reflow.is_none() && tab.deferred.is_none());
@@ -178,4 +178,43 @@ fn new_navigation_truncates_forward_history() {
     t.position = 0;
     t.navigate("four".into(), None);
     assert_eq!(t.history, vec!["one", "four"]);
+}
+
+#[test]
+fn reader_view_and_its_row_return_with_back_and_reload() {
+    let long = |reader: bool, url: &str| Page {
+        reader,
+        url: url.into(),
+        lines: vec!["row".into(); 100],
+        ..Page::default()
+    };
+    let mut t = Tab::default();
+    t.navigate("https://a.invalid/".into(), None);
+    assert!(t.accept(t.generation, Ok(long(false, "https://a.invalid/"))));
+    t.scroll = 40;
+    t.change_reading_view(true);
+    t.set_page(long(true, "https://a.invalid/"));
+    t.scroll = 7;
+    assert!(t.wants_reader("https://a.invalid/", Some(0)), "reload");
+    assert!(!t.wants_reader("https://a.invalid/", None), "typed again");
+
+    t.navigate("https://b.invalid/".into(), None);
+    assert!(t.accept(t.generation, Ok(long(false, "https://b.invalid/"))));
+    assert!(t.wants_reader("https://a.invalid/", Some(0)), "back");
+    t.navigate("https://a.invalid/".into(), Some(0));
+    assert!(t.accept(t.generation, Ok(long(true, "https://a.invalid/"))));
+    assert_eq!(t.scroll, 7);
+    t.change_reading_view(false);
+    assert_eq!(
+        t.scroll, 40,
+        "leaving reader view returns to the full position"
+    );
+
+    // The landmark is gone on return: a reader row would point somewhere else.
+    t.change_reading_view(true);
+    t.set_page(long(true, "https://a.invalid/"));
+    t.scroll = 3;
+    t.navigate("https://a.invalid/".into(), Some(0));
+    assert!(t.accept(t.generation, Ok(long(false, "https://a.invalid/"))));
+    assert_eq!(t.scroll, 40);
 }
