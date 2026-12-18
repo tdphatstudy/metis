@@ -187,12 +187,16 @@
   function elementName(node){const data=elementNames.get(node);if(!data)throw new TypeError('Illegal Element invocation');return data;}
   const nodeTypes=Object.assign(Object.create(null),{'#text':3,'#cdata-section':4,'#processing-instruction':7,'#comment':8,'#document':9,'#doctype':10,'#document-fragment':11});
   let treeVersion=0;
-  const idIndexes=new PrivateWeakMap();
-  function invalidateDocumentIds(node){
+  const idIndexes=new PrivateWeakMap(),documentElements=new PrivateWeakMap();
+  function invalidateIndexes(node,idOnly=false){
     const owner=documents.has(node)?node:owners.get(node);
-    if(!owner || !idIndexes.get(owner))return;
+    if(!owner || (!idIndexes.get(owner) && !documentElements.get(owner)))return;
     for(let ancestor=node;ancestor;ancestor=parentOf(ancestor)){
-      if(ancestor===owner){idIndexes.set(owner,null);return;}
+      if(ancestor===owner){
+        idIndexes.set(owner,null);
+        if(!idOnly)documentElements.set(owner,null);
+        return;
+      }
     }
   }
   const domString=value=>{if(typeof value==='symbol')throw new TypeError('Cannot convert a Symbol to DOMString');return String(value);};
@@ -264,7 +268,7 @@
     clearDetachedFocus(node);
     apply(arraySplice,childrenOf(parent),[index,1]);treeVersion++;
     if(mutations.active())mutations.removed(node,parent);
-    parents.set(node,null);if(node.nodeType!==3)invalidateDocumentIds(parent);
+    parents.set(node,null);if(node.nodeType!==3)invalidateIndexes(parent);
     if(!suppress)childChange(parent,[],[node],previous,next);
   }
   function insertInternal(parent,node,ref,suppress=false,validate=true){
@@ -295,7 +299,7 @@
       siblings.length+=moved.length;
       for(let position=length-1;position>=index;position--)siblings[position+moved.length]=siblings[position];
       for(let position=0;position<moved.length;position++){siblings[index+position]=moved[position];parents.set(moved[position],parent);}
-      if(moved.length){invalidateDocumentIds(parent);treeVersion++;}
+      if(moved.length){invalidateIndexes(parent);treeVersion++;}
       if(moved.length && !suppress)childChange(parent,moved,[],previous,ref);
       return node;
     }
@@ -306,7 +310,7 @@
     const siblings=childrenOf(parent);
     if(ref===null)apply(arrayPush,siblings,[node]);
     else apply(arraySplice,siblings,[index,0,node]);
-    treeVersion++;parents.set(node,parent);if(node.nodeType!==3)invalidateDocumentIds(parent);
+    treeVersion++;parents.set(node,parent);if(node.nodeType!==3)invalidateIndexes(parent);
     if(!suppress)childChange(parent,[node],[],previous,ref);return node;
   }
   function replaceAll(parent,node){
@@ -328,7 +332,7 @@
       const child=removed[index];if(mutations.active())mutations.removed(child,parent);
       parents.set(child,null);if(child.nodeType!==3)elements=true;
     }
-    if(removed.length){treeVersion++;if(elements)invalidateDocumentIds(parent);}
+    if(removed.length){treeVersion++;if(elements)invalidateIndexes(parent);}
     if(node!==null)insertInternal(parent,node,null,true,false);
     if(removed.length || added.length)childChange(parent,added,removed);
   }
@@ -392,13 +396,57 @@
       },
     });
   }
+  function qualifiedTag(name){
+    return name.prefix===null?name.localName:name.prefix+':'+name.localName;
+  }
+  // The first document-wide lookup builds one bucket per actual tag, even
+  // when scripts repeatedly request names absent from the document. Snapshots
+  // are copied on read. Never index detached subtrees or shadow roots here.
+  function tagIndex(root,html){
+    let index=documentElements.get(root);
+    if(index)return index;
+    const all=[],tags=new PrivateMap();
+    function visit(node){
+      const children=childrenOf(node);
+      for(let i=0;i<children.length;i++){
+        const child=children[i],name=elementNames.get(child);
+        if(!name)continue;
+        const key=html?(name.foldedQualified??=selectors.lower(qualifiedTag(name))):qualifiedTag(name);
+        let bucket=tags.get(key);
+        if(!bucket){
+          bucket={elements:[],foreign:false};
+          tags.set(key,bucket);
+        }
+        if(html && name.namespaceURI!==HTML_NS)bucket.foreign=true;
+        bucket.elements[bucket.elements.length]=child;
+        all[all.length]=child;
+        visit(child);
+      }
+    }
+    visit(root);
+    index={all,tags};
+    documentElements.set(root,index);
+    return index;
+  }
   function elementsByTag(root,tag) {
     tag=domString(tag);
+    const html=documents.get(nodeDocument(root))?.html,folded=html?selectors.lower(tag):tag;
+    if(documents.has(root)){
+      const index=tagIndex(root,html);
+      if(tag==='*')return apply(arraySlice,index.all,[0]);
+      const bucket=index.tags.get(folded);
+      if(!bucket)return [];
+      if(!bucket.foreign)return apply(arraySlice,bucket.elements,[0]);
+      const result=[];
+      for(let i=0;i<bucket.elements.length;i++){
+        const child=bucket.elements[i],name=elementNames.get(child);
+        if(name.namespaceURI===HTML_NS || qualifiedTag(name)===tag)result.push(child);
+      }
+      return result;
+    }
     if(tag==='*')return collectElements(root,()=>true);
-    const html=documents.get(nodeDocument(root))?.html, folded=html?selectors.lower(tag):tag;
     return collectElements(root,node=>{
-      const name=elementNames.get(node);
-      const qualified=name.prefix===null?name.localName:name.prefix+':'+name.localName;
+      const name=elementNames.get(node),qualified=qualifiedTag(name);
       if(!html || name.namespaceURI!==HTML_NS)return qualified===tag;
       return (name.foldedQualified??=selectors.lower(qualified))===folded;
     });
@@ -531,9 +579,9 @@
     }
     get innerText() { return this.textContent; }
     set innerText(value) { this.textContent=value; }
-    get id() { return this.getAttribute('id') || ''; }
+    get id() { elementName(this);return this.attrs.id ?? ''; }
     set id(value) { this.setAttribute('id',value); }
-    get className() { return this.getAttribute('class') || ''; }
+    get className() { elementName(this);return this.attrs.class ?? ''; }
     set className(value) { this.setAttribute('class',value); }
     get value() {
       if(this.tag==='textarea')return this.textContent;
@@ -643,7 +691,7 @@
     const metadata=attributeNamespaces.get(element)?.[name],namespace=metadata?.[0] ?? null;
     styleVersion++;
     if(!ownProperty(element.attrs,name))detachListedAttribute(element,name,oldValue);
-    if(namespace===null && name==='id')invalidateDocumentIds(element);
+    if(namespace===null && name==='id')invalidateIndexes(element,true);
     if(namespace===null && (name==='width'||name==='height'))canvas.reset(element);
     if(mutations.active())mutations.queue({type:'attributes',target:element,attributeName:metadata?.[1] ?? name,attributeNamespace:namespace,oldValue});
     if(namespace===null && name==='slot')shadow.changed(parentOf(element));
@@ -661,9 +709,11 @@
     return null;
   }
   function attributeName(element,name){
-    const html=elementName(element).namespaceURI===HTML_NS && documents.get(owners.get(element))?.html;
+    const namespace=elementName(element).namespaceURI;
+    // Lowercase names are unchanged in any document or namespace.
+    if(typeof name==='string' && !/[A-Z]/.test(name))return name;
     name=domString(name);
-    return html?selectors.lower(name):name;
+    return namespace===HTML_NS && documents.get(owners.get(element))?.html?selectors.lower(name):name;
   }
   function removeContentAttribute(element,name){
     if(!ownProperty(element.attrs,name))return;
@@ -1578,7 +1628,13 @@
   document=createDocument({tree:initial,html:true,view:globalThis});
   buildingInitialTree=false;
 
-  const readBase=()=>document.querySelector('base[href]')?.getAttribute('href') ?? null;
+  const readBase=()=>{
+    for(const node of elementsByTag(document,'base')){
+      const href=apply(elementGetAttribute,node,['href']);
+      if(href!==null)return href;
+    }
+    return null;
+  };
   const locations=locationFactory(DOMException,Event,locationParts,readBase,(href,key,value)=>{
     const url=new URLInterface(href);
     apply(urlProperties[key].set,url,[key==='hash' && value===''?'#':value]);
@@ -1886,12 +1942,10 @@
   const URLInterface=urlFactory(urlCore,queryParams,domString);
   globalThis.URL=URLInterface;
   const urlProperties=Object.getOwnPropertyDescriptors(URLInterface.prototype);
-  const queryDocument=Document.prototype.querySelector;
   function baseAddress(owner){
     const state=documentData(owner);
     if(owner!==document)return state.url;
-    const base=admittedBase && apply(queryDocument,document,['base[href]']);
-    if(base && apply(elementGetAttribute,base,['href'])===admittedBase[0])return admittedBase[1];
+    if(admittedBase && readBase()===admittedBase[0])return admittedBase[1];
     return locations.location.href;
   }
   function resolveReflectedURL(node,value,useDocumentURL){

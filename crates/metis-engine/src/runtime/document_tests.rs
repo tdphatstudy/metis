@@ -1176,3 +1176,39 @@ fn expanded_fetch_and_late_small_scripts_keep_the_callback_budget() {
         assert_eq!(page.title, "done");
     }
 }
+
+#[test]
+fn repeated_document_scans_do_not_share_arrays_or_retain_detached_elements() {
+    verify(
+        "<div class='first' id='first'><span class='inside'></span></div><div id='second'></div>",
+        r#"
+        const scan=()=>document.getElementsByTagName('*');
+        const original=scan(),first=document.getElementById('first'),second=document.getElementById('second');
+        const n=original.length;
+        const tags=()=>document.getElementsByTagName('SPAN');
+        const exposed=tags();
+        check(exposed.length===1 && exposed[0]===first.firstChild,'tag case');
+        exposed.splice(0);
+        check(tags().length===1,'tag result mutation does not corrupt cache');
+        check(document.getElementsByTagName('data-trimline').length===0,'absent tag');
+        original.splice(0);
+        check(scan().length===n && scan().includes(first),'snapshot does not alias cache');
+        Object.defineProperty(first,'getAttribute',{value(){throw new Error('overridden');}});
+        check(first.className==='first' && first.id==='first','reflect underlying attributes');
+        first.className='changed';first.id='moved';
+        check(scan().find(el=>el.className==='changed')===first && document.getElementById('moved')===first,'rename');
+        second.prepend(first);
+        check(scan().indexOf(second)<scan().indexOf(first),'reorder');
+        const other=document.implementation.createHTMLDocument('other');
+        other.body.appendChild(first);
+        check(!scan().includes(first) && scan().length===n-2 && tags().length===0,'detach subtree on adoption');
+        check(other.getElementsByTagName('*').includes(first),'adopt');
+        const fragment=document.createDocumentFragment();
+        fragment.append(first);
+        second.replaceChildren(fragment);
+        check(scan().length===n && scan().includes(first) && tags().length===1,'reinsert via fragment');
+        second.textContent='empty';
+        check(scan().length===n-2 && !scan().includes(first),'text replacement');
+        "#,
+    );
+}
