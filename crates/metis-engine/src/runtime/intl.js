@@ -6,6 +6,7 @@
   const LOCALES={
     'en-US':{group:',',decimal:'.',order:'mdy',hour12:true},
     'en-GB':{group:',',decimal:'.',order:'dmy',hour12:false},
+    'en-CA':{group:',',decimal:'.',order:'ymd',hour12:true},
     vi:{group:'.',decimal:',',order:'dmy',hour12:false}
   };
   const EN={
@@ -18,7 +19,6 @@
     month:(i,style)=>style==='long'?`tháng ${i+1}`:style==='narrow'?String(i+1):`thg ${i+1}`,
     day:(i,style)=>style==='long'?['Chủ Nhật','Thứ Hai','Thứ Ba','Thứ Tư','Thứ Năm','Thứ Sáu','Thứ Bảy'][i]:i?`${style==='narrow'?'T':'Th '}${i+1}`:'CN'
   };
-  // Zones without daylight saving changes. Others are refused, as for an unknown zone.
   // Keep the embedded data compact until the first named-zone query. No access
   // to files, native callbacks or the device's local time zone is needed.
   const parseData=JSON.parse;
@@ -62,7 +62,7 @@
     if(language==='vi')return 'vi';
     if(language!=='en')return null;
     const region=rest.find(part=>/^[A-Z]{2}$/.test(part));
-    return region && region!=='US'?'en-GB':'en-US';
+    return region==='CA'?'en-CA':region && region!=='US'?'en-GB':'en-US';
   }
   const resolve=locales=>{
     for(const tag of canonicalList(locales)){const found=match(tag);if(found)return found;}
@@ -106,7 +106,7 @@
       ru:['Russian','Tiếng Nga'],uk:['Ukrainian','Tiếng Ukraina'],nl:['Dutch','Tiếng Hà Lan'],
       pl:['Polish','Tiếng Ba Lan'],sv:['Swedish','Tiếng Thụy Điển'],da:['Danish','Tiếng Đan Mạch'],
       fi:['Finnish','Tiếng Phần Lan'],tr:['Turkish','Tiếng Thổ Nhĩ Kỳ'],cs:['Czech','Tiếng Séc'],
-      'en-US':['American English','Tiếng Anh (Mỹ)'],'en-GB':['British English','Tiếng Anh (Anh)'],
+      'en-US':['American English','Tiếng Anh (Mỹ)'],'en-CA':['Canadian English','Tiếng Anh (Canada)'],'en-GB':['British English','Tiếng Anh (Anh)'],
       'zh-Hans':['Simplified Chinese','Tiếng Trung giản thể'],'zh-Hant':['Traditional Chinese','Tiếng Trung phồn thể'],
       'pt-BR':['Brazilian Portuguese','Tiếng Bồ Đào Nha (Brazil)'],
     },
@@ -393,8 +393,9 @@
       if(dateStyle || timeStyle){
         if(explicit || f.timeZoneName)throw new TypeError('Cannot combine dateStyle or timeStyle with individual fields.');
         if(dateStyle){
-          f.year=dateStyle==='short' && locale==='en-US'?'2-digit':'numeric';f.day=dateStyle==='short' && locale!=='en-US'?'2-digit':'numeric';
-          f.month=dateStyle==='short'?(locale==='en-US'?'numeric':'2-digit'):dateStyle==='medium'?'short':'long';
+          const compact=dateStyle==='short' && (locale==='en-US' || locale==='vi');
+          f.year=compact?'2-digit':'numeric';f.day=dateStyle==='short' && !compact?'2-digit':'numeric';
+          f.month=dateStyle==='short'?(compact?'numeric':'2-digit'):dateStyle==='medium'?'short':'long';
           if(dateStyle==='full')f.weekday='long';
         }
         if(timeStyle){
@@ -402,7 +403,7 @@
           if(timeStyle!=='short')f.second='2-digit';
           if(timeStyle==='full' || timeStyle==='long')f.timeZoneName='short';
         }
-      }else if(!explicit || defaults==='all' && !explicit){
+      }else if(!explicit){
         if(defaults!=='time')f.year=f.month=f.day='numeric';
         if(defaults!=='date'){f.hour='numeric';f.minute=f.second='2-digit';}
       }
@@ -438,7 +439,10 @@
       if(!Number.isFinite(date.getTime()))throw new RangeError('Invalid time value');
       const pad=(number,style)=>style==='2-digit'?String(number).padStart(2,'0').slice(-2):String(number);
       const parts=[],literal=text=>{if(text)parts.push({type:'literal',value:text});};
-      const monthIndex=date.getUTCMonth(),allNumeric=o.locale==='en-GB' && o.day && o.month==='numeric' && o.year,named=['narrow','short','long'].includes(o.month);
+      const monthIndex=date.getUTCMonth(),named=['narrow','short','long'].includes(o.month);
+      const order=LOCALES[o.locale].order;
+      const allNumeric=!named && ((o.locale==='en-GB' && o.day && o.month && o.year)
+        || (order==='ymd' && o.month && (o.day || o.year)));
       const weekday=o.weekday && {type:'weekday',value:words.day(date.getUTCDay(),o.weekday)};
       const day=o.day && {type:'day',value:pad(date.getUTCDate(),allNumeric?'2-digit':o.day)};
       const month=o.month && {type:'month',value:named?words.month(monthIndex,o.month):pad(monthIndex+1,allNumeric?'2-digit':o.month)};
@@ -448,9 +452,10 @@
         if(parts.length)literal(typeof separators==='function'?separators(item,index):separators);
         parts.push(item);
       });
-      if(named && o.locale==='en-US')push([weekday,month,day,year],item=>item===year?(day?', ':' '):item===month?', ':' ');
+      if(named && order!=='dmy')push([weekday,month,day,year],item=>item===year?(day?', ':' '):item===month?', ':' ');
       else if(named)push([weekday,day,month,year],item=>item===year && vi?(day?', ':' năm '):weekday && parts.length===1?(vi?', ':' '):' ');
-      else if(o.locale==='en-US')push([weekday,month,day,year],()=>weekday && parts.length===1?', ':'/');
+      else if(order==='ymd')push([weekday,year,month,day],()=>weekday && parts.length===1?', ':'-');
+      else if(order==='mdy')push([weekday,month,day,year],()=>weekday && parts.length===1?', ':'/');
       else push([weekday,day,month,year],()=>weekday && parts.length===1?', ':'/');
       if(o.hour || o.minute || o.second || o.fractionalSecondDigits){
         if(parts.length)literal((o.dateStyle==='full' || o.dateStyle==='long')?(vi?' lúc ':' at '):vi && !o.dateStyle?' ':', ');
@@ -464,7 +469,7 @@
           if(parts.length>start)literal(LOCALES[o.locale].decimal);
           parts.push({type:'fractionalSecond',value:String(date.getUTCMilliseconds()).padStart(3,'0').slice(0,o.fractionalSecondDigits)});
         }
-        if(o.hour && o.hour12){literal(' ');parts.push({type:'dayPeriod',value:vi?(raw<12?'SA':'CH'):o.locale==='en-GB'?(raw<12?'am':'pm'):raw<12?'AM':'PM'});}
+        if(o.hour && o.hour12){literal(' ');parts.push({type:'dayPeriod',value:vi?(raw<12?'SA':'CH'):o.locale==='en-GB'?(raw<12?'am':'pm'):o.locale==='en-CA'?(raw<12?'a.m.':'p.m.'):raw<12?'AM':'PM'});}
       }
       if(vi && o.dateStyle!=='full' && o.dateStyle!=='long'){
         const at=parts.findIndex(part=>part.type==='hour' || part.type==='minute' || part.type==='second');

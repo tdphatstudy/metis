@@ -52,6 +52,13 @@ fn intl_formats_dates_lists_and_relative_times() {
         r#"
         const at=Date.UTC(2026,11,5,15,4,9),d=(locale,options)=>new Intl.DateTimeFormat(locale,options).format(at);
         check(d('en-US'),'12/5/2026');check(d('en-GB'),'05/12/2026');
+        check(d('en-CA'),'2026-12-05');
+        check(d('vi',{{dateStyle:'short'}}),'5/12/26');
+        check(d('en-CA',{{month:'long',day:'numeric'}}),'December 5');
+        check(d('en-CA',{{dateStyle:'medium',timeStyle:'short'}}),'Dec 5, 2026, 3:04 p.m.');
+        const localDate=new Intl.DateTimeFormat('en-CA',{{timeZone:'America/New_York',year:'numeric',month:'2-digit',day:'2-digit'}});
+        check(localDate.format(Date.UTC(2026,0,1,2)),'2025-12-31');
+        check(localDate.formatToParts(at).map(p=>p.type).join(','),'year,literal,month,literal,day');
         check(d('en-US',{{dateStyle:'medium',timeStyle:'short'}}),'Dec 5, 2026, 3:04 PM');
         check(d('vi',{{dateStyle:'medium',timeStyle:'short',timeZone:'Asia/Bangkok'}}),'22:04 5 thg 12, 2026');
         check(new Date(at).toLocaleDateString('en-US',{{month:'long',year:'numeric'}}),'December 2026');
