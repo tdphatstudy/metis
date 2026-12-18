@@ -80,6 +80,9 @@ pub(super) fn install<'js>(
     ctx.globals().set("__metisSelectorFactory", selectors)?;
     let events: rquickjs::Function = ctx.eval(include_str!("events.js"))?;
     ctx.globals().set("__metisEventFactory", events)?;
+    let viewport_observers: rquickjs::Function = ctx.eval(include_str!("viewport_observers.js"))?;
+    ctx.globals()
+        .set("__metisViewportObservers", viewport_observers)?;
     let mutations: rquickjs::Function = ctx.eval(include_str!("mutations.js"))?;
     ctx.globals().set("__metisMutationFactory", mutations)?;
     let clone: rquickjs::Function = ctx.eval(include_str!("message_clone.js"))?;

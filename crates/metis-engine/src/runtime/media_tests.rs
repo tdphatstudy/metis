@@ -147,3 +147,129 @@ fn height_changes_recompute_queries_before_dispatching_one_window_resize() {
     assert!(text(&s).contains("3/2400/3840/false/true/portrait-primary"));
     assert!(s.warnings.is_empty(), "{:?}", s.warnings);
 }
+
+#[test]
+fn definite_sizes_update_observers_in_batches_without_reentrant_delivery() {
+    let mut s = session(
+        r#"
+      const out=document.getElementById('result'),target=document.createElement('div'),trace=[];
+      document.body.append(target);
+      target.style.cssText='width:50%;height:3em';
+      const observer=new ResizeObserver(function(entries,source){
+        check(source===this && this===observer && entries.length===1,'identity');
+        const [entry]=entries;
+        check(entry instanceof ResizeObserverEntry && entry.target===target,'target');
+        check(entry.contentRect instanceof DOMRectReadOnly && entry.contentBoxSize[0] instanceof ResizeObserverSize,'box types');
+        check(entry.contentRect.width===target.offsetWidth && target.getClientRects().length===1,'width');
+        check(entry.borderBoxSize[0].inlineSize===target.getBoundingClientRect().right,'right edge');
+        check(target.clientWidth===entry.contentBoxSize[0].inlineSize && target.scrollHeight===entry.devicePixelContentBoxSize[0].blockSize,'client');
+        trace.push(entry.contentRect.width+'x'+entry.contentRect.height);
+        out.textContent=trace.join('/');
+        if(trace.length===1){target.style.height='2em';target.style.height='20px';}
+        if(trace.length===3)observer.disconnect();
+      });
+      observer.observe(target);observer.observe(target);
+      check(trace.length===0 && document.documentElement.clientWidth===800,'no synchronous callback');
+    "#,
+        80,
+    );
+    // Session creation performs the first rendering turn after load.
+    assert!(
+        text(&s).contains("400x48") && !text(&s).contains("400x20"),
+        "{} {:?}",
+        text(&s),
+        s.warnings
+    );
+    s.tick(200).unwrap();
+    assert!(text(&s).contains("400x48/400x20"), "{:?}", s.warnings);
+    s.tick(300).unwrap();
+    assert!(
+        !s.has_timers().unwrap(),
+        "unchanged target must become idle"
+    );
+    s.resize(100, Some(20)).unwrap();
+    assert!(s.has_timers().unwrap());
+    s.tick(400).unwrap();
+    s.set_viewport(120).unwrap();
+    s.tick(500).unwrap();
+    assert!(text(&s).contains("400x48/400x20/500x20") && !text(&s).contains("600x20"));
+    assert!(s.warnings.is_empty(), "{:?}", s.warnings);
+}
+
+#[test]
+fn resize_observations_enforce_targets_boxes_quotas_and_cancellation() {
+    let mut s = session(
+        r#"
+        reject(()=>new ResizeObserver(),'TypeError');
+        reject(()=>new ResizeObserverEntry(),'TypeError');
+        const rejectCallback=()=>{throw new Error('unexpected delivery');};
+        const ro=new ResizeObserver(rejectCallback),a=document.body;
+        reject(()=>ro.observe({}),'TypeError');
+        reject(()=>ro.observe(a,{box:'padding-box'}),'TypeError');
+        reject(()=>ResizeObserver.prototype.disconnect.call({}),'TypeError');
+        ro.observe(a,{box:'device-pixel-content-box'});
+        ro.unobserve(a);
+        for(let i=0;i<256;i++)ro.observe(document.createElement('div'));
+        const other=new ResizeObserver(rejectCallback);
+        reject(()=>other.observe(a),'QuotaExceededError');
+        ro.disconnect();other.observe(a);other.disconnect();
+        check(!('__metisViewportObservers' in window),'no bootstrap handle');
+    "#,
+        80,
+    );
+    s.tick(20).unwrap();
+    assert!(
+        s.warnings.is_empty() && !s.has_timers().unwrap(),
+        "{:?}",
+        s.warnings
+    );
+}
+
+#[test]
+fn intersection_batches_leave_the_xhr_limit_intact_and_do_not_repeat_targets() {
+    let mut s = session(
+        r#"
+        const out=document.getElementById('result'),seen=new Set();
+        const pending=[];
+        const observer=new IntersectionObserver(entries=>{
+          for(const entry of entries){
+            check(entry instanceof IntersectionObserverEntry && !seen.has(entry.target),'one delivery');
+            seen.add(entry.target);
+            const req=new XMLHttpRequest();
+            req.open('GET','/prefetch/'+entry.target.id);req.send();
+          }
+          out.textContent='Viewed '+seen.size;
+        });
+        for(let i=0;i<12;i++){
+          const a=document.createElement('a');
+          a.id='item'+i;document.body.append(a);observer.observe(a);pending.push(a);
+        }
+        observer.unobserve(pending[11]);
+        queueMicrotask(()=>observer.observe(pending[0]));
+    "#,
+        80,
+    );
+    let mut sent = 0;
+    for step in 1..=4 {
+        s.tick(step * 100).unwrap();
+        let mut requests = Vec::new();
+        while let Some(r) = s.take_script_http().unwrap() {
+            requests.push(r);
+        }
+        assert!(requests.len() <= 8, "too many transfers at once");
+        for request in requests {
+            sent += 1;
+            s.complete_script_http(&crate::protocol::ScriptHttpResult {
+                id: request.id,
+                status: 200,
+                status_text: "OK".into(),
+                url: request.target,
+                ..Default::default()
+            })
+            .unwrap();
+        }
+    }
+    assert!(s.warnings.is_empty(), "{:?}", s.warnings);
+    assert_eq!(sent, 11);
+    assert!(text(&s).contains("Viewed 11"));
+}

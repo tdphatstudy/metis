@@ -215,6 +215,7 @@
       apply(sendRequest,request,[body]);
     },
     reserveRequest:()=>sequence<64 ? ++sequence : null,
+    available:()=>Math.max(0,8-apply(size,active,[])),
     take,complete,activate:()=>{interactive=true;},pending:()=>queue.length>0 || apply(size,active,[])>0
   };
 })

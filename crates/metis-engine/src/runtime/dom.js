@@ -870,16 +870,33 @@
   }
   for(const Type of [DOMRectReadOnly,DOMRect])defineProperty(Type.prototype,Symbol.toStringTag,{value:Type.name,configurable:true});
   const methodOf=(target,name,value)=>defineProperty(target,name,{value,writable:true,configurable:true});
-  methodOf(Element.prototype,'getBoundingClientRect',function getBoundingClientRect(){elementName(this);return new DOMRect();});
-  methodOf(Element.prototype,'getClientRects',function getClientRects(){elementName(this);return [];});
+  function measuredRect(node){
+    elementName(node);
+    const {width,height}=computedStyles.measure(node);
+    return new DOMRect(0,0,width,height);
+  }
+  methodOf(Element.prototype,'getBoundingClientRect',function getBoundingClientRect(){return measuredRect(this);});
+  methodOf(Element.prototype,'getClientRects',function getClientRects(){
+    const rect=measuredRect(this);
+    return rect.width || rect.height?[rect]:[];
+  });
   for(const name of ['scrollIntoView','scrollTo','scroll','scrollBy'])methodOf(Element.prototype,name,function(){elementName(this);});
   const animations=animationsFactory(DOMException,events);
   methodOf(Element.prototype,'animate',function(keyframes,options){elementName(this);return animations.animate(this,keyframes,options);});
   methodOf(Element.prototype,'getAnimations',function(){elementName(this);return [];});
   Object.assign(globalThis,{Animation:animations.Animation,KeyframeEffect:animations.KeyframeEffect});
-  for(const name of ['clientTop','clientLeft','clientWidth','clientHeight','scrollWidth','scrollHeight'])defineProperty(Element.prototype,name,{get(){elementName(this);return 0;},enumerable:true,configurable:true});
+  function dimensions(proto,keys){
+    for(const name of keys){
+      const dimension=name.endsWith('Width')?'width':name.endsWith('Height')?'height':null;
+      defineProperty(proto,name,{enumerable:true,configurable:true,get(){
+        elementName(this);
+        return dimension?Math.round(computedStyles.measure(this)[dimension]):0;
+      }});
+    }
+  }
+  dimensions(Element.prototype,['clientTop','clientLeft','clientWidth','clientHeight','scrollWidth','scrollHeight']);
   for(const name of ['scrollTop','scrollLeft'])defineProperty(Element.prototype,name,{get(){elementName(this);return 0;},set(value){elementName(this);},enumerable:true,configurable:true});
-  for(const name of ['offsetTop','offsetLeft','offsetWidth','offsetHeight'])defineProperty(HTMLElement.prototype,name,{get(){elementName(this);return 0;},enumerable:true,configurable:true});
+  dimensions(HTMLElement.prototype,['offsetTop','offsetLeft','offsetWidth','offsetHeight']);
   defineProperty(HTMLElement.prototype,'offsetParent',{get(){elementName(this);return null;},enumerable:true,configurable:true});
   globalThis.DOMRectReadOnly=DOMRectReadOnly;globalThis.DOMRect=DOMRect;
   for(const name of ['scrollX','scrollY','pageXOffset','pageYOffset'])defineProperty(globalThis,name,{get:()=>0,enumerable:true,configurable:true});
@@ -1592,7 +1609,7 @@
     Object.defineProperty(Node.prototype,name,{value,enumerable:true});
   }
   methodOf(Document.prototype,'getAnimations',function(){documentData(this);return [];});
-  // The worker has no pixel geometry (every rectangle is empty), so no point is ever over an element.
+  // Definite CSS sizes give no positioned pixel geometry for hit testing.
   methodOf(Document.prototype,'elementFromPoint',function elementFromPoint(x,y){documentData(this);if(arguments.length<2)throw new TypeError('elementFromPoint requires x and y');Number(x);Number(y);return null;});
   methodOf(Document.prototype,'elementsFromPoint',function elementsFromPoint(x,y){documentData(this);if(arguments.length<2)throw new TypeError('elementsFromPoint requires x and y');Number(x);Number(y);return [];});
   const handlerTypes='click dblclick slotchange submit formdata beforeinput input change keydown keyup keypress focus blur focusin focusout load error DOMContentLoaded mouseover mouseout mousemove mousedown mouseup wheel resize scroll hashchange popstate animationstart animationend animationiteration animationcancel transitionrun transitionstart transitionend transitioncancel'.split(' ');
@@ -2061,38 +2078,6 @@
     colorDepth:24,pixelDepth:24,orientation:{get type(){return media.width()>media.height()?'landscape-primary':'portrait-primary';},angle:0},
   };
   Object.defineProperty(globalThis,'screen',{value:Object.freeze(screenObject),enumerable:true,configurable:true});
-  // Everything is treated as visible: a terminal page has no scrolled-away regions, and pages that wait for
-  // an intersection before loading their content would otherwise never show it.
-  class IntersectionObserver {
-    #callback;#targets=[];#queued=false;
-    constructor(callback){
-      if(typeof callback!=='function')throw new TypeError('IntersectionObserver requires a callback');
-      this.#callback=callback;
-    }
-    get root(){return null;}get rootMargin(){return '0px';}get thresholds(){return [0];}
-    observe(target){
-      if(!(target instanceof Element))throw new TypeError('observe requires an Element');
-      if(this.#targets.includes(target))return;
-      if(this.#targets.length>=256)return;
-      this.#targets.push(target);
-      if(this.#queued)return;
-      this.#queued=true;
-      queueMicrotask(()=>{
-        this.#queued=false;
-        const entries=this.#targets.map(node=>({target:node,isIntersecting:true,intersectionRatio:1,time:performance.now(),
-          boundingClientRect:node.getBoundingClientRect(),intersectionRect:node.getBoundingClientRect(),rootBounds:null}));
-        if(entries.length)this.#callback.call(this,entries,this);
-      });
-    }
-    unobserve(target){const at=this.#targets.indexOf(target);if(at>=0)this.#targets.splice(at,1);}
-    disconnect(){this.#targets.length=0;}
-    takeRecords(){return [];}
-  }
-  class ResizeObserver {
-    constructor(callback){if(typeof callback!=='function')throw new TypeError('ResizeObserver requires a callback');}
-    observe(){}unobserve(){}disconnect(){}
-  }
-  globalThis.IntersectionObserver=IntersectionObserver;globalThis.ResizeObserver=ResizeObserver;
   globalThis.MessageChannel=messaging.MessageChannel;globalThis.MessagePort=messaging.MessagePort;
   defineProperty(globalThis,'postMessage',{value:function postMessage(message,targetOrigin,transfer){
     if(this!==globalThis && this!==undefined && this!==null)throw new TypeError('Illegal invocation');
@@ -2186,6 +2171,13 @@
   globalThis.requestAnimationFrame=scheduling.requestAnimationFrame;
   globalThis.cancelAnimationFrame=scheduling.cancelAnimationFrame;
   globalThis.queueMicrotask=scheduling.queueMicrotask;
+  const viewportObservers=globalThis.__metisViewportObservers(DOMException,DOMRectReadOnly,{
+    Map:PrivateMap,WeakMap:PrivateWeakMap,element:node=>elementNames.has(node),
+    string:domString,measure:computedStyles.measure,version:()=>treeVersion+styleVersion,
+    available:xhr.available,queue:scheduling.queueMicrotask,time:scheduling.performance.now,report:events.reportError,
+  });
+  delete globalThis.__metisViewportObservers;
+  assignObject(globalThis,viewportObservers.classes);
   {
     // Idle callbacks run from a short timer; the page is never idle for long
     // in a terminal, so each deadline is a fixed 10 ms slice.
@@ -2357,7 +2349,11 @@
       if(node)events.dispatchTrusted(node,new Event(type));
     },
     interactive,
-    viewport(columns,rows){return media.update(columns,rows);},
+    viewport(columns,rows){
+      const changed=media.update(columns,rows);
+      if(changed)viewportObservers.changed();
+      return changed;
+    },
     focused(){return focusedElement && focusable(focusedElement)?ids.get(focusedElement):null;},
     importStub:imports.stub,settleImport:imports.settle,failImport:imports.fail,
     takeScriptHttp(){
@@ -2413,13 +2409,14 @@
     },
     startTimerTurn,
     runDueTimer,
-    startFrame:scheduling.startFrame,
+    startFrame(){viewportObservers.frame();return scheduling.startFrame();},
     runFrameCallback:scheduling.runFrameCallback,
     runMessageTask:messaging.tick,
     runHistoryTask:sessionHistory.tick,
     tick(time,messageTask=true){
       startTimerTurn(time);
       for(let i=0;i<8 && runDueTimer();i++){}
+      viewportObservers.frame();
       scheduling.tick();
       if(messageTask){messaging.tick();sessionHistory.tick();}
       return timers.size;
@@ -2427,7 +2424,7 @@
     promiseRejection:events.promiseRejection,
     emitScriptError(error,message){return events.emitError(error,message);},
     takeErrors(){return stringify(events.takeErrors());},
-    pending(){return timers.size>0 || mutations.pending() || locations.pending() || xhr.pending() || activeDynamicScripts.size>0 || !!nextDynamicScript() || pendingMedia.size>0 || !!activeMedia || sessionHistory.pending() || scheduling.pending() || messaging.pending();},
+    pending(){return timers.size>0 || viewportObservers.pending() || mutations.pending() || locations.pending() || xhr.pending() || activeDynamicScripts.size>0 || !!nextDynamicScript() || pendingMedia.size>0 || !!activeMedia || sessionHistory.pending() || scheduling.pending() || messaging.pending();},
     domVersion:()=>treeVersion+styleVersion+events.clickVersion(),
     serialize:serializeSnapshot
   };
