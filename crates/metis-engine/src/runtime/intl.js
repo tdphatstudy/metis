@@ -1,7 +1,7 @@
 // A bounded subset of ECMA-402 in plain JavaScript: QuickJS ships without Intl and
 // many applications stop at their first `new Intl.NumberFormat()`. Only the locales
 // and time zones below are claimed; resolvedOptions() always reports what is used.
-(() => {
+(zoneJSON => {
   'use strict';
   const LOCALES={
     'en-US':{group:',',decimal:'.',order:'mdy',hour12:true},
@@ -19,11 +19,21 @@
     day:(i,style)=>style==='long'?['Chủ Nhật','Thứ Hai','Thứ Ba','Thứ Tư','Thứ Năm','Thứ Sáu','Thứ Bảy'][i]:i?`${style==='narrow'?'T':'Th '}${i+1}`:'CN'
   };
   // Zones without daylight saving changes. Others are refused, as for an unknown zone.
-  const ZONES={
-    UTC:0,GMT:0,'Etc/UTC':0,'Etc/GMT':0,'Asia/Ho_Chi_Minh':420,'Asia/Saigon':420,'Asia/Bangkok':420,'Asia/Jakarta':420,
-    'Asia/Singapore':480,'Asia/Shanghai':480,'Asia/Hong_Kong':480,'Asia/Taipei':480,'Asia/Manila':480,
-    'Asia/Tokyo':540,'Asia/Seoul':540,'Asia/Kolkata':330,'Asia/Calcutta':330,'Asia/Dubai':240
-  };
+  // Keep the embedded data compact until the first named-zone query. No access
+  // to files, native callbacks or the device's local time zone is needed.
+  const parseData=JSON.parse;
+  let zones;
+  function zoneData(){
+    if(!zones){
+      const data=parseData(zoneJSON);
+      const keys=Object.create(null);
+      for(const name of Object.keys(data.names))keys[name.toLowerCase()]=name;
+      for(const name of Object.keys(data.aliases))keys[name.toLowerCase()]=data.aliases[name];
+      data.keys=keys;
+      zones=data;zoneJSON=null;
+    }
+    return zones;
+  }
   const SYMBOLS={USD:'$',EUR:'€',GBP:'£',JPY:'¥',VND:'₫',KRW:'₩',INR:'₹',CNY:'CN¥',TWD:'NT$',HKD:'HK$',AUD:'A$',CAD:'CA$',NZD:'NZ$',BRL:'R$',MXN:'MX$',ILS:'₪',PHP:'₱'};
   const WHOLE_CURRENCIES=new Set(['JPY','VND','KRW','CLP','ISK','XAF','XOF','XPF','PYG','UGX','RWF']);
   const NBSP=' ';
@@ -342,14 +352,29 @@
   define(NumberFormat,'NumberFormat');
 
   function zoneOffset(name){
-    const known=Object.keys(ZONES).find(zone=>zone.toLowerCase()===name.toLowerCase());
-    if(known)return [known==='Etc/UTC' || known==='GMT' || known==='Etc/GMT'?'UTC':known,ZONES[known]];
+    if(/^(?:UTC|GMT|Etc\/(?:UTC|GMT))$/i.test(name))return ['UTC',0];
     const offset=/^([+-])(\d{2}):?(\d{2})?$/.exec(name);
     if(offset && Number(offset[2])<24 && Number(offset[3]??0)<60){
       const minutes=Number(offset[2])*60+Number(offset[3]??0);
-      return [`${offset[1]}${offset[2]}:${offset[3]??'00'}`,offset[1]==='-'?-minutes:minutes];
+      return [`${minutes && offset[1]==='-'?'-':'+'}${offset[2]}:${offset[3]??'00'}`,(offset[1]==='-'?-minutes:minutes)*60];
+    }
+    if(name.length<=64){
+      const data=zoneData(),known=data.keys[name.toLowerCase()];
+      if(known==='Etc/UTC' || known==='Etc/GMT')return ['UTC',0];
+      if(known)return [known,data.names[known]];
     }
     throw new RangeError(`Invalid time zone specified: ${name.slice(0,64)}`);
+  }
+  function offsetAt(zone,time){
+    if(typeof zone==='number')return [zone,undefined];
+    const year=new Date(time).getUTCFullYear();
+    if(!(year>=zones.start && year<zones.end))throw new RangeError('Date outside time zone table');
+    // A block contains the initial record, then [UTC second, record] pairs.
+    // Select with the UTC instant, even during the repeated local clock hour.
+    const block=zones.blocks[zone[Math.floor((year-zones.start)/zones.step)]];
+    let at=0;
+    while(at+1<block.length && time>=block[at+1]*1000)at+=2;
+    return zones.records[block[at]];
   }
   const DATE_FIELDS=['weekday','year','month','day'],TIME_FIELDS=['dayPeriod','hour','minute','second','fractionalSecondDigits'];
   class DateTimeFormat{
@@ -408,7 +433,8 @@
     #parts(value){
       const o=this.#o,vi=o.locale==='vi',words=vi?VI:EN;
       const time=value===undefined?Date.now():Number(value);
-      const date=new Date(time+this.#offset*60000);
+      const [offset,abbreviation]=offsetAt(this.#offset,time);
+      const date=new Date(time+offset*1000);
       if(!Number.isFinite(date.getTime()))throw new RangeError('Invalid time value');
       const pad=(number,style)=>style==='2-digit'?String(number).padStart(2,'0').slice(-2):String(number);
       const parts=[],literal=text=>{if(text)parts.push({type:'literal',value:text});};
@@ -446,9 +472,10 @@
       }
       if(o.timeZoneName){
         if(parts.length)literal(parts.some(part=>part.type==='hour' || part.type==='minute')?' ':', ');
-        const minutes=Math.abs(this.#offset),hours=Math.floor(minutes/60),rest=minutes%60,long=o.timeZoneName==='longOffset';
-        const name=this.#offset===0?(o.timeZoneName.endsWith('Offset')?'GMT':o.timeZoneName==='long'?'Coordinated Universal Time':'UTC')
-          :`GMT${this.#offset<0?'-':'+'}${long?String(hours).padStart(2,'0'):hours}${rest || long?':'+String(rest).padStart(2,'0'):''}`;
+        const minutes=Math.floor(Math.abs(offset)/60),hours=Math.floor(minutes/60),rest=minutes%60,long=o.timeZoneName==='longOffset';
+        const short=o.timeZoneName==='short' && /^[A-Z]{2,6}$/.test(abbreviation);
+        const name=short?abbreviation:offset===0?(o.timeZoneName.endsWith('Offset')?'GMT':o.timeZoneName==='long'?'Coordinated Universal Time':'UTC')
+          :`GMT${offset<0?'-':'+'}${long?String(hours).padStart(2,'0'):hours}${rest || long?':'+String(rest).padStart(2,'0'):''}`;
         parts.push({type:'timeZoneName',value:name});
       }
       return parts;
@@ -581,8 +608,9 @@
   hide(Intl,'getCanonicalLocales',function getCanonicalLocales(locales){return canonicalList(locales);});
   hide(Intl,'supportedValuesOf',function supportedValuesOf(key){
     key=String(key);
-    const values={calendar:['gregory'],collation:['default'],currency:Object.keys(SYMBOLS),numberingSystem:['latn'],timeZone:Object.keys(ZONES).filter(zone=>zone.includes('/') && !zone.startsWith('Etc/')).concat('UTC'),unit:['byte','day','hour','kilometer','minute','percent','second']}[key];
-    if(!values)throw new RangeError(`Invalid key : ${key.slice(0,64)}`);
+    if(key==='timeZone')return Object.keys(zoneData().names).filter(zone=>zone.includes('/') && !zone.startsWith('Etc/')).concat('UTC').sort();
+    const values={calendar:['gregory'],collation:['default'],currency:Object.keys(SYMBOLS),numberingSystem:['latn'],unit:['byte','day','hour','kilometer','minute','percent','second']}[key];
+    if(!Array.isArray(values))throw new RangeError(`Invalid key : ${key.slice(0,64)}`);
     return values.sort();
   });
   Object.defineProperty(Intl,Symbol.toStringTag,{value:'Intl',configurable:true});
@@ -597,4 +625,4 @@
     }}[name]);
   }
   hide(String.prototype,'localeCompare',function localeCompare(other,locales,settings){return new Collator(locales,settings).compare(String(this),String(other));});
-})()
+})

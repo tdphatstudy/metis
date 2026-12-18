@@ -37,3 +37,19 @@ the MIT license. The same manifest and upstream verifier cover the original
 sources, including the Unicode mapping table. A private bootstrap in
 `../url_parser.rs` supplies only the fixed source dependencies and Metis UTF-8
 helpers. Page code gets the URL interface without a module loader.
+
+## Time zone data
+
+`time_zones.json` contains offset transitions and abbreviations derived from
+the IANA time zone database (tzdb 2026f). The public-domain data covers UTC
+years 1900 through 2099. It includes the release's zone names and aliases.
+A record is an offset in seconds and an abbreviation. Each block indexes the
+initial record for a decade, followed by pairs of UTC seconds and record
+indices. Each name indexes one block per decade. Many zones share blocks.
+
+The table is data only. It is separate from the JavaScript module manifest.
+To reproduce it, install the matching compiled tzdb with its `tzdata.zi` and
+run `python3 scripts/generate_time_zones.py --check` with tzcode's `zdump`
+on PATH. Use `--zoneinfo DIRECTORY` to choose the database. To refresh, omit
+`--check`, review the version and changes, then run the platform tests,
+cross-zone clock checks and memory suite. No tzdb file is read at runtime.

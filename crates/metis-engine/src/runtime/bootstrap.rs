@@ -65,7 +65,8 @@ pub(super) fn install<'js>(
     ctx.globals().set("__metisHistoryFactory", history)?;
     let locations: rquickjs::Function = ctx.eval(include_str!("location.js"))?;
     ctx.globals().set("__metisLocationFactory", locations)?;
-    ctx.eval::<(), _>(include_str!("intl.js"))
+    let intl: rquickjs::Function = ctx.eval(include_str!("intl.js"))?;
+    intl.call::<_, ()>((include_str!("vendor/time_zones.json"),))
         .context("Intl bootstrap failed")?;
     let crypto: rquickjs::Function = ctx.eval(include_str!("crypto.js"))?;
     crypto

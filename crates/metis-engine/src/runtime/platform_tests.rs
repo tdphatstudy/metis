@@ -57,14 +57,46 @@ fn intl_formats_dates_lists_and_relative_times() {
         check(new Date(at).toLocaleDateString('en-US',{{month:'long',year:'numeric'}}),'December 2026');
         check(new Date(NaN).toLocaleString(),'Invalid Date');
         check(Intl.DateTimeFormat().resolvedOptions().timeZone,'UTC');
-        // A zone whose daylight saving rules are not carried is refused, not approximated.
-        fails('RangeError',()=>d('en',{{timeZone:'America/New_York'}}));
+        check(d('en-US',{{timeZone:'America/New_York',timeStyle:'short'}}),'10:04 AM');
+        fails('RangeError',()=>d('en',{{timeZone:'America/Nowhere'}}));
         fails('TypeError',()=>d('en',{{dateStyle:'short',day:'numeric'}}));
         check(new Intl.RelativeTimeFormat('en',{{numeric:'auto'}}).format(-1,'day'),'yesterday');
         check(new Intl.RelativeTimeFormat('vi').format(-3,'weeks'),'3 tuần trước');
         check(new Intl.ListFormat('en').format(['a','b','c']),'a, b, and c');
         check(new Intl.PluralRules('en',{{type:'ordinal'}}).select(22),'two');
         check(['b10','á','b2','a'].sort(new Intl.Collator('vi',{{numeric:true}}).compare).join(),'a,á,b2,b10');
+        {DONE}"#
+    ));
+    assert!(text.contains("verified"), "{text}");
+}
+
+#[test]
+fn intl_uses_utc_transitions_for_named_zones_and_repeated_hours() {
+    let text = run(&format!(
+        r#"
+        const clock=timeZone=>new Intl.DateTimeFormat('en-US',{{timeZone,hourCycle:'h23',
+            hour:'2-digit',minute:'2-digit',timeZoneName:'short'}});
+        const east=clock('america/new_york');
+        check(east.resolvedOptions().timeZone,'America/New_York');
+        const spring=Date.UTC(2025,2,9,7),fall=Date.UTC(2025,10,2,6);
+        check(east.format(spring-1),'01:59 EST');
+        check(east.format(spring),'03:00 EDT');
+        check(east.format(fall-1),'01:59 EDT');
+        check(east.format(fall),'01:00 EST');
+        check(clock('US/Eastern').format(fall),east.format(fall));
+        check(clock('Australia/Sydney').format(Date.UTC(2026,0,1)),'11:00 AEDT');
+        check(clock('Australia/Sydney').format(Date.UTC(2026,6,1)),'10:00 AEST');
+        check(clock('Europe/London').format(Date.UTC(2026,6,1)),'01:00 BST');
+        check(clock('Asia/Kathmandu').format(Date.UTC(2026,0,1)),'05:45 GMT+5:45');
+        check(clock('-03:30').format(Date.UTC(2026,0,1)),'20:30 GMT-3:30');
+        check(Intl.supportedValuesOf('timeZone').includes('Europe/Paris'),true);
+        fails('RangeError',()=>clock('toString'));
+        fails('RangeError',()=>clock('__proto__'));
+        fails('RangeError',()=>clock('+24:00'));
+        fails('RangeError',()=>Intl.supportedValuesOf('constructor'));
+        fails('RangeError',()=>east.format(Date.UTC(2100,0,1)));
+        fails('RangeError',()=>east.format(Date.UTC(1900,0,1)-1));
+        check(clock('UTC').format(Date.UTC(2100,0,1)),'00:00 UTC');
         {DONE}"#
     ));
     assert!(text.contains("verified"), "{text}");
