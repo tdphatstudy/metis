@@ -356,6 +356,42 @@ fn media_capability_probe_returns_a_negative_result_without_throwing() {
 }
 
 #[test]
+fn media_playback_refuses_script_control_without_network_or_player_side_effects() {
+    let html=br#"<video muted src="/movie.webm"></video><p id=r>waiting</p><script>
+        const v=document.querySelector('video'),a=new Audio('/tune.ogg');
+        let changes=0;
+        v.addEventListener('volumechange',()=>changes++);
+        if(!v.paused || v.ended || v.seeking || !Number.isNaN(v.duration) || v.videoHeight!==0 || v.videoWidth!==0 ||
+            !v.muted || a.muted || v.volume!==1 || v.pause()!==undefined)throw Error('initial state');
+        v.muted=false;v.volume=0.5;v.volume=0.5;
+        if(!v.defaultMuted || v.muted || v.volume!==0.5 || a.volume!==1)throw Error('mixing state');
+        const fail=promise=>promise.then(()=>'played',error=>error.name);
+        Promise.all([fail(v.play()),fail(a.play()),fail(a.play.call(document.body))]).then(out=>{
+           document.getElementById('r').textContent=out.join(',')+':'+changes+':'+v.paused;
+        });
+        </script>"#;
+    let (out, warnings, requests) =
+        super::tests::execute_with_broker(html, &BTreeMap::new(), &BTreeMap::new());
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert!(requests.is_empty(), "{requests:?}");
+    assert!(
+        out.contains("NotSupportedError,NotSupportedError,TypeError:2:true"),
+        "{out}"
+    );
+    verify(
+        "",
+        r#"
+        const media = new Audio();
+        reject(()=>media.pause.call(document.body),'TypeError');
+        reject(()=>{media.volume=Infinity;},'TypeError');
+        reject(()=>{media.volume=-1;},'IndexSizeError');
+        reject(()=>{media.volume=1.1;},'IndexSizeError');
+        check(media.volume===1,'invalid volume leaves the value unchanged');
+    "#,
+    );
+}
+
+#[test]
 fn geometry_apis_answer_with_an_empty_box_instead_of_throwing() {
     // Polymer/YouTube measure elements while handling events; a missing
     // getBoundingClientRect aborted their property effects.

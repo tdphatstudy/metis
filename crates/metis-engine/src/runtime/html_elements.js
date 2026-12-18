@@ -226,6 +226,43 @@
       return '';
     },
   });
+  // A preview and a broker HEAD probe never make the element a playback
+  // device. Pause is idempotent and play rejects without starting a transfer.
+  define(mediaPrototype,'pause',{
+    enumerable:true,configurable:true,writable:true,
+    value:function pause(){check(this,'HTMLMediaElement');},
+  });
+  define(mediaPrototype,'play',{
+    enumerable:true,configurable:true,writable:true,
+    value:async function play(){check(this,'HTMLMediaElement');dom.fail('NotSupportedError');},
+  });
+  for(const [name,values] of [
+    ['HTMLMediaElement',{paused:true,ended:false,seeking:false,duration:NaN}],
+    ['HTMLVideoElement',{videoWidth:0,videoHeight:0}],
+  ])for(const [property,value] of Object.entries(values))define(classes[name].prototype,property,{
+    enumerable:true,configurable:true,get(){check(this,name);return value;},
+  });
+  const audioSettings=new WeakMap();
+  for(const property of ['muted','volume'])define(mediaPrototype,property,{
+    enumerable:true,configurable:true,
+    get(){
+      check(this,'HTMLMediaElement');
+      return audioSettings.get(this)?.[property]??(property==='volume'?1:dom.get(this,'muted')!==null);
+    },
+    set(value){
+      check(this,'HTMLMediaElement');
+      if(property==='volume'){
+        value=+value;
+        if(!Number.isFinite(value))throw new TypeErrorClass('Volume must be finite');
+        if(value<0 || value>1)dom.fail('IndexSizeError');
+      }else value=Boolean(value);
+      const prior=audioSettings.get(this)??{muted:dom.get(this,'muted')!==null,volume:1};
+      if(prior[property]===value)return;
+      prior[property]=value;
+      audioSettings.set(this,prior);
+      dom.volumeChanged(this);
+    },
+  });
   define(mediaPrototype,'load',{
     configurable:true,writable:true,
     value:function load(){check(this,'HTMLMediaElement');dom.loadMedia(this);},

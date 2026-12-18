@@ -58,6 +58,8 @@ The first inline import map must pass CSP and supports `imports` and nested `sco
 
 A successful JavaScript module response with an empty body is a valid module for both static imports and `import()`. Refused or failed loads still reject.
 
+Media elements report the paused state and accept local volume and mute changes. The worker does not decode media into DOM elements. Script `pause()` is idempotent and `play()` rejects with `NotSupportedError` without a transfer. Only the user's explicit player action can start an external player.
+
 A document may have eight script requests (fetch, XMLHttpRequest, dynamic scripts, modules, media probes) in transfer at once; the rest wait. Each may take 30 seconds, or less through `XMLHttpRequest.timeout`. At most eight XMLHttpRequests may be unanswered, and a ninth `send()` throws. Dynamic scripts run as they arrive; those with `async = false` load and run one after another. Answers for a document that was left or rebuilt are dropped.
 
 `white-space: pre-wrap` and `break-spaces` keep spaces and line breaks and wrap long lines; `pre` never wraps.

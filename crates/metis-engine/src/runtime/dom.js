@@ -1151,6 +1151,7 @@
     resolveURL:(node,value,useDocumentURL)=>resolveReflectedURL(node,value,useDocumentURL),
     readLinkPart:(node,part)=>readLinkPart(node,part),
     loadMedia:node=>loadMedia(node),mediaState:(node,property)=>readMediaState(node,property),
+    volumeChanged:node=>scheduling.queueMicrotask(()=>events.dispatchTrusted(node,new Event('volumechange'))),
     writeLinkPart:(node,part,value)=>writeLinkPart(node,part,value),
     get:(node,name)=>apply(elementGetAttribute,node,[name]),
     set:(node,name,value)=>apply(elementSetAttribute,node,[name,value]),
