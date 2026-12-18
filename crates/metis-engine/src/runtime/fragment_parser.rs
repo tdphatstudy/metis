@@ -97,7 +97,7 @@ pub(super) fn install(ctx: rquickjs::Ctx<'_>) -> rquickjs::Result<()> {
         include_str!("vendor/parse5/index.js"),
     )?;
     let module = rquickjs::Module::declare(ctx.clone(), "metis-fragment-bootstrap",
-        "import {parseFragment,serialize,defaultTreeAdapter} from 'parse5/index.js'; globalThis.__metisHTMLParser={parseFragment,serialize,adapter:defaultTreeAdapter};")?;
+        "import {parse,parseFragment,serialize,defaultTreeAdapter} from 'parse5/index.js'; globalThis.__metisHTMLParser={parse,parseFragment,serialize,adapter:defaultTreeAdapter};")?;
     let (_, completion) = module.eval()?;
     completion.finish::<()>()
 }

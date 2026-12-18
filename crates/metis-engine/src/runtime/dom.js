@@ -1623,6 +1623,7 @@
     name:elementName,type:node=>apply(nativeNodeType,node,[]),text:node=>textValues.get(node),
     children:childrenOf,parent:parentOf,attrs:node=>node.attrs,
     content:node=>templates.get(node),owner:nodeDocument,isHTML:node=>documentData(nodeDocument(node)).html,
+    string:domString,inertDocument:()=>createDocument({html:true,url:locations.location.href}),
     make:makeNode,createFragment:owner=>allocateNode(DocumentFragment,{tag:'#document-fragment'},owner),
     append:(parent,node)=>apply(insertNode,parent,[node,null]),replace:replaceAll,allocated:()=>count,
   });
@@ -1647,8 +1648,8 @@
   document=createDocument({tree:initial,html:true,view:globalThis});
   buildingInitialTree=false;
 
-  const readBase=()=>{
-    for(const node of elementsByTag(document,'base')){
+  const readBase=(owner=document)=>{
+    for(const node of elementsByTag(owner,'base')){
       const href=apply(elementGetAttribute,node,['href']);
       if(href!==null)return href;
     }
@@ -1963,7 +1964,13 @@
   const urlProperties=Object.getOwnPropertyDescriptors(URLInterface.prototype);
   function baseAddress(owner){
     const state=documentData(owner);
-    if(owner!==document)return state.url;
+    if(owner!==document){
+      const href=state.html?readBase(owner):null;
+      if(href!==null && href.length<=8192){
+        try{return new URLInterface(href,state.url).href;}catch(_){}
+      }
+      return state.url;
+    }
     if(admittedBase && readBase()===admittedBase[0])return admittedBase[1];
     return locations.location.href;
   }
@@ -2022,6 +2029,7 @@
   globalThis.CustomElementRegistry=customs.CustomElementRegistry;defineProperty(globalThis,'customElements',{get:()=>customs.customElements,enumerable:true,configurable:true});
   globalThis.Image=Image;globalThis.Audio=Audio;globalThis.CanvasRenderingContext2D=canvas.CanvasRenderingContext2D;
   globalThis.Document=Document;globalThis.DocumentType=DocumentType;globalThis.DOMImplementation=DOMImplementation;
+  globalThis.DOMParser=fragments.DOMParser;
   globalThis.CharacterData=CharacterData;globalThis.Text=Text;globalThis.CDATASection=CDATASection;globalThis.Comment=Comment;globalThis.ProcessingInstruction=ProcessingInstruction;
   globalThis.DocumentFragment=DocumentFragment;globalThis.DOMException=DOMException;
   Object.assign(globalThis,events.bind(globalThis));

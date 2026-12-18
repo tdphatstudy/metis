@@ -168,3 +168,63 @@ fn adjacent_markup_and_outer_html_use_the_parent_context_and_atomic_changes() {
     "#,
     );
 }
+
+#[test]
+fn dom_parser_produces_inert_html_documents_and_allows_explicit_imports() {
+    let html=br#"<p id=result>waiting</p>
+    <script>
+        const ok=(v,msg)=>{if(!v)throw Error(msg);};
+        const parser=new DOMParser();
+        const markup='<!doctype html><!--start--><title>Another &amp; new</title><base href="https://other.invalid/">'
+          +'<table><tr><td>Cell</table><a id=jump href="./path">Imported</a>'
+          +'<noscript><em>Visible fallback</em></noscript><template><b>Template</b></template>'
+          +'<button onclick="window.failed=true">Test</button>'
+          +'<script src="/must-not-load.js"></scr'+'ipt><script>window.failed=true</scr'+'ipt>';
+        const parsed=parser.parseFromString(markup,'text/html');
+        ok(parsed!==document && parsed instanceof Document && parsed.ownerDocument===null,'separate document');
+        ok(parsed.defaultView===null && parsed.location===null && parsed.readyState==='complete','inert document');
+        ok(parsed.contentType==='text/html' && parsed.URL===document.URL,'source URL');
+        ok(parsed.doctype.name==='html' && parsed.childNodes[1].nodeType===8 && parsed.title==='Another & new','doctype');
+        ok(parsed.querySelector('table > tbody > tr > td').textContent==='Cell','HTML insertion modes');
+        ok(parsed.querySelector('noscript em').textContent==='Visible fallback','scripting disabled');
+        ok(parsed.querySelector('template').content.firstChild.ownerDocument!==document,'template');
+        ok(parsed.getElementById('jump').href==='https://other.invalid/path','inert document base');
+        const copy=document.importNode(parsed.getElementById('jump'),true);
+        document.body.append(copy);
+        ok(copy.ownerDocument===document && parsed.getElementById('jump')!==copy && copy.isConnected,'copy');
+        ok(copy.href!==parsed.getElementById('jump').href,'import uses active document base');
+        const button=document.adoptNode(parsed.querySelector('button'));
+        document.body.append(button);button.click();
+        document.body.append(document.adoptNode(parsed.scripts[0]));
+        ok(!window.failed && !document.querySelector('table') && !document.querySelector('base'),'no inline execution');
+        document.getElementById('result').textContent='Inert document verified';
+    </script>"#;
+    let mut session = Session::new(html, &Default::default()).unwrap();
+    session.tick(100).unwrap();
+    assert!(session.take_script_http().unwrap().is_none());
+    assert!(session.warnings.is_empty(), "{:?}", session.warnings);
+    let rendered = crate::engine::render(&session.snapshot().unwrap(), 100).unwrap();
+    assert!(rendered.text().contains("Inert document verified"));
+    assert!(rendered.text().contains("Imported"));
+    assert!(!rendered.text().contains("Visible fallback"));
+}
+
+#[test]
+fn dom_parser_rejects_unknown_types_and_excessive_depth_without_partial_insertions() {
+    verify(
+        r#"
+        const parser=new DOMParser();
+        reject(()=>DOMParser(),'TypeError');
+        reject(()=>parser.parseFromString('a'),'TypeError');
+        reject(()=>parser.parseFromString.call({},'a','text/html'),'TypeError');
+        reject(()=>parser.parseFromString('a','bogus'),'TypeError');
+        reject(()=>parser.parseFromString('<x/>','text/xml'),'NotSupportedError');
+        reject(()=>parser.parseFromString('<div>'.repeat(260),'text/html'),'QuotaExceededError');
+        reject(()=>parser.parseFromString('x'.repeat(1048577),'text/html'),'QuotaExceededError');
+        check(!document.querySelector('div') && typeof __metisHTMLParser==='undefined','unchanged document');
+        const parsed=parser.parseFromString('<p id=t>Tiếng Việt &amp; 日本語','text/html');
+        check(parsed.body.firstChild.textContent==='Tiếng Việt & 日本語','parser recovers');
+        document.getElementById('result').textContent='Fragment behavior verified';
+    "#,
+    );
+}

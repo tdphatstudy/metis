@@ -1,6 +1,6 @@
 ((parser, DOMException, dom) => {
   'use strict';
-  const {parseFragment,serialize}=parser;
+  const {parse:parseDocument,parseFragment,serialize}=parser;
   // Keep the adapter table private. Page scripts have no parser callbacks into
   // the broker; all parsing, AST allocation and DOM construction stay in this VM.
   const adapter=Object.assign(Object.create(null),parser.adapter);
@@ -63,14 +63,16 @@
       for(const child of node.childNodes || [])pending.push([child,depth+1]);
     }
   }
-  function makeFragment(tree,owner){
-    const result=dom.createFragment(owner),pending=[[tree,result,owner]];
+  function materialize(tree,owner,result){
+    const pending=[[tree,result,owner]];
     while(pending.length){
       const [source,parent,document]=pending.pop();
       for(const child of source.childNodes || []){
         let data;
         if(child.nodeName==='#text')data={tag:'#text',text:child.value};
         else if(child.nodeName==='#comment')data={tag:'#comment',text:child.data};
+        else if(child.nodeName==='#documentType')
+          data={tag:'#doctype',text:child.name,attrs:{publicId:child.publicId,systemId:child.systemId}};
         else {
           const attrs=create(null),attribute_namespaces=create(null);
           for(const attribute of child.attrs){
@@ -107,7 +109,7 @@
     if(value.length>MAX_TEXT)quota();
     const tree=parseFragment(contextNode,value,{treeAdapter:boundedAdapter(),scriptingEnabled:true});
     validate(tree);
-    return makeFragment(tree,owner);
+    return materialize(tree,owner,dom.createFragment(owner));
   }
   function set(element,value,target=dom.content(element)||element){
     if(value===null)value='';else {if(typeof value==='symbol')throw new TypeError('Cannot convert Symbol to DOMString');value=string(value);}
@@ -148,5 +150,25 @@
     }
     const output=serialize(container,{treeAdapter:adapter,scriptingEnabled:true});if(output.length>MAX_TEXT*2)quota();return output;
   }
-  return {get,set,parse,parseAt};
+  const receivers=new WeakSet(),valid=WeakSet.prototype.has,register=WeakSet.prototype.add;
+  class DOMParser {
+    constructor(){apply(register,receivers,[this]);}
+    parseFromString(source,type){
+      if(!apply(valid,receivers,[this]) || arguments.length<2)
+        throw new TypeError('DOMParser requires a source and a MIME type');
+      source=dom.string(source);type=dom.string(type);
+      if(type!=='text/html'){
+        if(['text/xml','application/xml','application/xhtml+xml','image/svg+xml'].includes(type))
+          throw new DOMException('XML documents are unsupported','NotSupportedError');
+        throw new TypeError('Invalid document MIME type');
+      }
+      if(source.length>MAX_TEXT)quota();
+      const tree=parseDocument(source,{treeAdapter:boundedAdapter(),scriptingEnabled:false});
+      validate(tree);
+      const owner=dom.inertDocument();
+      return materialize(tree,owner,owner);
+    }
+  }
+  Object.defineProperty(DOMParser.prototype,Symbol.toStringTag,{value:'DOMParser',configurable:true});
+  return {get,set,parse,parseAt,DOMParser};
 })
