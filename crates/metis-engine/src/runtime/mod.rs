@@ -320,6 +320,13 @@ impl Session {
             let src = attrs.attr("src");
             let source = if let Some(src) = src {
                 let allowed = resource_base.join(src).is_ok_and(|u| {
+                    if attrs
+                        .attr("crossorigin")
+                        .is_some_and(|v| v.eq_ignore_ascii_case("use-credentials"))
+                        && u.origin() != document_url.origin()
+                    {
+                        return false;
+                    }
                     policy.resource_integrity(
                         &u,
                         true,

@@ -1,5 +1,18 @@
 use super::*;
 
+/// MIME types are ASCII case-insensitive. Apply the same allowlist to
+/// initial script requests, cached responses and runtime module imports.
+pub(super) fn javascript_mime(mime: &str) -> bool {
+    [
+        "text/javascript",
+        "application/javascript",
+        "text/ecmascript",
+        "application/ecmascript",
+    ]
+    .iter()
+    .any(|known| mime.trim().eq_ignore_ascii_case(known))
+}
+
 pub(super) fn cors_grants_origin(headers: &reqwest::header::HeaderMap, origin: &str) -> bool {
     let mut values = headers
         .get_all(reqwest::header::ACCESS_CONTROL_ALLOW_ORIGIN)

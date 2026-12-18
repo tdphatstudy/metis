@@ -424,15 +424,7 @@ impl Job {
                 .and_then(|value| value.to_str().ok())
                 .and_then(|value| value.split(';').next())
                 .unwrap_or("");
-            if !status.is_success()
-                || !matches!(
-                    mime,
-                    "text/javascript"
-                        | "application/javascript"
-                        | "text/ecmascript"
-                        | "application/ecmascript"
-                )
-            {
+            if !status.is_success() || !super::transfer::javascript_mime(mime) {
                 bail!("Dynamic script response rejected");
             }
         }

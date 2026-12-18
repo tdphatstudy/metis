@@ -115,6 +115,32 @@ fn closed_selects_show_only_their_current_choice() {
     assert_eq!(show("<select></select>").trim(), "[ ▾]");
 }
 #[test]
+fn module_scripts_and_explicit_anonymous_scripts_request_an_origin_grant() {
+    let page = render(
+        br#"<script type=module src="m"></script>
+        <script src="classic"></script><script crossorigin src="anon"></script>
+        <script crossorigin=use-credentials src="private"></script>
+        <link rel=modulepreload href="hint">"#,
+        80,
+    )
+    .unwrap();
+    let flags: Vec<_> = page
+        .resources
+        .iter()
+        .map(|r| (r.target.as_str(), r.cors, r.use_credentials))
+        .collect();
+    assert_eq!(
+        flags,
+        [
+            ("m", true, false),
+            ("classic", false, false),
+            ("anon", true, false),
+            ("private", true, true),
+            ("hint", true, false)
+        ]
+    );
+}
+#[test]
 fn module_preload_hints_never_crowd_out_stylesheets_and_scripts() {
     let mut html = String::new();
     for n in 0..40 {

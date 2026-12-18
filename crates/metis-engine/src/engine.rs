@@ -124,7 +124,7 @@ pub struct Resource {
     pub integrity: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub use_credentials: bool,
-    /// The element has a `crossorigin` attribute, so the response must grant access.
+    /// Module scripts and explicit `crossorigin` loads require an origin grant.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub cors: bool,
 }
@@ -1433,7 +1433,7 @@ pub fn render_parsed(
                             .value()
                             .attr("crossorigin")
                             .is_some_and(|value| value.eq_ignore_ascii_case("use-credentials")),
-                        cors: node.value().attr("crossorigin").is_some(),
+                        cors: true,
                     });
                 }
             }
@@ -1484,8 +1484,15 @@ pub fn render_parsed(
                             script: true,
                             nonce: node.value().attr("nonce").map(str::to_owned),
                             integrity: node.value().attr("integrity").map(str::to_owned),
-                            use_credentials: false,
-                            cors: node.value().attr("crossorigin").is_some(),
+                            use_credentials: node
+                                .value()
+                                .attr("crossorigin")
+                                .is_some_and(|v| v.eq_ignore_ascii_case("use-credentials")),
+                            cors: node.value().attr("crossorigin").is_some()
+                                || node
+                                    .value()
+                                    .attr("type")
+                                    .is_some_and(|v| v.eq_ignore_ascii_case("module")),
                         });
                     }
                 }

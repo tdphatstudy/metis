@@ -62,7 +62,7 @@ pub(super) fn plan(
         let cross_origin = target.origin() != final_url.origin();
         if http_url(&target).is_err()
             || (cross_origin
-                && (resource.script
+                && ((resource.script && !resource.cors)
                     || resource.use_credentials
                     || (final_url.scheme() == "https" && target.scheme() != "https")
                     || private_network_blocked(final_url, &target)))
@@ -157,7 +157,13 @@ fn fetch_resource(
         // no cookies, no Origin, and no permission needed, because page
         // scripts cannot read them. They are cached apart from responses
         // that did grant access.
-        let needs_grant = cross_origin && (resource.cors || resource.integrity.is_some());
+        let needs_grant =
+            cross_origin && (resource.script || resource.cors || resource.integrity.is_some());
+        let kind = if resource.script {
+            "script"
+        } else {
+            "stylesheet"
+        };
         let cache_key = if cross_origin && !needs_grant {
             format!("no-cors {target}")
         } else {
@@ -166,18 +172,10 @@ fn fetch_resource(
         let cache_key = cache_key.as_str();
         let looked_up = resource_cache.lookup(document_origin, cache_key, now);
         let check_mime = |mime: &str| -> Result<()> {
-            if resource.script
-                && !matches!(
-                    mime,
-                    "text/javascript"
-                        | "application/javascript"
-                        | "application/ecmascript"
-                        | "text/ecmascript"
-                )
-            {
+            if resource.script && !super::transfer::javascript_mime(mime) {
                 bail!("Script MIME type blocked");
             }
-            if !resource.script && mime != "text/css" {
+            if !resource.script && !mime.eq_ignore_ascii_case("text/css") {
                 bail!("Stylesheet MIME type blocked");
             }
             Ok(())
@@ -263,10 +261,10 @@ fn fetch_resource(
         }
         if cross_origin {
             if response.status().is_redirection() {
-                bail!("Cross-origin stylesheet redirect blocked");
+                bail!("Cross-origin {kind} redirect blocked");
             }
             if needs_grant && !cors_grants_origin(response.headers(), document_origin) {
-                bail!("CORS stylesheet response denied");
+                bail!("CORS {kind} response denied");
             }
         }
         let mime = response

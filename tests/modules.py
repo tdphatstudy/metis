@@ -7,6 +7,7 @@ from startup import Session
 other = None
 requested = []
 other_requested = []
+other_headers = []
 
 
 def page(body, csp=None):
@@ -38,6 +39,20 @@ def pages(other_base):
                      '<p id=r>WAITING_MAP</p><script type=module>import {dep} from "mapped";'
                      'import {leaf} from "pre/leaf.js";'
                      'document.getElementById("r").textContent="MAP_"+dep+leaf;</script>'),
+        '/cdn': page(f"""<p id=r>Loading CDN modules</p>
+            <link rel=modulepreload href="{other_base}/cdn-lib.js">
+            <script crossorigin="anonymous" src="{other_base}/anon.js"></script>
+            <script type=module src="{other_base}/cdn-entry.js"></script>
+            <script type=module src="{other_base}/denied.js"></script>
+            <script type=module src="{other_base}/wrong-mime.js"></script>
+            <script type=module src="{other_base}/two-origins.js"></script>
+            <script type=module src="{other_base}/redirect.js"></script>
+            <script type=module crossorigin="use-credentials" src="{other_base}/private.js"></script>
+            <script type=module crossorigin="use-credentials" src="{other_base}/anon.js"></script>
+            <script type=module>document.getElementById('r').textContent=
+                'CDN_'+globalThis.entry+'_'+globalThis.runs+'_'+(globalThis.leak||'safe');</script>"""),
+        '/cdn-csp': page(f'<p>CDN_BLOCKED_BY_CSP</p><script type=module src="{other_base}/blocked.js"></script>',
+                         "script-src 'self'"),
         '/scoped': page("""<script type="importmap">{
                 "imports":{"feature":"/wrong.js","blocked":"/wrong.js","pre/":"/lib/",
                            "/ui/check.js":"/lib/leaf.js","/lib/later.js":"/wrong.js"},
@@ -70,6 +85,16 @@ SCRIPTS = {
 }
 
 
+CDN = {
+    '/cdn-lib.js': 'export const label="loaded";',
+    '/anon.js': 'globalThis.runs=(globalThis.runs||0)+1;',
+    '/cdn-entry.js': 'import {label} from "./cdn-lib.js";globalThis.entry=label;',
+    **{key: 'globalThis.leak="blocked_script_ran";' for key in [
+        '/denied.js', '/wrong-mime.js', '/two-origins.js', '/redirect.js', '/private.js', '/blocked.js',
+    ]},
+}
+
+
 class Handler(BaseHTTPRequestHandler):
     PAGES = {}
     IS_OTHER = False
@@ -77,7 +102,12 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         (other_requested if self.IS_OTHER else requested).append(self.path)
         csp = None
-        if self.path in self.PAGES:
+        if self.IS_OTHER:
+            other_headers.append((self.path, self.headers.get('Origin'), self.headers.get('Cookie')))
+        if self.IS_OTHER and self.path in CDN:
+            body = CDN[self.path].encode()
+            kind = 'text/css' if self.path == '/wrong-mime.js' else 'Text/JavaScript; charset=UTF-8'
+        elif self.path in self.PAGES:
             (body, csp), kind = self.PAGES[self.path], 'text/html; charset=utf-8'
             body = body.encode()
         elif self.IS_OTHER and self.path in ('/nocors.js', '/cors.js'):
@@ -88,8 +118,16 @@ class Handler(BaseHTTPRequestHandler):
             self.send_response(404)
             self.end_headers()
             return
-        self.send_response(200)
-        self.send_header('Content-Type', kind)
+        self.send_response(302 if self.path == '/redirect.js' else 200)
+        if self.path == '/redirect.js':
+            self.send_header('Location', '/must-not-follow')
+        if self.path == '/lazy':
+            self.send_header('Set-Cookie', 'same-host=private; Path=/')
+        if self.IS_OTHER and self.path in CDN and self.path != '/denied.js':
+            self.send_header('Access-Control-Allow-Origin', self.headers.get('Origin', '*'))
+            if self.path == '/two-origins.js':
+                self.send_header('Access-Control-Allow-Origin', '*')
+        self.send_header('Content-Type', 'Application/JavaScript' if self.path == '/lib/later.js' else kind)
         self.send_header('Content-Length', str(len(body)))
         if csp:
             self.send_header('Content-Security-Policy', csp)
@@ -138,6 +176,12 @@ with tempfile.TemporaryDirectory(prefix='metis-modules-') as data:
         visit(s, '/cors-no', 'VISIBLE_NO')
         assert 'LEAKED_NO' not in s.screen_text(), 'a cross-origin module without CORS ran'
         visit(s, '/cors-yes', 'CROSS_OK')
+        start = len(other_headers)
+        visit(s, '/cdn', 'CDN_loaded_1_safe')
+        visit(s, '/cdn-csp', 'CDN_BLOCKED_BY_CSP')
+        sent = other_headers[start:]
+        assert sorted(p for p, _, _ in sent) == sorted(set(CDN) - {'/private.js', '/blocked.js'}), sent
+        assert all(origin == base and cookie is None for _, origin, cookie in sent), sent
         # The page CSP applies to module graphs: the blocked import is never requested.
         before = list(requested)
         visit(s, '/csp', 'VISIBLE_CSP')
