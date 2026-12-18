@@ -300,7 +300,7 @@ fn static_selector(selector: &str) -> String {
     }
     text
 }
-fn rule_key(selector: &str) -> Option<(char, String)> {
+pub(crate) fn rule_key(selector: &str) -> Option<(char, String)> {
     // Skip ambiguous escapes and ignore punctuation inside quoted values.
     if selector.contains('\\') {
         return None;

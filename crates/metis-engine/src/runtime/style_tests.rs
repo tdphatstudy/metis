@@ -300,3 +300,86 @@ fn assigning_a_string_to_style_forwards_to_css_text_even_in_strict_mode() {
         .text()
         .contains("Style assignment verified"));
 }
+
+#[test]
+fn computed_properties_and_generated_content_follow_cascade_and_tree_changes() {
+    verify(
+        r#"<style id="rules">
+        main{width:320px; color:red; font-size:20px; direction:rtl}
+        main > .note { width:50%; height:2em; line-height:1.5; display:grid; visibility:visible; }
+        .note:before { content:'old'; font-size:50% }
+        #item::before { content:"new"; color:blue !important; }
+        div::before { color:purple }
+        #item::after { content:"more"; display:none }
+        @media (width < 400px) { #item::after { content:"narrow" } }
+        </style>
+        <main><div class="note" id="item">notes</div></main>"#,
+        r#"
+        const el=document.getElementById('item'),view=getComputedStyle(el);
+        const before=getComputedStyle(el,'::before'),after=getComputedStyle(el,':after');
+        check(view.width==='160px' && view.height==='40px' && view.lineHeight==='30px','relative dimensions');
+        check(view.display==='grid' && view.color==='red' && view.direction==='rtl','inherited declarations');
+        check(before.content==='"new"' && before===getComputedStyle(el,':before'),'before content');
+        check(before.color==='blue' && before.fontSize==='10px' && view.color==='red','pseudo cascade');
+        check(after.getPropertyValue('content')==='"more"' && after.display==='none','after content');
+        let denied=false;
+        try{before.content='"override"';}catch(e){denied=e.name==='NoModificationAllowedError'}
+        check(denied && before.content==='"new"','read-only generated style');
+        el.style.width='120px';el.style.height='10vh';
+        check(view.width==='120px' && view.height==='38.4px','inline styles update live values');
+        el.removeAttribute('style');
+        el.id='other';
+        check(view.width==='160px' && before.content==='"old"' && after.content==='none','id invalidation');
+        document.body.appendChild(el);
+        check(view.width==='auto' && view.color==='black','new containing block');
+        document.getElementById('rules').remove();
+        check(before.content==='none','removed sheet');
+        el.remove();
+        check(view.length===0 && after.length===0,'detached node');
+        "#,
+    );
+}
+
+#[test]
+fn generated_content_and_sizing_respect_stylesheet_admission_and_resize() {
+    let html=br#"<link rel='stylesheet' href='/allowed.css'>
+        <style>body:after{content:"blocked" !important}</style>
+        <p id=state>pending</p>
+        <script nonce='test'>
+          const label=getComputedStyle(document.body,':after');
+          const size=getComputedStyle(document.body);
+          const display=()=>document.getElementById('state').textContent=label.content+' '+size.width;
+          display();window.onresize=display;
+        </script>"#;
+    let resources = BTreeMap::from([(
+        "/allowed.css".into(),
+        r#"body::after{content:"wide"} @media (height < 300px){body:after{content:"short"}}"#
+            .into(),
+    )]);
+    let mut session = Session::new_policy_with_width(
+        html,
+        &resources,
+        "https://metis.invalid/",
+        &["script-src 'nonce-test';style-src 'self'".into()],
+        &Default::default(),
+        80,
+    )
+    .unwrap();
+    assert!(session.warnings.is_empty(), "{:?}", session.warnings);
+    let result = |s: &Session| {
+        crate::engine::render(&s.snapshot().unwrap(), 120)
+            .unwrap()
+            .text()
+    };
+    assert!(
+        result(&session).contains("\"wide\" 800px"),
+        "{}",
+        result(&session)
+    );
+    session.resize(100, Some(16)).unwrap();
+    assert!(
+        result(&session).contains("\"short\" 1000px"),
+        "{}",
+        result(&session)
+    );
+}

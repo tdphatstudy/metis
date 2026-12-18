@@ -23,7 +23,7 @@
     ...sides.map(side => ['border-' + side, ['width', 'style', 'color'].map(part => 'border-' + side + '-' + part)]),
     ...['width', 'style', 'color'].map(part => ['border-' + part, sides.map(side => 'border-' + side + '-' + part)]),
   ]);
-  const supported = new Set(('display visibility white-space color background-color grid-template-columns flex-direction column-gap row-gap font-weight font-size box-sizing width min-width max-width height').split(' '));
+  const supported = new Set(('display visibility white-space color background-color grid-template-columns flex-direction column-gap row-gap font-weight font-size box-sizing width min-width max-width height min-height max-height content line-height direction opacity position').split(' '));
   for (const [name, longhands] of shorthands) { supported.add(name); for (const longhand of longhands) supported.add(longhand); }
   const namedColors = new Set(('aliceblue antiquewhite aqua aquamarine azure beige bisque black blanchedalmond blue blueviolet brown burlywood cadetblue chartreuse chocolate coral cornflowerblue cornsilk crimson cyan darkblue darkcyan darkgoldenrod darkgray darkgreen darkgrey darkkhaki darkmagenta darkolivegreen darkorange darkorchid darkred darksalmon darkseagreen darkslateblue darkslategray darkslategrey darkturquoise darkviolet deeppink deepskyblue dimgray dimgrey dodgerblue firebrick floralwhite forestgreen fuchsia gainsboro ghostwhite gold goldenrod gray green greenyellow grey honeydew hotpink indianred indigo ivory khaki lavender lavenderblush lawngreen lemonchiffon lightblue lightcoral lightcyan lightgoldenrodyellow lightgray lightgreen lightgrey lightpink lightsalmon lightseagreen lightskyblue lightslategray lightslategrey lightsteelblue lightyellow lime limegreen linen magenta maroon mediumaquamarine mediumblue mediumorchid mediumpurple mediumseagreen mediumslateblue mediumspringgreen mediumturquoise mediumvioletred midnightblue mintcream mistyrose moccasin navajowhite navy oldlace olive olivedrab orange orangered orchid palegoldenrod palegreen paleturquoise palevioletred papayawhip peachpuff peru pink plum powderblue purple rebeccapurple red rosybrown royalblue saddlebrown salmon sandybrown seagreen seashell sienna silver skyblue slateblue slategray slategrey snow springgreen steelblue tan teal thistle tomato turquoise violet wheat white whitesmoke yellow yellowgreen transparent currentcolor').split(' '));
   const borderStyles = new Set(['none', 'hidden', 'solid', 'dashed', 'dotted', 'double']);
@@ -163,7 +163,12 @@
     else if (name.startsWith('padding-')) valid = length(value);
     else if (name.endsWith('-gap')) valid = lower(value) === 'normal' || length(value);
     else if (name === 'box-sizing') valid = ['content-box','border-box'].includes(lower(value));
-    else if (['width','height','min-width','max-width'].includes(name)) valid = length(value) || (name === 'max-width' ? ['none','min-content','max-content','fit-content'] : ['auto','min-content','max-content','fit-content']).includes(lower(value));
+    else if (name === 'content') valid = /^(?:normal|none|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')$/i.test(value);
+    else if (name === 'direction') valid = /^(?:rtl|ltr)$/i.test(value);
+    else if (name === 'opacity') valid = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)%?$/.test(value);
+    else if (name === 'position') valid = /^(?:static|relative|absolute|fixed|sticky)$/i.test(value);
+    else if (name === 'line-height') valid = length(value) || /^(?:normal|\+?(?:\d+(?:\.\d*)?|\.\d+))$/i.test(value);
+    else if (['width','height','min-width','max-width','min-height','max-height'].includes(name)) valid = length(value) || /^\+?(?:\d+(?:\.\d*)?|\.\d+)(?:vw|vh)$/i.test(value) || (name.startsWith('max-') ? ['none','min-content','max-content','fit-content'] : ['auto','min-content','max-content','fit-content']).includes(lower(value));
     else if (name === 'display') valid = ['none','block','inline','inline-block','flex','inline-flex','grid','inline-grid','contents','table','table-row','table-cell','list-item','flow-root'].includes(lower(value));
     else if (name === 'visibility') valid = ['visible','hidden','collapse'].includes(lower(value));
     else if (name === 'white-space') valid = ['normal','pre','pre-wrap','pre-line','nowrap','break-spaces'].includes(lower(value));
@@ -359,16 +364,9 @@
     }
     return style;
   }
-  function computed(fontSize) {
-    return declaration({compute(){
-      const records=new Map(), value=fontSize();
-      if(value!=='')records.set('font-size',{name:'font-size',value,priority:''});
-      return records;
-    }});
+  function declarations(raw){
+    try { return parse(raw); }
+    catch(error) { if(error instanceof RangeError)return new Map(); throw error; }
   }
-  function fontDeclaration(raw){
-    try { return winner(parse(raw),'font-size'); }
-    catch(error) { if(error instanceof RangeError)return null; throw error; }
-  }
-  return {getStyle, CSSStyleDeclaration, computed, fontDeclaration};
+  return {getStyle,CSSStyleDeclaration,computed:compute=>declaration({compute}),declarations};
 })

@@ -2,7 +2,11 @@
   'use strict';
   const apply = Reflect.apply, get = WeakMap.prototype.get, set = WeakMap.prototype.set;
   const sheets = new WeakMap(), admitted = new WeakMap(), views = new WeakMap();
-  const define = Object.defineProperty, number = Number.isFinite;
+  const define = Object.defineProperty, number = Number.isFinite, NativeMap=Map, NativeWeakMap=WeakMap;
+  const blocks=new Set('html body div p main article section nav aside header footer h1 h2 h3 h4 h5 h6 ul ol pre form fieldset figure figcaption blockquote details summary'.split(' '));
+  const hidden=new Set(['script','style','head','template','link','meta','title']);
+  const inherited=new Set(['visibility','direction','color','font-weight','white-space','line-height']);
+  const pxString=n=>Math.round(n*1000000)/1000000+'px';
   const names = ['href','rel','integrity','nonce'];
   const sizes = {'xx-small':9,'x-small':10,'small':13,'medium':16,'large':18,'x-large':24,'xx-large':32,'xxx-large':48};
   const units = {px:1,pt:4/3,pc:16,in:96,cm:96/2.54,mm:96/25.4,q:96/101.6};
@@ -22,15 +26,10 @@
     if (!hasSheets) return ordered;
     const latest = dom.version();
     if (version===latest) return ordered;
-    const list = [], stack=[dom.document()];
-    let visited=0;
-    while(stack.length) {
-      if(++visited>50000 || stack.length>50000)throw new DOMException('CSS tree limit exceeded','QuotaExceededError');
-      const node=stack[stack.length-1];stack.length--;
-      const sheet=apply(get,sheets,[node]);
+    const list=[],nodes=dom.sheets();
+    for(let i=0;i<nodes.length;i++){
+      const node=nodes[i],sheet=apply(get,sheets,[node]);
       if(sheet)append(list,{node,sheet});
-      const children=dom.children(node);
-      for(let i=children.length-1;i>=0;i--)append(stack,children[i]);
     }
     version=latest;ordered=list;
     return ordered;
@@ -46,18 +45,84 @@
       sheet.condition=query ? media.condition(query) : null;
     }
     if(sheet.condition && !sheet.condition(width))return null;
-    if(sheet.compiled)return sheet.compiled;
-    const compiled=[];
-    for(let i=0;i<sheet.rules.length;i++) {
-      const rule=sheet.rules[i];
-      try {
-        const selector=dom.compile(rule.selector), conditions=[];
+    if(!sheet.compiled){
+      const compiled=[];
+      for(let i=0;i<sheet.rules.length;i++){
+        const rule=sheet.rules[i],conditions=[];
         for(let j=0;j<rule.media.length;j++)append(conditions,media.condition(rule.media[j]));
-        append(compiled,{rule,selector,conditions});
-      } catch(_) { /* The DOM selector subset may reject a renderer selector. */ }
+        append(compiled,{rule,conditions,selector:null,values:null});
+      }
+      sheet.compiled=compiled;
     }
-    sheet.compiled=compiled;
-    return compiled;
+    return sheet.compiled;
+  }
+  let generation=null;
+  // Compile only selectors whose rightmost key actually occurs on a queried
+  // element. Preserve source order across buckets when breaking cascade ties.
+  function current(){
+    const tree=dom.version(),revision=dom.styleVersion(),width=media.width(),height=media.height();
+    if(generation && generation.tree===tree && generation.revision===revision &&
+       generation.width===width && generation.height===height)return generation;
+    const active=currentSheets(),sheets=[];
+    for(let i=0;i<active.length;i++){
+      const rules=sheetRules(active[i],width);
+      if(rules)append(sheets,rules);
+    }
+    let index;
+    if(generation && width===generation.width && height===generation.height &&
+       sheets.length===generation.sheets.length && sheets.every((s,i)=>s===generation.sheets[i])){
+      index=generation.index;
+    }else{
+      index=new NativeMap();
+      let order=0;
+      for(const rules of sheets){
+        for(const item of rules){
+          if(!item.conditions.every(test=>test(width)))continue;
+          const key=item.rule.key;
+          let bucket=index.get(key);
+          if(!bucket)index.set(key,bucket=[]);
+          append(bucket,{item,order:order++});
+        }
+      }
+    }
+    generation={tree,revision,width,height,sheets,index,cache:new NativeWeakMap()};
+    return generation;
+  }
+  function cascade(element,scope,pseudo,index){
+    const winners=new NativeMap();
+    function offer(record,rank,order){
+      const {name,priority}=record,previous=winners.get(name),important=priority==='important';
+      if(previous && (previous.important!==important ? previous.important :
+          previous.rank!==rank ? previous.rank>rank : previous.order>order))return;
+      winners.set(name,{value:record.value,rank,important,order});
+    }
+    function collect(key){
+      const bucket=index.get(key);
+      if(!bucket)return;
+      for(let i=0;i<bucket.length;i++){
+        const {item,order}=bucket[i],rule=item.rule;
+        if(rule.pseudo!==pseudo || item.selector===false)continue;
+        if(!item.selector){
+          try{item.selector=dom.compile(rule.selector);}
+          catch(_){item.selector=false;continue;}
+        }
+        if(!item.selector(scope)(element))continue;
+        if(!item.values)item.values=styles.declarations(rule.declarations);
+        for(const record of item.values.values())offer(record,rule.specificity,order);
+      }
+    }
+    if(index.size){
+      collect('');
+      collect('t'+dom.tag(element).toLowerCase());
+      const id=dom.attr(element,'id'),classes=dom.attr(element,'class');
+      if(id)collect('#'+id);
+      if(classes)for(const name of new Set(classes.split(/[\t\n\f\r ]+/)))if(name)collect('.'+name);
+    }
+    const raw=pseudo?null:dom.attr(element,'style');
+    if(raw!==null && (allowInline || apply(get,admitted,[element])===raw)){
+      for(const record of styles.declarations(raw).values())offer(record,Number.MAX_SAFE_INTEGER,0);
+    }
+    return winners;
   }
   function resolveSize(value,parent,root,width) {
     value=value.trim().toLowerCase();
@@ -74,65 +139,109 @@
     const px=size*(unit==='em'?parent:unit==='rem'?root:unit==='%'?parent/100:unit==='vw'?width/100:units[unit]);
     return number(px) && px<=1000000 ? px:null;
   }
-  function computedFontSize(node) {
-    const chain=[];
-    for(let current=node;current && dom.isElement(current);current=dom.parent(current)) {
+  function length(value,font,root,base,state){
+    const match=/^\+?(\d+(?:\.\d*)?|\.\d+)(px|em|rem|ch|vw|vh|%)?$/.exec(value.toLowerCase());
+    if(!match)return null;
+    const unit=match[2],n=+match[1];
+    if(!unit)return n===0?0:null;
+    if(unit==='%' && base===null)return null;
+    const size=n*(unit==='em'?font:unit==='rem'?root:unit==='%'?base/100:unit==='ch'?10:
+      unit==='vw'?state.width/100:unit==='vh'?state.height/100:1);
+    return number(size) && size<=1000000?size:null;
+  }
+  function compute(node,scope,parent,pseudo,state){
+    const winners=cascade(node,scope,pseudo,state.index), tag=dom.tag(node);
+    const baseFont=parent?.font??16,baseRoot=parent?.root??16;
+    const font=resolveSize(winners.get('font-size')?.value??'inherit',baseFont,baseRoot,state.width)??baseFont;
+    const root=parent?baseRoot:font,records=new NativeMap();
+    function put(name,value){records.set(name,{name,value,priority:''});}
+    function read(name,fallback){
+      const value=winners.get(name)?.value;
+      if(value==='inherit' || (inherited.has(name) && (!value || value==='unset')))
+        return parent?.records.get(name)?.value??fallback;
+      return !value || value==='unset' || value==='initial' || value==='revert' || value==='revert-layer'?fallback:value;
+    }
+    put('font-size',pxString(font));
+    const display=read('display',pseudo?'inline':hidden.has(tag) || dom.attr(node,'hidden')!==null?'none':
+        blocks.has(tag)?'block':tag==='li'?'list-item':'inline').toLowerCase();
+    put('display',display);
+    put('visibility',read('visibility','visible'));
+    const direction=pseudo?null:dom.attr(node,'dir')?.toLowerCase();
+    put('direction',!winners.has('direction') && (direction==='rtl'||direction==='ltr')?
+      direction:read('direction','ltr'));
+    put('color',read('color','black'));
+    put('background-color',read('background-color','transparent'));
+    put('font-weight',read('font-weight','normal'));
+    put('white-space',read('white-space','normal'));
+    put('box-sizing',read('box-sizing','content-box'));
+    put('position',read('position','static'));
+    const opacity=read('opacity','1');
+    put('opacity',String(Math.min(1,Math.max(0,opacity.endsWith('%')?parseFloat(opacity)/100:+opacity))));
+    const line=read('line-height','normal');
+    const lineHeight=/^\+?(?:\d+(?:\.\d*)?|\.\d+)$/.test(line)?font*Number(line):length(line,font,root,font,state);
+    put('line-height',lineHeight===null?'normal':pxString(lineHeight));
+    put('content',read('content',pseudo?'none':'normal'));
+    const omitted=!!parent?.omitted || display==='none';
+    function dimension(name,base,viewport){
+      let size=null;
+      for(const prefix of ['','max-','min-']){
+        const prop=prefix+name,raw=read(prop,prefix==='max-'?'none':'auto');
+        let used=length(raw,font,root,base,state);
+        if(!prefix && raw==='auto' && viewport)used=base;
+        if(!prefix)size=used;
+        else if(size!==null && used!==null)size=prefix==='max-'?Math.min(size,used):Math.max(size,used);
+        put(prop,used===null?raw:pxString(used));
+      }
+      return omitted?0:size;
+    }
+    const viewport=!pseudo && (node===scope || tag==='body' && dom.parent(node)===scope);
+    const width=dimension('width',parent?.available??state.width,viewport);
+    const height=dimension('height',parent?parent.height:state.height,viewport);
+    return {records,font,root,width,height,available:width??parent?.available??state.width,omitted};
+  }
+  function resolved(node,pseudo=''){
+    const state=current(),chain=[];
+    let at=node,result=null,scope=null;
+    while(dom.isElement(at)){
+      result=apply(get,state.cache,[at]);
+      if(result){scope=result.scope;break;}
       if(chain.length>=MAX_DEPTH)throw new DOMException('CSS ancestor depth exceeded','QuotaExceededError');
-      append(chain,current);
+      append(chain,at);at=dom.parent(at);
     }
-    if(!chain.length || dom.parent(chain[chain.length-1])!==dom.document())return '';
-    const active=currentSheets(), candidate=[], width=media.width();
-    for(let i=0;i<active.length;i++){
-      const rules=sheetRules(active[i],width);
-      if(!rules)continue;
-      for(let j=0;j<rules.length;j++){
-        const item=rules[j];let matches=true;
-        for(let k=0;k<item.conditions.length;k++)if(!item.conditions[k](width)){matches=false;break;}
-        if(matches)append(candidate,item);
-      }
+    if(!result){
+      if(at!==dom.document())return null;
+      scope=chain[chain.length-1];
     }
-    let parent=16,root=16;
-    const scope=chain[chain.length-1];
-    for(let index=chain.length-1;index>=0;index--){
-      const element=chain[index]; let px=parent, specificity=-1, priority=false;
-      for(let i=0;i<candidate.length;i++){
-        const item=candidate[i],{rule}=item;
-        if((priority && !rule.important) || (priority===rule.important && rule.specificity<specificity))continue;
-        if(!item.selector(scope)(element))continue;
-        const value=resolveSize(rule.value,parent,root,width);
-        if(value===null)continue;
-        px=value;specificity=rule.specificity;priority=rule.important;
-      }
-      const raw=dom.attr(element,'style');
-      if(raw!==null && (allowInline || apply(get,admitted,[element])===raw)){
-        const inline=styles.fontDeclaration(raw);
-        if(inline && (!priority || inline.priority==='important')){
-          const value=resolveSize(inline.value,parent,root,width);
-          if(value!==null)px=value;
-        }
-      }
-      if(index===chain.length-1)root=px;
-      parent=px;
+    for(let i=chain.length-1;i>=0;i--){
+      result=compute(chain[i],scope,result,'',state);
+      result.scope=scope;
+      apply(set,state.cache,[chain[i],result]);
     }
-    return Math.round(parent*1000000)/1000000+'px';
+    if(!result || !pseudo)return result;
+    if(!result.pseudos)result.pseudos=new NativeMap();
+    if(!result.pseudos.has(pseudo))result.pseudos.set(pseudo,compute(node,scope,result,pseudo,state));
+    return result.pseudos.get(pseudo);
   }
   function getComputedStyle(node,pseudo=null){
     if(!dom.isElement(node))throw new TypeError('getComputedStyle requires an Element');
-    if(pseudo!==null && dom.string(pseudo)!=='')throw new DOMException('Pseudo-element styles are unsupported','NotSupportedError');
-    let view=apply(get,views,[node]);
+    let name='';
+    if(pseudo!==null && (name=dom.string(pseudo))!==''){
+      const match=/^(?:::?(before|after|first-line|first-letter)|::(marker|placeholder))$/i.exec(name);
+      if(!match)throw new DOMException('Unsupported pseudo-element','NotSupportedError');
+      name=(match[1]??match[2]).toLowerCase();
+    }
+    let objects=apply(get,views,[node]);
+    if(!objects){objects=new NativeMap();apply(set,views,[node,objects]);}
+    let view=objects.get(name);
     if(!view){
-      let tree=-1, revision=-1, width=-1, height=-1, result='';
-      view=styles.computed(()=>{
-        const latestTree=dom.version(), latestRevision=dom.styleVersion(), latestWidth=media.width();
-        if(tree!==latestTree || revision!==latestRevision || width!==latestWidth || height!==media.height()){
-          result=computedFontSize(node);
-          tree=latestTree;revision=latestRevision;width=latestWidth;height=media.height();
-        }
-        return result;
-      });
-      apply(set,views,[node,view]);
+      view=styles.computed(()=>resolved(node,name)?.records??new NativeMap());
+      objects.set(name,view);
     }
     return view;
   }
-  return {remember,getComputedStyle};
+  function measure(node){
+    const result=resolved(node);
+    return {width:result?.width??0,height:result?.height??0};
+  }
+  return {remember,getComputedStyle,measure};
 })

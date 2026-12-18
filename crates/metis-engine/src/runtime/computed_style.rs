@@ -5,12 +5,13 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 #[derive(Deserialize, Serialize)]
-pub(super) struct FontRule {
+pub(super) struct StyleRule {
     selector: String,
     specificity: u32,
     media: Vec<String>,
-    value: String,
-    important: bool,
+    key: String,
+    pseudo: String,
+    declarations: String,
 }
 
 pub(super) struct Styles<'a> {
@@ -24,7 +25,7 @@ pub(super) struct Styles<'a> {
 }
 
 impl Styles<'_> {
-    pub(super) fn rules(&mut self, element: ElementRef<'_>) -> Vec<FontRule> {
+    pub(super) fn rules(&mut self, element: ElementRef<'_>) -> Vec<StyleRule> {
         if self.remaining_rules == 0 || !html_tree::active(element) {
             return Vec::new();
         }
@@ -81,7 +82,7 @@ impl Styles<'_> {
 fn collect(
     source: &str,
     media: &mut Vec<String>,
-    out: &mut Vec<FontRule>,
+    out: &mut Vec<StyleRule>,
     remaining: &mut usize,
     bytes: &mut usize,
 ) {
@@ -100,35 +101,125 @@ fn collect(
             }
             continue;
         }
-        let sizes = css_rules::declarations(&rule.body)
-            .into_iter()
-            .filter(|(name, value, _)| name.eq_ignore_ascii_case("font-size") && value.len() <= 128)
-            .collect::<Vec<_>>();
-        if sizes.is_empty() {
+        let mut declarations = String::new();
+        for (name, value, important) in css_rules::declarations(&rule.body) {
+            let name = name.to_ascii_lowercase();
+            if !matches!(
+                name.as_str(),
+                "font-size"
+                    | "font-weight"
+                    | "line-height"
+                    | "display"
+                    | "visibility"
+                    | "direction"
+                    | "color"
+                    | "background-color"
+                    | "white-space"
+                    | "opacity"
+                    | "position"
+                    | "box-sizing"
+                    | "width"
+                    | "height"
+                    | "min-width"
+                    | "min-height"
+                    | "max-width"
+                    | "max-height"
+                    | "content"
+            ) || value.len() > 128
+                || value.is_empty()
+                || value.contains([';', '{', '}'])
+                || (name == "content" && !(value.starts_with('"') && value.ends_with('"')))
+            {
+                continue;
+            }
+            declarations.push_str(&name);
+            declarations.push(':');
+            declarations.push_str(&value);
+            if important {
+                declarations.push_str("!important");
+            }
+            declarations.push(';');
+            if declarations.len() > 2048 {
+                break;
+            }
+        }
+        if declarations.is_empty() {
             continue;
         }
         for selector in css_rules::selectors(&rule.prelude) {
-            if selector.len() > 4096 || Selector::parse(&selector).is_err() {
+            if *remaining == 0 {
+                return;
+            }
+            let selector = selector.trim();
+            if selector.len() > 4096 {
                 continue;
             }
-            let selector_cost = selector.len() + media.iter().map(String::len).sum::<usize>() + 128;
-            for (_, value, important) in &sizes {
-                if *remaining == 0 {
-                    return;
-                }
-                let cost = value.len() + selector_cost;
-                if cost <= *bytes {
-                    out.push(FontRule {
-                        specificity: css::specificity(&selector),
-                        selector: selector.clone(),
-                        media: media.clone(),
-                        value: value.clone(),
-                        important: *important,
-                    });
-                    *remaining -= 1;
-                    *bytes -= cost;
-                }
+            let (selector, pseudo) = pseudo_element(selector);
+            if Selector::parse(selector).is_err() {
+                continue;
             }
+            // Only index mandatory, unambiguous keys. Escaped selectors and
+            // attribute selectors are still evaluated by the normal matcher.
+            let key = css::rule_key(selector)
+                .filter(|(kind, value)| *kind != '[' && value.is_ascii())
+                .map(|(kind, value)| format!("{kind}{value}"))
+                .unwrap_or_default();
+            let cost = selector.len()
+                + key.len()
+                + declarations.len()
+                + media.iter().map(String::len).sum::<usize>()
+                + 128;
+            if cost > *bytes {
+                continue;
+            }
+            out.push(StyleRule {
+                specificity: css::specificity(selector),
+                selector: selector.to_owned(),
+                key,
+                pseudo: pseudo.to_owned(),
+                media: media.clone(),
+                declarations: declarations.clone(),
+            });
+            *remaining -= 1;
+            *bytes -= cost;
         }
     }
+}
+
+fn pseudo_element(selector: &str) -> (&str, &str) {
+    let lower = selector.to_ascii_lowercase();
+    for pseudo in [
+        "before",
+        "after",
+        "marker",
+        "placeholder",
+        "first-line",
+        "first-letter",
+    ] {
+        let Some(start) = lower.strip_suffix(pseudo) else {
+            continue;
+        };
+        let prefix = if let Some(prefix) = start.strip_suffix("::") {
+            prefix
+        } else if let Some(prefix) = start.strip_suffix(':') {
+            if matches!(pseudo, "marker" | "placeholder") {
+                continue;
+            }
+            prefix
+        } else {
+            continue;
+        };
+        if prefix.ends_with(char::is_whitespace) || prefix.ends_with('\\') {
+            continue;
+        }
+        return (
+            if prefix.is_empty() {
+                "*"
+            } else {
+                &selector[..prefix.len()]
+            },
+            pseudo,
+        );
+    }
+    (selector, "")
 }

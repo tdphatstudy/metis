@@ -24,7 +24,7 @@ pub(super) struct DomNode {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) template_content: Option<Box<DomNode>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub(super) computed_rules: Vec<computed_style::FontRule>,
+    pub(super) computed_rules: Vec<computed_style::StyleRule>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(super) admitted_inline_style: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]

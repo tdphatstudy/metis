@@ -405,7 +405,7 @@
   function tagIndex(root,html){
     let index=documentElements.get(root);
     if(index)return index;
-    const all=[],tags=new PrivateMap();
+    const all=[],sheets=[],tags=new PrivateMap();
     function visit(node){
       const children=childrenOf(node);
       for(let i=0;i<children.length;i++){
@@ -420,11 +420,12 @@
         if(html && name.namespaceURI!==HTML_NS)bucket.foreign=true;
         bucket.elements[bucket.elements.length]=child;
         all[all.length]=child;
+        if(key==='style' || key==='link')sheets[sheets.length]=child;
         visit(child);
       }
     }
     visit(root);
-    index={all,tags};
+    index={all,tags,sheets};
     documentElements.set(root,index);
     return index;
   }
@@ -671,7 +672,8 @@
   const computedStyles=computedStyleFactory(DOMException,styles,media,{
     isElement:node=>elementNames.has(node),attr:(node,name)=>ownProperty(node.attrs,name)?node.attrs[name]:null,
     tag:node=>elementName(node).localName,text:node=>apply(nativeTextContent,node,[]),
-    parent:parentOf,children:childrenOf,version:()=>treeVersion,styleVersion:()=>styleVersion,document:()=>document,
+    parent:parentOf,version:()=>treeVersion,styleVersion:()=>styleVersion,document:()=>document,
+    sheets:()=>tagIndex(document,true).sheets,
     compile:selectors.compile,string:domString,
   },styleAttributesAllowed);
   const ranges=rangeFactory(DOMException,{
