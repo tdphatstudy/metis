@@ -33,6 +33,9 @@ pub struct Page {
     pub version: u32,
     pub title: String,
     pub lines: Vec<String>,
+    /// Sorted, unique rendered rows with a visible HTML or ARIA heading.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub headings: Vec<usize>,
     pub links: Vec<Link>,
     pub warnings: Vec<String>,
     pub runs: Vec<TextRun>,
@@ -267,6 +270,16 @@ impl Page {
             || unsafe_text(&self.url)
         {
             bail!("Invalid resource metadata");
+        }
+        if self.headings.len() > self.lines.len()
+            || self.headings.windows(2).any(|pair| pair[0] >= pair[1])
+            || self.headings.iter().any(|&row| {
+                self.lines
+                    .get(row)
+                    .is_none_or(|line| line.trim().is_empty())
+            })
+        {
+            bail!("Invalid heading rows");
         }
         if self.version != 1 || self.lines.len() > MAX_LINES || self.links.len() > MAX_NODES {
             bail!("Invalid renderer response");
@@ -958,6 +971,7 @@ impl Layout {
         let mut style = inherited.clone();
         let mut action_label = None;
         let mut terminal_icon_action = false;
+        let mut heading = None;
         match node.value() {
             Node::Text(t) => {
                 self.set_paint(inherited);
@@ -1163,6 +1177,15 @@ impl Layout {
                     content_start = self.page.lines.len();
                 }
 
+                if (matches!(tag, "h1" | "h2" | "h3" | "h4" | "h5" | "h6")
+                    || el
+                        .attr("role")
+                        .is_some_and(|role| role.eq_ignore_ascii_case("heading")))
+                    && !matches!(el.attr("role"), Some("presentation" | "none"))
+                    && el.attr("aria-hidden") != Some("true")
+                {
+                    heading = Some((self.page.lines.len(), self.visible_glyphs));
+                }
                 action_label = self.paint_element(element, &style)?;
             }
             _ => {}
@@ -1186,6 +1209,17 @@ impl Layout {
                 self.set_paint(&style);
                 self.normal(" ")?;
                 self.normal(&label)?;
+            }
+        }
+        if let Some((start, _)) = heading.filter(|(_, before)| *before != self.visible_glyphs) {
+            // Descendant padding may precede the first word. Inline headings
+            // can still be in the line being built.
+            if let Some(row) =
+                (start..self.page.lines.len()).find(|&i| !self.page.lines[i].trim().is_empty())
+            {
+                self.page.headings.push(row);
+            } else if !self.line.trim().is_empty() {
+                self.page.headings.push(self.page.lines.len());
             }
         }
         if block {
@@ -1583,6 +1617,8 @@ pub fn render_parsed(
     {
         layout.flush()?;
     }
+    layout.page.headings.sort_unstable();
+    layout.page.headings.dedup();
     // A cosmetic pass must never be able to invalidate a page: keep the result only if it validates.
     if layout
         .page

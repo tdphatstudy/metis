@@ -268,7 +268,7 @@ fn summary_toggles_only_its_body_and_hides_fixed_actions_across_reflow() {
         r#"<details><p>Before</p><summary>Languages</summary>
             <img src='/icon.png' alt='Icon'><a href='/one'>First</a>
             <details><summary>More</summary>Nested text</details>
-            <summary>Extra</summary>
+            <summary>Extra</summary><h2>Translated pages</h2>
             <div style="position:fixed;right:0;bottom:0"><a href='/help'>Help</a></div>
             </details><p>Article</p>"#,
         true,
@@ -280,6 +280,7 @@ fn summary_toggles_only_its_body_and_hides_fixed_actions_across_reflow() {
         assert!(page.links[0].click_only && page.text().contains("[1]+ Languages"));
         assert!(!page.text().contains("Before") && !page.text().contains("Extra"));
         assert!(page.images.is_empty() && page.dock.is_none());
+        assert!(page.headings.is_empty());
     };
     check_closed(&first);
     assert!(!document
@@ -291,6 +292,8 @@ fn summary_toggles_only_its_body_and_hides_fixed_actions_across_reflow() {
     let open = document.page(60, true).unwrap().unwrap();
     assert!(open.text().contains("[1]- Languages") && open.text().contains("Before"));
     assert!(open.text().contains("Extra") && !open.text().contains("Nested text"));
+    assert_eq!(open.headings.len(), 1);
+    assert!(open.lines[open.headings[0]].contains("Translated pages"));
     assert_eq!(open.images.len(), 1);
     assert!(open.dock.is_some());
     assert_eq!(open.links.len(), 4);

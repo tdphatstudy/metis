@@ -8,6 +8,7 @@ mod loader;
 mod media;
 mod modes;
 mod paint;
+mod reading;
 mod search;
 mod tab;
 #[cfg(test)]

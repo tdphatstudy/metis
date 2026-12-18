@@ -332,6 +332,7 @@ Reading
   PgUp             a page up              Ctrl+D/U     half a page
   g / Home         top                    G / End      bottom
   Left/Right       scroll sideways        / n N        find, next, previous
+  [ / ]            prev / next heading    Y            copy page text
 Links
   Tab / Shift+Tab  next / previous link   Enter        follow the link
   1-9, l           open a link by number  Mouse click  follow the link

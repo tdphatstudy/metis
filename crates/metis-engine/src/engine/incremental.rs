@@ -300,7 +300,8 @@ fn passive(element: ElementRef<'_>) -> bool {
                         | "em"
                         | "i"
                         | "br"
-                ) && el.attr("style").is_none() => {}
+                ) && el.attr("style").is_none()
+                    && el.attr("role").is_none() => {}
             _ => return false,
         }
     }

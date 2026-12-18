@@ -95,6 +95,37 @@ fn an_action_and_a_plain_link_to_the_same_url_are_both_reachable() {
     }
 }
 #[test]
+fn heading_rows_follow_visible_content_columns_and_collapsed_spacing() {
+    let page = render(
+        br#"<h1>Guide</h1>
+    <h2 hidden>Secret</h2><h2 aria-hidden="true">Decoration</h2><h3> </h3>
+    <div style="height:14ch"></div>
+    <table><tr><td>Left<br>Left</td><td><h2>Table section</h2></td></tr>
+    <tr><td><span role=heading>Next</span></td><td><h3>Same row</h3></td></tr></table>
+    <div role=heading><div style="padding-top:2ch">Final</div></div>"#,
+        90,
+    )
+    .unwrap();
+    let labels = page
+        .headings
+        .iter()
+        .map(|&row| page.lines[row].trim())
+        .collect::<Vec<_>>();
+    assert_eq!(labels.len(), 4, "{labels:?} {:?}", page.lines);
+    for (label, expected) in labels
+        .iter()
+        .zip(["Guide", "Table section", "Next", "Final"])
+    {
+        assert!(label.contains(expected), "{label}");
+    }
+    for invalid in [vec![usize::MAX], vec![0, 0], vec![page.headings[1], 0]] {
+        let mut broken = page.clone();
+        broken.headings = invalid;
+        assert!(broken.validate().is_err());
+    }
+}
+
+#[test]
 fn a_list_of_links_to_one_address_keeps_every_number() {
     let items = (0..6)
         .map(|n| format!("<li><a href='/donate'>Sponsor {n}</a></li>"))

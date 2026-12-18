@@ -12,6 +12,7 @@ pub(super) struct Tab {
     pub(super) horizontal: u16,
     pub(super) content_width: Option<usize>,
     pub(super) search: Search,
+    pub(super) heading: Option<usize>,
     pub(super) link: usize,
     pub(super) history: Vec<String>,
     pub(super) position: usize,
@@ -41,6 +42,9 @@ impl Tab {
         }
     }
     pub(super) fn set_page(&mut self, page: Page) {
+        if page.url != self.page.url || page.headings != self.page.headings {
+            self.heading = None;
+        }
         self.page = page;
         self.content_width = None;
     }

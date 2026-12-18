@@ -187,6 +187,12 @@ impl<'a> App<'a> {
             KeyCode::Char('N') => t.find(*k.viewport, Step::Previous, &mut self.status),
             // Esc clears the search highlight; an ordinary Esc has nothing else to do here.
             KeyCode::Esc if !t.search.query.is_empty() => t.search = Search::default(),
+            KeyCode::Char('[' | ']') if !k.ctrl => {
+                self.status = t.jump_heading(*k.viewport, k.key.code == KeyCode::Char(']'));
+            }
+            KeyCode::Char('Y') if !k.ctrl => {
+                self.status = t.copy_page().into();
+            }
             KeyCode::Char('y') if !t.url.is_empty() => {
                 crate::terminal::copy(&t.url);
                 self.status = "Address copied to the clipboard.".into();

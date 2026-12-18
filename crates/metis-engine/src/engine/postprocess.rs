@@ -196,6 +196,10 @@ pub(super) fn drop_rows(page: &mut Page, keep: &[bool]) {
         index += 1;
         keep[index - 1]
     });
+    for row in &mut page.headings {
+        *row = at(*row);
+    }
+    page.headings.dedup();
     for link in &mut page.links {
         link.line = at(link.line);
     }

@@ -1,4 +1,5 @@
 """Drive script-managed controls from the terminal, without a third-party site."""
+import base64
 import fcntl
 import os
 import signal
@@ -66,13 +67,25 @@ document.querySelector('textarea').oninput=e=>result.textContent='Notes '+e.targ
 </script>"""
 
 
+ARTICLE = ("""<!doctype html><title>Reading</title>
+<header>Outer navigation</header><main><article>
+<h1>Reading guide</h1>
+<nav>Article menu</nav>
+<h2 hidden>Invisible heading</h2>""" +
+    "".join(f'<p>Introduction {i}</p>' for i in range(28)) +
+    """<h2>Đọc bài viết</h2><p>Second section</p>
+    <div role=heading aria-level=2>Appendix</div><aside>Side promotion</aside>
+    <p><a href="/next">Next chapter</a></p>
+    </article></main><footer>Outer footer</footer>""").encode()
+
+
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         self.server.paths.append(self.path)
         self.send_response(200)
-        self.send_header('Content-Type', 'text/html')
+        self.send_header('Content-Type', 'text/html; charset=utf-8')
         self.end_headers()
-        self.wfile.write(PAGE)
+        self.wfile.write(ARTICLE if self.path == '/article' else PAGE)
 
     def log_message(self, *args):
         pass
@@ -136,6 +149,24 @@ def test_inputs(session, url):
     session.send(b'\x1b')
     session.wait_until(lambda: 'Page diagnostics' not in session.screen_text()
                        and 'Notes one two' in session.screen_text())
+    session.send(b'\x0c' + (url + 'article\r').encode())
+    session.wait_loaded(url + 'article')
+    session.wait_for('Outer navigation')
+    session.send(b']')
+    session.wait_for('Heading 1/3')
+    session.send(b']')
+    session.wait_for('Heading 2/3')
+    session.wait_for('Đọc bài viết')
+    session.send(b']')
+    session.wait_for('Heading 3/3')
+    session.send(b'[')
+    session.wait_for('Heading 2/3')
+    session.send(b'Y')
+    session.wait_for('Sent page text')
+    data = session.output.split(b'\x1b]52;c;', 1)[1].split(b'\x07', 1)[0]
+    copied = base64.b64decode(data, validate=True).decode()
+    assert 'Đọc bài viết' in copied and 'Outer footer' in copied, copied
+    assert 'Invisible heading' not in copied and 'notvisible' not in copied
     session.send(b'q')
     assert session.wait_exit() == 0
 
@@ -152,12 +183,12 @@ def main():
                 test_inputs(session, f'http://127.0.0.1:{server.server_port}/')
             finally:
                 session.close()
-        assert server.paths == ['/'], server.paths
+        assert server.paths == ['/', '/article'], server.paths
     finally:
         server.shutdown()
         server.server_close()
         thread.join()
-    print('PASS: standalone controls, controlled inputs, cancellation and masked editing')
+    print('PASS: standalone controls, controlled inputs, cancellation, masked editing, heading navigation and text copy')
 
 
 if __name__ == '__main__':

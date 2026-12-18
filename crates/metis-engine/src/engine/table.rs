@@ -264,6 +264,7 @@ impl Layout {
         struct Cell {
             valign: crate::css::Align,
             lines: Vec<String>,
+            headings: Vec<usize>,
             runs: Vec<TextRun>,
             links: Vec<(usize, usize)>,
             images: Vec<(usize, usize)>,
@@ -283,6 +284,7 @@ impl Layout {
             for (column, cell) in row.iter().enumerate() {
                 let place = extra.places.get(ordinal).copied().unwrap_or_default();
                 ordinal += 1;
+                let first_heading = self.page.headings.len();
                 let first_run = self.page.runs.len();
                 let first_link = self.page.links.len();
                 let first_image = self.page.images.len();
@@ -303,6 +305,10 @@ impl Layout {
                     walked?;
                 }
                 self.boundary()?;
+                let mut headings = self.page.headings.split_off(first_heading);
+                for row in &mut headings {
+                    *row -= table_base;
+                }
                 let mut lines = self.page.lines.split_off(table_base);
                 if lines.is_empty() {
                     lines.push(String::new());
@@ -340,6 +346,7 @@ impl Layout {
                 cells.push(Cell {
                     valign: place.valign,
                     lines,
+                    headings,
                     runs,
                     links,
                     images,
@@ -372,6 +379,9 @@ impl Layout {
                 }
                 cell.lines
                     .splice(0..0, std::iter::repeat_n(String::new(), shift));
+                for line in &mut cell.headings {
+                    *line += shift;
+                }
                 for run in &mut cell.runs {
                     run.line += shift;
                 }
@@ -391,6 +401,9 @@ impl Layout {
                 }
             }
             for cell in &row {
+                self.page
+                    .headings
+                    .extend(cell.headings.iter().map(|line| base + line));
                 for &(index, relative) in &cell.links {
                     self.page.links[index].line = base + relative;
                 }
