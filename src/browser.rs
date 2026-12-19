@@ -197,6 +197,7 @@ impl Request {
     }
 }
 struct Response {
+    document_error: Option<reqwest::StatusCode>,
     video_preview: bool,
     video: Option<std::sync::Arc<crate::video::Clip>>,
     download: Option<i64>,

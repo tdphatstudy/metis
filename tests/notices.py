@@ -7,7 +7,16 @@ from startup import Session
 
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
-        if self.path == '/large.js':
+        status = 200
+        if self.path == '/limited':
+            status = 429
+            body = b'<h1>Please wait before retrying</h1><script>setTimeout(()=>document.title="Limit", 20)</script>'
+        elif self.path == '/broken':
+            status = 503
+            body = b'<h1>Service unavailable</h1>'
+        elif self.path == '/ok':
+            body = b'<h1>Page available</h1><script src="/broken"></script>'
+        elif self.path == '/large.js':
             body = b'/*' + b'x' * 2_000_000 + b'*/document.body.appendChild(document.createTextNode("Large resource rendered"));'
         elif self.path == '/large':
             body = b'<!doctype html><title>Capacity notice</title><body><script src="/large.js"></script>'
@@ -15,7 +24,7 @@ class Handler(BaseHTTPRequestHandler):
             body = b'''<!doctype html><title>Blank color fixture</title>
             <style>body{color:white;background:white}div{background:#808080;height:12ch}</style>
             <div></div><script>MissingBrowserFeature()</script>'''
-        self.send_response(200)
+        self.send_response(status)
         self.send_header('Content-Type', 'text/javascript' if self.path == '/large.js' else 'text/html; charset=utf-8')
         self.send_header('Content-Length', str(len(body)))
         self.end_headers()
@@ -44,6 +53,22 @@ try:
                 session.send(b'\x1b[19~'); session.wait_for('Page diagnostics'); session.wait_for('MissingBrowserFeature')
                 assert b'48;2;255;255;255' not in session.output
                 session.send(b'\x1b'); session.wait_for('No visible page content.')
+                for path, expected, content in (
+                    ('limited', 'HTTP 429 Too Many Requests', 'Please wait before retrying'),
+                    ('broken', 'HTTP 503 Service Unavailable', 'Service unavailable'),
+                    ('ok', 'Loaded', 'Page available'),
+                ):
+                    address = f'http://127.0.0.1:{server.server_port}/{path}'
+                    session.send(f'\x0c{address}\r'.encode())
+                    session.wait_loaded(address)
+                    session.wait_for(content)
+                    assert expected in session.screen_lines()[-1], session.screen_text()
+                    if path == 'ok':
+                        assert 'HTTP 503' not in session.screen_lines()[-1]
+                        session.send(b'\x1b[19~')
+                        session.wait_for('HTTP 503')
+                        session.send(b'\x1b')
+                        session.wait_for(content)
                 session.send(b'q'); assert session.wait_exit() == 0
             finally:
                 session.close()
@@ -64,6 +89,6 @@ try:
                 session.send(b'q'); assert session.wait_exit() == 0
             finally:
                 session.close()
-    print('PASS: readable native notices, resource budget diagnostics, standard rejection with restart guidance and expanded script execution')
+    print('PASS: native notices, document vs resource HTTP errors, budget diagnostics, standard rejection with restart guidance and expanded script execution')
 finally:
     server.shutdown(); server.server_close()

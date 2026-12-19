@@ -86,6 +86,7 @@ struct ScriptPost {
 }
 #[derive(Clone)]
 struct Cached {
+    status: reqwest::StatusCode,
     request: RenderRequest,
     url: String,
     warnings: Vec<String>,
@@ -190,6 +191,12 @@ impl Broker {
     }
     pub fn select(&mut self, key: (u64, u64)) {
         self.key = key;
+    }
+    /// Only the broker knows the HTTP response code of the selected document.
+    /// Resource failures and page-provided messages cannot change it.
+    pub fn document_error(&self) -> Option<reqwest::StatusCode> {
+        let status = self.cache.get(&self.key)?.status;
+        (status.is_client_error() || status.is_server_error()).then_some(status)
     }
     pub fn prefer_reader(&mut self, reader: bool) {
         self.reader_next = reader;

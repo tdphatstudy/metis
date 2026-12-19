@@ -222,6 +222,7 @@ impl Broker {
         self.cache.insert(
             self.key,
             Cached {
+                status,
                 request,
                 url: final_url.to_string(),
                 warnings: warnings.clone(),

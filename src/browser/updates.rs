@@ -197,7 +197,8 @@ impl<'a> App<'a> {
                             // a status that is itself about loading, is replaced by the new one.
                             let load_status = self.status.is_empty()
                                 || self.status.starts_with("Loading")
-                                || self.status.starts_with("Loaded");
+                                || self.status.starts_with("Loaded")
+                                || self.status.starts_with("HTTP ");
                             if t.id == self.active_id
                                 && !blocked_submit
                                 && (r.navigation || load_status)
@@ -209,6 +210,8 @@ impl<'a> App<'a> {
                                     .find(|warning| warning.starts_with("Navigation blocked:"))
                                 {
                                     warning.clone()
+                                } else if let Some(status) = r.document_error {
+                                    format!("HTTP {status} · F8 details")
                                 } else if view::player_refused(&page.lines) {
                                     "The page's own video player cannot run in Metis · p plays this page in mpv, t in this terminal"
                                         .into()

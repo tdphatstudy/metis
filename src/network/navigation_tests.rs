@@ -2,6 +2,7 @@ use super::*;
 use crate::protocol::{NavigationKind, NavigationRequest};
 fn cached() -> Cached {
     Cached {
+        status: reqwest::StatusCode::OK,
         request: RenderRequest {
             version: 1,
             html: String::new(),

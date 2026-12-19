@@ -228,6 +228,7 @@ fn run(
         }
         if results
             .send(Response {
+                document_error: broker.document_error(),
                 video_preview,
                 video,
                 download,
