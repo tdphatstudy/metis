@@ -36,7 +36,7 @@ def terminal_width(cluster):
 CSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 
 class Session:
-    def __init__(self, data, term="xterm-256color", no_color=False, extra_args=None):
+    def __init__(self, data, term="xterm-256color", no_color=False, extra_args=None, *, command=None):
         self.master, slave = pty.openpty()
         fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 30, 110, 0, 0))
         env={**os.environ,"XDG_DATA_HOME":data,"XDG_CONFIG_HOME":str(pathlib.Path(data)/"config"),"TERM":term}
@@ -44,7 +44,7 @@ class Session:
         env.pop("WT_SESSION",None)
         env.pop("NO_COLOR",None)
         if no_color:env["NO_COLOR"]="1"
-        self.process=subprocess.Popen([str(BINARY), *(extra_args or [])],stdin=slave,stdout=slave,stderr=slave,env=env)
+        self.process=subprocess.Popen([*(command or [str(BINARY)]), *(extra_args or [])],stdin=slave,stdout=slave,stderr=slave,env=env)
         os.close(slave)
         self.output = b""
         self.screen_bytes = b""

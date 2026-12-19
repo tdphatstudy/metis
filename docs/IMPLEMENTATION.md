@@ -79,7 +79,7 @@ Checked on 2026-12-19. None of this changes the status of the alpha requirements
 - YouTube browsing and playback remain open. See [EXPERIENCE_UPGRADE.md](EXPERIENCE_UPGRADE.md). `tests/live_pages.py youtube` showed a result on this date; playback was not probed.
 - The 41-site static and script-enabled corpus runs both pass with unchanged baselines at 120 columns. In the cached watch page, discarding excess height reserved for the compact video label brought the blank-row share from 25% to 19% with all 433 words retained. No claim is made about playback.
 - The watch-page snapshot after 40 ticks contains one search component, one input wrapper and one search form. Earlier [observations](DEVELOPMENT_LOG.md#youtube-masthead-search-box-built-more-than-once-still-open) of repeated construction during attachment remain distinct from the final visible state. No reference-browser lifecycle comparison has been made.
-- DNS rebinding has no end-to-end negative test over a public document.
+- `tests/guarded_dns.py` uses two loopback servers and an isolated hosts file. The name of the user-requested document changes its address before the first response. The real broker refuses every subsequent stylesheet, script, fetch and module request from the public-name document. All seven resources reach the second server in the local control. This covers the browser through a PTY with simulated name resolution. No external DNS service is involved.
 - Reader view is a development feature outside the v0.1 contract. Its evidence is the worker and browser unit tests and `tests/modern_web.py`. It recognises only a visible `main` landmark or a single article.
 
 ## Google search
