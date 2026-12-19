@@ -76,7 +76,9 @@ Checked on 2026-12-19. None of this changes the status of the alpha requirements
 
 - The release evidence binds to the alpha binary. Current source has no new release artifacts and no distro, console VM or transport evidence.
 - Google search results remain blocked; see [Google search](#google-search) below.
-- YouTube browsing and playback remain open. See [EXPERIENCE_UPGRADE.md](EXPERIENCE_UPGRADE.md). `tests/live_pages.py youtube` showed a result on this date; playback was not probed.
+- In Expanded mode, `tests/live_pages.py youtube-watch` opened a numbered search result with `O`, reached its watch URL, found the video element and returned to results after closing the tab. Pressing Enter instead lets the site's script handle the click. It changed the address to the watch URL, but the video was still missing after 55 seconds. Native playback and general browsing remain open. See [EXPERIENCE_UPGRADE.md](EXPERIENCE_UPGRADE.md).
+- `tests/navigation.py` verifies a retained JavaScript document through same-origin History pushes and replacements, Back and Forward via both the keyboard and script, event order and relative link resolution. The local server sees no document fetch during those transitions. Tests independently cover origin, credential, CSP and traversal rejections. A site reading `location` in the same call stack still sees the previous address until broker confirmation.
+- `tests/experience.py` observes elapsed fetch time and a separate render phase. The navigation fixture holds a response open and checks that old content and actions disappear while loading. `tests/notices.py` distinguishes HTTP 429 and 503 documents from a failed script on a successful page.
 - The 41-site static and script-enabled corpus runs both pass with unchanged baselines at 120 columns. In the cached watch page, discarding excess height reserved for the compact video label brought the blank-row share from 25% to 19% with all 433 words retained. No claim is made about playback.
 - The watch-page snapshot after 40 ticks contains one search component, one input wrapper and one search form. Earlier [observations](DEVELOPMENT_LOG.md#youtube-masthead-search-box-built-more-than-once-still-open) of repeated construction during attachment remain distinct from the final visible state. No reference-browser lifecycle comparison has been made.
 - `tests/guarded_dns.py` uses two loopback servers and an isolated hosts file. The name of the user-requested document changes its address before the first response. The real broker refuses every subsequent stylesheet, script, fetch and module request from the public-name document. All seven resources reach the second server in the local control. This covers the browser through a PTY with simulated name resolution. No external DNS service is involved.
@@ -84,7 +86,7 @@ Checked on 2026-12-19. None of this changes the status of the alpha requirements
 
 ## Google search
 
-**Not working.** A live query in expanded mode ends on `google.com/sorry/index`, HTTP 429, a CAPTCHA about unusual traffic from the network. No result title or link is shown. `python3 tests/live_pages.py google` reproduces it and fails.
+**Not working.** Another check on 2026-12-19 still reached the `/sorry` address without any result. A live query in expanded mode ends on `google.com/sorry/index`, HTTP 429, a CAPTCHA about unusual traffic from the network. No result title or link is shown. `python3 tests/live_pages.py google` reproduces it and fails.
 
 Found on 2026-12-18, from the live broker and a sandbox replay of the captured response:
 

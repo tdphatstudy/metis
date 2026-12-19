@@ -2012,7 +2012,17 @@
   const sessionHistory=historyFactory(DOMException,Event,globalThis,{
     clone:cloneMessage,dispatch:events.dispatchTrusted,location:locations.location,
     reload:()=>locations.location.reload(),string:domString,
-    origin:value=>{try{return new URLInterface(value,locations.location.href).origin;}catch{return null;}},
+    commit:locations.commit,
+    resolve(value,previous){
+      const base=admittedBase && readBase()===admittedBase[0] ? admittedBase[1] : previous;
+      try{
+        const url=new URLInterface(value,base);
+        const part=name=>apply(urlProperties[name].get,url,[]);
+        if(part('origin')!==locations.location.origin || !['http:','https:'].includes(part('protocol'))
+            || part('username') || part('password'))return null;
+        return part('href');
+      }catch{return null;}
+    },
   });
   globalThis.Range=ranges.Range;
   globalThis.History=sessionHistory.History;
@@ -2427,9 +2437,9 @@
       events.dispatchTrusted(node,new Event(type));
     },
     completeScriptHttp(encoded){const result=JSON.parse(encoded);if(!completeMediaProbe(result))xhr.complete(result);},
-    takeNavigation(){return stringify(locations.takeNavigation());},
+    takeNavigation(){return stringify(sessionHistory.takeNavigation() ?? locations.takeNavigation());},
     addFrameRealm(view){spareFrames[spareFrameCount++]=view;},
-    commitLocation(encoded){const event=locations.commit(JSON.parse(encoded));if(event)events.dispatchTrusted(globalThis,event);},
+    commitLocation(encoded,kind){sessionHistory.commit(JSON.parse(encoded),JSON.parse(kind));},
     setField(id,value,checked){
       const node=nodeById(id);
       if(!node)throw new Error('Unknown field');

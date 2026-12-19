@@ -1,4 +1,5 @@
 use super::*;
+use crate::protocol::NavigationKind;
 
 impl Broker {
     pub(super) fn navigation_target(
@@ -11,6 +12,14 @@ impl Broker {
             bail!("Script navigation blocked by document policy");
         }
         let document = url::Url::parse(&cached.url)?;
+        if request.kind.history() {
+            let target = url::Url::parse(&request.target)?;
+            http_url(&target)?;
+            if target.origin() != document.origin() {
+                bail!("History must remain on the current origin");
+            }
+            return Ok(target);
+        }
         let base = request
             .base
             .as_ref()
@@ -40,45 +49,49 @@ impl Broker {
         width: usize,
         height: usize,
     ) -> Result<crate::protocol::Reply> {
+        let mut history_steps = 0;
+        let mut prevented = reply.prevented;
         while let Some(navigation) = reply.navigation.take() {
-            // Script requests suppress a link's default action even if admission fails.
-            reply.prevented = true;
+            // A Location request supersedes the clicked link. Changing History
+            // alone leaves the default action to the event's preventDefault().
+            prevented |= !navigation.kind.history();
             let result = (|| -> Result<()> {
                 let cached = self
                     .cache
                     .get(&self.key)
-                    .context("Missing navigation document")?
-                    .clone();
-                let target = Self::navigation_target(&cached, &navigation)?;
-                let chain = self
-                    .chains
-                    .entry(self.key.0)
-                    .or_insert((0, std::time::Instant::now()));
-                if chain.0 >= 9 || chain.1.elapsed() > std::time::Duration::from_secs(20) {
-                    bail!("Automatic navigation limit exceeded");
-                }
-                chain.0 += 1;
-                let same_document = navigation.kind != crate::protocol::NavigationKind::Reload
-                    && Self::same_document(&cached.url, target.as_str());
-                let next = if same_document {
-                    let mut next =
-                        self.worker_command(crate::protocol::Command::CommitLocation {
-                            parts: Box::new(crate::protocol::LocationParts::new(target.as_str())?),
-                            width,
-                        })?;
-                    let current = self
-                        .cache
-                        .get_mut(&self.key)
-                        .context("Missing navigation document")?;
-                    current.url = target.to_string();
-                    current.request.base_url = target.to_string();
-                    if let Some(page) = &mut next.page {
-                        page.url = target.to_string();
+                    .context("Missing navigation document")?;
+                let target = Self::navigation_target(cached, &navigation)?;
+                if navigation.kind.history() {
+                    history_steps += 1;
+                    if history_steps > 32 {
+                        bail!("History change limit exceeded");
                     }
-                    next
                 } else {
+                    let chain = self
+                        .chains
+                        .entry(self.key.0)
+                        .or_insert((0, std::time::Instant::now()));
+                    if chain.0 >= 9 || chain.1.elapsed() > std::time::Duration::from_secs(20) {
+                        bail!("Automatic navigation limit exceeded");
+                    }
+                    chain.0 += 1;
+                }
+                let same_document = navigation.kind.history()
+                    || (navigation.kind != NavigationKind::Reload
+                        && Self::same_document(&cached.url, target.as_str()));
+                let next = if same_document {
+                    self.commit_in_document(target.as_str(), navigation.kind, width)?
+                } else {
+                    let downloads_allowed =
+                        crate::csp::Policy::new(&cached.url, &cached.request.csp).download();
                     let document = self
-                        .prepare_transfer(target.as_str(), Some(&cached.url), None, true, true)?
+                        .prepare_transfer(
+                            target.as_str(),
+                            Some(&cached.url),
+                            None,
+                            true,
+                            downloads_allowed,
+                        )?
                         .run(None)?;
                     // A script reload keeps the view; a new address starts with the full page.
                     self.reader_next = navigation.kind == crate::protocol::NavigationKind::Reload
@@ -98,8 +111,7 @@ impl Broker {
                             commits: Vec::new(),
                         },
                         Outcome::Download(response) => {
-                            if !crate::csp::Policy::new(&cached.url, &cached.request.csp).download()
-                            {
+                            if !downloads_allowed {
                                 bail!("Download blocked by sandbox policy");
                             }
                             self.download = Some(response);
@@ -143,7 +155,7 @@ impl Broker {
                 break;
             }
         }
-        reply.prevented |= !self.commits.is_empty();
+        reply.prevented |= prevented;
         reply.commits = self.take_commits();
         self.save_cookies(reply.page.as_mut());
         Ok(reply)
@@ -155,23 +167,33 @@ impl Broker {
         height: usize,
         initiator: Option<&str>,
         submission: Option<Submission>,
+        traversal: Option<i8>,
     ) -> Result<Load> {
         self.chains
             .insert(self.key.0, (0, std::time::Instant::now()));
         self.commits.clear();
         self.download = None;
         if submission.is_none() {
-            if let Some(old_key) = self
-                .cache
-                .iter()
-                .find(|((id, _), cached)| {
-                    *id == self.key.0
-                        && Self::same_document(&cached.url, address)
-                        && cached.url != address
-                })
-                .map(|(k, _)| *k)
-            {
-                let parts = crate::protocol::LocationParts::new(address)?;
+            let retained = self.cache.iter().find_map(|(key, cached)| {
+                if key.0 != self.key.0 {
+                    return None;
+                }
+                // A typed address or reload must never reuse a state entry just
+                // because its URL happens to match. Traversal requires a live VM.
+                if let Some(delta) = traversal {
+                    if self
+                        .active
+                        .as_ref()
+                        .is_some_and(|(active, _)| active == key)
+                        && cached.history.matches(delta, address)
+                    {
+                        return Some((*key, NavigationKind::TraverseState { delta }));
+                    }
+                }
+                (cached.url != address && Self::same_document(&cached.url, address))
+                    .then_some((*key, NavigationKind::Assign))
+            });
+            if let Some((old_key, kind)) = retained {
                 if let Some(cached) = self.cache.remove(&old_key) {
                     self.cache.insert(self.key, cached);
                 }
@@ -180,17 +202,7 @@ impl Broker {
                         *key = self.key;
                     }
                 }
-                let mut reply = self.worker_command(crate::protocol::Command::CommitLocation {
-                    parts: Box::new(parts),
-                    width,
-                })?;
-                if let Some(current) = self.cache.get_mut(&self.key) {
-                    current.url = address.into();
-                    current.request.base_url = address.into();
-                }
-                if let Some(page) = &mut reply.page {
-                    page.url = address.into();
-                }
+                let reply = self.commit_in_document(address, kind, width)?;
                 let reply = self.follow_navigation(reply, width, height)?;
                 self.commits = reply.commits;
                 return Ok(Load::Fragment(Box::new(

@@ -129,6 +129,37 @@ impl Tab {
             ..Self::default()
         };
     }
+    /// Apply the broker's accepted sequence in order. A history traversal
+    /// reuses an existing position even when two entries have the same URL.
+    pub(super) fn commit(&mut self, commit: &crate::protocol::NavigationCommit) {
+        use crate::protocol::NavigationKind;
+        if let NavigationKind::TraverseState { delta } = commit.kind {
+            if let Some(position) = self
+                .position
+                .checked_add_signed(isize::from(delta))
+                .filter(|&i| self.history.get(i) == Some(&commit.url))
+            {
+                self.position = position;
+            }
+        }
+        if commit.kind == NavigationKind::PushState
+            || (commit.kind == NavigationKind::Assign && commit.url != self.url)
+        {
+            self.history.truncate(self.position + 1);
+            self.history.push(commit.url.clone());
+            self.position = self.history.len() - 1;
+        } else if let Some(entry) = self.history.get_mut(self.position) {
+            *entry = commit.url.clone();
+        }
+        self.url = commit.url.clone();
+        if !commit.same_document {
+            self.search.reset_cursor();
+            self.scroll = 0;
+            self.horizontal = 0;
+            self.link = 0;
+            self.dirty_fields.clear();
+        }
+    }
     pub(super) fn navigate(
         &mut self,
         url: String,

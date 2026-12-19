@@ -85,28 +85,8 @@ impl<'a> App<'a> {
                 }
                 match r.result {
                     Ok(mut reply) => {
-                        {
-                            for commit in &reply.commits {
-                                if commit.kind == crate::protocol::NavigationKind::Assign
-                                    && commit.url != t.url
-                                {
-                                    if !t.history.is_empty() {
-                                        t.history.truncate(t.position + 1);
-                                    }
-                                    t.history.push(commit.url.clone());
-                                    t.position = t.history.len() - 1;
-                                } else if let Some(entry) = t.history.get_mut(t.position) {
-                                    *entry = commit.url.clone();
-                                }
-                                t.url = commit.url.clone();
-                                if !commit.same_document {
-                                    t.search.reset_cursor();
-                                    t.scroll = 0;
-                                    t.horizontal = 0;
-                                    t.link = 0;
-                                    t.dirty_fields.clear();
-                                }
-                            }
+                        for commit in &reply.commits {
+                            t.commit(commit);
                         }
                         let returned_frame = reply.frame.take();
                         if let Some(token) = r.preview {
@@ -494,8 +474,16 @@ impl<'a> App<'a> {
                         .map(|s| s.source.clone())
                         .or(pending.initiator);
                     let progress = loader::Progress::new();
+                    let traversal =
+                        pending
+                            .history_index
+                            .and_then(|index| match index.cmp(&t.position) {
+                                std::cmp::Ordering::Less if index + 1 == t.position => Some(-1),
+                                std::cmp::Ordering::Greater if index == t.position + 1 => Some(1),
+                                _ => None,
+                            });
                     match self.tx.try_send(Request {
-                        task: Task::Load(progress.clone()),
+                        task: Task::Load(progress.clone(), traversal),
                         after: None,
                         id: t.id,
                         generation: t.generation + 1,

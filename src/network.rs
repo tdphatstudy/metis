@@ -5,6 +5,7 @@ pub use document::{Document, Load};
 mod dispatch_tests;
 mod exchange;
 mod guard;
+mod history;
 mod images;
 mod imports;
 mod navigation;
@@ -86,6 +87,7 @@ struct ScriptPost {
 }
 #[derive(Clone)]
 struct Cached {
+    history: history::DocumentHistory,
     status: reqwest::StatusCode,
     request: RenderRequest,
     url: String,
@@ -312,6 +314,7 @@ impl Broker {
                 .cache
                 .get_mut(&self.key)
                 .context("Document is no longer cached")?;
+            current.history = history::DocumentHistory::default();
             current.script_realm = current.script_realm.saturating_add(1);
         }
         Ok(reply)

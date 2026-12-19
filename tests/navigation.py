@@ -113,6 +113,50 @@ class Handler(BaseHTTPRequestHandler):
             headers['Content-Security-Policy'] = "base-uri 'none'"
             body = '''<base href="/forbidden/"><h1>Blocked base source</h1><a id="go" href="/forbidden">Navigate fallback</a><script>
                 document.getElementById('go').addEventListener('click',event=>{event.preventDefault();location.assign('landing');});</script>'''
+        elif path == '/routes':
+            body = """<h1>Routes fixture</h1>
+                <a href="/forbidden-route" id="open">Open route</a>
+                <button id="back">Script back</button>
+                <button id="forward">Script forward</button>
+                <a id="relative" href="details">Relative route</a>
+                <p id="route">Start</p><p id="events">No hash event</p><script>
+                const by=id=>document.getElementById(id);
+                const show=()=>{by('route').textContent=history.state.name+' '+location.pathname+location.search+location.hash+
+                    ' '+history.length+' entries '+visits+' visits';};
+                let visits=0,hashes=0;
+                history.replaceState({name:'Original'},'');
+                by('open').addEventListener('click',event=>{
+                    event.preventDefault();
+                    class Route {constructor(name){this.name=name;}}
+                    history.pushState(new Route('Draft'),'','/spa/first#draft');
+                    history.replaceState(new Route('Saved'),'','second?from=app#saved');
+                    for(const bad of ['file:///tmp/a','https://invalid.example/','http://user@'+location.host+'/bad']){
+                        try{history.pushState({},'',bad);throw Error('route allowed');}
+                        catch(e){if(e.name!=='SecurityError')throw e;}
+                    }
+                    setTimeout(()=>{
+                        if(document.URL!==location.href || document.baseURI!==location.href ||
+                            by('relative').href!==location.origin+'/spa/details')throw Error('route metadata');
+                        show();
+                    },10);
+                });
+                by('back').addEventListener('click',()=>history.back());
+                by('forward').addEventListener('click',()=>history.forward());
+                onpopstate=event=>{
+                    if(!event.isTrusted || event.state!==history.state)throw Error('invalid popstate');
+                    ++visits;show();
+                };
+                onhashchange=event=>{
+                    if(!event.isTrusted || event.newURL!==location.href)throw Error('invalid hashchange');
+                    by('events').textContent='Hash after popstate '+visits+' count '+(++hashes);
+                };
+                </script>"""
+        elif path == '/route-default':
+            body = """<a href="/landing" id="plain">Follow after state</a><script>
+                document.getElementById('plain').addEventListener('click',()=>{
+                    history.replaceState({visited:true},'','/changed');
+                });
+                </script>"""
         elif path == '/state-history':
             body = """<p id="state">State history pending</p><script>
                 const state=document.getElementById('state');
@@ -240,6 +284,28 @@ try:
                 session.send(b'\r'); session.wait_loaded(base + '/first/landing'); session.wait_for('Request-time base verified')
                 visit('/base-blocked', 'Blocked base source')
                 session.send(b'\r'); session.wait_loaded(base + '/landing'); session.wait_for('Navigation landing')
+                visit('/route-default', 'Follow after state')
+                session.send(b'\r')
+                session.wait_loaded(base + '/landing')
+                session.wait_for('Navigation landing')
+                visit('/routes', 'Routes fixture')
+                before = len(server.requests)
+                session.send(b'\r')
+                route = base + '/spa/second?from=app#saved'
+                session.wait_loaded(route)
+                session.wait_for('Saved /spa/second?from=app#saved 2 entries 0 visits')
+                session.wait_for('No hash event')
+                # Traverse from the browser and from the page, keeping the same JS heap.
+                for n, keys in enumerate((b'\x1b[1;3D', b'\x1b[1;3C', b'2\r', b'3\r'), 1):
+                    session.send(keys)
+                    session.wait_loaded(base + '/routes' if n % 2 else route)
+                    title = 'Original /routes' if n % 2 else 'Saved /spa/second?from=app#saved'
+                    session.wait_for(f'{title} 2 entries {n} visits')
+                    session.wait_for(f'Hash after popstate {n} count {n}')
+                assert len(server.requests) == before, server.requests[before:]
+                session.send(b'4\r')
+                session.wait_loaded(base + '/spa/details')
+                session.wait_for('Navigation landing')
                 visit('/state-history', 'State history retained document')
                 assert sum(path == '/state-history' for path, _ in server.requests) == 1
                 before = sum(path == '/hash' for path, _ in server.requests)

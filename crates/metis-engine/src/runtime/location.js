@@ -146,12 +146,13 @@
     HashChangeEvent,
     pending() { return queued !== null; },
     takeNavigation() { const request = queued; queued = null; calls = 0; return request; },
-    commit(value) {
+    commit(value, history = false) {
       const next = parts(value);
-      // A network navigation creates another document/VM. Only a validated
-      // same-document fragment commit may update this retained realm.
-      if (withoutFragment(next.href) !== withoutFragment(current.href)
-          || keys.some(key => key !== 'href' && key !== 'hash' && next[key] !== current[key])) {
+      // Only a broker-approved History change can replace a path or query.
+      // An ordinary Location commit is still strictly fragment-only.
+      if (next.origin !== current.origin || (!history &&
+          (withoutFragment(next.href) !== withoutFragment(current.href)
+           || keys.some(key => key !== 'href' && key !== 'hash' && next[key] !== current[key])))) {
         throw new DOMException('Location commit changes the document', 'SecurityError');
       }
       const previous = current;

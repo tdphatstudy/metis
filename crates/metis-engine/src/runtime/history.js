@@ -1,9 +1,9 @@
 ((DOMException, Event, window, adapters) => {
   'use strict';
   const create = Object.create, define = Object.defineProperty, apply = Reflect.apply;
-  const {clone, dispatch, location, origin, reload, string} = adapters;
+  const {clone, dispatch, location, resolve, reload, string} = adapters;
   const MAX_ENTRIES = 32, MAX_TRAVERSALS = 32, MAX_BYTES = 1048576;
-  const entries = [{value:null,bytes:0}], tasks = [];
+  const entries = [{value:null,bytes:0,url:location.href}], tasks = [], requests = [];
   let position = 0, current = null, bytes = 0;
   const states = new WeakMap(), weakGet = WeakMap.prototype.get, weakSet = WeakMap.prototype.set;
   function stateOf(event) {
@@ -24,20 +24,32 @@
   function receiver(value) {
     if (value !== history) throw new TypeError('Illegal History invocation');
   }
+  function append(list,value) {
+    define(list,list.length,{value,writable:true,enumerable:true,configurable:true});
+  }
+  function shift(list) {
+    const value=list[0];
+    for(let i=1;i<list.length;i++)list[i-1]=list[i];
+    list.length--;
+    return value;
+  }
   function update(state,url,replace) {
-    // The committed document URL only moves when the broker commits a navigation, so a same-origin URL is
-    // accepted and recorded with the entry but location stays where it is. Anything else is refused as in
-    // browsers: an address that does not parse, or one for another origin, is a SecurityError.
-    if (url !== undefined && url !== null) {
-      const target = origin(string(url));
-      if (target === null || target !== location.origin)
-        throw new DOMException('History URL must be a same-origin address', 'SecurityError');
-    }
-    const stored = clone(state);
+    // Consecutive updates resolve against the preceding entry even if the
+    // broker has not committed it to the visible address yet.
+    const input = url == null ? '' : string(url);
+    if (input.length > 8192) throw new DOMException('History URL too long', 'QuotaExceededError');
+    const previous = entries[position].url;
+    const target = input === '' ? previous : resolve(input,previous);
+    if (target === null)
+      throw new DOMException('History URL must be a same-origin address', 'SecurityError');
+    if (target.length > 8192) throw new DOMException('History URL too long', 'QuotaExceededError');
+    const stored = {...clone(state),url:target};
     let nextBytes = bytes + stored.bytes;
     if (replace) nextBytes -= entries[position].bytes;
     else for (let i = position + 1; i < entries.length; i++) nextBytes -= entries[i].bytes;
-    if (nextBytes > MAX_BYTES || (!replace && position + 1 >= MAX_ENTRIES))
+    const notify = !replace || target !== entries[position].url;
+    if (nextBytes > MAX_BYTES || (!replace && position + 1 >= MAX_ENTRIES)
+        || (notify && requests.length >= MAX_ENTRIES))
       throw new DOMException('History storage limit exceeded', 'QuotaExceededError');
     const snapshot = clone(stored.value).value;
     if (!replace) {
@@ -47,11 +59,12 @@
     define(entries,position,{value:stored,writable:true,enumerable:true,configurable:true});
     current = snapshot;
     bytes = nextBytes;
+    if(notify)append(requests,{kind:replace?'replace_state':'push_state',target,base:null});
   }
   function traverse(delta) {
     if (tasks.length >= MAX_TRAVERSALS)
       throw new DOMException('History traversal limit exceeded', 'QuotaExceededError');
-    define(tasks,tasks.length,{value:delta,writable:true,enumerable:true,configurable:true});
+    append(tasks,delta);
   }
   class History {
     constructor() { throw new TypeError('Illegal constructor'); }
@@ -77,17 +90,46 @@
   define(History.prototype,Symbol.toStringTag,{value:'History',configurable:true});
   define(PopStateEvent.prototype,Symbol.toStringTag,{value:'PopStateEvent',configurable:true});
   function tick() {
-    if (!tasks.length) return;
-    const delta = tasks[0];
-    for (let i = 1; i < tasks.length; i++) tasks[i-1] = tasks[i];
-    tasks.length--;
+    if (!tasks.length || requests.length) return;
+    const delta = shift(tasks);
     if (delta === 0) { reload(); return; }
     const next = position + delta;
     if (next < 0 || next >= entries.length) return;
-    const snapshot = clone(entries[next].value).value;
-    position = next;
-    current = snapshot;
-    dispatch(window,new PopStateEvent('popstate',{state:snapshot}));
+    append(requests,{kind:{traverse_state:{delta}},target:entries[next].url,base:null});
   }
-  return {History,PopStateEvent,history,tick,pending:() => tasks.length > 0};
+  function commit(parts,kind) {
+    if (kind==='push_state' || kind==='replace_state') {
+      adapters.commit(parts,true);
+      return;
+    }
+    if (typeof kind==='object' && kind.traverse_state) {
+      const delta=kind.traverse_state.delta, next=position+delta;
+      if (!delta || next<0 || next>=entries.length || entries[next].url!==parts.href)
+        throw new DOMException('Unknown history destination','SecurityError');
+      const snapshot=clone(entries[next].value).value;
+      const hash=adapters.commit(parts,true);
+      position=next;
+      current=snapshot;
+      dispatch(window,new PopStateEvent('popstate',{state:snapshot}));
+      if(hash)dispatch(window,hash);
+      return;
+    }
+    const hash=adapters.commit(parts);
+    if(!hash)return;
+    if(kind==='replace'){
+      entries[position].url=parts.href;
+    }else{
+      // Browser and script fragment changes share the same traversal order.
+      for(let i=position+1;i<entries.length;i++)bytes-=entries[i].bytes;
+      entries.length=position+1;
+      if(entries.length===MAX_ENTRIES)bytes-=shift(entries).bytes;
+      append(entries,{value:null,bytes:0,url:parts.href});
+      position=entries.length-1;
+      current=null;
+    }
+    dispatch(window,hash);
+  }
+  return {History,PopStateEvent,history,tick,commit,
+    takeNavigation:()=>requests.length?shift(requests):null,
+    pending:() => tasks.length > 0 || requests.length > 0};
 })

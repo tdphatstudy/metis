@@ -178,7 +178,7 @@ fn run(
         };
         let mut download = None;
         let mut video = None;
-        let navigation = matches!(r.task, Task::Load(_) | Task::Loaded(..));
+        let navigation = matches!(r.task, Task::Load(..) | Task::Loaded(..));
         let mut page_reply =
             |broker: &mut Broker, outcome: Outcome| -> Result<crate::protocol::Reply> {
                 let mut image = None;
@@ -218,7 +218,7 @@ fn run(
                 })
             };
         let result = match r.task {
-            Task::Load(ref progress) => {
+            Task::Load(ref progress, traversal) => {
                 transfers.cancel(r.id);
                 match broker.begin_load(
                     &r.url,
@@ -226,6 +226,7 @@ fn run(
                     r.height,
                     r.initiator.as_deref(),
                     r.submission.take(),
+                    traversal,
                 ) {
                     Ok(Load::Fetch(transfer)) => {
                         match transfers.dispatch(

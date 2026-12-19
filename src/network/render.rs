@@ -222,6 +222,7 @@ impl Broker {
         self.cache.insert(
             self.key,
             Cached {
+                history: Default::default(),
                 status,
                 request,
                 url: final_url.to_string(),

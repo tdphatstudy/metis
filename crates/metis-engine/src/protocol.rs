@@ -10,11 +10,22 @@ pub fn request_limit(mode: crate::limits::ResourceMode) -> usize {
     }
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum NavigationKind {
     Assign,
     Replace,
     Reload,
+    PushState,
+    ReplaceState,
+    TraverseState { delta: i8 },
+}
+impl NavigationKind {
+    pub fn history(self) -> bool {
+        matches!(
+            self,
+            Self::PushState | Self::ReplaceState | Self::TraverseState { .. }
+        )
+    }
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -25,6 +36,16 @@ pub struct NavigationRequest {
 }
 impl NavigationRequest {
     pub fn validate(&self) -> anyhow::Result<()> {
+        if self.kind.history() {
+            // A History request always names a complete destination. It must
+            // never be reinterpreted as a Location request or network load.
+            if self.base.is_some()
+                || LocationParts::new(&self.target)?.href != self.target
+                || matches!(self.kind, NavigationKind::TraverseState { delta } if delta == 0 || delta.unsigned_abs() > 31)
+            {
+                anyhow::bail!("Invalid history request");
+            }
+        }
         if self.target.len() > 8192
             || self
                 .base
@@ -448,6 +469,7 @@ pub enum Command<R = Box<RenderRequest>, S = String> {
         width: usize,
     },
     CommitLocation {
+        kind: NavigationKind,
         parts: Box<LocationParts>,
         width: usize,
     },

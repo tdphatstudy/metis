@@ -104,7 +104,7 @@ enum Mode {
     VideoView,
 }
 enum Task {
-    Load(loader::Progress),
+    Load(loader::Progress, Option<i8>),
     PreviewImage { token: u64 },
     PreviewVideo { token: u64 },
     ResizeImage { preview: Option<u64> },

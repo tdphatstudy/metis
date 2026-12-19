@@ -18,6 +18,13 @@ impl Session {
         })
     }
     pub fn commit_location(&mut self, parts: &crate::protocol::LocationParts) -> Result<()> {
+        self.commit_navigation(parts, crate::protocol::NavigationKind::Assign)
+    }
+    pub fn commit_navigation(
+        &mut self,
+        parts: &crate::protocol::LocationParts,
+        kind: crate::protocol::NavigationKind,
+    ) -> Result<()> {
         #[cfg(test)]
         let _test_vm = isolate_test_vm();
         parts.validate()?;
@@ -25,7 +32,7 @@ impl Session {
         self.context.with(|ctx| -> Result<_> {
             let bridge = self.bridge.clone().restore(&ctx)?;
             let commit: rquickjs::Function = bridge.get("commitLocation")?;
-            commit.call::<_, ()>((serde_json::to_string(parts)?,))?;
+            commit.call::<_, ()>((serde_json::to_string(parts)?, serde_json::to_string(&kind)?))?;
             for _ in 0..100 {
                 if !ctx.execute_pending_job() {
                     break;

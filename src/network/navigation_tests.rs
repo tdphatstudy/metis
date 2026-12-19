@@ -2,6 +2,7 @@ use super::*;
 use crate::protocol::{NavigationKind, NavigationRequest};
 fn cached() -> Cached {
     Cached {
+        history: Default::default(),
         status: reqwest::StatusCode::OK,
         request: RenderRequest {
             version: 1,
@@ -154,4 +155,83 @@ fn forged_navigation_cannot_bypass_disabled_scripts_csp_or_url_limits() {
     }
     page.request.csp = vec!["sandbox allow-scripts allow-same-origin".into()];
     assert!(Broker::navigation_target(&page, &request("/next", None)).is_ok());
+}
+
+#[test]
+fn history_is_an_absolute_same_origin_change_and_never_a_cross_origin_load() {
+    let mut page = cached();
+    let mut update = request("https://document.invalid/other?p=1#end", None);
+    for kind in [
+        NavigationKind::ReplaceState,
+        NavigationKind::PushState,
+        NavigationKind::TraverseState { delta: -1 },
+    ] {
+        update.kind = kind;
+        assert_eq!(
+            Broker::navigation_target(&page, &update).unwrap().as_str(),
+            update.target
+        );
+        let mut rejected = update.clone();
+        for bad in [
+            "../relative",
+            "https://user@document.invalid/",
+            "http://document.invalid/",
+            "https://other.invalid/",
+            "https://document.invalid:444/",
+            "javascript:void(0)",
+            "https://document.invalid/../escape",
+        ] {
+            rejected.target = bad.into();
+            assert!(
+                Broker::navigation_target(&page, &rejected).is_err(),
+                "{kind:?} {bad}"
+            );
+        }
+        rejected = update.clone();
+        rejected.base = Some("/assets/".into());
+        assert!(Broker::navigation_target(&page, &rejected).is_err());
+    }
+    for delta in [i8::MIN, -32, 0, 32, i8::MAX] {
+        update.kind = NavigationKind::TraverseState { delta };
+        assert!(update.validate().is_err());
+    }
+    update.kind = NavigationKind::PushState;
+    page.request.csp.push("sandbox allow-scripts".into());
+    assert!(Broker::navigation_target(&page, &update).is_err());
+    page.request.csp.clear();
+    page.request.javascript = false;
+    assert!(Broker::navigation_target(&page, &update).is_err());
+}
+
+#[test]
+fn document_history_checks_traversal_and_discards_forward_entries_on_a_branch() {
+    use crate::protocol::NavigationKind::{PushState, ReplaceState, TraverseState};
+    let initial = history::DocumentHistory::default();
+    assert!(initial
+        .updated("a", TraverseState { delta: -1 }, "a")
+        .is_err());
+    let stack = initial
+        .updated("a", PushState, "b")
+        .unwrap()
+        .updated("b", ReplaceState, "c")
+        .unwrap()
+        .updated("c", PushState, "d")
+        .unwrap();
+    assert!(stack
+        .updated("d", TraverseState { delta: -1 }, "b")
+        .is_err());
+    assert!(stack.updated("d", TraverseState { delta: 1 }, "c").is_err());
+    assert!(stack.updated("c", PushState, "a").is_err());
+    let back = stack
+        .updated("d", TraverseState { delta: -2 }, "a")
+        .unwrap();
+    assert!(back.matches(1, "c") && back.matches(2, "d"));
+    let mut branch = back.updated("a", PushState, "a").unwrap();
+    assert!(branch.matches(-1, "a"));
+    assert!(!branch.matches(1, "d"));
+    for _ in 2..32 {
+        branch = branch.updated("a", PushState, "a").unwrap();
+    }
+    assert!(branch.updated("a", PushState, "b").is_err());
+    assert!(branch.updated("a", NavigationKind::Assign, "b").is_ok());
 }

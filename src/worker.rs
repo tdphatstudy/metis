@@ -578,18 +578,23 @@ pub fn run(memory_mb: usize, mode: crate::limits::ResourceMode) -> Result<()> {
                     import_targets = metis_engine::css_import::targets(&css);
                     Ok((None, false))
                 }
-                Command::CommitLocation { parts, width } => {
+                Command::CommitLocation { kind, parts, width } => {
                     let doc = document.as_mut().context("No active document")?;
                     parts.validate()?;
                     let mut old = url::Url::parse(&doc.request.base_url)?;
                     let mut next = url::Url::parse(&parts.href)?;
                     old.set_fragment(None);
                     next.set_fragment(None);
-                    if old != next {
+                    if old.origin() != next.origin()
+                        || kind == crate::protocol::NavigationKind::Reload
+                        || (!kind.history() && old != next)
+                    {
                         bail!("Location commit changes the document");
                     }
                     if let Some(vm) = &mut doc.vm {
-                        vm.commit_location(&parts)?;
+                        vm.commit_navigation(&parts, kind)?;
+                    } else if kind.history() {
+                        bail!("History needs a live document");
                     }
                     doc.request.base_url = parts.href;
                     Ok((doc.page(width, false)?, false))

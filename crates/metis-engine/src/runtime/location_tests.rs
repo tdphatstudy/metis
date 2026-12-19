@@ -202,8 +202,23 @@ fn state_history_clones_entries_and_traverses_asynchronously() {
     let mut session = Session::new(source, &Default::default()).unwrap();
     assert!(session.warnings.is_empty(), "{:?}", session.warnings);
     assert!(session.has_timers().unwrap());
-    session.tick(0).unwrap();
-    session.tick(1).unwrap();
+    use crate::protocol::NavigationKind::{PushState, TraverseState};
+    for (i, expected) in [
+        PushState,
+        TraverseState { delta: -1 },
+        TraverseState { delta: 1 },
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        if i > 0 {
+            session.tick((i - 1) as u32).unwrap();
+        }
+        let request = session.take_navigation().unwrap().unwrap();
+        assert_eq!(request.kind, expected);
+        let parts = crate::protocol::LocationParts::new(&request.target).unwrap();
+        session.commit_navigation(&parts, request.kind).unwrap();
+    }
     assert!(crate::engine::render(&session.snapshot().unwrap(), 80)
         .unwrap()
         .text()
@@ -234,4 +249,74 @@ fn history_accepts_same_origin_urls_without_moving_the_committed_location() {
         .unwrap()
         .text();
     assert!(text.contains("RESULT 5 5 true"), "{text}");
+}
+
+#[test]
+fn url_state_changes_queue_in_order_and_wait_for_committed_metadata() {
+    use crate::protocol::{LocationParts, NavigationKind};
+    let mut session = Session::new_policy(
+        br#"
+      <p id='msg'>pending</p><script>
+      const out=document.getElementById('msg');
+      function fail(){throw new Error('unexpected history state')}
+      history.pushState({page:'a'},'','folder/a');
+      history.replaceState({page:'b'},'','b?x=2#done');
+      if(location.pathname!=='/start' || history.state.page!=='b')fail();
+      function reject(value,expected){
+        try{history.pushState({},'',value);fail();}catch(e){if(e.name!==expected)throw e;}
+      }
+      reject('http://fixture.invalid/','SecurityError');
+      reject('https://user@fixture.invalid/','SecurityError');
+      reject('https://fixture.invalid:4000/','SecurityError');
+      reject('javascript:1','SecurityError');
+      reject('blob:https://fixture.invalid/a','SecurityError');
+      reject('/'+ 'x'.repeat(8192),'QuotaExceededError');
+      if(history.length!==2 || history.state.page!=='b')fail();
+      onhashchange=()=>out.textContent='unexpected hash';
+      setTimeout(()=>{out.textContent+=' '+location.pathname+location.search+location.hash;},1);
+      </script>"#,
+        &Default::default(),
+        "https://fixture.invalid/start",
+        &[],
+        &Default::default(),
+    )
+    .unwrap();
+    assert!(session.warnings.is_empty(), "{:?}", session.warnings);
+    for (kind, target) in [
+        (
+            NavigationKind::PushState,
+            "https://fixture.invalid/folder/a",
+        ),
+        (
+            NavigationKind::ReplaceState,
+            "https://fixture.invalid/folder/b?x=2#done",
+        ),
+    ] {
+        let request = session.take_navigation().unwrap().unwrap();
+        assert_eq!(request.kind, kind);
+        assert_eq!(request.target, target);
+        assert!(request.base.is_none());
+        session
+            .commit_navigation(&LocationParts::new(target).unwrap(), kind)
+            .unwrap();
+    }
+    assert!(session.take_navigation().unwrap().is_none());
+    assert!(session
+        .commit_navigation(
+            &LocationParts::new("https://other.invalid/").unwrap(),
+            NavigationKind::ReplaceState
+        )
+        .is_err());
+    assert!(session
+        .commit_navigation(
+            &LocationParts::new("https://fixture.invalid/other").unwrap(),
+            NavigationKind::TraverseState { delta: -1 }
+        )
+        .is_err());
+    session.tick(1).unwrap();
+    assert!(session.warnings.is_empty(), "{:?}", session.warnings);
+    assert!(crate::engine::render(&session.snapshot().unwrap(), 80)
+        .unwrap()
+        .text()
+        .contains("pending /folder/b?x=2#done"));
 }
