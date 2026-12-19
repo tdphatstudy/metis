@@ -477,7 +477,11 @@
     defaultPassive:(type,target)=>['touchstart','touchmove','wheel','mousewheel'].includes(type) && (target===globalThis || target instanceof Node && [9].includes(target.nodeType) || target instanceof Node && ['html','body'].includes(target.tag))
   });
   const {Event,CustomEvent,EventTarget,UIEvent,MouseEvent}=events;
-  const cloneMessage=messageCloneFactory(DOMException,{isPlatform:value=>value===globalThis || ids.has(value) || exceptions.has(value) || events.isPlatform(value)});
+  const platformPrototypes=new PrivateWeakSet();
+  const cloneMessage=messageCloneFactory(DOMException,{
+    isPlatform:value=>value===globalThis || ids.has(value) || exceptions.has(value) || events.isPlatform(value),
+    isPlatformPrototype:value=>platformPrototypes.has(value),
+  });
   messaging=messagingFactory(DOMException,events,cloneMessage);
   const media=mediaFactory(DOMException,events,viewportColumns,viewportRows);
   const mutations=mutationFactory(DOMException,observerMultiplier,{isNode:node=>ids.has(node),parent:parentOf,reportError:events.reportError});
@@ -2379,6 +2383,14 @@
       return true;
     }
     return false;
+  }
+  // Record built-in prototypes before the first page script. A class instance
+  // can be copied as data, but an unsupported built-in must not become {}.
+  for(const name of Object.getOwnPropertyNames(globalThis)){
+    const type=Object.getOwnPropertyDescriptor(globalThis,name)?.value;
+    if(typeof type!=='function' || type===Object)continue;
+    const prototype=Object.getOwnPropertyDescriptor(type,'prototype')?.value;
+    if(prototype && typeof prototype==='object')platformPrototypes.add(prototype);
   }
   let outboundScriptHttp=null;
   // What a blank frame shares with this window, taken before page scripts can replace it.

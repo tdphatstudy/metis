@@ -137,7 +137,11 @@ fn invalid_or_oversized_messages_and_unsupported_transfers_fail_without_enqueuin
       reject(()=>port.postMessage(1,[port]),'DataCloneError');reject(()=>port.postMessage(1,[buffer,buffer]),'DataCloneError');reject(()=>port.postMessage(buffer,[buffer]),'NotSupportedError');check(buffer.byteLength===8,'unsupported transfer does not detach');
       reject(()=>port.postMessage('x'.repeat(140000)),'QuotaExceededError');reject(()=>port.postMessage(new RegExp('a'.repeat(131100))),'QuotaExceededError');reject(()=>port.postMessage(new Array(5000)),'QuotaExceededError');
       let deep={};for(let index=0;index<70;index++)deep={next:deep};reject(()=>port.postMessage(deep),'QuotaExceededError');
-      class Unsupported{}reject(()=>port.postMessage(new Unsupported()),'NotSupportedError');
+      class Unsupported extends WeakMap{}
+      for(const value of [new Unsupported(),new WeakSet(),new Blob(),Promise.resolve('ok')])
+        reject(()=>port.postMessage(value),'NotSupportedError');
+      class HasCallback {constructor(){this.callback=()=>42;}}
+      reject(()=>port.postMessage(new HasCallback()),'DataCloneError');
       reject(()=>port.postMessage({get value(){throw new SyntaxError('getter');}}),'SyntaxError');
       port.postMessage('valid');
     "#,
@@ -286,4 +290,43 @@ fn window_post_message_delivers_a_task_with_the_documents_origin_and_honours_the
         "{rendered}"
     );
     assert!(!rendered.contains("other"), "{rendered}");
+}
+
+#[test]
+fn application_state_is_copied_as_plain_data_without_the_prototype() {
+    let mut s = session(
+        r#"
+      class Route {
+        constructor(){this.title='read';this.meta={id:3};this.self=this;}
+        method(){throw Error('method called');}
+        get inherited(){throw Error('prototype getter called');}
+      }
+      Object.defineProperty(Route.prototype,'constructor',{get(){throw Error('constructor read');}});
+      const route=new Route();
+      Object.defineProperty(route,'hidden',{value:()=>0});
+      Object.defineProperty(route,'__proto__',{value:{token:1},enumerable:true});
+      function verify(copy){
+        check(Object.getPrototypeOf(copy)===Object.prototype && copy.method===undefined && copy.inherited===undefined,'plain data');
+        check(copy!==route && copy.self===copy && copy.title==='read' && copy.meta.id===3 && copy.hidden===undefined,'independent graph');
+        check(copy.__proto__.token===1 && copy.token===undefined,'own proto key');
+      }
+      verify(structuredClone(route));
+      history.replaceState(route,'');
+      const channel=new MessageChannel();
+      channel.port1.onmessage=e=>{
+        verify(e.data);
+        document.getElementById('result').textContent='Copied application route';
+      };
+      channel.port2.postMessage(route);
+      route.meta.id=4;route.title='write';
+      verify(history.state);
+      let deep={};for(let i=0;i<68;i++)deep=Object.create(deep);
+      reject(()=>structuredClone(deep),'QuotaExceededError');
+      reject(()=>history.replaceState({bad:document.body},''),'DataCloneError');
+      verify(history.state);
+        "#,
+    );
+    s.tick(1).unwrap();
+    clean(&s);
+    assert!(text(&s).contains("Copied application route"));
 }

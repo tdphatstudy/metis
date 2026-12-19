@@ -40,7 +40,7 @@
       const cached=apply(weakGet,seen,[value]);if(cached!==undefined)return cached;
       if(adapters.isPlatform(value))failure('Platform object cannot be cloned');
       if(++objects>4096)quota();charge(32);
-      const prototype=proto(value);let result;
+      const prototype=proto(value);let result,record=false;
       if(isArray(value)){
         const length=value.length;if(!integer(length) || length<0 || length>4096)quota();charge(length*8);
         result=new NativeArray(length);
@@ -74,9 +74,19 @@
           if(prototype!==viewPrototype)throw new DOMException('Message view subclass is unsupported','NotSupportedError');
           result=new NativeView(copy(apply(viewBuffer,value,[]),depth+1),apply(viewOffset,value,[]),apply(viewLength,value,[]));
         }
-      }else throw new DOMException('Message object type is outside the supported clone subset','NotSupportedError');
+      }else{
+        // Only own enumerable data survives. Never read a class constructor,
+        // invoke its methods or install its prototype on the receiver.
+        let hops=0;
+        for(let base=prototype;base!==null && base!==objectPrototype;base=proto(base)){
+          if(++hops>64 || ++steps>65536)quota();
+          if(adapters.isPlatformPrototype(base))
+            throw new DOMException('Message object type is outside the supported clone subset','NotSupportedError');
+        }
+        record=true;result=create(objectPrototype);
+      }
       apply(weakSet,seen,[value,result]);
-      if(prototype===objectPrototype || prototype===null || isArray(value)){
+      if(record || prototype===objectPrototype || prototype===null || isArray(value)){
         const names=keys(value);
         for(let index=0;index<names.length;index++){
           const name=names[index];charge(name.length*2+8);
