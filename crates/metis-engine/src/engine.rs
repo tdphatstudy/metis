@@ -207,6 +207,8 @@ struct Layout {
     space: bool,
     visited: usize,
     visible_glyphs: usize,
+    // Unlike the source list this counts visible players without a URL too.
+    video_labels: usize,
     painting: bool,
     sheet: std::rc::Rc<scopes::Sheets>,
     style: TextStyle,
@@ -356,6 +358,9 @@ impl Layout {
             self.normal(" | ")?;
         }
         if tag == "video" {
+            if !style.invisible {
+                self.video_labels += 1;
+            }
             let sources = if let Some(source) = el.attr("src") {
                 vec![source]
             } else {
@@ -527,6 +532,7 @@ impl Layout {
             bail!("DOM complexity limit exceeded");
         }
         let mut block = false;
+        let previous_videos = self.video_labels;
         let mut marker_joined = false;
         let old_left = self.left;
         let old_width = self.width;
@@ -811,8 +817,16 @@ impl Layout {
                     );
                 }
                 let used = self.page.lines.len().saturating_sub(content_start);
-                for _ in used..height {
-                    self.flush()?;
+                // A player commonly reserves a pixel rectangle on an outer
+                // wrapper. The terminal already painted its label and controls.
+                // Discard only excess height, before positioning backgrounds,
+                // borders and links. Keep intentional short gaps and text boxes.
+                let video_space = self.video_labels != previous_videos
+                    && height.saturating_sub(used) > postprocess::BLANK_RUN_LIMIT;
+                if !video_space {
+                    for _ in used..height {
+                        self.flush()?;
+                    }
                 }
             }
             for _ in 0..padding[2] + border_cells[2] {

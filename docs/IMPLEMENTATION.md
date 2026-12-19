@@ -66,19 +66,19 @@ the requests they make while running, and `run --js` scores the DOM after the
 engine's own QuickJS ran them (baseline keys `SITE@js`). When the initial view has
 numbered disclosures the harness measures that view separately (`SITE@live` or
 `SITE@live@js`) and replays the same snapshot in static mode for the existing
-word-count comparison. Pages that need live data
-(YouTube, Algolia) still render empty offline, so their JS baselines prove little.
+word-count comparison. A shell can still be empty offline (for example the static Algolia fixture).
+A non-empty snapshot cannot prove that navigation or playback works.
 The metrics catch symptoms, not whether text sits in the right place. This is supporting evidence, not v0.1 acceptance evidence.
 
 ## Open evidence since the alpha
 
-Checked on 2026-12-18. None of this changes the status of the alpha requirements above.
+Checked on 2026-12-19. None of this changes the status of the alpha requirements above.
 
 - The release evidence binds to the alpha binary. Current source has no new release artifacts and no distro, console VM or transport evidence.
 - Google search results remain blocked; see [Google search](#google-search) below.
 - YouTube browsing and playback remain open. See [EXPERIENCE_UPGRADE.md](EXPERIENCE_UPGRADE.md). `tests/live_pages.py youtube` showed a result on this date; playback was not probed.
-- Render corpus, 41 locally cached sites: the static run passes. The script run fails on `youtube@js` only (blank rows 19% to 25%, seven more rows around the player). It starts at `54bd694`, which added media state properties such as `paused`, `duration` and `videoWidth`; the page's player then reserves a taller box. The baseline is unchanged. The corpus holds captured third-party pages, so CI does not run it.
-- The YouTube masthead search box is still built more than once. See [the log](DEVELOPMENT_LOG.md).
+- The 41-site static and script-enabled corpus runs both pass with unchanged baselines at 120 columns. In the cached watch page, discarding excess height reserved for the compact video label brought the blank-row share from 25% to 19% with all 433 words retained. No claim is made about playback.
+- The watch-page snapshot after 40 ticks contains one search component, one input wrapper and one search form. Earlier [observations](DEVELOPMENT_LOG.md#youtube-masthead-search-box-built-more-than-once-still-open) of repeated construction during attachment remain distinct from the final visible state. No reference-browser lifecycle comparison has been made.
 - DNS rebinding has no end-to-end negative test over a public document.
 - Reader view is a development feature outside the v0.1 contract. Its evidence is the worker and browser unit tests and `tests/modern_web.py`. It recognises only a visible `main` landmark or a single article.
 

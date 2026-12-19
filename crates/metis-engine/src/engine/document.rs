@@ -319,6 +319,7 @@ pub fn render_parsed_view(
         space: false,
         visited: 0,
         visible_glyphs: 0,
+        video_labels: 0,
         painting: true,
         sheet: std::rc::Rc::new(sheet),
         style: TextStyle::default(),

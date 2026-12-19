@@ -42,6 +42,39 @@ fn replaced_elements_do_not_pad_their_box_out_to_the_css_height() {
     assert!(rows >= 6, "{rows}");
 }
 #[test]
+fn player_wrappers_collapse_only_the_unused_height_of_visible_video() {
+    for source in ["", "src='/movie.webm'"] {
+        for columns in [40, 80, 120] {
+            let html = format!(
+                r#"<main style="width:640px;height:360px;background:navy">
+                <div><div><video {source}></video></div></div>
+                <p>Playback controls</p></main>
+                <h2>Transcript</h2><a href="/captions">Captions</a>"#
+            );
+            let page = render(html.as_bytes(), columns).unwrap();
+            assert!(page.lines[0].contains("[video]"), "{:?}", page.lines);
+            assert_eq!(page.lines[1].trim(), "Playback controls");
+            assert_eq!(page.backgrounds[0].height, 2);
+            assert_eq!(page.headings, [2]);
+            assert_eq!(page.links[0].line, 3);
+            assert_eq!(page.videos.len(), usize::from(!source.is_empty()));
+            page.validate().unwrap();
+        }
+    }
+    for other in [
+        "<video hidden></video>",
+        "<video style='visibility:hidden'></video>",
+        "",
+    ] {
+        let html = format!(
+            "<video></video><div style='height:360px;background:navy'>{other}Article</div><p>After</p>"
+        );
+        let page = render(html.as_bytes(), 80).unwrap();
+        assert_eq!(page.backgrounds[0].height, 8, "{other}");
+    }
+}
+
+#[test]
 fn an_empty_icon_anchor_repeating_the_previous_link_gets_no_marker_of_its_own() {
     let html = "<figure><a href=\"/file\" title=\"Play video\"><span></span></a>\
         <a href=\"/file\"></a><figcaption>caption text</figcaption></figure>";
