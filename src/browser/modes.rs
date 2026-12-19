@@ -532,6 +532,21 @@ impl<'a> App<'a> {
                         crate::input::backspace(&mut self.input);
                     }
                 }
+                KeyCode::Enter | KeyCode::Char('O') if self.mode == Mode::Hints => {
+                    match self
+                        .input
+                        .parse::<usize>()
+                        .ok()
+                        .and_then(|n| n.checked_sub(1))
+                    {
+                        Some(index) if k.key.code == KeyCode::Char('O') => {
+                            self.open_new = Some(index)
+                        }
+                        Some(index) => self.activation = Some(index),
+                        None => self.status = "Enter a valid link number".into(),
+                    }
+                    self.mode = Mode::Browse;
+                }
                 KeyCode::Char(c) if !k.ctrl && !k.alt => {
                     if self.mode == Mode::Address {
                         if std::mem::take(&mut self.address_selected) {
@@ -548,18 +563,7 @@ impl<'a> App<'a> {
                     }
                 }
                 KeyCode::Enter => {
-                    if self.mode == Mode::Hints {
-                        match self
-                            .input
-                            .parse::<usize>()
-                            .ok()
-                            .and_then(|n| n.checked_sub(1))
-                        {
-                            Some(index) => self.activation = Some(index),
-                            None => self.status = "Enter a valid link number".into(),
-                        };
-                        self.mode = Mode::Browse;
-                    } else if self.mode == Mode::SettingValue {
+                    if self.mode == Mode::SettingValue {
                         let mut candidate = self.settings.clone();
                         if self.setting_index == 0 {
                             candidate.homepage = self.input.clone();

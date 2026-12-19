@@ -356,7 +356,7 @@ impl<'a> App<'a> {
                     }
                 }
                 Some(_) => self.status = "Only plain links open in a new tab.".into(),
-                None => {}
+                None => self.status = "Link number is not on this page".into(),
             }
         }
         if let Some(index) = self.activation.take() {

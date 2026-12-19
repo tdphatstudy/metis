@@ -337,7 +337,7 @@ impl<'a> App<'a> {
                 .unwrap_or_default();
             f.render_widget(
                 Paragraph::new(if self.mode == Mode::Hints {
-                    format!("Open link number: {}\nEnter opens | Esc cancels", self.input)
+                    format!("Open link number: {}\nEnter opens | O new tab | Esc cancels", self.input)
                 } else if self.mode == Mode::Find {
                     format!("Find: {}\nEnter searches | Esc cancels", self.input)
                 } else if self.mode == Mode::History {

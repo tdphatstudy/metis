@@ -288,9 +288,24 @@ def main():
             session.wait_until(lambda: '2:' not in session.screen_lines()[0], 10, 'opened tab closed')
             session.wait_for('Hello Metis')
 
+            # The numeric shortcut never activates the previously focused link.
+            session.send(b'12')
+            session.wait_for('O new tab')
+            session.send(b'O')
+            session.wait_for('Target page 11 opened')
+            session.wait_loaded(url + 'p11')
+            session.send(b'\x17')
+            session.wait_for('Hello Metis')
+            session.send(b'9999O')
+            session.wait_for('Link number is not on this page')
+            assert '2:' not in session.screen_lines()[0]
+
             # A form control is not a link: O refuses it and opens nothing.
             session.send(('\x0c' + url + 'form\r').encode())
             session.wait_for('Search the fixture')
+            session.send(b'1O')
+            session.wait_for('Only plain links open in a new tab')
+            assert '2:' not in session.screen_lines()[0]
             session.send(b'\t')
             session.send(b'O')
             session.wait_for('Only plain links open in a new tab')
