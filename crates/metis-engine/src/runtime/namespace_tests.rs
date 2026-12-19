@@ -233,3 +233,32 @@ fn namespaced_attributes_survive_parsing_and_cloning() {
         .links
         .is_empty());
 }
+
+#[test]
+fn element_properties_do_not_throw_during_non_element_ancestor_walks() {
+    verify(
+        r#"<main id="container"><span id="start" class="part">text</span></main><svg id="icon"></svg>"#,
+        r#"
+        const start=document.getElementById('start'),text=start.firstChild;
+        const names=[];
+        for(let node=text;node;node=node.parentNode)if(node.id)names.push(node.id);
+        check(names.join(',')==='start,container','read through document boundary');
+        for(const node of [document,document.createDocumentFragment(),text,document.createComment('')]){
+          for(const key of ['id','className','tagName','style','innerText']){
+            check(!(key in node) && node[key]===undefined,key+' is absent on '+node.nodeName);
+          }
+        }
+        for(const key of ['id','className','tagName','style']){
+          const descriptor=Object.getOwnPropertyDescriptor(Element.prototype,key);
+          reject(()=>descriptor.get.call(document),'TypeError');
+          if(descriptor.set)reject(()=>descriptor.set.call(text,'ignored'),'TypeError');
+        }
+        const icon=document.getElementById('icon');
+        check(start.innerText==='text' && start.className==='part' && start.tagName==='SPAN','HTML properties');
+        icon.className.baseVal='glyph';icon.style.color='red';
+        check(icon.className.baseVal==='glyph' && icon.tagName==='svg' && icon.style.color==='red','SVG properties');
+        start.id='changed';start.className='updated';start.innerText='new';
+        check(document.getElementById('changed')===start && start.classList.contains('updated') && start.textContent==='new','reflected properties');
+        "#,
+    );
+}

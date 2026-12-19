@@ -530,7 +530,6 @@
     get baseURI(){nodeCheck(this);return baseAddress(nodeDocument(this));}
     constructor(){throw new TypeError('Illegal constructor');}
     get nodeType() { return nodeTypes[this.tag] ?? (this.tag.startsWith('#')?0:1); }
-    get tagName() { if(this.nodeType!==1)return undefined;const data=elementName(this),name=data.prefix===null?data.localName:data.prefix+':'+data.localName;return data.namespaceURI===HTML_NS && documents.get(owners.get(this))?.html?name.toUpperCase():name; }
     get nodeName() { return this.nodeType===1?this.tagName:this.nodeType===10?this.text:this.nodeType===7?this.target:this.tag; }
     get childNodes(){nodeCheck(this);return childrenOf(this);}
     get firstChild() { return childrenOf(this)[0] || null; }
@@ -578,12 +577,6 @@
       if(childrenOf(this).length)replaceAll(this,text);
       else if(text)insertInternal(this,text,null,false,false);
     }
-    get innerText() { return this.textContent; }
-    set innerText(value) { this.textContent=value; }
-    get id() { elementName(this);return this.attrs.id ?? ''; }
-    set id(value) { this.setAttribute('id',value); }
-    get className() { elementName(this);return this.attrs.class ?? ''; }
-    set className(value) { this.setAttribute('class',value); }
     get value() {
       if(this.tag==='textarea')return this.textContent;
       if(this.tag==='option')return optionValue(this);
@@ -659,8 +652,6 @@
       const node=convertNodes(values,nodeDocument(this));
       if(parentOf(this)===parent)apply(replaceNode,parent,[node,this]);else insertInternal(parent,node,next);
     }
-    get style() { return styles.getStyle(this); }
-    set style(value) { styles.getStyle(this).cssText = value; }
     toJSON() {
       const name=elementNames.get(this);
       return {node_id:ids.get(this),tag:this.tag,namespace:name?.namespaceURI ?? null,prefix:name?.prefix ?? null,text:name?'':this.text,attrs:this.attrs,children:childrenOf(this),template_content:this.tag==='template'?templates.get(this):undefined};
@@ -723,6 +714,13 @@
     const metadata=attributeNamespaces.get(element);if(metadata)delete metadata[name];
   }
   class Element extends Node {
+    get tagName() { const data=elementName(this),name=data.prefix===null?data.localName:data.prefix+':'+data.localName;return data.namespaceURI===HTML_NS && documents.get(owners.get(this))?.html?name.toUpperCase():name; }
+    get id() { elementName(this);return this.attrs.id ?? ''; }
+    set id(value) { elementName(this);this.setAttribute('id',value); }
+    get className() { elementName(this);return this.attrs.class ?? ''; }
+    set className(value) { elementName(this);this.setAttribute('class',value); }
+    get style() { elementName(this);return styles.getStyle(this); }
+    set style(value) { elementName(this);styles.getStyle(this).cssText = value; }
     get attributes(){elementName(this);return listAttributes(this);}
     get classList(){elementName(this);return classTokens(this);}
     constructor(){throw new TypeError('Illegal constructor');}
@@ -836,7 +834,11 @@
     getElementsByTagName(tag){elementName(this);if(!arguments.length)throw new TypeError('getElementsByTagName requires a name');return elementsByTag(this,tag);}
     getElementsByClassName(value){elementName(this);if(!arguments.length)throw new TypeError('getElementsByClassName requires names');return elementsByClass(this,value);}
   }
-  class HTMLElement extends Element {constructor(){return customs.constructElement(new.target);}}
+  class HTMLElement extends Element {
+    constructor(){return customs.constructElement(new.target);}
+    get innerText() { elementName(this);return this.textContent; }
+    set innerText(value) { elementName(this);this.textContent=value; }
+  }
   class HTMLTemplateElement extends HTMLElement {
     constructor(){throw new TypeError('Illegal constructor');}
     get content(){const content=templates.get(this);if(!content)throw new TypeError('Illegal HTMLTemplateElement invocation');return content;}
