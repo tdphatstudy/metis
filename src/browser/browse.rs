@@ -9,7 +9,16 @@ impl<'a> App<'a> {
         let (_, _, place) = self.video_context(k.key.code);
         let tab_count = self.tabs.len();
         let t = &mut self.tabs[self.active];
-        if let Some(video) = &mut t.video {
+        // The address already belongs to the new navigation. Never invoke
+        // actions, submit fields or resolve links from the old document under it.
+        let browser_key = matches!(
+            k.key.code,
+            KeyCode::Char('q' | 'o' | 'r' | 'E' | 'h' | 'H' | 'B' | 's' | '?' | 'y')
+        ) || (k.alt && matches!(k.key.code, KeyCode::Left | KeyCode::Right));
+        if t.loading.is_some() && !browser_key {
+            return Ok(Flow::Next);
+        }
+        if let Some(video) = t.video.as_mut().filter(|_| t.loading.is_none()) {
             match k.key.code {
                 KeyCode::Char(' ') => {
                     video.toggle();

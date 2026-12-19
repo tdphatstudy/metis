@@ -45,6 +45,9 @@ class Handler(BaseHTTPRequestHandler):
                 self.wfile.write(data)
                 sent.set()
             return
+        elif path == '/previous':
+            title = 'Previous title'
+            body = '<a href="/forbidden-stale">Previous link</a><form><input name="old"></form>'
         elif path == '/obsolete':
             started.set()
             if release.wait(12):
@@ -177,8 +180,16 @@ try:
             if args.module_only:
                 visit('/module-only', 'Location module verified under CSP')
             else:
+                visit('/previous', 'Previous link')
                 session.send(('\x0c' + base + '/held\r').encode())
                 assert started.wait(5), 'slow body did not start'
+                session.wait_for('Fetching page')
+                assert 'Previous' not in session.screen_text()
+                session.send(b'f1\rO\x1b[19~')
+                session.wait_for('Waiting for the new page')
+                session.send(b'\x1b')
+                session.wait_for('Opening 127.0.0.1')
+                assert not any(path == '/forbidden-stale' for path, _ in server.requests)
                 session.send(b'\x14')
                 session.wait_for('Welcome to Metis')
                 session.send((base + '/foreground\r').encode())

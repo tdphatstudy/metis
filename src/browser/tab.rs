@@ -18,7 +18,7 @@ pub(super) struct Tab {
     pub(super) link: usize,
     pub(super) history: Vec<String>,
     pub(super) position: usize,
-    pub(super) loading: bool,
+    pub(super) loading: Option<loader::Progress>,
     pub(super) busy: bool,
     pub(super) outstanding: usize,
     pub(super) reflow: Option<usize>,
@@ -102,7 +102,7 @@ impl Tab {
         if history_index.is_none() {
             return false;
         }
-        if url == self.url && !self.loading {
+        if url == self.url && self.loading.is_none() {
             return self.page.reader;
         }
         self.left_at
@@ -129,7 +129,12 @@ impl Tab {
             ..Self::default()
         };
     }
-    pub(super) fn navigate(&mut self, url: String, history_index: Option<usize>) {
+    pub(super) fn navigate(
+        &mut self,
+        url: String,
+        history_index: Option<usize>,
+        progress: loader::Progress,
+    ) {
         if self.before_navigation.is_none() {
             self.remember_position();
             self.before_navigation = Some(Navigation {
@@ -157,7 +162,7 @@ impl Tab {
             video.pause();
         }
         self.generation += 1;
-        self.loading = true;
+        self.loading = Some(progress);
     }
     pub(super) fn accept(
         &mut self,
@@ -167,7 +172,7 @@ impl Tab {
         if self.generation != generation {
             return false;
         }
-        self.loading = false;
+        self.loading = None;
         self.before_navigation = None;
         self.full_view = None;
         self.heading = None;

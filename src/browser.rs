@@ -104,13 +104,13 @@ enum Mode {
     VideoView,
 }
 enum Task {
-    Load,
+    Load(loader::Progress),
     PreviewImage { token: u64 },
     PreviewVideo { token: u64 },
     ResizeImage { preview: Option<u64> },
     Worker(crate::protocol::Command),
     Activate { closed: Option<u64> },
-    Loaded(Box<Result<crate::network::Document>>),
+    Loaded(Box<Result<crate::network::Document>>, loader::Progress),
 }
 /// A queued navigation owns all its context. Consuming or rejecting the target
 /// must also consume its initiator, history position and any form data.
@@ -214,7 +214,9 @@ fn tab_labels(tabs: &[Tab], active: usize, spinner: &str) -> Vec<String> {
     tabs.iter()
         .enumerate()
         .map(|(i, t)| {
-            let title = if !t.page.title.is_empty() {
+            let title = if t.loading.is_some() {
+                "Loading"
+            } else if !t.page.title.is_empty() {
                 t.page.title.as_str()
             } else if t.url.is_empty() {
                 "New tab"
@@ -226,7 +228,7 @@ fn tab_labels(tabs: &[Tab], active: usize, spinner: &str) -> Vec<String> {
                 if i == active { "> " } else { "" },
                 i + 1,
                 title,
-                if t.loading { spinner } else { "" }
+                if t.loading.is_some() { spinner } else { "" }
             )
         })
         .collect()
@@ -278,7 +280,7 @@ fn send_command(
     command: crate::protocol::Command,
     after: Option<After>,
 ) -> bool {
-    if tab.loading
+    if tab.loading.is_some()
         || (tab.busy
             && matches!(
                 command,

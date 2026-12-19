@@ -15,7 +15,12 @@ impl<'a> App<'a> {
             self.tabs[self.active].clamp_horizontal(terminal.size()?.width);
         }
         let t = &self.tabs[self.active];
-        crate::terminal::set_title(&view::window_title(&t.page.title, &t.url));
+        let title = if t.loading.is_some() {
+            "Loading"
+        } else {
+            &t.page.title
+        };
+        crate::terminal::set_title(&view::window_title(title, &t.url));
         terminal.draw(|f| {
             let base = match self.settings.theme {
                 crate::config::Theme::Dark => Style::default().fg(Color::White).bg(Color::Black),
@@ -83,6 +88,8 @@ impl<'a> App<'a> {
                             self.capacity_label,
                             if self.mode == Mode::Address {
                                 "Address — Enter opens"
+                            } else if t.loading.is_some() {
+                                "Opening page"
                             } else {
                                 "Ctrl+L address"
                             }
@@ -102,52 +109,61 @@ impl<'a> App<'a> {
             } else {
                 crate::terminal::Depth::TrueColor
             };
-            let mut canvas = Style::default();
-            let (canvas_fg, canvas_bg) = canvas_colors(&t.page);
-            if let Some(c) = canvas_fg.and_then(|c| paint_depth.color(c)) {
-                canvas = canvas.fg(c);
-            }
-            if let Some(c) = canvas_bg.and_then(|c| paint_depth.color(c)) {
-                canvas = canvas.bg(c);
-            }
-            f.render_widget(Block::default().style(canvas),areas[2]);
-            let mut foreground=canvas;foreground.bg=None;
             page_area = areas[2];
             viewport = Viewport::new(&t.page, page_area.height, t.scroll);
-            for (offset, height, scroll) in viewport.regions() {
-                let region = ratatui::layout::Rect { y: page_area.y + offset, height, ..page_area };
-                if region.height == 0 {
-                    continue;
+            if t.loading.is_some() {
+                // The old document still backs a possible attachment rollback.
+                // Do not paint it under a different address.
+                let host = url::Url::parse(&t.url).ok().and_then(|url| url.host_str().map(str::to_owned));
+                let label = format!("Opening {}",host.as_deref().unwrap_or("page"));
+                let center = ratatui::layout::Rect { y: page_area.y + page_area.height / 2, height: page_area.height.min(1), ..page_area };
+                f.render_widget(Paragraph::new(label).centered().style(base.add_modifier(Modifier::BOLD)), center);
+            } else {
+                let mut canvas = Style::default();
+                let (canvas_fg, canvas_bg) = canvas_colors(&t.page);
+                if let Some(c) = canvas_fg.and_then(|c| paint_depth.color(c)) {
+                    canvas = canvas.fg(c);
                 }
-                f.render_widget(crate::page_background::Backgrounds{paints:&t.page.backgrounds,scroll,horizontal:t.horizontal as usize,depth:paint_depth},region);
-                f.render_widget(
-                    Paragraph::new(visible_lines(
-                        &t.page,
-                        scroll,
-                        region.height as usize,
-                        paint_depth,
-                        if self.mode == Mode::Browse && t.image.is_none() { view::marker(&t.page, t.link) } else { None },
-                        if self.mode == Mode::Browse && t.image.is_none() { t.search.query.as_str() } else { "" },
-                    ))
-                    .style(foreground)
-                    .scroll((0, t.horizontal)),
-                    region,
-                );
-                f.render_widget(crate::page_background::Borders{paints:&t.page.borders,scroll,horizontal:t.horizontal as usize,depth:paint_depth,ascii:self.settings.ascii_borders||crate::chrome::ascii()},region);
-            }
-            page_depth.settle(f.buffer_mut(),areas[2]);
-            if let Some(frame)=&t.image {
-                let mut image_area=areas[2];
-                f.render_widget(Clear,image_area);
-                f.render_widget(Paragraph::new(format!("Image preview · {} × {} · D saves image",frame.original_width,frame.original_height)),rect_line(image_area));
-                image_area.y=image_area.y.saturating_add(1);image_area.height=image_area.height.saturating_sub(1);
-                f.render_widget(crate::media_view::Image{frame,depth:page_depth,ascii:self.settings.ascii_borders||crate::chrome::ascii()},image_area);
-            }
-            if let Some(video)=&t.video {
-                let mut area=areas[2];f.render_widget(Clear,area);
-                f.render_widget(Paragraph::new(video.label()),ratatui::layout::Rect{height:area.height.min(2),..area});
-                area.y=area.y.saturating_add(2);area.height=area.height.saturating_sub(2);
-                f.render_widget(crate::media_view::Image{frame:video.frame().0,depth:page_depth,ascii:self.settings.ascii_borders||crate::chrome::ascii()},area);
+                if let Some(c) = canvas_bg.and_then(|c| paint_depth.color(c)) {
+                    canvas = canvas.bg(c);
+                }
+                f.render_widget(Block::default().style(canvas),areas[2]);
+                let mut foreground=canvas;foreground.bg=None;
+                for (offset, height, scroll) in viewport.regions() {
+                    let region = ratatui::layout::Rect { y: page_area.y + offset, height, ..page_area };
+                    if region.height == 0 {
+                        continue;
+                    }
+                    f.render_widget(crate::page_background::Backgrounds{paints:&t.page.backgrounds,scroll,horizontal:t.horizontal as usize,depth:paint_depth},region);
+                    f.render_widget(
+                        Paragraph::new(visible_lines(
+                            &t.page,
+                            scroll,
+                            region.height as usize,
+                            paint_depth,
+                            if self.mode == Mode::Browse && t.image.is_none() { view::marker(&t.page, t.link) } else { None },
+                            if self.mode == Mode::Browse && t.image.is_none() { t.search.query.as_str() } else { "" },
+                        ))
+                        .style(foreground)
+                        .scroll((0, t.horizontal)),
+                        region,
+                    );
+                    f.render_widget(crate::page_background::Borders{paints:&t.page.borders,scroll,horizontal:t.horizontal as usize,depth:paint_depth,ascii:self.settings.ascii_borders||crate::chrome::ascii()},region);
+                }
+                page_depth.settle(f.buffer_mut(),areas[2]);
+                if let Some(frame)=&t.image {
+                    let mut image_area=areas[2];
+                    f.render_widget(Clear,image_area);
+                    f.render_widget(Paragraph::new(format!("Image preview · {} × {} · D saves image",frame.original_width,frame.original_height)),rect_line(image_area));
+                    image_area.y=image_area.y.saturating_add(1);image_area.height=image_area.height.saturating_sub(1);
+                    f.render_widget(crate::media_view::Image{frame,depth:page_depth,ascii:self.settings.ascii_borders||crate::chrome::ascii()},image_area);
+                }
+                if let Some(video)=&t.video {
+                    let mut area=areas[2];f.render_widget(Clear,area);
+                    f.render_widget(Paragraph::new(video.label()),ratatui::layout::Rect{height:area.height.min(2),..area});
+                    area.y=area.y.saturating_add(2);area.height=area.height.saturating_sub(2);
+                    f.render_widget(crate::media_view::Image{frame:video.frame().0,depth:page_depth,ascii:self.settings.ascii_borders||crate::chrome::ascii()},area);
+                }
             }
             if self.mode == Mode::Address && !self.suggestions.is_empty() {
                 let area = ratatui::layout::Rect::new(
@@ -189,7 +205,9 @@ impl<'a> App<'a> {
                     area,
                 );
             }
-            if self.mode == Mode::Diagnostics {
+            if self.mode == Mode::Diagnostics && t.loading.is_some() {
+                f.render_widget(NativeNotice{text:"Page diagnostics\nWaiting for the new page. Esc returns",base,scroll:0},areas[2]);
+            } else if self.mode == Mode::Diagnostics {
                 let mut lines = vec!["Page diagnostics".to_string(),t.url.clone(),format!("{} visible lines · {} links · {} resource references",t.page.lines.len(),t.page.links.len(),t.page.resources.len()),"Esc returns · Up/Down scroll".into(),String::new()];
                 lines.insert(3,format!("Resource mode: {} · script/style budget {} bytes",self.effective_limits.mode,self.effective_limits.resource_bytes));
                 lines.extend(t.page.warnings.iter().enumerate().map(|(i,w)|format!("{}. {w}",i+1)));
@@ -199,7 +217,7 @@ impl<'a> App<'a> {
             if self.mode == Mode::Help {
                 f.render_widget(NativeNotice{text:view::HELP,base,scroll:self.help_scroll},areas[2]);
             }
-            if t.image.is_none()&&t.page.lines.iter().all(|line|line.trim().is_empty()) && !t.loading && self.mode==Mode::Browse && !t.url.is_empty() {
+            if t.image.is_none()&&t.page.lines.iter().all(|line|line.trim().is_empty()) && t.loading.is_none() && self.mode==Mode::Browse && !t.url.is_empty() {
                 f.render_widget(NativeNotice{text:&empty_page_notice(&t.page),base,scroll:0},areas[2]);
             }
             if self.mode==Mode::Images {
@@ -310,7 +328,7 @@ impl<'a> App<'a> {
                 f.render_widget(Clear, areas[2]);
                 f.render_widget(Paragraph::new(text), areas[2]);
             }
-            let loading_status = format!("Loading… {spinner}  Fetching and rendering");
+            let loading_status = t.loading.as_ref().map(|progress| progress.status(spinner));
             let link = t
                 .page
                 .links
@@ -324,10 +342,12 @@ impl<'a> App<'a> {
                     format!("Find: {}\nEnter searches | Esc cancels", self.input)
                 } else if self.mode == Mode::History {
                     format!("Type to filter · Up/Down select · Enter opens · Delete removes URL visits\n{}",self.history.notice)
+                } else if let Some(status) = loading_status {
+                    format!("Ctrl+L address | H home | F6 switch tab | ? help\n{status}")
                 } else {
                     format!(
                         "? help | Tab links | i images | v videos | p mpv | F4 history | F7 downloads | {link}\n{}",
-                        if t.loading { &loading_status } else { &self.status }
+                        self.status
                     )
                 }),
                 areas[3],
@@ -336,7 +356,7 @@ impl<'a> App<'a> {
                 control::Control::draw(self.control.as_ref(),&t.page,f,areas[3]);
             }
             // The reading position sits on the second status row, right aligned.
-            if self.mode == Mode::Browse && t.image.is_none() && t.video.is_none() && !t.page.lines.is_empty() && areas[3].height > 1 {
+            if self.mode == Mode::Browse && t.loading.is_none() && t.image.is_none() && t.video.is_none() && !t.page.lines.is_empty() && areas[3].height > 1 {
                 let mut place = viewport.position();
                 if t.page.reader {place=format!("Reader · {place}");}
                 let width = unicode_width::UnicodeWidthStr::width(place.as_str()) as u16;

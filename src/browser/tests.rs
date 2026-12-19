@@ -132,12 +132,12 @@ fn horizontal_scroll_stops_at_the_last_cell_and_tracks_new_content() {
 fn builtin_drops_page_work_and_restores_history_before_a_pending_back() {
     let mut tab = Tab::home(7, "test");
     for url in ["first", "second"] {
-        tab.navigate(url.into(), None);
+        tab.navigate(url.into(), None, loader::Progress::new());
         tab.accept(tab.generation, Ok(message("loaded")));
     }
     tab.scroll = 12;
     tab.horizontal = 4;
-    tab.navigate("first".into(), Some(0));
+    tab.navigate("first".into(), Some(0), loader::Progress::new());
     let old = tab.generation;
     tab.busy = true;
     tab.outstanding = 2;
@@ -149,7 +149,7 @@ fn builtin_drops_page_work_and_restores_history_before_a_pending_back() {
     assert_eq!(tab.position, 1);
     assert_eq!(tab.left_at["second"].row, 12);
     assert!(!tab.accept(old, Ok(message("late"))));
-    assert!(!tab.loading && !tab.busy && tab.url.is_empty());
+    assert!(tab.loading.is_none() && !tab.busy && tab.url.is_empty());
     assert!(tab.reflow.is_none() && tab.deferred.is_none());
     assert_eq!((tab.scroll, tab.horizontal, tab.outstanding), (0, 0, 0));
     assert!(tab.link_url("relative").is_err());
@@ -159,24 +159,24 @@ fn builtin_drops_page_work_and_restores_history_before_a_pending_back() {
 #[test]
 fn stale_response_cannot_replace_new_navigation() {
     let mut t = Tab::home(1, "test");
-    t.navigate("https://one.test".into(), None);
+    t.navigate("https://one.test".into(), None, loader::Progress::new());
     let old = t.generation;
-    t.navigate("https://two.test".into(), None);
+    t.navigate("https://two.test".into(), None, loader::Progress::new());
     assert!(!t.accept(old, Ok(message("stale"))));
-    assert!(t.loading);
+    assert!(t.loading.is_some());
     assert!(!t.page.text().contains("stale"));
     assert!(t.accept(t.generation, Ok(message("new"))));
-    assert!(!t.loading);
+    assert!(t.loading.is_none());
     assert_eq!(t.page.text(), "new");
 }
 #[test]
 fn new_navigation_truncates_forward_history() {
     let mut t = Tab::home(1, "test");
     for url in ["one", "two", "three"] {
-        t.navigate(url.into(), None);
+        t.navigate(url.into(), None, loader::Progress::new());
     }
     t.position = 0;
-    t.navigate("four".into(), None);
+    t.navigate("four".into(), None, loader::Progress::new());
     assert_eq!(t.history, vec!["one", "four"]);
 }
 
@@ -189,7 +189,7 @@ fn reader_view_and_its_row_return_with_back_and_reload() {
         ..Page::default()
     };
     let mut t = Tab::default();
-    t.navigate("https://a.invalid/".into(), None);
+    t.navigate("https://a.invalid/".into(), None, loader::Progress::new());
     assert!(t.accept(t.generation, Ok(long(false, "https://a.invalid/"))));
     t.scroll = 40;
     t.change_reading_view(true);
@@ -198,10 +198,14 @@ fn reader_view_and_its_row_return_with_back_and_reload() {
     assert!(t.wants_reader("https://a.invalid/", Some(0)), "reload");
     assert!(!t.wants_reader("https://a.invalid/", None), "typed again");
 
-    t.navigate("https://b.invalid/".into(), None);
+    t.navigate("https://b.invalid/".into(), None, loader::Progress::new());
     assert!(t.accept(t.generation, Ok(long(false, "https://b.invalid/"))));
     assert!(t.wants_reader("https://a.invalid/", Some(0)), "back");
-    t.navigate("https://a.invalid/".into(), Some(0));
+    t.navigate(
+        "https://a.invalid/".into(),
+        Some(0),
+        loader::Progress::new(),
+    );
     assert!(t.accept(t.generation, Ok(long(true, "https://a.invalid/"))));
     assert_eq!(t.scroll, 7);
     t.change_reading_view(false);
@@ -214,7 +218,11 @@ fn reader_view_and_its_row_return_with_back_and_reload() {
     t.change_reading_view(true);
     t.set_page(long(true, "https://a.invalid/"));
     t.scroll = 3;
-    t.navigate("https://a.invalid/".into(), Some(0));
+    t.navigate(
+        "https://a.invalid/".into(),
+        Some(0),
+        loader::Progress::new(),
+    );
     assert!(t.accept(t.generation, Ok(long(false, "https://a.invalid/"))));
     assert_eq!(t.scroll, 40);
 }

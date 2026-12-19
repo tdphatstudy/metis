@@ -7,10 +7,41 @@ use anyhow::{bail, Context, Result};
 use std::{
     collections::HashMap,
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU8, Ordering},
         mpsc, Arc, Weak,
     },
 };
+
+/// Shared only by one navigation and its tab. A canceled transfer can finish
+/// after a new navigation without advancing the new page's status.
+#[derive(Clone)]
+pub(super) struct Progress {
+    started: std::time::Instant,
+    phase: Arc<AtomicU8>,
+}
+impl Progress {
+    const QUEUED: u8 = 0;
+    const FETCHING: u8 = 1;
+    const WAITING: u8 = 2;
+    const RENDERING: u8 = 3;
+
+    pub(super) fn new() -> Self {
+        Self {
+            started: std::time::Instant::now(),
+            phase: Arc::new(AtomicU8::new(Self::QUEUED)),
+        }
+    }
+    pub(super) fn status(&self, spinner: &str) -> String {
+        let label = match self.phase.load(Ordering::Relaxed) {
+            Self::FETCHING => "Fetching page",
+            Self::WAITING => "Waiting to render",
+            Self::RENDERING => "Rendering page",
+            _ => "Queued",
+        };
+        let seconds = self.started.elapsed().as_secs();
+        format!("Loading… {spinner}  {label} · {seconds}s")
+    }
+}
 
 type Sender = mpsc::SyncSender<Request>;
 pub(super) fn start(
@@ -45,6 +76,7 @@ impl Transfers {
     fn dispatch(
         &mut self,
         request: &Request,
+        progress: Progress,
         sender: Weak<Sender>,
         fetch: impl FnOnce(Arc<AtomicBool>) -> Result<crate::network::Document> + Send + 'static,
     ) -> Result<()> {
@@ -64,12 +96,14 @@ impl Transfers {
         std::thread::Builder::new()
             .name("metis-document".into())
             .spawn(move || {
+                progress.phase.store(Progress::FETCHING, Ordering::Relaxed);
                 let document =
                     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| fetch(flag)))
                         .unwrap_or_else(|_| Err(anyhow::anyhow!("Document transfer failed")));
+                progress.phase.store(Progress::WAITING, Ordering::Relaxed);
                 if let Some(sender) = sender.upgrade() {
                     let _ = sender.send(Request {
-                        task: Task::Loaded(Box::new(document)),
+                        task: Task::Loaded(Box::new(document), progress),
                         id,
                         generation,
                         width,
@@ -113,7 +147,7 @@ fn run(
                 };
                 r = ready;
             }
-            Task::Loaded(_) => {
+            Task::Loaded(..) => {
                 transfers.running -= 1;
                 if transfers
                     .pending
@@ -144,7 +178,7 @@ fn run(
         };
         let mut download = None;
         let mut video = None;
-        let navigation = matches!(r.task, Task::Load | Task::Loaded(_));
+        let navigation = matches!(r.task, Task::Load(_) | Task::Loaded(..));
         let mut page_reply =
             |broker: &mut Broker, outcome: Outcome| -> Result<crate::protocol::Reply> {
                 let mut image = None;
@@ -184,7 +218,7 @@ fn run(
                 })
             };
         let result = match r.task {
-            Task::Load => {
+            Task::Load(ref progress) => {
                 transfers.cancel(r.id);
                 match broker.begin_load(
                     &r.url,
@@ -194,9 +228,12 @@ fn run(
                     r.submission.take(),
                 ) {
                     Ok(Load::Fetch(transfer)) => {
-                        match transfers
-                            .dispatch(&r, sender.clone(), move |cancel| transfer.run(Some(cancel)))
-                        {
+                        match transfers.dispatch(
+                            &r,
+                            progress.clone(),
+                            sender.clone(),
+                            move |cancel| transfer.run(Some(cancel)),
+                        ) {
                             Ok(()) => continue,
                             Err(error) => Err(error),
                         }
@@ -206,9 +243,12 @@ fn run(
                 }
             }
             .and_then(|outcome| page_reply(&mut broker, outcome)),
-            Task::Loaded(document) => broker
-                .finish_load(*document, r.width, r.height, r.javascript)
-                .and_then(|outcome| page_reply(&mut broker, outcome)),
+            Task::Loaded(document, progress) => {
+                progress.phase.store(Progress::RENDERING, Ordering::Relaxed);
+                broker
+                    .finish_load(*document, r.width, r.height, r.javascript)
+                    .and_then(|outcome| page_reply(&mut broker, outcome))
+            }
             Task::Activate { .. } => unreachable!("handled before dispatch"),
             Task::PreviewVideo { .. } => {
                 broker.preview_video(&r.url, r.width, r.height).map(|clip| {
@@ -243,6 +283,27 @@ fn run(
             .is_err()
         {
             break;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_late_transfer_cannot_advance_a_new_navigation() {
+        let first = Progress::new();
+        let worker = first.clone();
+        let next = Progress::new();
+        for (phase, expected) in [
+            (Progress::FETCHING, "Fetching page"),
+            (Progress::WAITING, "Waiting to render"),
+            (Progress::RENDERING, "Rendering page"),
+        ] {
+            worker.phase.store(phase, Ordering::Relaxed);
+            assert!(first.status("*").contains(expected));
+            assert!(next.status("*").contains("Queued"));
         }
     }
 }

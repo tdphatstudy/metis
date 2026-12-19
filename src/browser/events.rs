@@ -86,39 +86,42 @@ impl<'a> App<'a> {
             Mode::Diagnostics => {
                 self.diagnostic_scroll = view::scrolled(self.diagnostic_scroll, wheel, usize::MAX)
             }
-            Mode::Browse if t.image.is_none() && t.video.is_none() => match pointer.kind {
-                MouseEventKind::ScrollDown | MouseEventKind::ScrollUp if inside => {
-                    t.scroll = view::scrolled(t.scroll, wheel, t.page.lines.len());
-                }
-                MouseEventKind::ScrollRight if inside => {
-                    t.horizontal = t.horizontal.saturating_add(4)
-                }
-                MouseEventKind::ScrollLeft if inside => {
-                    t.horizontal = t.horizontal.saturating_sub(4)
-                }
-                MouseEventKind::Down(MouseButton::Left) if inside => {
-                    let Some(line) = viewport.line_at(pointer.row - page_area.y) else {
-                        return Ok(Flow::Next);
-                    };
-                    let column = usize::from(pointer.column) + usize::from(t.horizontal);
-                    if let Some(index) = view::link_at(&t.page, line, column) {
-                        t.link = index;
-                        self.activation = Some(index);
+            Mode::Browse if t.loading.is_some() && inside => return Ok(Flow::Next),
+            Mode::Browse if t.loading.is_some() || (t.image.is_none() && t.video.is_none()) => {
+                match pointer.kind {
+                    MouseEventKind::ScrollDown | MouseEventKind::ScrollUp if inside => {
+                        t.scroll = view::scrolled(t.scroll, wheel, t.page.lines.len());
                     }
+                    MouseEventKind::ScrollRight if inside => {
+                        t.horizontal = t.horizontal.saturating_add(4)
+                    }
+                    MouseEventKind::ScrollLeft if inside => {
+                        t.horizontal = t.horizontal.saturating_sub(4)
+                    }
+                    MouseEventKind::Down(MouseButton::Left) if inside => {
+                        let Some(line) = viewport.line_at(pointer.row - page_area.y) else {
+                            return Ok(Flow::Next);
+                        };
+                        let column = usize::from(pointer.column) + usize::from(t.horizontal);
+                        if let Some(index) = view::link_at(&t.page, line, column) {
+                            t.link = index;
+                            self.activation = Some(index);
+                        }
+                    }
+                    MouseEventKind::Down(MouseButton::Left)
+                        if (1..page_area.y).contains(&pointer.row) =>
+                    {
+                        self.mode = Mode::Address;
+                        open_address(
+                            &mut self.input,
+                            &mut self.address_selected,
+                            &mut self.caret,
+                            &self.tabs[self.active],
+                        );
+                    }
+                    _ => {}
                 }
-                MouseEventKind::Down(MouseButton::Left)
-                    if (1..page_area.y).contains(&pointer.row) =>
-                {
-                    self.mode = Mode::Address;
-                    open_address(
-                        &mut self.input,
-                        &mut self.address_selected,
-                        &mut self.caret,
-                        &self.tabs[self.active],
-                    );
-                }
-                _ => {}
-            },
+            }
             _ => {}
         }
         Ok(Flow::Next)

@@ -136,7 +136,7 @@ impl<'a> App<'a> {
                                     t.set_page(page);
                                 }
                             }
-                            t.loading = false;
+                            t.loading = None;
                             t.rollback_navigation();
                             if t.id == self.active_id {
                                 self.status = format!("Download #{id} queued · F7 downloads");
@@ -493,8 +493,9 @@ impl<'a> App<'a> {
                         .as_ref()
                         .map(|s| s.source.clone())
                         .or(pending.initiator);
+                    let progress = loader::Progress::new();
                     match self.tx.try_send(Request {
-                        task: Task::Load,
+                        task: Task::Load(progress.clone()),
                         after: None,
                         id: t.id,
                         generation: t.generation + 1,
@@ -508,7 +509,7 @@ impl<'a> App<'a> {
                     }) {
                         Ok(()) => {
                             t.dirty_fields.clear();
-                            t.navigate(url, pending.history_index);
+                            t.navigate(url, pending.history_index, progress);
                             t.outstanding = 0;
                             t.busy = false;
                             self.status = "Loading…".into();
@@ -521,7 +522,7 @@ impl<'a> App<'a> {
             }
         }
         if !self.tabs[self.active].busy
-            && !self.tabs[self.active].loading
+            && self.tabs[self.active].loading.is_none()
             && !self.tabs[self.active].dirty_fields.is_empty()
         {
             let fields = self.tabs[self.active]
@@ -542,7 +543,7 @@ impl<'a> App<'a> {
             );
         }
         if let Some(width) = self.tabs[self.active].reflow {
-            if !self.tabs[self.active].busy && !self.tabs[self.active].loading {
+            if !self.tabs[self.active].busy && self.tabs[self.active].loading.is_none() {
                 self.tabs[self.active].reflow = None;
                 if self.tabs[self.active].video.is_some() || self.mode == Mode::VideoView {
                     // The native raster scales validated samples to the new viewport.
