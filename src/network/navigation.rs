@@ -259,6 +259,16 @@ impl Broker {
         }
         match result {
             Ok(Outcome::Page(page)) => {
+                // The tab provisionally recorded the requested address. Commit
+                // the final HTTP URL before an inline push can move its cursor.
+                // Otherwise Back would replay a redirect and restart the app.
+                if self.navigation.is_some() {
+                    self.commits.push(crate::protocol::NavigationCommit {
+                        kind: NavigationKind::Replace,
+                        url: page.url.clone(),
+                        same_document: false,
+                    });
+                }
                 let reply = crate::protocol::Reply {
                     id: 0,
                     page: Some(*page),

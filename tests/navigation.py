@@ -113,6 +113,19 @@ class Handler(BaseHTTPRequestHandler):
             headers['Content-Security-Policy'] = "base-uri 'none'"
             body = '''<base href="/forbidden/"><h1>Blocked base source</h1><a id="go" href="/forbidden">Navigate fallback</a><script>
                 document.getElementById('go').addEventListener('click',event=>{event.preventDefault();location.assign('landing');});</script>'''
+        elif path == '/short':
+            self.send_response(302)
+            self.send_header('Location', '/app/home')
+            self.end_headers()
+            return
+        elif path == '/app/home':
+            body = """<p id="route">App opened</p><script>
+                history.replaceState({name:'Home'}, '');
+                history.pushState({name:'Next'}, '', 'next');
+                let visits = 0;
+                onpopstate = e => document.getElementById('route').textContent =
+                    e.state.name + ' visit ' + (++visits) + ' at ' + location.pathname;
+                </script>"""
         elif path == '/routes':
             body = """<h1>Routes fixture</h1>
                 <a href="/forbidden-route" id="open">Open route</a>
@@ -288,6 +301,18 @@ try:
                 session.send(b'\r')
                 session.wait_loaded(base + '/landing')
                 session.wait_for('Navigation landing')
+                for path in ('/app/home', '/short'):
+                    session.send(('\x0c' + base + path + '\r').encode())
+                    session.wait_loaded(base + '/app/next')
+                    session.wait_for('App opened')
+                    before = len(server.requests)
+                    session.send(b'\x1b[1;3D')
+                    session.wait_for('Home visit 1 at /app/home', 4)
+                    session.wait_loaded(base + '/app/home')
+                    session.send(b'\x1b[1;3C')
+                    session.wait_for('Next visit 2 at /app/next')
+                    session.wait_loaded(base + '/app/next')
+                    assert len(server.requests) == before, server.requests[before:]
                 visit('/routes', 'Routes fixture')
                 before = len(server.requests)
                 session.send(b'\r')
