@@ -37,12 +37,12 @@ def google_result(rows):
     return any(re.search(r'\[\d+\]\s*[^\[\]]*\brust\b', row, re.I) for row in rows)
 
 
-def react_input(rows):
+def todo_input(rows):
     body = '\n'.join(rows)
     return '[What needs to be done?]' in body
 
 
-def react_task(session):
+def todo_task(session):
     """Require a state update after each interaction, including controlled checkboxes."""
     def activate(pattern):
         match = re.search(r'\[(\d+)\]\s*' + pattern, session.screen_text())
@@ -52,21 +52,40 @@ def react_task(session):
     activate(r'\[What needs to be done\?\]')
     session.wait_for('Enter applies')
     session.send(b'Metis todo\r')
-    session.wait_for('Toggle All Input')
+    session.wait_until(lambda: 'Toggle All Input' in session.screen_text()
+                       or 'Mark all as complete' in session.screen_text(), label='task toggle')
     session.send(b'G')
     session.wait_for('1 item left')
     session.wait_for('Metis todo')
-    activate(r'\[ \] Toggle All Input')
+    activate(r'\[ \]\s*(?:Toggle All Input|Mark all as complete)')
     session.wait_for('Clear completed')
-    session.wait_for('[x] Metis todo')
+    def check_task(done):
+        marker = 'x' if done else ' '
+        session.wait_until(lambda: re.search(r'\[' + marker + r'\]\s*Metis todo', session.screen_text()),
+                           label='checked task' if done else 'active task')
+    check_task(True)
+    activate(r'\[x\]\s*Metis todo')
+    check_task(False)
+    session.wait_for('1 item left')
+    activate(r'\[ \]\s*Metis todo')
+    check_task(True)
+    session.wait_for('Clear completed')
     activate('Clear completed')
     session.wait_until(lambda: 'Metis todo' not in session.screen_text()
-                       and react_input(session.screen_lines()[4:28]))
+                       and todo_input(session.screen_lines()[4:28]), label='empty task list and reset input')
+
+
+TODOS = {
+    'react': 'react/dist/', 'vue': 'vue/dist/', 'svelte': 'svelte/dist/',
+    'preact': 'preact/dist/', 'angular': 'angular/dist/browser/',
+    'ember': 'emberjs/todomvc/dist/', 'backbone': 'backbone/dist/',
+    'redux': 'react-redux/dist/',
+}
 
 
 PAGES = {
     'google': ('https://www.google.com/search?q=rust+programming+language&hl=vi', google_result),
-    'react': ('https://todomvc.com/examples/react/dist/', react_input),
+    **{key: ('https://todomvc.com/examples/' + path, todo_input) for key, path in TODOS.items()},
     'youtube': ('https://www.youtube.com/results?search_query=rust+programming', youtube_result),
     'youtube-watch': ('https://www.youtube.com/results?search_query=rust+programming', youtube_result),
 }
@@ -82,7 +101,7 @@ def check(name):
             session.wait_for('Welcome to Metis')
             session.send((url + '\r').encode())
             session.wait_loaded(url, timeout=45)
-            if name == 'react':
+            if name in TODOS:
                 # The dynamically inserted learn bar can push the app below the fold.
                 session.wait_for('Source', timeout=30)
                 session.send(b'/What needs to be done?\r')
@@ -90,16 +109,16 @@ def check(name):
             session.wait_until(lambda: rendered(session.screen_lines()[4:28]), 60, name)
             if name == 'youtube-watch':
                 youtube_watch(session, b'O')
-            if name == 'react':
-                react_task(session)
+            if name in TODOS:
+                todo_task(session)
                 session.send(b'\x1b[19~')
                 session.wait_for('No document warnings')
                 session.send(b'\x1b')
                 session.wait_until(lambda: 'Page diagnostics' not in session.screen_text()
-                                   and react_input(session.screen_lines()[4:28]))
+                                   and todo_input(session.screen_lines()[4:28]))
             session.send(b'q')
             assert session.wait_exit() == 0
-            outcome = {'react': 'created, completed and cleared one React task',
+            outcome = {**{key: f'created, toggled and cleared a {key} task' for key in TODOS},
                        'google': 'Google result visible', 'youtube': 'YouTube result visible',
                        'youtube-watch': 'opened a result in a new tab, saw the video element and returned to results'}[name]
             print(f'PASS: {outcome} in expanded mode', flush=True)

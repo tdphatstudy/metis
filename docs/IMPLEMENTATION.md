@@ -72,7 +72,15 @@ The metrics catch symptoms, not whether text sits in the right place. This is su
 
 ## Open evidence since the alpha
 
-Checked on 2026-12-19. None of this changes the status of the alpha requirements above.
+The following checks cover development builds. The alpha requirements above retain their original status.
+
+### 2026-12-22
+
+- In Expanded mode, the live TodoMVC checks in `tests/live_pages.py` passed for React, Vue, Svelte, Preact, Ember, Backbone and React Redux. Each check created one task, toggled all tasks, toggled the individual task twice, cleared completed tasks and checked the input and diagnostics. These results cover one workflow per site.
+- `python3 tests/live_pages.py angular` repeatedly failed the final input check. The input still displayed `Metis todo` alongside the newly created task. Clearing completed tasks removed the task row but left that text in the input. A local regression fixture and a diagnosis are still needed.
+- A local PTY probe found a gap in Back navigation. A 302 from `/short` to `/landing` loaded a page that immediately called `history.replaceState` for its current URL and `history.pushState` for `/spa/next`. Alt+Left fetched both URLs again and returned to `/spa/next`. Opening `/landing` directly restored the first state through `popstate` without another request. The redirect case still needs coverage in `tests/navigation.py`.
+
+### 2026-12-19
 
 - The release evidence binds to the alpha binary. Current source has no new release artifacts and no distro, console VM or transport evidence.
 - Google search results remain blocked; see [Google search](#google-search) below.
