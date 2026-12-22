@@ -158,6 +158,7 @@ type PromiseRejections = RefCell<Vec<(PersistentValue, PersistentValue, bool)>>;
 
 /// Owns the VM and bridge across events. Persistent values drop before context/runtime.
 pub struct Session {
+    mode: crate::limits::ResourceMode,
     bridge: rquickjs::Persistent<rquickjs::Object<'static>>,
     promise_rejections: Rc<PromiseRejections>,
     context: rquickjs::Context,
@@ -762,6 +763,7 @@ impl Session {
             startup_tick_budget,
             ticks_run: 0,
             snapshot_limit: limits.mode.page_bytes_ceiling(),
+            mode: limits.mode,
             gc_threshold,
             background_heap_recovered: false,
             snapshot_cache: RefCell::new(None),

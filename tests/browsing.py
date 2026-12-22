@@ -2,6 +2,7 @@
 from urllib.parse import parse_qs
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import pathlib
+import gzip
 import json
 import tempfile
 import threading
@@ -19,7 +20,10 @@ class Handler(BaseHTTPRequestHandler):
         elif self.path == '/loop':
             page = b"<p>Loop fixture survived</p><script>while(true){}</script>"
         mime='text/html; charset=utf-8'
-        if self.path == '/external':
+        if self.path == '/after-encoded':
+            page = b'clean' if 'Content-Encoding' not in self.headers and 'Content-Type' not in self.headers else b'wrong'
+            mime = 'text/plain'
+        elif self.path == '/external':
             page=b"<link rel='stylesheet' href='/style.css'><p class='hidden'>Hidden fixture secret</p><p id='external'>before</p><script src='/script.js'></script>"
         elif self.path == '/style.css':
             mime='text/css';page=b'.hidden { display: none; }'
@@ -133,6 +137,27 @@ class Handler(BaseHTTPRequestHandler):
                 (async()=>{
                     const original=new Request('/fetch-redirect',{headers:{Accept:'application/json'}});
                     const reply=await fetch(original.clone()), copy=reply.clone();
+                    const payload=new Uint8Array([9,0,255,128,7]);
+                    const post=new Request('/byte-post',{method:'POST',body:payload.subarray(1,4)});
+                    payload.fill(0);
+                    if(post.headers.has('content-type') || (await post.clone().bytes()).join(',')!=='0,255,128')
+                        throw Error('binary request snapshot');
+                    if(!(await fetch(post)).ok)throw Error('binary POST rejected');
+                    const compressed = new Uint8Array([31,139,8,0,0,0,0,0,2,3,171,86,202,76,
+                        81,178,50,172,5,0,197,248,93,68,8,0,0,0]);
+                    const encodedPost=await fetch('/encoded-post',{method:'POST',body:compressed,
+                        headers:{'Content-Type':'application/json','Content-Encoding':'gzip'}});
+                    if(!encodedPost.redirected || await encodedPost.text()!=='clean')
+                        throw Error('encoded POST redirect');
+                    const form=new URLSearchParams([['q','a + b'],['q','c']]);
+                    if(!(await fetch('/param-post',{method:'POST',body:form})).ok)throw Error('form POST rejected');
+                    const direct=new XMLHttpRequest();
+                    direct.open('POST','/byte-post');
+                    const done=new Promise(resolve=>{direct.onloadend=()=>resolve(direct.status)});
+                    direct.send(new DataView(new Uint8Array([0,255,128,9]).buffer,0,3));
+                    if(await done!==200)throw Error('XHR POST rejected');
+                    try{await fetch('/xhr-forbidden',{method:'POST',body:new Uint8Array(65537)});throw Error('oversize accepted')}
+                    catch(e){if(!(e instanceof RangeError))throw e}
                     if(!reply.ok || !reply.redirected || !reply.url.endsWith('/fetch-data') ||
                        reply.headers.get('content-type')!=='application/json' ||
                        (await reply.json()).answer!==42 || !reply.bodyUsed ||
@@ -185,6 +210,12 @@ class Handler(BaseHTTPRequestHandler):
                     if(await (await fetch('/fetch-cookie-state')).text()!=='seed only')
                         throw Error('cookie not isolated');
                     const raw=await fetch('/binary-payload'), clone=raw.clone();
+                    const reader=raw.clone().body.getReader();
+                    const chunk=await reader.read();
+                    if(chunk.done || chunk.value.join(',')!=='0,255,128,192,65' || !(await reader.read()).done)
+                        throw Error('binary reader');
+                    chunk.value[0]=9;
+                    reader.releaseLock();
                     const bytes=new Uint8Array(await raw.arrayBuffer());
                     if(bytes.join(',')!=='0,255,128,192,65' || !raw.bodyUsed)throw Error('binary fetch');
                     bytes[0]=42;
@@ -208,7 +239,8 @@ class Handler(BaseHTTPRequestHandler):
                         segment.headers.get('x-private')!==null || segment.headers.get('set-cookie')!==null ||
                         new Uint8Array(await segment.arrayBuffer()).join(',')!=='255,128,192')
                         throw Error('invalid CORS response');
-                    for(const options of [{mode:'same-origin'},{headers:{'X-Unsafe':'1'}},{method:'POST'}]){
+                    for(const options of [{mode:'same-origin'},{headers:{'X-Unsafe':'1'}},{method:'POST'},
+                                          {method:'POST',body:new Uint8Array([0,255])}]){
                         try{await fetch(cross+'/xhr-forbidden',options);throw Error('unsafe request accepted')}
                         catch(e){if(!(e instanceof TypeError))throw e}
                     }
@@ -501,7 +533,27 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
     def do_POST(self):
         length=int(self.headers.get('Content-Length',0))
-        received=self.rfile.read(min(length,65536)).decode()
+        data=self.rfile.read(min(length,65536))
+        if self.path == '/encoded-post':
+            valid = (self.headers.get('Content-Encoding') == 'gzip' and
+                     self.headers.get('Content-Type') == 'application/json' and
+                     gzip.decompress(data) == b'{"id":1}')
+            self.send_response(303 if valid else 400)
+            if valid:
+                self.send_header('Location', '/after-encoded')
+            self.end_headers()
+            return
+        if self.path in ('/byte-post','/param-post'):
+            if self.path == '/byte-post':
+                valid = data == bytes([0,255,128]) and 'Content-Type' not in self.headers
+            else:
+                valid = (data == b'q=a+%2B+b&q=c' and self.headers.get('Content-Type') ==
+                         'application/x-www-form-urlencoded;charset=UTF-8')
+            valid = valid and self.headers.get('Origin') == f'http://127.0.0.1:{self.server.server_port}'
+            self.send_response(200 if valid else 400)
+            self.end_headers()
+            return
+        received=data.decode()
         if self.path == '/xhr-data':
             self.server.xhr_posts+=1
             valid=(received=='value=café' and self.headers.get('Origin')==f'http://127.0.0.1:{self.server.server_port}'

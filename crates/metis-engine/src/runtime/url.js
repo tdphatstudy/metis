@@ -25,13 +25,23 @@
   function override(url,value,stateOverride) {
     core.basicURLParse(value,{url,stateOverride});
   }
+  const create=Object.create;
+  function initialize(receiver,url) {
+    const state={url,params:params.link(url.query,query=>{state.url.query=query || null;})};
+    records.set(receiver,state);
+    return receiver;
+  }
   class URL {
     constructor(value,base) {
       if(!arguments.length)throw new TypeError('URL requires an input');
       const url=parse(value,base);
       if(url===null)throw new TypeError('Invalid URL');
-      const state={url,params:params.link(url.query,query=>{state.url.query=query || null;})};
-      records.set(this,state);
+      initialize(this,url);
+    }
+    static parse(value,base) {
+      if(!arguments.length)throw new TypeError('URL.parse requires an input');
+      const url=parse(value,base);
+      return url===null ? null : initialize(create(URL.prototype),url);
     }
     static canParse(value,base) {
       if(!arguments.length)throw new TypeError('URL.canParse requires an input');

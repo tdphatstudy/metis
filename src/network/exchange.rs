@@ -196,6 +196,7 @@ impl Exchange {
                 self.method = Method::GET;
                 self.body = None;
                 self.headers.remove(header::CONTENT_TYPE);
+                self.headers.remove(header::CONTENT_ENCODING);
                 self.headers.remove(header::ORIGIN);
             }
             self.url = next;

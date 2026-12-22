@@ -1,7 +1,7 @@
-((XHR, wasRedirected, isCors, restrictOrigin, omitCredentials, string, DOMException, events) => {
+((XHR, wasRedirected, isCors, restrictOrigin, omitCredentials, string, DOMException, events, adapters) => {
   'use strict';
   const requests = new WeakMap(), responses = new WeakMap(), headers = new WeakMap();
-  const PromiseType = Promise, parse = JSON.parse;
+  const PromiseType = Promise, parse = JSON.parse, stringify = JSON.stringify;
   const Bytes = Uint8Array;
   const typedArray = Object.getPrototypeOf(Bytes.prototype);
   const byteBuffer = Object.getOwnPropertyDescriptor(typedArray,'buffer').get;
@@ -22,6 +22,7 @@
   const {Event, EventTarget, dispatchTrusted} = events;
   const SetType=Set, addStep=Set.prototype.add, removeStep=Set.prototype.delete;
   const eachStep=Set.prototype.forEach, clearSteps=Set.prototype.clear;
+  const setSize=Object.getOwnPropertyDescriptor(Set.prototype,'size').get;
   const signalStates = new WeakMap(), controllers = new WeakMap();
   const signalToken = Object.freeze({});
   const abortRequest = XHR.prototype.abort;
@@ -41,6 +42,46 @@
       const signal=new AbortSignal(signalToken);
       abortSignal(signal,reason);
       return signal;
+    }
+    static timeout(milliseconds) {
+      const delay=Math.trunc(+milliseconds);
+      if(!Number.isFinite(delay) || delay<0 || delay>0xffffffff)
+        throw new TypeError('Unsupported timeout');
+      const signal=new AbortSignal(signalToken);
+      adapters.timeout(()=>abortSignal(signal,new DOMException('The operation timed out','TimeoutError')),delay);
+      return signal;
+    }
+    static any(signals) {
+      // Validate the complete sequence before installing any abort steps.
+      const sources=new SetType();
+      let count=0;
+      for(const input of signals) {
+        if(++count>128)throw new RangeError('Signal count limit');
+        apply(addStep,sources,[checked(signalStates,input)]);
+      }
+      const result=new AbortSignal(signalToken);
+      let first;
+      apply(eachStep,sources,[state=>{
+        if(state.aborted && !first)first=state;
+        if(apply(setSize,state.steps,[])>=256)throw new RangeError('Signal dependency limit');
+      }]);
+      if(first) {
+        abortSignal(result,first.reason);
+        return result;
+      }
+      // Internal abort steps ignore synthetic abort events. Unlink losing
+      // sources immediately, including when inputs contain duplicates.
+      const links=new SetType();
+      apply(eachStep,sources,[state=>{
+        const forward=()=>{
+          apply(eachStep,links,[unlink=>unlink()]);
+          apply(clearSteps,links,[]);
+          abortSignal(result,state.reason);
+        };
+        apply(addStep,state.steps,[forward]);
+        apply(addStep,links,[()=>apply(removeStep,state.steps,[forward])]);
+      }]);
+      return result;
     }
   }
   function abortSignal(signal,reason) {
@@ -163,6 +204,13 @@
     apply(bufferLength,input,[]);
     return new Bytes(input);
   }
+  function bodyBytes(value) {
+    if(value===null || typeof value!=='object')return null;
+    if(!isView(value)) {
+      try { apply(bufferLength,value,[]); } catch { return null; }
+    }
+    return viewBytes(value);
+  }
   class TextDecoder {
     constructor(label='utf-8',options={}){
       label=string(label).replace(/^[\t\n\f\r ]+|[\t\n\f\r ]+$/g,'').toLowerCase();
@@ -258,14 +306,80 @@
   }
   function bodyText(value) {
     if (value === undefined || value === null) return null;
-    if (typeof value !== 'string') throw new TypeError('Only text bodies are supported');
+    if (typeof value !== 'string') {
+      const bytes=bodyBytes(value);
+      if(!bytes)throw new TypeError('Unsupported body');
+      if(apply(byteLength,bytes,[])>65536)throw new RangeError('Body limit');
+      return arrayBody(bytes);
+    }
     return apply(replace,value,[/[\uD800-\uDFFF]/gu,'\uFFFD']);
   }
+  // The broker delivers a complete, bounded body. Expose that snapshot as
+  // a single chunk. Keep reader locks separate from clonable body records.
+  const streams=new WeakMap(), readers=new WeakMap();
+  function unavailable(state) { return state.used || readers.has(state); }
+  function bodyStream(state) {
+    if(state.body===null)return null;
+    if(streams.has(state))return streams.get(state);
+    const stream={
+      get locked() { return readers.has(state); },
+      getReader(options) {
+        if(options?.mode!==undefined)throw new TypeError('Only default readers are supported');
+        if(readers.has(state))throw new TypeError('Body is locked');
+        let finish,fail;
+        const closed=new PromiseType((resolve,reject)=>{finish=resolve;fail=reject;});
+        if(state.used)finish();
+        const reader={
+          closed,
+          async read() {
+            if(readers.get(state)!==reader)throw new TypeError('Reader released');
+            if(state.used)return {done:true,value:undefined};
+            state.used=true;
+            try {
+              const value=new Bytes(arrayBody(state.body));
+              finish();
+              return {done:false,value};
+            } catch(error) { fail(error);throw error; }
+          },
+          async cancel() {
+            if(readers.get(state)!==reader)throw new TypeError('Reader released');
+            state.used=true;
+            finish();
+          },
+          releaseLock() {
+            if(readers.get(state)!==reader)return;
+            readers.delete(state);
+            if(!state.used)fail(new TypeError('Reader released'));
+          }
+        };
+        readers.set(state,reader);
+        return reader;
+      },
+      async cancel() {
+        if(readers.has(state))throw new TypeError('Body is locked');
+        state.used=true;
+      },
+      async *[Symbol.asyncIterator]() {
+        const reader=stream.getReader();
+        try {
+          const result=await reader.read();
+          if(!result.done)yield result.value;
+        } finally { reader.releaseLock(); }
+      }
+    };
+    streams.set(state,stream);
+    return stream;
+  }
   function consume(state, convert) {
-    if (state.used) return PromiseType.reject(new TypeError('Body already consumed'));
+    if (unavailable(state)) return PromiseType.reject(new TypeError('Body locked or consumed'));
     if (state.body !== null) state.used = true;
     return PromiseType.resolve(state.body ?? '').then(convert);
   }
+  function consumeBlob(state) {
+    const type=checked(headers,state.headers).values.get('content-type') ?? '';
+    return consume(state,value=>adapters.blob(arrayBody(value),type));
+  }
+  const formType='application/x-www-form-urlencoded;charset=UTF-8';
   class Request {
     constructor(input, init = {}) {
       if (!arguments.length) throw new TypeError('Request requires an input');
@@ -282,12 +396,14 @@
       const signal=init.signal===null ? new AbortSignal(signalToken)
         : init.signal ?? source?.signal ?? new AbortSignal(signalToken);
       checked(signalStates,signal);
-      const body = bodyText(init.body ?? source?.body);
-      if (body !== null && (method !== 'POST' || (source?.used && init.body == null)))
+      const supplied = init.body;
+      const encoded = adapters.encodedBody(supplied);
+      const body = encoded ?? bodyText(supplied ?? source?.body);
+      if (body !== null && (method !== 'POST' || (source && supplied == null && unavailable(source))))
         throw new TypeError('Invalid request body');
       const list = new Headers(init.headers ?? source?.headers);
-      if (body !== null && !list.has('content-type')) list.set('content-type','text/plain;charset=UTF-8');
-      if (source?.body !== null && source && init.body == null) source.used = true;
+      if (typeof body==='string' && !list.has('content-type')) list.set('content-type',encoded===null?'text/plain;charset=UTF-8':formType);
+      if (source?.body !== null && source && supplied == null) source.used = true;
       requests.set(this,{url,method,body,headers:list,mode,credentials,redirect,signal,used:false});
     }
     get url() { return checked(requests,this).url; }
@@ -297,13 +413,16 @@
     get credentials() { return checked(requests,this).credentials; }
     get redirect() { return checked(requests,this).redirect; }
     get signal() { return checked(requests,this).signal; }
+    get body() { return bodyStream(checked(requests,this)); }
     get bodyUsed() { return checked(requests,this).used; }
     text() { return consume(checked(requests,this),textBody); }
     arrayBuffer() { return consume(checked(requests,this),arrayBody); }
-    json() { return consume(checked(requests,this),parse); }
+    bytes() { return consume(checked(requests,this),value=>new Bytes(arrayBody(value))); }
+    blob() { return consumeBlob(checked(requests,this)); }
+    json() { return consume(checked(requests,this),value=>parse(textBody(value))); }
     clone() {
       const state=checked(requests,this);
-      if (state.used) throw new TypeError('Body already consumed');
+      if (unavailable(state)) throw new TypeError('Body locked or consumed');
       const result=Object.create(Request.prototype);
       requests.set(result,{...state,headers:new Headers(state.headers)});
       return result;
@@ -312,12 +431,20 @@
   class Response {
     constructor(body = null, init = {}) {
       const status=+(init.status ?? 200), statusText=string(init.statusText ?? '');
-      body=bodyText(body);
+      const encoded=adapters.encodedBody(body);
+      body=encoded ?? bodyText(body);
       if (!Number.isInteger(status) || status<200 || status>599 || /[\r\n]/.test(statusText)
         || (body !== null && [204,205,304].includes(status))) throw new TypeError('Invalid response');
       const list=new Headers(init.headers);
-      if (body!==null && !list.has('content-type')) list.set('content-type','text/plain;charset=UTF-8');
+      if (typeof body==='string' && !list.has('content-type')) list.set('content-type',encoded===null?'text/plain;charset=UTF-8':formType);
       responses.set(this,{status,statusText,body,headers:list,url:'',type:'default',redirected:false,used:false});
+    }
+    static json(data,init={}) {
+      const body=stringify(data);
+      if(body===undefined)throw new TypeError('Value cannot be serialized as JSON');
+      const list=new Headers(init?.headers);
+      if(!list.has('content-type'))list.set('content-type','application/json');
+      return new Response(body,{headers:list,status:init?.status,statusText:init?.statusText});
     }
     get status() { return checked(responses,this).status; }
     get statusText() { return checked(responses,this).statusText; }
@@ -326,13 +453,16 @@
     get url() { return checked(responses,this).url; }
     get type() { return checked(responses,this).type; }
     get redirected() { return checked(responses,this).redirected; }
+    get body() { return bodyStream(checked(responses,this)); }
     get bodyUsed() { return checked(responses,this).used; }
     text() { return consume(checked(responses,this),textBody); }
     json() { return consume(checked(responses,this),value=>parse(textBody(value))); }
     arrayBuffer() { return consume(checked(responses,this),arrayBody); }
+    bytes() { return consume(checked(responses,this),value=>new Bytes(arrayBody(value))); }
+    blob() { return consumeBlob(checked(responses,this)); }
     clone() {
       const state=checked(responses,this);
-      if (state.used) throw new TypeError('Body already consumed');
+      if (unavailable(state)) throw new TypeError('Body locked or consumed');
       const result=Object.create(Response.prototype), list=new Headers(state.headers);
       headers.get(list).immutable=headers.get(state.headers).immutable;
       responses.set(result,{...state,headers:list});
@@ -377,5 +507,5 @@
   for (const Type of [Headers,Request,Response,AbortSignal,AbortController,TextEncoder,TextDecoder])
     Object.defineProperty(Type.prototype,Symbol.toStringTag,{value:Type.name,configurable:true});
   return {globals:{fetch,Headers,Request,Response,AbortSignal,AbortController,TextEncoder,TextDecoder},
-    decodeUtf8,encodeUtf8:value=>new Bytes(arrayBody(encoderInput(value)))};
+    bodyBytes,decodeUtf8,encodeUtf8:value=>new Bytes(arrayBody(encoderInput(value)))};
 })

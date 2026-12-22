@@ -12,6 +12,18 @@
   const bigint = BigInt;
   const byteBuffer = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(Bytes.prototype),'buffer').get;
   const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+  const lengthOf=Object.getOwnPropertyDescriptor(Object.getPrototypeOf(Bytes.prototype),'length').get;
+  function encodeBytes(bytes) {
+    const length=apply(lengthOf,bytes,[]);
+    if(length>65536)fail('Request body limit','QuotaExceededError');
+    let text='';
+    for(let i=0;i<length;i+=3) {
+      const word=(bytes[i]<<16)|((bytes[i+1]??0)<<8)|(bytes[i+2]??0);
+      text+=alphabet[word>>>18]+alphabet[word>>>12 & 63]
+           +(i+1<length?alphabet[word>>>6 & 63]:'=')+(i+2<length?alphabet[word & 63]:'=');
+    }
+    return text;
+  }
   const digits = create(null);
   for (let index=0;index<alphabet.length;index++) digits[alphabet[index]]=index;
   function decodeBytes(encoded) {
@@ -113,7 +125,9 @@
             last<first || last>18446744073709551615n)
           fail('Invalid or unsupported byte range','SyntaxError');
       }
-      if (name !== 'accept' && name !== 'content-type' && name !== 'range' &&
+      if(name==='content-encoding' && (state.method!=='POST' || !/^gzip$/i.test(value) ||
+          state.requestHeaders[name]!==undefined))fail('Unsupported request encoding','NotSupportedError');
+      if (name !== 'accept' && name !== 'content-type' && name !== 'content-encoding' && name !== 'range' &&
           !(name.startsWith('x-') && name !== 'x-http-method' && name !== 'x-http-method-override' && name !== 'x-method-override')) return;
       const combined = state.requestHeaders[name] === undefined ? value : state.requestHeaders[name] + ', ' + value;
       if (name.length > 64 || combined.length > 2048 || (state.requestHeaders[name] === undefined && keys(state.requestHeaders).length >= 16))
@@ -134,8 +148,18 @@
     send(body=null) {
       const state = data(this);
       if (state.ready !== 1 || state.id) fail('Request is not open','InvalidStateError');
-      body = state.method === 'POST' && body !== null ? usv(body) : null;
-      if (body !== null && body.length > 32768) fail('Request body limit','QuotaExceededError');
+      if(state.method!=='POST')body=null;
+      const bytes=adapters.bodyBytes(body);
+      if(state.requestHeaders['content-encoding']!==undefined && !bytes)
+        fail('Request encoding needs a binary body','NotSupportedError');
+      if(bytes!==null)body=encodeBytes(bytes);
+      else if(body!==null) {
+        const encoded=adapters.encodedBody(body);
+        body=encoded ?? usv(body);
+        if(body.length>32768)fail('Request body limit','QuotaExceededError');
+        if(encoded!==null && state.requestHeaders['content-type']===undefined)
+          apply(setHeader,this,['Content-Type','application/x-www-form-urlencoded;charset=UTF-8']);
+      }
       if (apply(size,active,[]) >= 8 || queue.length >= 8 || sequence >= 64)
         fail('Document request limit','QuotaExceededError');
       const id = ++sequence;
@@ -144,7 +168,7 @@
       state.id = id;
       apply(set,active,[id,this]);
       define(queue,queue.length,{value:{
-        id,method:state.method,target:state.target,base,headers:state.requestHeaders,body,
+        id,method:state.method,target:state.target,base,headers:state.requestHeaders,body,body_is_base64:bytes!==null,
         timeout_ms:state.timeout,interactive,binary:state.type==='arraybuffer',
         allow_cors:!state.sameOrigin,omit_credentials:state.omitCredentials===true,include_credentials:state.credentials
       },writable:true,configurable:true});

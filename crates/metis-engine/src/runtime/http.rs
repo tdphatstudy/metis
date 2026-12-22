@@ -200,7 +200,7 @@ impl Session {
         &mut self,
         result: &crate::protocol::ScriptHttpResult,
     ) -> Result<()> {
-        result.validate()?;
+        result.validate_for_mode(self.mode)?;
         if let Some(address) = self.graph.finish(result.id) {
             return self.complete_module(address, result);
         }

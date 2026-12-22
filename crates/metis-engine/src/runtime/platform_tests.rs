@@ -563,3 +563,107 @@ fn intl_display_names_supply_labels_for_server_rendered_locale_switchers() {
     "#);
     assert!(text.contains("English"));
 }
+
+#[test]
+fn composed_signals_use_internal_abort_steps_and_document_time() {
+    let text = run(r#"
+      const a=new AbortController(),b=new AbortController(),why={cause:'cancel'};
+      const both=AbortSignal.any([a.signal,a.signal,b.signal]);
+      let events=0;
+      both.onabort=e=>{check(e.isTrusted,true);events++};
+      a.signal.dispatchEvent(new Event('abort'));
+      check(both.aborted,false);
+      b.abort(why);a.abort();
+      check(events,1);check(both.reason,why);
+      check(AbortSignal.any([b.signal,a.signal]).reason,why);
+      check(AbortSignal.any([]).aborted,false);
+      fails('TypeError',()=>AbortSignal.any([a.signal,{}]));
+      fails('RangeError',()=>AbortSignal.any(Array(129).fill(b.signal)));
+      for(const bad of [NaN,-1,Infinity,4294967296])fails('TypeError',()=>AbortSignal.timeout(bad));
+      const timed=AbortSignal.timeout(150);
+      const joined=AbortSignal.any([timed,new AbortController().signal]);
+      check(timed.aborted,false);
+      setTimeout(()=>check(joined.aborted,false),90);
+      joined.onabort=()=>{
+        check(joined.reason,timed.reason);check(timed.reason.name,'TimeoutError');
+        document.getElementById('result').textContent='verified';
+      };
+    "#);
+    assert!(text.contains("verified"), "{text}");
+}
+
+#[test]
+fn fetch_body_readers_lock_cancel_and_consume_independent_clones() {
+    let text = run(r#"
+      (async()=>{
+        const rejects=promise=>promise.then(()=>false,e=>e instanceof TypeError);
+        check(new Response().body,null);
+        check(new Request('/').body,null);
+        const req=new Request('/save',{method:'POST',body:'aé'});
+        const copy=req.clone(), stream=req.body;
+        check(req.body,stream);
+        const first=stream.getReader();
+        check(stream.locked,true);check(req.bodyUsed,false);
+        fails('TypeError',()=>req.clone());
+        fails('TypeError',()=>new Request(req));
+        fails('TypeError',()=>stream.getReader());
+        check(await rejects(req.text()),true);
+        check(await rejects(stream.cancel()),true);
+        first.releaseLock();
+        check(await rejects(first.closed),true);
+        check(await rejects(first.read()),true);
+        check(stream.locked,false);
+        const second=stream.getReader();
+        check((await second.read()).value.join(','),'97,195,169');
+        await second.closed;
+        second.releaseLock();
+        check(req.bodyUsed,true);
+        check((await stream.getReader().read()).done,true);
+        let count=0;
+        for await(const chunk of copy.body){count++;check(chunk.join(','),'97,195,169');}
+        check(count,1);check(copy.body.locked,false);
+        const response=new Response('abc'), other=response.clone();
+        const reader=response.body.getReader();
+        fails('TypeError',()=>response.clone());
+        await reader.cancel();await reader.closed;
+        check((await reader.read()).done,true);
+        reader.releaseLock();
+        check(await rejects(response.text()),true);
+        await other.body.cancel();check(other.bodyUsed,true);
+        document.getElementById('result').textContent='verified';
+      })();
+    "#);
+    assert!(text.contains("verified"), "{text}");
+}
+
+#[test]
+fn url_parse_and_fetch_helpers_keep_live_queries_and_body_ownership() {
+    let text = run(r#"
+      const url=URL.parse('../api?first=1','https://example.org/app/main');
+      check(url instanceof URL,true);
+      check(URL.parse('broken'),null);check(URL.parse('//a','bad'),null);
+      fails('TypeError',()=>URL.parse());
+      url.searchParams.set('text','a + b');
+      check(url.href,'https://example.org/api?first=1&text=a+%2B+b');
+      const request=new Request(url,{method:'POST',body:url.searchParams});
+      url.searchParams.set('text','later');
+      check(request.headers.get('Content-Type'),'application/x-www-form-urlencoded;charset=UTF-8');
+      fails('TypeError',()=>new Request(url,{body:url.searchParams}));
+      fails('TypeError',()=>Response.json(undefined));
+      fails('TypeError',()=>Response.json(true,{status:204}));
+      const response=Response.json({ok:true},{status:201});
+      check(response.status,201);check(response.headers.get('content-type'),'application/json');
+      check(Response.json(false,{headers:{'Content-Type':'x/json'}}).headers.get('content-type'),'x/json');
+      (async()=>{
+        const blob=await request.clone().blob();
+        check(blob.type,'application/x-www-form-urlencoded;charset=utf-8');
+        check(await blob.text(),'first=1&text=a+%2B+b');
+        check(new TextDecoder().decode(await request.bytes()),'first=1&text=a+%2B+b');
+        check((await response.clone().json()).ok,true);
+        check((await response.blob()).type,'application/json');
+        check(await response.bytes().then(()=>false,e=>e instanceof TypeError),true);
+        document.getElementById('result').textContent='verified';
+      })();
+    "#);
+    assert!(text.contains("verified"), "{text}");
+}

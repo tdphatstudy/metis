@@ -83,7 +83,7 @@ pub struct Submission {
 struct ScriptPost {
     url: String,
     headers: std::collections::BTreeMap<String, String>,
-    body: Option<String>,
+    body: Option<Vec<u8>>,
 }
 #[derive(Clone)]
 struct Cached {

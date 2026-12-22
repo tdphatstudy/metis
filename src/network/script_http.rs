@@ -96,6 +96,8 @@ impl Allowance {
 /// An admitted request with everything its thread needs.
 struct Job {
     request: ScriptHttpRequest,
+    mode: crate::limits::ResourceMode,
+    body: Option<Vec<u8>>,
     target: url::Url,
     origin: url::Origin,
     client: reqwest::blocking::Client,
@@ -151,9 +153,10 @@ impl Broker {
                     .name("metis-script-http".into())
                     .spawn(move || {
                         // Every request must be answered, or its page waits forever.
+                        let mode = job.mode;
                         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                             job.run().and_then(|result| {
-                                result.validate()?;
+                                result.validate_for_mode(mode)?;
                                 Ok(result)
                             })
                         }))
@@ -218,7 +221,7 @@ impl Broker {
         } else {
             cached.script_http_requests += 1;
         }
-        request.validate()?;
+        let body = request.validate_and_decode_body()?;
         let allowance = if request.script.is_some() {
             // Script chunks are bounded by the document's script budget
             // rather than the smaller fetch/XHR allowance.
@@ -289,7 +292,7 @@ impl Broker {
             let fingerprint = ScriptPost {
                 url: target.to_string(),
                 headers: request.headers.clone(),
-                body: request.body.clone(),
+                body: body.clone(),
             };
             if !request.interactive
                 && cached
@@ -309,6 +312,8 @@ impl Broker {
             cors: cross_origin && !embedding,
             embedding,
             request,
+            mode: cached.request.limits.mode,
+            body,
             target,
             origin,
             policy,
@@ -319,10 +324,12 @@ impl Broker {
 }
 
 impl Job {
-    fn run(self) -> Result<ScriptHttpResult> {
+    fn run(mut self) -> Result<ScriptHttpResult> {
         let loading_script = self.request.script.is_some();
         let limit = self.allowance.left().min(if loading_script {
             SCRIPT_LOAD_LIMIT
+        } else if self.target.origin() == self.origin && !self.request.media_probe {
+            crate::protocol::script_response_limit(self.mode)
         } else {
             SCRIPT_HTTP_RESPONSE_LIMIT
         });
@@ -355,11 +362,11 @@ impl Job {
         if self.cors || self.request.method == "POST" {
             exchange = exchange.header(header::ORIGIN, &origin_text)?;
         }
-        if let Some(body) = &self.request.body {
-            if !self.request.headers.contains_key("content-type") {
+        if let Some(body) = self.body.take() {
+            if !self.request.body_is_base64 && !self.request.headers.contains_key("content-type") {
                 exchange = exchange.header(header::CONTENT_TYPE, "text/plain;charset=UTF-8")?;
             }
-            exchange = exchange.body(body.clone().into_bytes());
+            exchange = exchange.body(body);
         }
         if let Some(jar) = &self.jar {
             exchange = exchange.cookies(jar.clone());

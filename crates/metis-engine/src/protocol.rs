@@ -253,6 +253,12 @@ impl RenderRequest {
 
 pub const SCRIPT_HTTP_BODY_LIMIT: usize = 65536;
 pub const SCRIPT_HTTP_RESPONSE_LIMIT: usize = 1_048_576;
+pub fn script_response_limit(mode: crate::limits::ResourceMode) -> usize {
+    match mode {
+        crate::limits::ResourceMode::Standard => SCRIPT_HTTP_RESPONSE_LIMIT,
+        crate::limits::ResourceMode::Expanded => 4 * SCRIPT_HTTP_RESPONSE_LIMIT,
+    }
+}
 /// A dynamically inserted `<script src>` may be a large application chunk
 /// (YouTube's is over 10 MiB); it is still bounded by the document's script
 /// budget, and fetch/XHR bodies keep the smaller limit.
@@ -285,6 +291,9 @@ pub struct ScriptHttpRequest {
     pub base: Option<String>,
     pub headers: BTreeMap<String, String>,
     pub body: Option<String>,
+    /// Binary request representation on the wire. Independent of response type.
+    #[serde(default)]
+    pub body_is_base64: bool,
     pub timeout_ms: u32,
     pub interactive: bool,
     #[serde(default)]
@@ -318,6 +327,29 @@ fn script_http_url_valid(value: &str, allow_data: bool) -> bool {
 }
 
 impl ScriptHttpRequest {
+    fn body_bytes(&self) -> anyhow::Result<Option<Vec<u8>>> {
+        use base64::Engine as _;
+        let Some(body) = &self.body else {
+            anyhow::ensure!(!self.body_is_base64, "Missing binary body");
+            return Ok(None);
+        };
+        anyhow::ensure!(self.method == "POST", "Unexpected request body");
+        let bytes = if self.body_is_base64 {
+            anyhow::ensure!(
+                body.len() <= SCRIPT_HTTP_BODY_LIMIT.div_ceil(3) * 4,
+                "Encoded body too large"
+            );
+            base64::engine::general_purpose::STANDARD.decode(body)?
+        } else {
+            anyhow::ensure!(body.len() <= SCRIPT_HTTP_BODY_LIMIT, "Text body too large");
+            body.as_bytes().to_vec()
+        };
+        anyhow::ensure!(
+            bytes.len() <= SCRIPT_HTTP_BODY_LIMIT,
+            "Request body too large"
+        );
+        Ok(Some(bytes))
+    }
     /// Module loads must use the module id range and every other request the original one.
     pub fn id_valid(&self) -> bool {
         if self.script.as_ref().is_some_and(|script| script.module) {
@@ -327,6 +359,9 @@ impl ScriptHttpRequest {
         }
     }
     pub fn validate(&self) -> anyhow::Result<()> {
+        self.validate_and_decode_body().map(drop)
+    }
+    pub fn validate_and_decode_body(&self) -> anyhow::Result<Option<Vec<u8>>> {
         let module = self.script.as_ref().is_some_and(|script| script.module);
         if !self.id_valid()
             || (module && (self.method != "GET" || self.body.is_some() || !self.allow_cors))
@@ -355,13 +390,13 @@ impl ScriptHttpRequest {
                 .base
                 .as_deref()
                 .is_some_and(|base| !script_http_url_valid(base, false))
-            || self
-                .body
-                .as_ref()
-                .is_some_and(|body| self.method != "POST" || body.len() > SCRIPT_HTTP_BODY_LIMIT)
             || self.headers.len() > 16
             || self.headers.iter().any(|(name, value)| {
                 let allowed = matches!(name.as_str(), "accept" | "content-type")
+                    || (name == "content-encoding"
+                        && self.method == "POST"
+                        && self.body_is_base64
+                        && value.eq_ignore_ascii_case("gzip"))
                     || (name == "range" && self.method == "GET" && valid_byte_range(value))
                     || (name.starts_with("x-")
                         && !matches!(
@@ -383,7 +418,7 @@ impl ScriptHttpRequest {
         {
             anyhow::bail!("Invalid script HTTP request");
         }
-        Ok(())
+        self.body_bytes()
     }
 }
 fn valid_byte_range(value: &str) -> bool {
@@ -420,6 +455,10 @@ pub struct ScriptHttpResult {
 }
 impl ScriptHttpResult {
     pub fn validate(&self) -> anyhow::Result<()> {
+        self.validate_for_mode(crate::limits::ResourceMode::Standard)
+    }
+    pub fn validate_for_mode(&self, mode: crate::limits::ResourceMode) -> anyhow::Result<()> {
+        let limit = script_response_limit(mode);
         if !(1..=MODULE_HTTP_LAST_ID).contains(&self.id)
             || (self.status != 0 && !(100..=599).contains(&self.status))
             || self.status_text.len() > 128
@@ -436,10 +475,10 @@ impl ScriptHttpResult {
                 let padding = bytes.len() - unpadded.len();
                 self.status == 0
                     || !self.text.is_empty()
-                    || bytes.len() > SCRIPT_HTTP_RESPONSE_LIMIT.div_ceil(3) * 4
+                    || bytes.len() > limit.div_ceil(3) * 4
                     || bytes.len() % 4 != 0
                     || padding > 2
-                    || bytes.len() / 4 * 3 - padding > SCRIPT_HTTP_RESPONSE_LIMIT
+                    || bytes.len() / 4 * 3 - padding > limit
                     || !unpadded
                         .bytes()
                         .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'/'))
@@ -820,6 +859,10 @@ mod tests {
         }
         response.bytes_base64 = Some("A".repeat(SCRIPT_HTTP_RESPONSE_LIMIT.div_ceil(3) * 4));
         assert!(response.validate().is_err());
+        let expanded = crate::limits::ResourceMode::Expanded;
+        assert!(response.validate_for_mode(expanded).is_ok());
+        response.bytes_base64 = Some("A".repeat(script_response_limit(expanded).div_ceil(3) * 4));
+        assert!(response.validate_for_mode(expanded).is_err());
     }
 
     #[test]
@@ -839,6 +882,37 @@ mod tests {
     }
 
     #[test]
+    fn script_posts_validate_binary_data_before_network_admission() {
+        use base64::Engine as _;
+        let mut request: ScriptHttpRequest = serde_json::from_value(serde_json::json!({
+            "id":1, "method":"POST", "target":"/save", "headers":{},
+            "timeout_ms":0, "interactive":false, "body_is_base64":true
+        }))
+        .unwrap();
+        assert!(request.validate().is_err());
+        for invalid in ["*", "QQ", "QR=="] {
+            request.body = Some(invalid.into());
+            assert!(request.validate().is_err());
+        }
+        let bytes = vec![255; SCRIPT_HTTP_BODY_LIMIT];
+        let encode = base64::engine::general_purpose::STANDARD;
+        request.body = Some(encode.encode(&bytes));
+        request
+            .headers
+            .insert("content-encoding".into(), "gzip, gzip".into());
+        assert!(request.validate().is_err());
+        request
+            .headers
+            .insert("content-encoding".into(), "gzip".into());
+        assert_eq!(request.validate_and_decode_body().unwrap(), Some(bytes));
+        request.method = "GET".into();
+        assert!(request.validate().is_err());
+        request.method = "POST".into();
+        request.body = Some(encode.encode(vec![0; SCRIPT_HTTP_BODY_LIMIT + 1]));
+        assert!(request.validate().is_err());
+    }
+
+    #[test]
     fn script_http_limits_reject_forbidden_headers_and_excessive_bodies() {
         let mut request = ScriptHttpRequest {
             id: 1,
@@ -847,6 +921,7 @@ mod tests {
             base: None,
             headers: BTreeMap::from([("x-fixture".into(), "ok".into())]),
             body: Some("body".into()),
+            body_is_base64: false,
             timeout_ms: 0,
             interactive: false,
             binary: false,
@@ -862,6 +937,7 @@ mod tests {
             "authorization",
             "origin",
             "x-http-method-override",
+            "content-encoding",
         ] {
             request.headers.insert(header.into(), "forged".into());
             assert!(request.validate().is_err(), "{header}");

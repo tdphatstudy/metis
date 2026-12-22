@@ -55,6 +55,7 @@ This still opens the profile picker and browser TUI. The flag applies only to th
 | Default budget | Standard | Expanded |
 |---|---:|---:|
 | HTML / shared scripts and CSS | 2 MB / 2 MB | 4 MB / 24 MB |
+| Same-origin Fetch or XHR response | 1 MiB | 4 MiB |
 | JS heap / stack | 24 MiB / 256 KiB | 192 MiB / 1 MiB |
 | JS startup / ordinary callback | 500 ms / 500 ms | 5 s / 2 s |
 | Large application startup | 500 ms | 15 s |
@@ -86,7 +87,7 @@ Press `]` or `[` to jump between visible headings, including headings in tables.
 
 ## Web platform and limits
 
-- QuickJS runs classic inline and same-origin scripts, and ES modules with import maps, with a bounded DOM, live click/input/change/submit events, Promise jobs and monotonic timers. The active tab keeps its VM; suspended tabs retain source/UI state and recreate their VM on activation. Scripts from another origin (module entries, module preloads and classic scripts marked `crossorigin=anonymous`) load without cookies and only with an explicit CORS grant; see [the compatibility contract](docs/COMPATIBILITY.md).
+- QuickJS runs classic inline and same-origin scripts, and ES modules with import maps, with a bounded DOM, live click/input/change/submit events, Promise jobs and monotonic timers. An idle tab can keep its VM while a second tab is at Home. Rendering another document reuses the single worker slot. Evicted tabs retain source and UI state and recreate their VM on activation. Scripts from another origin (module entries, module preloads and classic scripts marked `crossorigin=anonymous`) load without cookies and only with an explicit CORS grant; see [the compatibility contract](docs/COMPATIBILITY.md).
 - The development runtime exposes Metis's HTTP identity and Linux platform through `navigator`. HTTP and `navigator.languages` share an `en-US` default; configurable language preferences remain future work. Classic scripts opt into strict mode with their own `"use strict"` directive.
 - Basic CSS cascade, spacing/sizing, code and aligned tables are supported. Unsupported layouts fall back to readable document flow. Resize reflows the page.
 - Development block borders support solid/dashed/dotted/double lines, per-side colors/widths and live CSS variables, with terminal-cell limits and ASCII fallback. Inline borders and full CSS box sizing remain incomplete.

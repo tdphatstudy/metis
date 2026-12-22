@@ -195,6 +195,10 @@
   });
   return {
     URLSearchParams,
+    encodedBody(value) {
+      const pairs=states.get(value);
+      return pairs ? serialize(pairs) : null;
+    },
     FormData,
     FormDataEvent,
     link(query,update) {

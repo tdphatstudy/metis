@@ -1870,7 +1870,10 @@
       fail(id,address,error){settle(id,new Promise((_,reject)=>{reject(error===undefined?new NativeTypeError('Failed to load module '+address):error);}));},
     };
   })();
-  const xhr=xhrFactory(DOMException,events,{string:domString,base:readBase});
+  const xhr=xhrFactory(DOMException,events,{
+    string:domString,base:readBase,bodyBytes:value=>fetchPlatform.bodyBytes(value),
+    encodedBody:value=>queryParams.encodedBody(value),
+  });
   const mediaStates=new PrivateWeakMap(), pendingMedia=new PrivateMap();
   let activeMedia=null;
   function readMediaState(node,property){
@@ -1953,9 +1956,14 @@
     return true;
   }
   globalThis.XMLHttpRequest=xhr.XMLHttpRequest;
-  const fetchPlatform=fetchFactory(xhr.XMLHttpRequest,xhr.wasRedirected,xhr.isCors,xhr.restrictOrigin,xhr.omitCredentials,domString,DOMException,events);
+  const fetchPlatform=fetchFactory(xhr.XMLHttpRequest,xhr.wasRedirected,xhr.isCors,xhr.restrictOrigin,xhr.omitCredentials,domString,DOMException,events,{
+    timeout:(callback,delay)=>scheduleTimeout(callback,delay),
+    encodedBody:value=>queryParams.encodedBody(value),
+    blob:(bytes,type)=>new blobs.Blob([bytes],{type}),
+  });
   assignObject(globalThis,fetchPlatform.globals);
-  assignObject(globalThis,blobFactory(DOMException,events,{encodeUtf8:fetchPlatform.encodeUtf8,decodeUtf8:fetchPlatform.decodeUtf8,string:domString}));
+  const blobs=blobFactory(DOMException,events,{encodeUtf8:fetchPlatform.encodeUtf8,decodeUtf8:fetchPlatform.decodeUtf8,string:domString});
+  assignObject(globalThis,blobs);
   defineProperty(globalThis,'structuredClone',{value:function structuredClone(value,options){
     if(options?.transfer?.length)throw new DOMException('Transferable objects are unsupported','DataCloneError');
     return cloneMessage(value).value;
@@ -2123,7 +2131,14 @@
   globalThis.getComputedStyle=computedStyles.getComputedStyle;
   globalThis.console=Object.freeze({log(){},warn(){},error(){},debug(){},info(){}});
   let id=0;const timers=new PrivateMap();
-  globalThis.setTimeout=(callback,delay=0,...args)=>{if(typeof callback!=='function')throw new TypeError('Timer callback must be a function');if(timers.size>=timerLimit)throw new RangeError('Timer limit');const token=++id;timers.set(token,{callback,args,due:now+Math.max(0,Number(delay)||0)});return token;};
+  const scheduleTimeout=(callback,delay=0,...args)=>{
+    if(typeof callback!=='function')throw new TypeError('Timer callback must be a function');
+    if(timers.size>=timerLimit)throw new RangeError('Timer limit');
+    const token=++id;
+    timers.set(token,{callback,args,due:now+Math.max(0,Number(delay)||0)});
+    return token;
+  };
+  globalThis.setTimeout=scheduleTimeout;
   globalThis.clearTimeout=token=>timers.delete(token);
   globalThis.setInterval=(callback,delay=0,...args)=>{const token=setTimeout(callback,delay,...args);timers.get(token).interval=Math.max(1,Number(delay)||0);return token;};
   globalThis.clearInterval=globalThis.clearTimeout;

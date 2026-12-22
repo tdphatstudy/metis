@@ -52,6 +52,23 @@ class Handler(BaseHTTPRequestHandler):
         mime = 'text/html; charset=utf-8'
         body = b'<p id="result">Original capacity document</p><button id="advance">Advance</button>'
         paths = {
+            '/fetch-limit': b"""<script>
+                async function size(path) {
+                    try { return (await (await fetch(path)).arrayBuffer()).byteLength; }
+                    catch (error) { if (error instanceof TypeError) return 'blocked'; throw error; }
+                }
+                (async()=>{
+                    const large=await size('/bytes-large');
+                    const edge=await size('/bytes-edge');
+                    const excessive=await size('/bytes-over');
+                    const other='//localhost:'+location.port;
+                    const cors=await size(other+'/bytes-large');
+                    const control=await size(other+'/bytes-small');
+                    const small=await size('/bytes-small');
+                    document.getElementById('result').textContent=
+                        'Fetch limits '+[large,edge,excessive,cors,control,small].join(' ');
+                })();
+            </script>""",
             '/large': b'<script src="/large.js"></script>',
             '/aggregate': b'<script src="/large.js"></script><script src="/second.js"></script>',
             '/bad-integrity': b'<script src="/large.js" integrity="sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="></script><script src="/second.js"></script>',
@@ -75,6 +92,10 @@ class Handler(BaseHTTPRequestHandler):
             # A distinct marker prevents the prior loop's fallback from satisfying this wait.
             body = b'<p>Large application loop fallback</p>'
         body += paths.get(self.path, b'')
+        if self.path.startswith('/bytes-'):
+            mime = 'application/octet-stream'
+            body = b'x' * {'/bytes-large': 1_048_577, '/bytes-edge': 4_194_304,
+                           '/bytes-over': 4_194_305, '/bytes-small': 17}[self.path]
         if self.path.endswith('.js'):
             mime = 'application/javascript; charset=utf-8'
             body = {'/large.js': LARGE, '/second.js': SECOND, '/partial.js': LARGE,
@@ -87,6 +108,8 @@ class Handler(BaseHTTPRequestHandler):
                 mime = 'application/javascript; charset=windows-1252'
                 body = b'/*' + b'\xe9' * 12_100_000 + b'*/'
         self.send_response(200)
+        if self.path.startswith('/bytes-'):
+            self.send_header('Access-Control-Allow-Origin', '*')
         self.send_header('Content-Type', mime)
         if self.path != '/unknown-length.js':
             self.send_header('Content-Length', str(len(body) + (100 if self.path == '/partial.js' else 0)))
@@ -224,6 +247,9 @@ def main():
                         session.send(b'\x1b')
                         session.wait_until(lambda: 'Page diagnostics' not in session.screen_text(), label='diagnostics closed')
 
+                    navigate('/fetch-limit', 'Fetch limits ' +
+                             ('1048577 4194304' if mode == 'expanded' else 'blocked blocked') +
+                             ' blocked blocked 17 17')
                     navigate('/large', 'Expanded large script executed' if mode == 'expanded' else 'Original capacity document')
                     if mode == 'standard':
                         diagnostic('Resource exceeds byte limit')

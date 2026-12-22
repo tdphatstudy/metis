@@ -245,6 +245,7 @@ impl Graph {
             base: None,
             headers: Default::default(),
             body: None,
+            body_is_base64: false,
             timeout_ms: 0,
             interactive: false,
             binary: false,
