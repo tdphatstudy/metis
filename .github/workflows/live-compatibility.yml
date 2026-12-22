@@ -1,0 +1,31 @@
+name: Live web compatibility
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '17 4 * * 2'
+permissions:
+  contents: read
+jobs:
+  todomvc:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: sudo apt-get update && sudo apt-get install -y bubblewrap
+      - name: Allow Bubblewrap user namespaces on this disposable runner
+        run: |
+          if test -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+      - run: cargo build --locked
+      - run: python3 tests/live_pages.py todos --report todomvc.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: todomvc
+          path: todomvc.json
+          if-no-files-found: error
