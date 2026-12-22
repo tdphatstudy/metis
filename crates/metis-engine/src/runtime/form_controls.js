@@ -235,13 +235,17 @@
       dispatch(node,dropdown?new Event('input',{bubbles:true}):new InputEvent('input',init));
       if(ready()) dispatch(node,new Event('change',{bubbles:true}));
     }
-    if(!dropdown && kind!=='textarea' && ready()) {
+    if(dropdown || kind==='textarea') return false;
+    // The terminal submits the entire edit at once. Deliver Enter as a
+    // separate action after the input handler's scheduled model updates.
+    return function enter() {
+      if(!ready() || !dom.focused(node)) return true;
       const init={key:'Enter',code:'Enter',keyCode:13,bubbles:true,cancelable:true,composed:true,view:globalThis};
-      if(dispatch(node,new Keyboard('keydown',init)) && ready())
+      if(dispatch(node,new Keyboard('keydown',init)) && ready() && dom.focused(node))
         dispatch(node,new Keyboard('keypress',{...init,charCode:13}));
-      if(ready()) dispatch(node,new Keyboard('keyup',init));
-    }
-    return false;
+      if(ready() && dom.focused(node)) dispatch(node,new Keyboard('keyup',init));
+      return false;
+    };
   }
   return {classes:{Option,HTMLCollection,HTMLFormControlsCollection,HTMLOptionsCollection,InputEvent}, edit};
 })

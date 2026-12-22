@@ -1744,7 +1744,8 @@
   const checkedOf=node=>apply(nativeChecked.get,node,[]);
   const setChecked=(node,value)=>apply(nativeChecked.set,node,[value]);
   const controls=formControlsFactory(htmlElements.classes,{
-    events,focusable,focus:changeFocus,excluded:excludedControl,click:node=>apply(activateClick,node,[]),
+    events,focusable,focus:changeFocus,focused:node=>focusedElement===node,
+    excluded:excludedControl,click:node=>apply(activateClick,node,[]),
     enabled:enabledOption,optionValue,
     value:nativeValue,checked:nativeChecked,
     isHTML,collect:collectElements,parent:parentOf,formOf,selectedOptions,inputType,root:rootOf,
@@ -2312,7 +2313,7 @@
     return stringify(rows);
   }
   let lastScheduledTimer=0;
-  function startTimerTurn(time){
+  function startTimerTurn(time=now){
     now=time;
     lastScheduledTimer=id;
   }

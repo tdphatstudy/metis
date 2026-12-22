@@ -74,17 +74,42 @@ impl Session {
         self.context.with(|ctx| -> Result<bool> {
             let bridge = self.bridge.clone().restore(&ctx)?;
             let event: rquickjs::Function = bridge.get(method)?;
-            let result = event.call((target, kind, value));
+            let result = event.call::<_, rquickjs::Value>((target, kind, value));
             if result.is_err() {
                 ctx.catch();
             }
             Self::ensure_budget(&self.deadline)?;
-            let prevented = result?;
-            for _ in 0..100 {
-                if !ctx.execute_pending_job() {
-                    break;
+            let result = result?;
+            let mut remaining = 100;
+            let mut checkpoint = || {
+                let drained =
+                    Self::drain_background_jobs(&ctx, self.deadline.get(), &mut remaining);
+                Self::ensure_budget(&self.deadline)?;
+                Ok::<_, anyhow::Error>(drained)
+            };
+            let drained = checkpoint()?;
+            let prevented = if let Some(enter) = result.as_function() {
+                // Let batched views observe the edited value before Enter.
+                // Use the current clock, one timer turn and the same hard
+                // deadline and microtask budget for the entire edit.
+                if drained {
+                    bridge
+                        .get::<_, rquickjs::Function>("startTimerTurn")?
+                        .call::<_, ()>(())?;
+                    let run: rquickjs::Function = bridge.get("runDueTimer")?;
+                    for _ in 0..8 {
+                        if !run.call::<_, bool>(())? || !checkpoint()? {
+                            break;
+                        }
+                    }
                 }
-            }
+                Self::ensure_budget(&self.deadline)?;
+                let prevented = enter.call::<_, bool>(())?;
+                checkpoint()?;
+                prevented
+            } else {
+                result.as_bool().context("Invalid input result")?
+            };
             Self::ensure_budget(&self.deadline)?;
             Self::drain_errors(&bridge, &mut self.warnings)?;
             Ok(prevented)

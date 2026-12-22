@@ -19,6 +19,7 @@ PAGE = b"""<!doctype html><title>Controls</title>
 <p>Done <input type=checkbox></p>
 <p>Secret <input type=PASSWORD></p>
 <p><textarea placeholder="Notes"></textarea></p>
+<p><input id=bound placeholder="Add item"></p>
 <p id=result>Ready</p>
 <style>
 #short {display:none}
@@ -63,6 +64,28 @@ task.addEventListener('keydown',e=>{
 list.onchange=()=>result.textContent='List index '+list.selectedIndex+' '+list.value;
 secret.onchange=()=>result.textContent='Entered '+secret.value.length+' chars';
 document.querySelector('textarea').oninput=e=>result.textContent='Notes '+e.target.value;
+// A batched view only updates the input when the model differs from its last render.
+const bound = document.getElementById('bound');
+let model = '', rendered = '';
+function render() {
+  if (model !== rendered) bound.value = rendered = model;
+}
+bound.oninput = () => {
+  model = bound.value;
+  Promise.resolve().then(() => setTimeout(() => {
+    if (model === 'disable') {
+      bound.disabled = true;
+      result.textContent = 'Disabled before Enter';
+    }
+    render();
+  }, 0));
+};
+bound.onkeyup = e => {
+  if (e.key !== 'Enter') return;
+  result.textContent = 'Saved item ' + model;
+  model = '';
+  setTimeout(render, 0);
+};
 </script>"""
 
 
@@ -149,14 +172,24 @@ def test_inputs(session, url, requests):
     session.wait_for('Enter applies')
     session.send(b'\x1b[200~one\ntwo\x1b[201~\r')
     session.wait_for('Notes one two')
+    for item in ('first', 'second', 'disable'):
+        session.send(b'6\r')
+        session.wait_for('Enter applies')
+        session.send((item + '\r').encode())
+        if item == 'disable':
+            session.wait_for('Disabled before Enter')
+            assert 'Saved item disable' not in session.screen_text()
+        else:
+            session.wait_for('Saved item ' + item)
+            session.wait_for('[6][Add item]', 3)
     session.send(b'\x1b[19~')
     session.wait_for('No document warnings')
     session.send(b'\x1b')
     session.wait_until(lambda: 'Page diagnostics' not in session.screen_text()
-                       and 'Notes one two' in session.screen_text())
+                       and 'Disabled before Enter' in session.screen_text())
     session.send(b'R')
     session.wait_for('No visible main')
-    session.wait_for('Notes one two')
+    session.wait_for('Disabled before Enter')
     session.send(b'\x0c' + (url + 'article\r').encode())
     session.wait_loaded(url + 'article')
     session.wait_for('Outer navigation')
