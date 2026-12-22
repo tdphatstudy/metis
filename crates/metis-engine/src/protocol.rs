@@ -468,6 +468,10 @@ pub enum Command<R = Box<RenderRequest>, S = String> {
         result: ScriptHttpResult,
         width: usize,
     },
+    /// Pause the document clock between tab activations. No script is run.
+    SetSuspended {
+        suspended: bool,
+    },
     CommitLocation {
         kind: NavigationKind,
         parts: Box<LocationParts>,

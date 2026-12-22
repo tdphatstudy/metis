@@ -140,7 +140,7 @@ fn run(
                     transfers.cancel(tab);
                     broker.close(tab);
                 }
-                broker.suspend();
+                broker.activate_tab(r.id);
                 active = r.id;
                 let Some(ready) = transfers.waiting.remove(&active) else {
                     continue;

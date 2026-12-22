@@ -203,7 +203,22 @@ impl Broker {
     pub fn prefer_reader(&mut self, reader: bool) {
         self.reader_next = reader;
     }
-    pub fn suspend(&mut self) {
+    /// Keep the one idle worker until another document needs the slot. Never
+    /// continue an in-flight script transfer in a background tab.
+    pub fn activate_tab(&mut self, tab: u64) {
+        let Some((key, worker)) = &mut self.active else {
+            return;
+        };
+        let suspended = key.0 != tab;
+        if (suspended && !self.transfers.idle())
+            || worker
+                .request(crate::protocol::Command::SetSuspended { suspended })
+                .is_err()
+        {
+            self.suspend();
+        }
+    }
+    fn suspend(&mut self) {
         self.transfers.abandon();
         self.active = None;
     }

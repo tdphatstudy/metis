@@ -213,6 +213,7 @@ struct Document {
     vm: Option<runtime::Session>,
     warnings: Vec<String>,
     started: Instant,
+    paused_at: Option<Instant>,
     // None uses the original request HTML directly.
     last_html: Option<Rc<Vec<u8>>>,
     parsed: Option<engine::ParsedDocument>,
@@ -333,6 +334,7 @@ impl Document {
             vm,
             warnings,
             started: Instant::now(),
+            paused_at: None,
             last_html: None,
             parsed: None,
             #[cfg(test)]
@@ -344,6 +346,14 @@ impl Document {
             last_page_cost: Duration::ZERO,
             interaction: None,
         })
+    }
+    fn set_suspended(&mut self, suspended: bool, now: Instant) {
+        if suspended {
+            self.paused_at.get_or_insert(now);
+            self.interaction = None;
+        } else if let Some(paused) = self.paused_at.take() {
+            self.started += now.duration_since(paused);
+        }
     }
     /// Never publish a partial snapshot. Drop the failed realm and keep only
     /// the last fully rendered input so that resizing still works.
@@ -557,8 +567,19 @@ pub fn run(memory_mb: usize, mode: crate::limits::ResourceMode) -> Result<()> {
         let mut import_targets = Vec::new();
         let mut script_http = Vec::new();
         let operation = operation_label(&envelope.payload);
+        let clock_update = matches!(envelope.payload, Command::SetSuspended { .. });
         let result = (|| -> Result<(Option<Page>, bool)> {
+            if !clock_update && document.as_ref().is_some_and(|doc| doc.paused_at.is_some()) {
+                bail!("Document is suspended");
+            }
             match envelope.payload {
+                Command::SetSuspended { suspended } => {
+                    document
+                        .as_mut()
+                        .context("No active document")?
+                        .set_suspended(suspended, Instant::now());
+                    Ok((None, false))
+                }
                 Command::Prepare { limits } => {
                     if document.is_some()
                         || limits.mode != mode
@@ -739,7 +760,7 @@ pub fn run(memory_mb: usize, mode: crate::limits::ResourceMode) -> Result<()> {
                 }
             }
         })();
-        let navigation = if result.is_ok() {
+        let navigation = if result.is_ok() && !clock_update {
             document
                 .as_ref()
                 .and_then(|doc| doc.vm.as_ref())
@@ -800,6 +821,7 @@ fn operation_label(command: &Command) -> &'static str {
         Command::Prepare { .. } => "preparation",
         Command::ScanStylesheet { .. } => "stylesheet discovery",
         Command::CompleteScriptHttp { .. } => "script resource",
+        Command::SetSuspended { .. } => "document clock",
         Command::CommitLocation { .. } => "location commit",
         Command::Image { .. } => "image",
         Command::Render { .. } => "render",

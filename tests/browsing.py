@@ -598,6 +598,10 @@ try:
             session.wait_for('Startup POST sent')
             session.send(b'\x14')
             session.wait_for('Welcome to Metis')
+            # Force eviction of the first realm. A blank tab alone now
+            # preserves the idle worker and would not exercise replay denial.
+            session.send(f'http://127.0.0.1:{server.server_port}/cors-seed\r'.encode())
+            session.wait_for('CORS cookie seeded')
             session.send(b'\x17')
             session.wait_for('Wake replay realm')
             session.send(b'\r')

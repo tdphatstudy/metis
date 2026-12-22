@@ -37,7 +37,7 @@ The active worker retains its VM between click, field-change, submit, timer and 
 
 The optional expanded preset is selected in the broker before launching a worker; its mode and actual address-space budget cannot be increased by request JSON. The settings editor stores a preset for the next profile open; a CLI preset is session-only. Active commands borrow cached resource data instead of duplicating it for every event/tick.
 
-Only one document worker remains active. Other tabs keep bounded source/resource snapshots and UI state. Activating one recreates its VM; arbitrary JavaScript heap state does not survive suspension. The five-tab contract does not promise background execution.
+There is one document worker slot. Switching away pauses the clock of an idle worker. A paused worker refuses document commands until resumed. Returning to the same tab before another document needs the slot preserves its VM, including same-document history. The broker discards the worker on a pause or resume failure, a pending script transfer at suspension, eviction or tab close. Other tabs keep bounded source/resource snapshots and UI state. Rebuilding their VM loses script state. The browser never runs background scripts in paused tabs.
 
 ## Trust boundaries
 

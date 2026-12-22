@@ -259,6 +259,13 @@ try:
                 time.sleep(.3)
                 session.send(b'\r')
                 session.wait_for('Foreground 2')
+                # Visiting Home in another tab must not restart the script.
+                session.send(b'\x14')
+                session.wait_for('Welcome to Metis')
+                session.send(b'\x17')
+                session.wait_for('Foreground 2')
+                session.send(b'\r')
+                session.wait_for('Foreground 3')
                 session.send(b'\x1b[17~')
                 session.wait_for('Background document ready')
                 assert sum(path == '/held' for path, _ in server.requests) == 1

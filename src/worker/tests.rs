@@ -482,6 +482,19 @@ fn heavy_changing_pages_are_throttled_but_light_ones_are_not() {
 }
 
 #[test]
+fn a_background_tab_does_not_advance_the_document_clock() {
+    let mut doc = reflow_document("<p>Idle</p>", false);
+    let start = doc.started;
+    let second = Duration::from_secs(1);
+    doc.set_suspended(true, start + second);
+    doc.set_suspended(true, start + 3 * second);
+    doc.set_suspended(false, start + 5 * second);
+    doc.set_suspended(false, start + 6 * second);
+    assert_eq!(doc.started, start + 4 * second);
+    assert!(doc.paused_at.is_none());
+}
+
+#[test]
 fn standalone_edits_require_live_enabled_controls_and_keep_event_order() {
     let html = r#"
         <input placeholder="Write here">

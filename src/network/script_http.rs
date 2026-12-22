@@ -46,6 +46,9 @@ pub(super) struct Transfers {
     finished: mpsc::Receiver<(Realm, ScriptHttpResult)>,
 }
 impl Transfers {
+    pub(super) fn idle(&self) -> bool {
+        self.running == 0 && self.waiting.is_empty()
+    }
     pub(super) fn abandon(&mut self) {
         self.abandoned.store(true, Ordering::Release);
         // Drop queued requests and already buffered bodies. Keep counting

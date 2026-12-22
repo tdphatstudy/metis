@@ -22,6 +22,26 @@ def receive(worker):
 
 with spawn() as worker:
     try:
+        send(worker, 1, dict(command='set_suspended', suspended=True))
+        assert receive(worker)['error']
+        send(worker, 2, dict(command='render', request=dict(
+            html='<p>Paused</p><script>setTimeout(()=>document.title="Awake", 60000)</script>',
+            version=1, width=80, javascript=True,
+            base_url='https://fixture.invalid/', resources={}, csp=[])))
+        assert receive(worker)['page']['has_timers']
+        send(worker, 3, dict(command='set_suspended', suspended=True))
+        assert not receive(worker)['error']
+        send(worker, 4, dict(command='tick', width=80))
+        assert receive(worker)['error']
+        send(worker, 5, dict(command='set_suspended', suspended=False))
+        assert not receive(worker)['error']
+        send(worker, 6, dict(command='resize', width=80))
+        assert 'Paused' in ' '.join(receive(worker)['page']['lines'])
+    finally:
+        worker.kill()
+
+with spawn() as worker:
+    try:
         html = """<a href="/next" id="action">Run</a>
           <script>document.getElementById('action').onclick = () => { while(true){} }</script>"""
         send(worker, 1, dict(command='render', request=dict(
