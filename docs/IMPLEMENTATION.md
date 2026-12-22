@@ -76,9 +76,14 @@ The following checks cover development builds. The alpha requirements above reta
 
 ### 2026-12-22
 
-- In Expanded mode, the live TodoMVC checks in `tests/live_pages.py` passed for React, Vue, Svelte, Preact, Ember, Backbone and React Redux. Each check created one task, toggled all tasks, toggled the individual task twice, cleared completed tasks and checked the input and diagnostics. These results cover one workflow per site.
-- `python3 tests/live_pages.py angular` repeatedly failed the final input check. The input still displayed `Metis todo` alongside the newly created task. Clearing completed tasks removed the task row but left that text in the input. A local regression fixture and a diagnosis are still needed.
-- A local PTY probe found a gap in Back navigation. A 302 from `/short` to `/landing` loaded a page that immediately called `history.replaceState` for its current URL and `history.pushState` for `/spa/next`. Alt+Left fetched both URLs again and returned to `/spa/next`. Opening `/landing` directly restored the first state through `popstate` without another request. The redirect case still needs coverage in `tests/navigation.py`.
+- In Expanded mode, `python3 tests/live_pages.py todos` passed the create, toggle-all, individual toggle, clear and input reset checks on React, Vue, Svelte, Preact, Angular, Ember, Backbone and React Redux. Angular previously left the submitted text in the input. A bounded turn for deferred form updates now precedes Enter. `tests/modern_web.py` reproduces the deferred update locally and checks that a newly disabled input receives no Enter.
+- `tests/navigation.py` covers direct and redirected entry to a page that calls `replaceState` and immediately pushes a relative URL. Back and Forward now restore both states without any further HTTP requests. Opening and closing a Home tab also preserves the original page's JavaScript counter. Rendering a different document still evicts that VM.
+- `tests/browsing.py` checks binary and URL-encoded POSTs, gzip declarations, redirect cleanup, cloned response bytes, cross-origin refusal and oversized input. `tests/capacity.py` checks that same-origin Fetch responses of 1,048,577 and 4,194,304 bytes work only in Expanded. Both modes reject a 4,194,305-byte response and a 1,048,577-byte cross-origin response even with a CORS grant. Small cross-origin and same-origin controls then succeed.
+- Both 120-column offline corpus passes (static and JavaScript) cleared the existing 41-site render baseline without changing it. This measures layout regressions only.
+- The eight live TodoMVC workflows have a separate manual and weekly GitHub Actions workflow. Its JSON report contains case names, timings and outcomes. Hosted execution has not been verified.
+- On the development build, `tests/live_pages.py youtube-watch` reached a visible video element with `O` and returned to results after closing the tab. `youtube-enter` reached the watch URL but found no video element within 60 seconds. A diagnostic run observed a successful HTTP 200 response for the navigation data after binary POST and response-limit changes. The missing in-page content remains unresolved. Neither check establishes playback.
+- `tests/github_smoke.py` traversed a public repository and found a function in a source file. The five-tab, 25-navigation debug run of `tests/memory.py` peaked at 66,128 KiB RSS with one live worker. The Expanded capacity fixture peaked at 128,566 KiB in a separate run.
+- Google still redirected to a traffic challenge. See [Google search](#google-search). No new release artifact, distro, transport or console VM results are claimed.
 
 ### 2026-12-19
 
@@ -94,7 +99,7 @@ The following checks cover development builds. The alpha requirements above reta
 
 ## Google search
 
-**Not working.** Another check on 2026-12-19 still reached the `/sorry` address without any result. A live query in expanded mode ends on `google.com/sorry/index`, HTTP 429, a CAPTCHA about unusual traffic from the network. No result title or link is shown. `python3 tests/live_pages.py google` reproduces it and fails.
+**Not working.** Another check on 2026-12-22 still reached the `/sorry` address without any result. A live query in expanded mode ends on `google.com/sorry/index`, HTTP 429, a CAPTCHA about unusual traffic from the network. No result title or link is shown. `python3 tests/live_pages.py google` reproduces it and fails.
 
 Found on 2026-12-18, from the live broker and a sandbox replay of the captured response:
 
