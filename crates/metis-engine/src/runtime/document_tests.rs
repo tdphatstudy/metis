@@ -1000,8 +1000,14 @@ fn script_http_handoff_retries_without_skipping_or_repeating_a_request() {
     });
     let first = session.take_script_http().unwrap().unwrap();
     let second = session.take_script_http().unwrap().unwrap();
-    assert_eq!((first.id, first.target.as_str()), (1, "/first"));
-    assert_eq!((second.id, second.target.as_str()), (2, "/second"));
+    assert_eq!(
+        (first.id, first.target.as_str()),
+        (1, "https://metis.invalid/first")
+    );
+    assert_eq!(
+        (second.id, second.target.as_str()),
+        (2, "https://metis.invalid/second")
+    );
     assert!(session.take_script_http().unwrap().is_none());
 }
 
@@ -1167,8 +1173,9 @@ fn expanded_fetch_and_late_small_scripts_keep_the_callback_budget() {
         ).unwrap();
         session.ticks_run = ticks;
         let request = session.take_script_http().unwrap().unwrap();
+        let base = url::Url::parse("https://metis.invalid/").unwrap();
         session.complete_script_http(&crate::protocol::ScriptHttpResult {
-            id: request.id, status: 200, url: format!("https://metis.invalid{}", request.target),
+            id: request.id, status: 200, url: base.join(&request.target).unwrap().to_string(),
             ..Default::default()
         }).unwrap();
         assert!(session.deadline.get() <= Instant::now() + session.budget);

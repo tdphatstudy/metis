@@ -126,6 +126,29 @@ class Handler(BaseHTTPRequestHandler):
                 onpopstate = e => document.getElementById('route').textContent =
                     e.state.name + ' visit ' + (++visits) + ' at ' + location.pathname;
                 </script>"""
+        elif path == '/spa-start':
+            body = """<p id="result">Waiting for application data</p><script>
+                history.pushState({},'', '/items/one?view=detail#top');
+                const request=new Request('product');
+                const xhr=new XMLHttpRequest();
+                xhr.open('GET','stock');
+                const first=document.URL;
+                history.replaceState({},'', '/basket/current');
+                if(first!==location.origin+'/items/one?view=detail#top' ||
+                    request.url!==location.origin+'/items/product' ||
+                    location.pathname!=='/basket/current' || document.baseURI!==location.href)
+                    throw Error('stale route');
+                const stock=new Promise(resolve=>xhr.onload=()=>resolve(xhr.responseText));
+                xhr.send();
+                Promise.all([fetch(request).then(r=>r.text()),stock,fetch('summary').then(r=>r.text())])
+                    .then(rows=>document.getElementById('result').textContent=rows.join(' '));
+                </script>"""
+        elif path in ('/items/product', '/items/stock', '/basket/summary'):
+            self.send_response(200)
+            self.send_header('Content-Type', 'text/plain')
+            self.end_headers()
+            self.wfile.write(path.encode())
+            return
         elif path == '/routes':
             body = """<h1>Routes fixture</h1>
                 <a href="/forbidden-route" id="open">Open route</a>
@@ -147,11 +170,9 @@ class Handler(BaseHTTPRequestHandler):
                         try{history.pushState({},'',bad);throw Error('route allowed');}
                         catch(e){if(e.name!=='SecurityError')throw e;}
                     }
-                    setTimeout(()=>{
-                        if(document.URL!==location.href || document.baseURI!==location.href ||
-                            by('relative').href!==location.origin+'/spa/details')throw Error('route metadata');
-                        show();
-                    },10);
+                    if(document.URL!==location.href || document.baseURI!==location.href ||
+                        by('relative').href!==location.origin+'/spa/details')throw Error('route metadata');
+                    show();
                 });
                 by('back').addEventListener('click',()=>history.back());
                 by('forward').addEventListener('click',()=>history.forward());
@@ -320,6 +341,12 @@ try:
                     session.wait_for('Next visit 2 at /app/next')
                     session.wait_loaded(base + '/app/next')
                     assert len(server.requests) == before, server.requests[before:]
+                before = len(server.requests)
+                session.send(('\x0c' + base + '/spa-start\r').encode())
+                session.wait_loaded(base + '/basket/current')
+                session.wait_for('/items/product /items/stock /basket/summary')
+                assert sorted(path for path, _ in server.requests[before:]) == [
+                    '/basket/summary', '/items/product', '/items/stock', '/spa-start']
                 visit('/routes', 'Routes fixture')
                 before = len(server.requests)
                 session.send(b'\r')

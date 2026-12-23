@@ -1,9 +1,8 @@
 ((DOMException, Event, initialParts, readBase, setComponent) => {
   'use strict';
 
-  // This bridge owns no URL parser or network permission. Only broker-committed
-  // URL parts become readable state; targets/base candidates remain untrusted
-  // request data until independently resolved and admitted by the broker.
+  // Same-origin History writes can be read by the script immediately. Keep
+  // the last broker-confirmed address separate for validation and traversal.
   const keys = ['href', 'origin', 'protocol', 'host', 'hostname', 'port', 'pathname', 'search', 'hash'];
   const freeze = Object.freeze;
   const string = String;
@@ -62,6 +61,7 @@
   if (readBase === undefined) readBase = () => null;
   if (typeof readBase !== 'function' || typeof Event !== 'function') throw new TypeError('Invalid Location bridge');
   let current = parts(initialParts);
+  let staged = null;
   const instances = new WeakSet();
   function receiver(value) {
     if (!instances.has(value)) throw new TypeError('Illegal Location invocation');
@@ -91,7 +91,7 @@
   instances.add(location);
   for (const key of keys) {
     const descriptor = {
-      get() { receiver(this); return current[key]; },
+      get() { receiver(this); return (staged ?? current)[key]; },
       enumerable: true,
       configurable: false,
     };
@@ -101,8 +101,9 @@
       const input=usvString(value,true);
       if (typeof setComponent !== 'function' || !['pathname','search','hash'].includes(key))
         throw new DOMException('Unsupported Location component', 'NotSupportedError');
-      const target=setComponent(current.href,key,input);
-      if (key === 'hash' && (fragment(target) ?? '') === (fragment(current.href) ?? '')) return;
+      const href=(staged ?? current).href;
+      const target=setComponent(href,key,input);
+      if (key === 'hash' && (fragment(target) ?? '') === (fragment(href) ?? '')) return;
       queue('assign', bounded(target), null);
     };
     Object.defineProperty(location, key, descriptor);
@@ -119,7 +120,7 @@
       enqueue('replace', value);
     },
     reload() { receiver(this); enqueue('reload'); },
-    toString() { receiver(this); return current.href; },
+    toString() { receiver(this); return (staged ?? current).href; },
   };
   for (const [name, value] of Object.entries(operations)) Object.defineProperty(location, name, {
     value, enumerable: true, configurable: false, writable: false,
@@ -146,7 +147,12 @@
     HashChangeEvent,
     pending() { return queued !== null; },
     takeNavigation() { const request = queued; queued = null; calls = 0; return request; },
-    commit(value, history = false) {
+    stageHistory(value) {
+      const next=parts(value);
+      if(next.origin!==current.origin)throw new DOMException('Invalid History origin','SecurityError');
+      staged=next;
+    },
+    commit(value, history = false, keepStaged = false) {
       const next = parts(value);
       // Only a broker-approved History change can replace a path or query.
       // An ordinary Location commit is still strictly fragment-only.
@@ -157,6 +163,7 @@
       }
       const previous = current;
       current = next;
+      if(!keepStaged)staged=null;
       return fragment(previous.href) === fragment(next.href) ? null : new HashChangeEvent('hashchange', {
         oldURL: previous.href, newURL: next.href,
       });

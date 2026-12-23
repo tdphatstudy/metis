@@ -104,6 +104,8 @@
         fail('Forbidden HTTP method','SecurityError');
       if (!async || user !== null || password !== null || (method !== 'GET' && method !== 'HEAD' && method !== 'POST'))
         fail('Unsupported XMLHttpRequest configuration','NotSupportedError');
+      try { url=adapters.requestURL(url); }
+      catch { fail('Invalid request URL','SyntaxError'); }
       if (url.length > (method === 'GET' && /^data:/i.test(url) ? 65536 : 8192)) fail('Request URL limit','QuotaExceededError');
       invalidate(state);clear(state);
       const changed = state.ready !== 1;

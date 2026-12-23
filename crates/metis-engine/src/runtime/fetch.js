@@ -385,7 +385,7 @@
       if (!arguments.length) throw new TypeError('Request requires an input');
       init = init ?? {};
       const source = requests.get(input);
-      const url = source ? source.url : string(input);
+      const url = source ? source.url : adapters.requestURL(string(input));
       const method = string(init.method ?? source?.method ?? 'GET').toUpperCase();
       if (!['GET','HEAD','POST'].includes(method) || url.length > (method === 'GET' && /^data:/i.test(url) ? 65536 : 8192)) throw new TypeError('Unsupported request');
       const mode = init.mode ?? source?.mode ?? 'cors';

@@ -39,9 +39,10 @@
     const input = url == null ? '' : string(url);
     if (input.length > 8192) throw new DOMException('History URL too long', 'QuotaExceededError');
     const previous = entries[position].url;
-    const target = input === '' ? previous : resolve(input,previous);
-    if (target === null)
+    const parts = input === '' ? null : resolve(input,previous);
+    if (input !== '' && parts === null)
       throw new DOMException('History URL must be a same-origin address', 'SecurityError');
+    const target = parts ? parts.href : previous;
     if (target.length > 8192) throw new DOMException('History URL too long', 'QuotaExceededError');
     const stored = {...clone(state),url:target};
     let nextBytes = bytes + stored.bytes;
@@ -52,6 +53,7 @@
         || (notify && requests.length >= MAX_ENTRIES))
       throw new DOMException('History storage limit exceeded', 'QuotaExceededError');
     const snapshot = clone(stored.value).value;
+    if(parts)adapters.stageHistory(parts);
     if (!replace) {
       entries.length = position + 1;
       position++;
@@ -99,7 +101,8 @@
   }
   function commit(parts,kind) {
     if (kind==='push_state' || kind==='replace_state') {
-      adapters.commit(parts,true);
+      // Earlier acknowledgments must not rewind a later write in this turn.
+      adapters.commit(parts,true,requests.length>0);
       return;
     }
     if (typeof kind==='object' && kind.traverse_state) {

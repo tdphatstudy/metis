@@ -1871,7 +1871,7 @@
     };
   })();
   const xhr=xhrFactory(DOMException,events,{
-    string:domString,base:readBase,bodyBytes:value=>fetchPlatform.bodyBytes(value),
+    string:domString,base:readBase,requestURL,bodyBytes:value=>fetchPlatform.bodyBytes(value),
     encodedBody:value=>queryParams.encodedBody(value),
   });
   const mediaStates=new PrivateWeakMap(), pendingMedia=new PrivateMap();
@@ -1957,7 +1957,7 @@
   }
   globalThis.XMLHttpRequest=xhr.XMLHttpRequest;
   const fetchPlatform=fetchFactory(xhr.XMLHttpRequest,xhr.wasRedirected,xhr.isCors,xhr.restrictOrigin,xhr.omitCredentials,domString,DOMException,events,{
-    timeout:(callback,delay)=>scheduleTimeout(callback,delay),
+    requestURL,timeout:(callback,delay)=>scheduleTimeout(callback,delay),
     encodedBody:value=>queryParams.encodedBody(value),
     blob:(bytes,type)=>new blobs.Blob([bytes],{type}),
   });
@@ -2002,6 +2002,17 @@
     const url=urlCore.basicURLParse(input,{baseURL:urlCore.basicURLParse(base)});
     return url===null ? value : urlCore.serializeURL(url);
   }
+  // Capture the route before a script can change it again. A dynamic or
+  // unapproved base still has to be resolved under the broker's base policy.
+  function requestURL(value) {
+    if(value.length>8192 || /^data:/i.test(value))return value;
+    const raw=readBase();
+    if(raw!==null && (!admittedBase || admittedBase[0]!==raw))return value;
+    const url=new URLInterface(value,raw===null?locations.location.href:admittedBase[1]);
+    if(apply(urlProperties.username.get,url,[]) || apply(urlProperties.password.get,url,[]))
+      throw new TypeError('Request credentials are not supported');
+    return apply(urlProperties.href.get,url,[]);
+  }
   function linkURL(node){
     const href=apply(elementGetAttribute,node,['href']);
     if(href===null)return null;
@@ -2022,7 +2033,7 @@
   const sessionHistory=historyFactory(DOMException,Event,globalThis,{
     clone:cloneMessage,dispatch:events.dispatchTrusted,location:locations.location,
     reload:()=>locations.location.reload(),string:domString,
-    commit:locations.commit,
+    commit:locations.commit,stageHistory:locations.stageHistory,
     resolve(value,previous){
       const base=admittedBase && readBase()===admittedBase[0] ? admittedBase[1] : previous;
       try{
@@ -2030,7 +2041,9 @@
         const part=name=>apply(urlProperties[name].get,url,[]);
         if(part('origin')!==locations.location.origin || !['http:','https:'].includes(part('protocol'))
             || part('username') || part('password'))return null;
-        return part('href');
+        return {href:part('href'),origin:part('origin'),protocol:part('protocol'),
+          host:part('host'),hostname:part('hostname'),port:part('port'),
+          pathname:part('pathname'),search:part('search'),hash:part('hash')};
       }catch{return null;}
     },
   });

@@ -233,7 +233,7 @@ fn state_history_clones_entries_and_traverses_asynchronously() {
 }
 
 #[test]
-fn history_accepts_same_origin_urls_without_moving_the_committed_location() {
+fn history_can_return_to_the_original_url_in_the_same_turn() {
     let source = br#"<p id='out'>pending</p><script>
       const base=location.href;
       history.pushState({page:1},'','/app/route?x=1#top');
@@ -252,7 +252,7 @@ fn history_accepts_same_origin_urls_without_moving_the_committed_location() {
 }
 
 #[test]
-fn url_state_changes_queue_in_order_and_wait_for_committed_metadata() {
+fn history_updates_script_metadata_immediately_and_commits_in_order() {
     use crate::protocol::{LocationParts, NavigationKind};
     let mut session = Session::new_policy(
         br#"
@@ -261,7 +261,12 @@ fn url_state_changes_queue_in_order_and_wait_for_committed_metadata() {
       function fail(){throw new Error('unexpected history state')}
       history.pushState({page:'a'},'','folder/a');
       history.replaceState({page:'b'},'','b?x=2#done');
-      if(location.pathname!=='/start' || history.state.page!=='b')fail();
+      if(location.pathname!=='/folder/b' || history.state.page!=='b')fail();
+      if(String(location)!==location.origin+'/folder/b?x=2#done' ||
+          document.documentURI!==document.URL || document.URL!==location.href ||
+          new URL('next',document.baseURI).pathname!=='/folder/next')fail();
+      try{history.pushState({bad:()=>{}},'','/broken');fail();}catch(e){if(e.name!=='DataCloneError')throw e;}
+      if(location.pathname!=='/folder/b')fail();
       function reject(value,expected){
         try{history.pushState({},'',value);fail();}catch(e){if(e.name!==expected)throw e;}
       }
@@ -299,6 +304,12 @@ fn url_state_changes_queue_in_order_and_wait_for_committed_metadata() {
         session
             .commit_navigation(&LocationParts::new(target).unwrap(), kind)
             .unwrap();
+        session.context.with(|ctx| {
+            assert_eq!(
+                ctx.eval::<String, _>("location.pathname").unwrap(),
+                "/folder/b"
+            );
+        });
     }
     assert!(session.take_navigation().unwrap().is_none());
     assert!(session
