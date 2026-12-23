@@ -220,6 +220,7 @@ struct Document {
     #[cfg(test)]
     parses: usize,
     keep_last_html: bool,
+    heap_exhausted: bool,
     last_warnings: Vec<String>,
     last_pending: bool,
     /// When the last page was produced and what it cost; a page that keeps
@@ -340,6 +341,7 @@ impl Document {
             #[cfg(test)]
             parses: 0,
             keep_last_html: false,
+            heap_exhausted: false,
             last_warnings: Vec::new(),
             last_pending: false,
             last_page_end: None,
@@ -358,6 +360,10 @@ impl Document {
     /// Never publish a partial snapshot. Drop the failed realm and keep only
     /// the last fully rendered input so that resizing still works.
     fn stop_script(&mut self) -> &'static str {
+        self.heap_exhausted |= self
+            .vm
+            .as_ref()
+            .is_some_and(runtime::Session::take_heap_exhaustion);
         self.vm = None;
         self.interaction = None;
         self.keep_last_html = self
@@ -464,6 +470,7 @@ impl Document {
         };
         let mut warnings = self.warnings.clone();
         if let Some(vm) = &self.vm {
+            self.heap_exhausted |= vm.take_heap_exhaustion();
             warnings.extend(vm.warnings.clone());
         }
         let pending = self
@@ -481,6 +488,7 @@ impl Document {
         // polling without running another snapshot of this realm.
         if only_if_changed
             && pending
+            && !self.heap_exhausted
             && unchanged
             && warnings == self.last_warnings
             && pending == self.last_pending
@@ -535,6 +543,7 @@ impl Document {
         self.last_page_cost = page_started.elapsed();
         self.last_page_end = Some(Instant::now());
         page.warnings.extend(warnings);
+        page.script_heap_exhausted = std::mem::take(&mut self.heap_exhausted);
         page.has_timers = pending;
         Ok(Some(page))
     }

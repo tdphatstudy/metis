@@ -13,6 +13,7 @@ mod navigation;
 mod navigation_tests;
 #[cfg(test)]
 mod private_tests;
+mod recovery;
 mod render;
 mod script_http;
 mod subresources;
@@ -159,6 +160,7 @@ pub struct Broker {
     resource_cache: crate::resource_cache::Cache,
     clients: exchange::Clients,
     transfers: script_http::Transfers,
+    recovery: Option<recovery::Route>,
     documents: u64,
     /// Reader view requested for the next document to be rendered.
     reader_next: bool,
@@ -214,10 +216,14 @@ impl Broker {
             resource_cache: crate::resource_cache::Cache::open(profile),
             clients: exchange::Clients::new()?,
             transfers: Default::default(),
+            recovery: None,
             documents: 0,
         })
     }
     pub fn select(&mut self, key: (u64, u64)) {
+        if self.key != key {
+            self.recovery = None;
+        }
         self.key = key;
     }
     /// Only the broker knows the HTTP response code of the selected document.
@@ -232,6 +238,7 @@ impl Broker {
     /// Keep the one idle worker until another document needs the slot. Never
     /// continue an in-flight script transfer in a background tab.
     pub fn activate_tab(&mut self, tab: u64) {
+        self.recovery = None;
         let Some((key, worker)) = &mut self.active else {
             return;
         };
@@ -245,6 +252,7 @@ impl Broker {
         }
     }
     fn suspend(&mut self) {
+        self.recovery = None;
         self.transfers.abandon();
         self.active = None;
     }
@@ -263,7 +271,19 @@ impl Broker {
         self.download.take()
     }
     pub fn command(&mut self, command: crate::protocol::Command) -> Result<crate::protocol::Reply> {
+        self.command_for_link(command, None)
+    }
+    pub fn command_for_link(
+        &mut self,
+        command: crate::protocol::Command,
+        link: Option<(&str, &str)>,
+    ) -> Result<crate::protocol::Reply> {
         let tick = matches!(&command, crate::protocol::Command::Tick { .. });
+        let click =
+            matches!(&command, crate::protocol::Command::Event { kind, .. } if kind == "click");
+        if !tick {
+            self.recovery = None;
+        }
         let (width, user) = match &command {
             crate::protocol::Command::Event { width, .. }
             | crate::protocol::Command::Edit { width, .. }
@@ -295,7 +315,8 @@ impl Broker {
             .cache
             .get(&self.key)
             .map_or(24, |page| page.request.rows.saturating_sub(1));
-        self.follow_navigation(reply, width, height)
+        let reply = self.follow_navigation(reply, width, height)?;
+        self.recover_route(reply, click.then_some(link).flatten(), width, height)
     }
     fn worker_command(
         &mut self,

@@ -261,7 +261,17 @@ fn run(
                 .preview_image(&r.url, r.width, r.height)
                 .map(image_reply),
             Task::ResizeImage { .. } => broker.resize_image(r.width, r.height).map(image_reply),
-            Task::Worker(command) => broker.command(command),
+            Task::Worker(command) => {
+                // The selected link comes from the TUI before dispatching the
+                // click. A script cannot supply a recovery destination in IPC.
+                let link = match &r.after {
+                    Some(super::After::Navigate(target, source)) if r.id == active => {
+                        Some((target.as_str(), source.as_str()))
+                    }
+                    _ => None,
+                };
+                broker.command_for_link(command, link)
+            }
         }
         .map_err(|e| format!("{e:#}"));
         if let Some(response) = broker.take_download() {

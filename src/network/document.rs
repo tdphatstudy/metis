@@ -155,6 +155,10 @@ impl Broker {
 }
 
 impl Transfer {
+    pub(super) fn without_redirects(mut self) -> Self {
+        self.exchange = self.exchange.follow(|_| bail!("Recovery redirect denied"));
+        self
+    }
     pub fn run(mut self, cancelled: Option<Arc<AtomicBool>>) -> Result<Document> {
         if let Some(flag) = &cancelled {
             self.exchange.cancel_on(flag.clone());

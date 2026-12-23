@@ -168,8 +168,11 @@ impl Session {
         });
         if result.is_ok() {
             self.background_heap_recovered = false;
-        } else if heap_pressure && !self.background_heap_recovered {
-            return self.recover_heap();
+        } else if heap_pressure {
+            self.heap_failure.set(true);
+            if !self.background_heap_recovered {
+                return self.recover_heap();
+            }
         }
         result
     }

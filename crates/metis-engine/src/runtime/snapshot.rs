@@ -346,6 +346,7 @@ impl Session {
             let mut heap_pressure = false;
             match self.snapshot_rows(batch_size, &mut heap_pressure) {
                 Err(_) if heap_pressure && batch_size > 1 => {
+                    self.heap_failure.set(true);
                     Self::ensure_budget(&self.deadline).context("DOM serialization timed out")?;
                     self._runtime.run_gc();
                     Self::ensure_budget(&self.deadline).context("DOM serialization timed out")?;

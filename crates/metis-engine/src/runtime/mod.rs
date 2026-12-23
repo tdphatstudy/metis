@@ -177,6 +177,8 @@ pub struct Session {
     startup_tick_budget: Duration,
     ticks_run: u32,
     snapshot_limit: usize,
+    heap_limit: usize,
+    heap_failure: Cell<bool>,
     gc_threshold: Option<usize>,
     background_heap_recovered: bool,
     /// Module graph: sources, misses and the broker requests still to make.
@@ -734,6 +736,8 @@ impl Session {
             startup_tick_budget,
             ticks_run: 0,
             snapshot_limit: limits.mode.page_bytes_ceiling(),
+            heap_limit,
+            heap_failure: Cell::new(false),
             mode: limits.mode,
             gc_threshold,
             background_heap_recovered: false,
@@ -767,6 +771,15 @@ impl Session {
         if let Some(threshold) = self.gc_threshold {
             self._runtime.set_gc_threshold(threshold);
         }
+    }
+    /// Error values belong to the page. Only report heap exhaustion after an
+    /// allocation failure with a nearly full heap even after collection.
+    /// Avoid a full heap walk in the normal tick and snapshot paths.
+    pub fn take_heap_exhaustion(&self) -> bool {
+        if !self.heap_failure.replace(false) {
+            return false;
+        }
+        self._runtime.memory_usage().malloc_size >= (self.heap_limit * 95 / 100) as i64
     }
 }
 

@@ -42,6 +42,7 @@ impl Session {
         if !heap_pressure || cpu_budget::overdue(&self.deadline) {
             return result;
         }
+        self.heap_failure.set(true);
         self._runtime.run_gc();
         Self::ensure_budget(&self.deadline)?;
         // The bridge holds the selected request until the broker side accepts
@@ -256,8 +257,11 @@ impl Session {
             jobs::checkpoint(&ctx, &self.deadline)?;
             Self::drain_errors(&bridge, &mut self.warnings)
         });
-        if completed.is_err() && heap_pressure && !self.background_heap_recovered {
-            return self.recover_heap();
+        if completed.is_err() && heap_pressure {
+            self.heap_failure.set(true);
+            if !self.background_heap_recovered {
+                return self.recover_heap();
+            }
         }
         completed
     }
