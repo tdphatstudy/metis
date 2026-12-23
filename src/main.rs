@@ -14,17 +14,13 @@ mod player;
 mod profiles;
 mod resource_cache;
 mod security;
+mod signals;
 mod suggestions;
 mod terminal;
 mod video;
 mod worker;
 use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand};
-use crossterm::{
-    event::{DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste},
-    execute,
-    terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen},
-};
 use ratatui::{backend::CrosstermBackend, Terminal};
 use rusqlite::Connection;
 use std::{io, path::PathBuf, process::Command};
@@ -119,15 +115,14 @@ fn normalize_address(value: &str) -> Result<String> {
 struct Screen;
 impl Drop for Screen {
     fn drop(&mut self) {
-        let _ = disable_raw_mode();
-        let _ = execute!(
-            io::stdout(),
-            DisableMouseCapture,
-            DisableBracketedPaste,
-            LeaveAlternateScreen
-        );
-        terminal::pop_title();
+        terminal::restore();
     }
+}
+/// Give the terminal back and report the signal to the caller. Nothing else is dropped: after a
+/// hangup the terminal is gone, and code that reports a failed write to it would panic.
+fn end(signal: i32) -> ! {
+    terminal::restore();
+    std::process::exit(128 + signal)
 }
 fn main() -> Result<()> {
     let args = Args::parse();
@@ -163,10 +158,10 @@ fn main() -> Result<()> {
         }
         return Ok(());
     }
-    enable_raw_mode()?;
+    signals::install()?;
+    terminal::install_panic_hook();
     let _screen = Screen;
-    terminal::push_title();
-    execute!(io::stdout(), EnterAlternateScreen, EnableBracketedPaste)?;
+    terminal::enter()?;
     let mut terminal = Terminal::new(CrosstermBackend::new(io::stdout()))?;
     let (profile, _lock) = if let Some(name) = args.profile {
         if !valid_name(&name) {
@@ -180,7 +175,10 @@ fn main() -> Result<()> {
     } else {
         match profiles::choose(&mut terminal, &base)? {
             Some(chosen) => chosen,
-            None => return Ok(()),
+            None => match signals::received() {
+                Some(signal) => end(signal),
+                None => return Ok(()),
+            },
         }
     };
     let dir = base.join(&profile);
@@ -190,6 +188,10 @@ fn main() -> Result<()> {
     db.execute_batch("CREATE TABLE IF NOT EXISTS history(url TEXT NOT NULL, visited INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS bookmarks(url TEXT PRIMARY KEY);")?;
     match browser::run(&mut terminal, &db, &profile, args.url, args.resource_mode)? {
         browser::Exit::Quit => Ok(()),
+        browser::Exit::Signal(signal) => {
+            drop(db);
+            end(signal)
+        }
         browser::Exit::Expanded(url) => {
             // Give the terminal and the profile back, then become a new Metis in Expanded mode.
             drop(terminal);

@@ -21,6 +21,10 @@ pub(super) struct App<'a> {
     pub(super) capacity_label: &'static str,
     pub(super) active_id: u64,
     pub(super) reopen: Option<String>,
+    /// The last key asked to quit while downloads were running; the same request again quits.
+    pub(super) confirm_quit: bool,
+    pub(super) quit_armed: bool,
+    pub(super) session: session::Session,
     pub(super) depth: crate::terminal::Depth,
     pub(super) config_path: std::path::PathBuf,
     pub(super) settings: crate::config::Settings,
@@ -117,7 +121,8 @@ impl<'a> App<'a> {
         let address_selected = false;
         // Bytes of the address after the caret, so that typing leaves it where it is.
         let caret = 0usize;
-        let status = String::new();
+        let session = session::Session::open(db)?;
+        let status = session.offer();
         let pending = initial
             .or_else(|| (!settings.homepage.is_empty()).then(|| settings.homepage.clone()))
             .map(PendingNavigation::address);
@@ -153,6 +158,9 @@ impl<'a> App<'a> {
             capacity_label,
             active_id: 0,
             reopen,
+            confirm_quit: false,
+            quit_armed: false,
+            session,
             depth,
             config_path,
             settings,
@@ -220,6 +228,10 @@ impl<'a> App<'a> {
             };
         }
         loop {
+            if let Some(signal) = crate::signals::received() {
+                self.save_session();
+                return Ok(Exit::Signal(signal));
+            }
             phase!(self.housekeeping());
             phase!(self.drain_responses(terminal));
             phase!(self.advance(terminal));
@@ -231,9 +243,23 @@ impl<'a> App<'a> {
             phase!(self.handle_event(terminal, event, page_area, &viewport));
         }
         Ok(match self.reopen.take() {
-            Some(url) => Exit::Expanded(url),
+            Some(url) => {
+                // The new process opens this page itself.
+                // At worst it also offers it with F9.
+                let _ = self.session.forget(self.db);
+                Exit::Expanded(url)
+            }
             None => Exit::Quit,
         })
+    }
+
+    /// Quit, or ask first when that would throw away unfinished downloads.
+    pub(super) fn request_quit(&mut self) -> Flow {
+        if self.quit_armed || !self.downloads.snapshot().iter().any(|job| job.active()) {
+            return Flow::Quit;
+        }
+        self.confirm_quit = true;
+        Flow::Next
     }
 
     /// The next terminal event, or `None` after a quiet tick with nothing to do.
@@ -277,6 +303,7 @@ impl<'a> App<'a> {
         if key.kind == KeyEventKind::Release {
             return Ok(Flow::Next);
         }
+        self.quit_armed = std::mem::take(&mut self.confirm_quit);
         let k = Ctx {
             key,
             ctrl: key.modifiers.contains(KeyModifiers::CONTROL),

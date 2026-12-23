@@ -337,7 +337,7 @@ Links
   1-9, l           open a link by number  Mouse click  follow the link
   O or number + O  open in a new tab      Enter        edit or toggle inputs
   d / D            save link / page       p / t        play in mpv / here
-Pages and tabs
+Pages and tabs                          F9           restore last session
   Ctrl+L or o      address or search      r            reload
   Alt+Left/Right   back / forward         H            home
   Ctrl+T / Ctrl+W  new / close tab        F6 / Shift+F6  next / previous tab
@@ -669,6 +669,7 @@ mod tests {
             "H ",
             "Shift",
             "R ",
+            "F9 ",
         ] {
             assert!(HELP.contains(key), "{key}");
         }

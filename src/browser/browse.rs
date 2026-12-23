@@ -101,7 +101,7 @@ impl<'a> App<'a> {
                 self.setting_index = 0;
                 self.status.clear();
             }
-            KeyCode::Char('q') => return Ok(Flow::Quit),
+            KeyCode::Char('q') => return Ok(self.request_quit()),
             KeyCode::Char('E') if !k.ctrl => {
                 if self.effective_limits.mode == crate::limits::ResourceMode::Expanded {
                     self.status = "Already in Expanded mode.".into();

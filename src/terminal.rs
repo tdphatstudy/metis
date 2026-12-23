@@ -2,6 +2,46 @@ use ratatui::{buffer::Buffer, layout::Rect, style::Color};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 static MOUSE: AtomicBool = AtomicBool::new(false);
+static ACTIVE: AtomicBool = AtomicBool::new(false);
+/// Take over the terminal. `restore` gives it back.
+pub fn enter() -> std::io::Result<()> {
+    crossterm::terminal::enable_raw_mode()?;
+    ACTIVE.store(true, Ordering::Relaxed);
+    push_title();
+    crossterm::execute!(
+        std::io::stdout(),
+        crossterm::terminal::EnterAlternateScreen,
+        crossterm::event::EnableBracketedPaste
+    )
+}
+/// Give the terminal back as it was found. Only the first call after `enter` acts, so a
+/// panic message printed afterwards is not moved or cleared by the later cleanup.
+pub fn restore() {
+    if !ACTIVE.swap(false, Ordering::Relaxed) {
+        return;
+    }
+    let _ = crossterm::terminal::disable_raw_mode();
+    let _ = crossterm::execute!(
+        std::io::stdout(),
+        crossterm::event::DisableMouseCapture,
+        crossterm::event::DisableBracketedPaste,
+        crossterm::terminal::LeaveAlternateScreen,
+        crossterm::cursor::Show
+    );
+    pop_title();
+}
+/// A panic on the main thread ends Metis: show its message on the normal screen. Other
+/// threads report through their own channels, and printing would garble the live screen.
+pub fn install_panic_hook() {
+    let main = std::thread::current().id();
+    let report = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        if std::thread::current().id() == main {
+            restore();
+            report(info);
+        }
+    }));
+}
 /// Ask the terminal to report mouse clicks and the wheel, or stop. While it is on,
 /// the terminal's own text selection needs Shift. Returns whether anything changed.
 pub fn set_mouse(on: bool) -> bool {
@@ -25,7 +65,7 @@ fn titles_unsupported() -> bool {
     )
 }
 /// Remember the title the terminal had, so that it can be put back on exit (xterm title stack).
-pub fn push_title() {
+fn push_title() {
     if !titles_unsupported() {
         use std::io::Write;
         let mut out = std::io::stdout();
@@ -33,7 +73,7 @@ pub fn push_title() {
         let _ = out.flush();
     }
 }
-pub fn pop_title() {
+fn pop_title() {
     if !titles_unsupported() {
         use std::io::Write;
         let mut out = std::io::stdout();

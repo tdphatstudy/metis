@@ -19,6 +19,11 @@ impl<'a> App<'a> {
             .image_selected
             .min(self.tabs[self.active].page.images.len().saturating_sub(1));
         self.active_id = self.tabs[self.active].id;
+        self.save_session();
+        // The downloads that were in the way may have finished meanwhile.
+        if self.confirm_quit && !self.downloads.snapshot().iter().any(|job| job.active()) {
+            self.confirm_quit = false;
+        }
         for (index, tab) in self.tabs.iter_mut().enumerate() {
             if index != self.active || self.mode != Mode::Browse {
                 if let Some(video) = &mut tab.video {
@@ -463,6 +468,13 @@ impl<'a> App<'a> {
                     self.pending = Some(PendingNavigation::submit(url, submission));
                 }
             }
+        }
+        let shown = &mut self.tabs[self.active];
+        if std::mem::take(&mut shown.asleep) && self.pending.is_none() {
+            self.pending = Some(PendingNavigation::history(
+                shown.url.clone(),
+                shown.position,
+            ));
         }
         if let Some(pending) = self.pending.take() {
             match pending.destination(&self.settings) {

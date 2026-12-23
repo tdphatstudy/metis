@@ -114,6 +114,26 @@ fn command(address: &url::Url, place: Place, remote: bool) -> Command {
     command
 }
 
+/// Wait for the player, and take it along when Metis itself is asked to end.
+fn wait(child: &mut Child) -> std::io::Result<std::process::ExitStatus> {
+    let mut asked: Option<Instant> = None;
+    loop {
+        if let Some(status) = child.try_wait()? {
+            return Ok(status);
+        }
+        match asked {
+            None if crate::signals::received().is_some() => {
+                // SAFETY: the child has not been reaped, so its process ID is still its own.
+                unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGTERM) };
+                asked = Some(Instant::now());
+            }
+            Some(at) if at.elapsed() > Duration::from_secs(1) => child.kill()?,
+            _ => {}
+        }
+        std::thread::sleep(Duration::from_millis(30));
+    }
+}
+
 /// What a failed player means for the user. Quitting it (0, or 4 for Ctrl+C) is no failure.
 fn explain(status: std::process::ExitStatus, elapsed: Duration) -> Option<String> {
     if matches!(status.code(), Some(0 | 4)) {
@@ -192,7 +212,7 @@ impl Player {
             Print("Loading video in mpv...\r\n\r\nSpace pause | Left/Right seek | 9/0 volume | q return to Metis\r\n")
         )?;
         let started = Instant::now();
-        let result = spawn(&mut player).and_then(|mut child| Ok(child.wait()?));
+        let result = spawn(&mut player).and_then(|mut child| Ok(wait(&mut child)?));
         execute!(
             screen,
             ResetColor,

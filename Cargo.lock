@@ -1245,6 +1245,7 @@ dependencies = [
  "rusqlite",
  "serde",
  "serde_json",
+ "signal-hook",
  "toml",
  "unicode-segmentation",
  "unicode-width",

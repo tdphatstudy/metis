@@ -279,6 +279,9 @@ pub fn choose<B: Backend<Error = std::io::Error>>(
     // A resize immediately after that frame must not precede its registration.
     let _ = event::poll(std::time::Duration::ZERO)?;
     loop {
+        if crate::signals::received().is_some() {
+            return Ok(None);
+        }
         let mut visible_rows = 1;
         terminal.draw(|f| {
             visible_rows = render_picker(f, &names, selected, creating, &name, &message);

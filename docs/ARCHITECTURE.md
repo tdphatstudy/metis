@@ -39,6 +39,10 @@ The optional expanded preset is selected in the broker before launching a worker
 
 There is one document worker slot. Switching away pauses the clock of an idle worker. A paused worker refuses document commands until resumed. Returning to the same tab before another document needs the slot preserves its VM, including same-document history. The broker discards the worker on a pause or resume failure, a pending script transfer at suspension, eviction or tab close. Other tabs keep bounded source/resource snapshots and UI state. Rebuilding their VM loses script state. The browser never runs background scripts in paused tabs.
 
+The addresses of the open tabs are kept in the profile database as they change (`browser/session.rs`), so they survive a crash or a killed terminal. A new session opens Home as usual and only offers them; F9 brings them back and loads the one in front.
+
+`signals.rs` records SIGTERM, SIGHUP and SIGINT for the event loops, which then leave through the ordinary path and give the terminal back. A second signal ends the process at once. A panic on the main thread restores the terminal before its message is printed.
+
 ## Trust boundaries
 
 Only the broker accesses the network and profile storage. Website HTML/CSS/JavaScript runs in a separate Bubblewrap process with no profile mounts or network namespace access. After startup, seccomp blocks file opens, sockets and new processes. Sandbox failure fails closed.

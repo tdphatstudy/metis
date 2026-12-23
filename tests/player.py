@@ -147,6 +147,17 @@ with tempfile.TemporaryDirectory(prefix='metis-player-') as data:
             s.send(b'p'); s.wait_for('mpv could not play this address'); s.wait_for('Player fixture')
         finally:
             s.close()
+    # A request to end Metis takes the player that holds the terminal along.
+    s = Session(data, extra_args=['--profile', 'play', base + '/here'])
+    try:
+        s.wait_loaded(base + '/here'); s.wait_for('Player fixture')
+        count = len(launches())
+        s.send(b'p'); s.wait_until(lambda: b'PICTURE' in s.output, label='player running')
+        player = launches()[count][0]
+        s.process.terminate(); assert s.wait_exit() == 143
+        assert not pathlib.Path(f'/proc/{player}').exists()
+    finally:
+        s.close()
     # `t` draws here even with a desktop.
     os.environ['DISPLAY'] = ':fake'
     s = Session(data, extra_args=['--profile', 'play', base + '/here'])

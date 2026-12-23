@@ -10,6 +10,7 @@ mod modes;
 mod paint;
 mod reading;
 mod search;
+mod session;
 mod tab;
 #[cfg(test)]
 mod tests;
@@ -305,6 +306,8 @@ fn send_command(
 /// mode, which needs a new process because the sandbox and its budgets are fixed at start.
 pub enum Exit {
     Quit,
+    /// Asked to end by this signal.
+    Signal(i32),
     Expanded(String),
 }
 pub fn run<B: Backend<Error = std::io::Error>>(

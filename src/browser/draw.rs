@@ -355,8 +355,14 @@ impl<'a> App<'a> {
             if self.mode == Mode::Control {
                 control::Control::draw(self.control.as_ref(),&t.page,f,areas[3]);
             }
+            if self.confirm_quit {
+                let running = download_rows.iter().filter(|job| job.active()).count();
+                let text = format!("Unfinished downloads: {running} · F7 shows them\nPress the same key again to quit and stop them");
+                f.render_widget(Clear, areas[3]);
+                f.render_widget(Paragraph::new(text).style(base.add_modifier(Modifier::BOLD)), areas[3]);
+            }
             // The reading position sits on the second status row, right aligned.
-            if self.mode == Mode::Browse && t.loading.is_none() && t.image.is_none() && t.video.is_none() && !t.page.lines.is_empty() && areas[3].height > 1 {
+            if self.mode == Mode::Browse && !self.confirm_quit && t.loading.is_none() && t.image.is_none() && t.video.is_none() && !t.page.lines.is_empty() && areas[3].height > 1 {
                 let mut place = viewport.position();
                 if t.page.reader {place=format!("Reader · {place}");}
                 let width = unicode_width::UnicodeWidthStr::width(place.as_str()) as u16;

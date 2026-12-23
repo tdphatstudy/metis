@@ -74,6 +74,11 @@ The metrics catch symptoms, not whether text sits in the right place. This is su
 
 The following checks cover development builds. The alpha requirements above retain their original status.
 
+### 2026-12-24
+
+- `tests/session.py` sends SIGTERM in the picker and SIGTERM, SIGHUP and SIGINT in the browser. Each run leaves the alternate screen, mouse and paste modes, restores echo and exits with 128 plus the signal number. It also kills Metis with three tabs open and restores them with F9, checking that only the tab in front makes a request, and that an unfinished download asks before quitting. `tests/player.py` checks SIGTERM while mpv holds the terminal. The restored terminal after a panic was checked by hand once with a temporary panic; no automated test covers it.
+- Engine tests cover menu labels whose checkbox is hidden by an attribute, inline style or stylesheet, and labels with other words.
+
 ### 2026-12-23
 
 - [Runtime and web quality plan](PLAN-runtime-quality.md). On the original `cc7c93f` build, a later History write moved a pending relative Location from `/items/next` to `/basket/next`. A relative base moved from `/static/assets/` to `/items/assets/`. A delayed Fetch under `base-uri 'none'` reached `/basket/product` instead of `/items/product`. All three cases now reach the expected HTTP paths in `tests/navigation.py`. It also checks link selection, a dynamic base, cloned Requests and delayed XHR. Engine and broker tests cover rejected credentials, invalid base URLs and forged captured origins. These fixtures do not establish live-site compatibility.

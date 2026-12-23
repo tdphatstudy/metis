@@ -19,6 +19,8 @@ pub(super) struct Tab {
     pub(super) history: Vec<String>,
     pub(super) position: usize,
     pub(super) loading: Option<loader::Progress>,
+    /// Restored from the last session and loaded when first shown.
+    pub(super) asleep: bool,
     pub(super) busy: bool,
     pub(super) outstanding: usize,
     pub(super) reflow: Option<usize>,
@@ -192,6 +194,7 @@ impl Tab {
         if let Some(video) = &mut self.video {
             video.pause();
         }
+        self.asleep = false;
         self.generation += 1;
         self.loading = Some(progress);
     }

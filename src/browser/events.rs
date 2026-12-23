@@ -133,7 +133,11 @@ impl<'a> App<'a> {
         k: &Ctx,
     ) -> Result<Flow> {
         if k.ctrl && k.key.code == KeyCode::Char('c') {
-            return Ok(Flow::Quit);
+            return Ok(self.request_quit());
+        }
+        if k.key.code == KeyCode::F(9) {
+            self.restore_session();
+            return Ok(Flow::Next);
         }
         if k.key.code == KeyCode::F(7) {
             if self.mode == Mode::Downloads {
