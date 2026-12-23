@@ -2,7 +2,7 @@
 //! transfer runs on its own, so a slow answer holds up neither the page nor the UI.
 use super::{
     cors_grants, http_url, needs_preflight, preflight_grants, private_network_blocked,
-    resource_encoding, Broker, Exchange, ScriptPost,
+    request_base, resource_encoding, Broker, Exchange, ScriptPost,
 };
 use crate::protocol::{
     ScriptHttpRequest, ScriptHttpResult, MODULE_LOADS_PER_DOCUMENT, SCRIPT_HTTP_IDS,
@@ -244,12 +244,12 @@ impl Broker {
         }
         let document = url::Url::parse(&cached.url)?;
         let policy = crate::csp::Policy::new(&cached.url, &cached.request.csp);
-        let base = request
-            .base
-            .as_ref()
-            .and_then(|value| document.join(value).ok())
-            .filter(|url| http_url(url).is_ok() && policy.base(url))
-            .unwrap_or_else(|| document.clone());
+        let base = request_base(
+            &document,
+            &policy,
+            request.document_url.as_deref(),
+            request.base.as_deref(),
+        )?;
         let mut target = base.join(&request.target)?;
         target.set_fragment(None);
         let origin = document.origin();

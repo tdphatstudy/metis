@@ -49,6 +49,32 @@ pub(crate) fn http_url(url: &url::Url) -> Result<()> {
     Ok(())
 }
 
+/// History can advance between creation and delivery. A worker may name an
+/// earlier route on this origin, but it cannot change the security principal
+/// or authorize a base. The caller still validates the final destination.
+fn request_base(
+    document: &url::Url,
+    policy: &crate::csp::Policy,
+    captured: Option<&str>,
+    candidate: Option<&str>,
+) -> Result<url::Url> {
+    let fallback = match captured {
+        Some(address) => {
+            let route = url::Url::parse(address)?;
+            http_url(&route)?;
+            if route.origin() != document.origin() {
+                bail!("Request document origin mismatch");
+            }
+            route
+        }
+        None => document.clone(),
+    };
+    Ok(candidate
+        .and_then(|value| fallback.join(value).ok())
+        .filter(|url| http_url(url).is_ok() && policy.base(url))
+        .unwrap_or(fallback))
+}
+
 /// A page on the public internet must not reach the reader's own machine or network through
 /// its scripts or subresources: loopback, private, link-local and similar addresses, and
 /// names that only exist locally. A page that is itself on such an address may reach its

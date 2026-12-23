@@ -202,6 +202,13 @@ impl Policy {
         })
     }
     pub fn base(&self, target: &Url) -> bool {
+        if !matches!(target.scheme(), "http" | "https")
+            || !target.username().is_empty()
+            || target.password().is_some()
+            || target.as_str().len() > 8192
+        {
+            return false;
+        }
         self.policies.iter().all(|policy| {
             Self::list(policy, &["base-uri"])
                 .is_none_or(|sources| sources.iter().any(|source| self.source(source, target)))

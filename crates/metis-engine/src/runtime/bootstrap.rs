@@ -65,6 +65,9 @@ pub(super) fn install<'js>(
     ctx.globals().set("__metisRangeFactory", range)?;
     let history: rquickjs::Function = ctx.eval(include_str!("history.js"))?;
     ctx.globals().set("__metisHistoryFactory", history)?;
+    let document_urls: rquickjs::Function = ctx.eval(include_str!("document_urls.js"))?;
+    ctx.globals()
+        .set("__metisDocumentURLsFactory", document_urls)?;
     let locations: rquickjs::Function = ctx.eval(include_str!("location.js"))?;
     ctx.globals().set("__metisLocationFactory", locations)?;
     let intl: rquickjs::Function = ctx.eval(include_str!("intl.js"))?;

@@ -155,19 +155,10 @@ pub fn render_parsed_view(
     let resources = sources.raw;
     let policies = crate::csp::combined(document, headers)?;
     let policy = crate::csp::Policy::new(document_url, &policies);
-    let mut base_url = document_url.to_owned();
-    if let Some(base) = document
-        .select(&Selector::parse("base[href]").expect("selector"))
-        .find(|node| crate::html_tree::active(*node))
-    {
-        if let Some(href) = base.value().attr("href") {
-            if let Ok(target) = url::Url::parse(document_url).and_then(|u| u.join(href)) {
-                if policy.base(&target) {
-                    base_url = target.to_string();
-                }
-            }
-        }
-    }
+    let base_url = crate::html_tree::base_href(document)
+        .and_then(|href| url::Url::parse(document_url).ok()?.join(href).ok())
+        .filter(|url| policy.base(url))
+        .map_or_else(|| document_url.to_owned(), |url| url.to_string());
     let title = Selector::parse("title")
         .ok()
         .and_then(|s| {

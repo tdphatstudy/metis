@@ -385,7 +385,8 @@
       if (!arguments.length) throw new TypeError('Request requires an input');
       init = init ?? {};
       const source = requests.get(input);
-      const url = source ? source.url : adapters.requestURL(string(input));
+      const address = source ? source.address : adapters.requestURL(string(input));
+      const url = address.url;
       const method = string(init.method ?? source?.method ?? 'GET').toUpperCase();
       if (!['GET','HEAD','POST'].includes(method) || url.length > (method === 'GET' && /^data:/i.test(url) ? 65536 : 8192)) throw new TypeError('Unsupported request');
       const mode = init.mode ?? source?.mode ?? 'cors';
@@ -404,7 +405,7 @@
       const list = new Headers(init.headers ?? source?.headers);
       if (typeof body==='string' && !list.has('content-type')) list.set('content-type',encoded===null?'text/plain;charset=UTF-8':formType);
       if (source?.body !== null && source && supplied == null) source.used = true;
-      requests.set(this,{url,method,body,headers:list,mode,credentials,redirect,signal,used:false});
+      requests.set(this,{address,url,method,body,headers:list,mode,credentials,redirect,signal,used:false});
     }
     get url() { return checked(requests,this).url; }
     get method() { return checked(requests,this).method; }
@@ -475,7 +476,7 @@
       const request=new Request(input,init), state=checked(requests,request), xhr=new XHR();
       const signal=checked(signalStates,state.signal);
       if(signal.aborted){reject(signal.reason);return;}
-      xhr.open(state.method,state.url);
+      adapters.open(xhr,state.method,state.address);
       if(state.mode==='same-origin')restrictOrigin(xhr);
       if(state.credentials==='omit')omitCredentials(xhr);
       if(state.credentials==='include')xhr.withCredentials=true;

@@ -126,6 +126,42 @@ class Handler(BaseHTTPRequestHandler):
                 onpopstate = e => document.getElementById('route').textContent =
                     e.state.name + ' visit ' + (++visits) + ' at ' + location.pathname;
                 </script>"""
+        elif path == '/static/links':
+            body = '''<base href="assets/"><a href="next">Open static link</a>
+                <script>history.pushState(null,'','/items/one');
+                if(document.querySelector('base').getAttribute('href')!=='assets/' ||
+                   document.querySelector('a').href!==location.origin+'/static/assets/next')
+                    throw Error('Unexpected link address');</script>'''
+        elif path in ('/loc/start', '/static/start', '/denied/start'):
+            if path == '/denied/start':
+                headers['Content-Security-Policy'] = "base-uri 'none'"
+            body = '' if path == '/loc/start' else '<base href="assets/">'
+            body += """<script>
+                history.pushState(null,'','/items/one');
+                location.assign('next');
+                history.replaceState(null,'','/basket/current');
+                </script>"""
+        elif path in ('/items/next', '/static/assets/next'):
+            body = '<p>Captured destination ' + path + '</p>'
+        elif path in ('/blocked/base', '/dynamic/base', '/allowed/base'):
+            if path == '/blocked/base':
+                headers['Content-Security-Policy'] = "base-uri 'none'"
+            body = '<base href="assets/"><p id="out">Pending requests</p>' if path != '/dynamic/base' else '<p id="out">Pending requests</p>'
+            body += """<script>
+                const tag=document.querySelector('base') || document.createElement('base');
+                history.pushState(null,'','/items/one');
+                if(!tag.parentNode){tag.href='assets/';document.head.appendChild(tag);}
+                const request=new Request('product').clone(), stock=new XMLHttpRequest();
+                stock.open('GET','stock');
+                history.replaceState(null,'','/basket/current');
+                tag.href='/forbidden/';
+                setTimeout(async()=>{
+                    const price=new Promise(resolve=>stock.onload=()=>resolve(stock.responseText));
+                    stock.send();
+                    const name=await (await fetch(request)).text();
+                    document.getElementById('out').textContent='Captured '+name+' '+await price;
+                },100);
+                </script>"""
         elif path == '/spa-start':
             body = """<p id="result">Waiting for application data</p><script>
                 history.pushState({},'', '/items/one?view=detail#top');
@@ -143,7 +179,9 @@ class Handler(BaseHTTPRequestHandler):
                 Promise.all([fetch(request).then(r=>r.text()),stock,fetch('summary').then(r=>r.text())])
                     .then(rows=>document.getElementById('result').textContent=rows.join(' '));
                 </script>"""
-        elif path in ('/items/product', '/items/stock', '/basket/summary'):
+        elif path in ('/items/product', '/items/stock', '/basket/summary',
+                      '/allowed/assets/product', '/allowed/assets/stock',
+                      '/items/assets/product', '/items/assets/stock'):
             self.send_response(200)
             self.send_header('Content-Type', 'text/plain')
             self.end_headers()
@@ -341,6 +379,29 @@ try:
                     session.wait_for('Next visit 2 at /app/next')
                     session.wait_loaded(base + '/app/next')
                     assert len(server.requests) == before, server.requests[before:]
+                session.send(('\x0c' + base + '/static/links\r').encode())
+                session.wait_loaded(base + '/items/one')
+                session.wait_for('Open static link')
+                session.send(b'\r')
+                session.wait_loaded(base + '/static/assets/next')
+                session.wait_for('Captured destination /static/assets/next')
+                for start, end in [('/loc/start', '/items/next'),
+                                   ('/static/start', '/static/assets/next'),
+                                   ('/denied/start', '/items/next')]:
+                    before = len(server.requests)
+                    session.send(('\x0c' + base + start + '\r').encode())
+                    session.wait_loaded(base + end)
+                    session.wait_for('Captured destination ' + end)
+                    assert [path for path, _ in server.requests[before:]] == [start, end]
+                for start, prefix in [('/blocked/base', '/items/'),
+                                      ('/allowed/base', '/allowed/assets/'),
+                                      ('/dynamic/base', '/items/assets/')]:
+                    before = len(server.requests)
+                    session.send(('\x0c' + base + start + '\r').encode())
+                    session.wait_loaded(base + '/basket/current')
+                    session.wait_for('Captured ' + prefix + 'product ' + prefix + 'stock')
+                    assert sorted(path for path, _ in server.requests[before:]) == sorted([
+                        start, prefix + 'product', prefix + 'stock'])
                 before = len(server.requests)
                 session.send(('\x0c' + base + '/spa-start\r').encode())
                 session.wait_loaded(base + '/basket/current')

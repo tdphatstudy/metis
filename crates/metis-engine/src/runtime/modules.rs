@@ -243,6 +243,7 @@ impl Graph {
             method: "GET".into(),
             target: address,
             base: None,
+            document_url: None,
             headers: Default::default(),
             body: None,
             body_is_base64: false,

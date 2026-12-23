@@ -80,7 +80,8 @@
   function queue(kind,target,base) {
     if (calls >= callLimit) throw new DOMException('Navigation call limit exceeded', 'QuotaExceededError');
     calls++;
-    queued = freeze({kind, target, base});
+    const document_url=kind==='reload' ? null : (staged ?? current).href;
+    queued = freeze({kind, target, base, document_url});
   }
 
   class Location {

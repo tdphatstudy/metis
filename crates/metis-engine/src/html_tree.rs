@@ -26,3 +26,12 @@ pub(crate) fn text(node: ElementRef<'_>) -> String {
         .filter_map(|node| node.value().as_text().map(|text| &**text))
         .collect()
 }
+
+/// Layout and the JavaScript realm must agree on the first eligible base.
+/// A denied first href does not allow a later element to take its place.
+pub(crate) fn base_href(document: &scraper::Html) -> Option<&str> {
+    document
+        .select(&scraper::Selector::parse("base[href]").expect("static selector"))
+        .find(|node| &*node.value().name.ns == "http://www.w3.org/1999/xhtml" && active(*node))
+        .and_then(|node| node.value().attr("href"))
+}

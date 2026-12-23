@@ -35,6 +35,7 @@ fn request(target: &str, base: Option<&str>) -> NavigationRequest {
         kind: NavigationKind::Assign,
         target: target.into(),
         base: base.map(str::to_owned),
+        document_url: None,
     }
 }
 #[test]
@@ -59,7 +60,8 @@ fn navigation_resolves_request_time_base_but_reload_uses_document_url() {
             &NavigationRequest {
                 kind: NavigationKind::Reload,
                 target: String::new(),
-                base: None
+                base: None,
+                document_url: None,
             }
         )
         .unwrap()
@@ -234,4 +236,40 @@ fn document_history_checks_traversal_and_discards_forward_entries_on_a_branch() 
     }
     assert!(branch.updated("a", PushState, "b").is_err());
     assert!(branch.updated("a", NavigationKind::Assign, "b").is_ok());
+}
+
+#[test]
+fn captured_routes_survive_later_history_writes_but_cannot_grant_an_origin_or_base() {
+    let mut page = cached();
+    let mut next = request("file", Some("assets/"));
+    next.document_url = Some("https://document.invalid/earlier/route".into());
+    assert_eq!(
+        Broker::navigation_target(&page, &next).unwrap().as_str(),
+        "https://document.invalid/earlier/assets/file"
+    );
+    page.request.csp.push("base-uri 'none'".into());
+    assert_eq!(
+        Broker::navigation_target(&page, &next).unwrap().as_str(),
+        "https://document.invalid/earlier/file"
+    );
+    for bad in [
+        "https://other.invalid/path",
+        "http://document.invalid/path",
+        "https://document.invalid:8080/path",
+        "https://user@document.invalid/path",
+        "https://document.invalid/../path",
+        "file:///etc/hosts",
+        "relative",
+    ] {
+        next.document_url = Some(bad.into());
+        assert!(Broker::navigation_target(&page, &next).is_err(), "{bad}");
+    }
+    next.document_url = Some(page.url.clone());
+    next.base = None;
+    next.kind = NavigationKind::Reload;
+    next.target.clear();
+    assert!(next.validate().is_err());
+    next.kind = NavigationKind::PushState;
+    next.target.clone_from(&page.url);
+    assert!(next.validate().is_err());
 }

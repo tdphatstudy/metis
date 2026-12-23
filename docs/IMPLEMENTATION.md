@@ -74,6 +74,10 @@ The metrics catch symptoms, not whether text sits in the right place. This is su
 
 The following checks cover development builds. The alpha requirements above retain their original status.
 
+### 2026-12-23
+
+- [Runtime and web quality plan](PLAN-runtime-quality.md). On the original `cc7c93f` build, a later History write moved a pending relative Location from `/items/next` to `/basket/next`. A relative base moved from `/static/assets/` to `/items/assets/`. A delayed Fetch under `base-uri 'none'` reached `/basket/product` instead of `/items/product`. All three cases now reach the expected HTTP paths in `tests/navigation.py`. It also checks link selection, a dynamic base, cloned Requests and delayed XHR. Engine and broker tests cover rejected credentials, invalid base URLs and forged captured origins. These fixtures do not establish live-site compatibility.
+
 ### 2026-12-22
 
 - In Expanded mode, `python3 tests/live_pages.py todos` passed the create, toggle-all, individual toggle, clear and input reset checks on React, Vue, Svelte, Preact, Angular, Ember, Backbone and React Redux. Angular previously left the submitted text in the input. A bounded turn for deferred form updates now precedes Enter. `tests/modern_web.py` reproduces the deferred update locally and checks that a newly disabled input receives no Enter.

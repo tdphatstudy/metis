@@ -122,7 +122,14 @@ fn global_location_installation_uses_document_url_and_retains_realm_after_commit
     assert!(session.warnings.is_empty(), "{:?}", session.warnings);
     let request = session.take_navigation().unwrap().unwrap();
     assert_eq!(request.target, "#initial");
-    assert_eq!(request.base.as_deref(), Some("/assets/"));
+    assert_eq!(
+        request.base.as_deref(),
+        Some("https://fixture.invalid/assets/")
+    );
+    assert_eq!(
+        request.document_url.as_deref(),
+        Some("https://fixture.invalid/dir/page")
+    );
     session
         .commit_location(
             &crate::protocol::LocationParts::new("https://fixture.invalid/dir/page#done").unwrap(),
@@ -330,4 +337,62 @@ fn history_updates_script_metadata_immediately_and_commits_in_order() {
         .unwrap()
         .text()
         .contains("pending /folder/b?x=2#done"));
+}
+
+#[test]
+fn request_snapshots_survive_base_replacement_new_routes_and_failed_reopen() {
+    for (base, expected) in [
+        ("assets/", "/dir/assets/"),
+        ("https://name:password@fixture.invalid/wrong/", "/items/"),
+        ("javascript:alert(1)", "/items/"),
+        ("http://[", "/items/"),
+    ] {
+        let source = format!(
+            r#"<base href="{base}"><script>
+          history.pushState(null,'','/items/one');
+          const tag=document.querySelector('base'), x=new XMLHttpRequest();
+          const req=new Request('product');
+          if(req.url!==location.origin+'{expected}product')throw Error('request URL');
+          x.open('GET','stock');
+          try{{ x.open('GET','https://user@fixture.invalid/'); throw Error('unexpected success'); }}
+          catch(e){{ if(e.name!=='SyntaxError')throw e; }}
+          history.replaceState(null,'','/cart/index');
+          tag.href='/too-late/';
+          if(req.clone().url!==req.url)throw Error('clone');
+          x.send();
+          fetch(req);
+        </script>"#
+        );
+        let mut session = Session::new_policy(
+            source.as_bytes(),
+            &Default::default(),
+            "https://fixture.invalid/dir/page",
+            &[],
+            &Default::default(),
+        )
+        .unwrap();
+        assert!(session.warnings.is_empty(), "{:?}", session.warnings);
+        for name in ["stock", "product"] {
+            let request = session.take_script_http().unwrap().unwrap();
+            request.validate().unwrap();
+            if expected == "/dir/assets/" {
+                assert_eq!(
+                    request.base.as_deref(),
+                    Some("https://fixture.invalid/dir/assets/")
+                );
+                assert_eq!(
+                    request.document_url.as_deref(),
+                    Some("https://fixture.invalid/items/one")
+                );
+                assert_eq!(request.target, name);
+            } else {
+                assert!(request.base.is_none() && request.document_url.is_none());
+                assert_eq!(
+                    request.target,
+                    format!("https://fixture.invalid/items/{name}")
+                );
+            }
+        }
+        assert!(session.take_script_http().unwrap().is_none());
+    }
 }

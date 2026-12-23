@@ -33,9 +33,19 @@ pub struct NavigationRequest {
     pub kind: NavigationKind,
     pub target: String,
     pub base: Option<String>,
+    /// Same-origin address at the time of assign/replace, before any later
+    /// History writes. This is untrusted resolution input, never the initiator.
+    pub document_url: Option<String>,
 }
 impl NavigationRequest {
     pub fn validate(&self) -> anyhow::Result<()> {
+        if let Some(address) = &self.document_url {
+            if !matches!(self.kind, NavigationKind::Assign | NavigationKind::Replace)
+                || LocationParts::new(address)?.href != *address
+            {
+                anyhow::bail!("Invalid navigation document URL");
+            }
+        }
         if self.kind.history() {
             // A History request always names a complete destination. It must
             // never be reinterpreted as a Location request or network load.
@@ -75,10 +85,11 @@ pub struct LocationParts {
 }
 impl LocationParts {
     pub fn new(address: &str) -> anyhow::Result<Self> {
+        if address.len() > 8192 || address.chars().any(char::is_control) {
+            anyhow::bail!("Invalid committed document URL");
+        }
         let u = url::Url::parse(address)?;
-        if address.len() > 8192
-            || u.as_str().len() > 8192
-            || address.chars().any(char::is_control)
+        if u.as_str().len() > 8192
             || !matches!(u.scheme(), "http" | "https")
             || u.host_str().is_none()
             || !u.username().is_empty()
@@ -289,6 +300,8 @@ pub struct ScriptHttpRequest {
     pub method: String,
     pub target: String,
     pub base: Option<String>,
+    /// Same-origin fallback for resolving a captured base candidate.
+    pub document_url: Option<String>,
     pub headers: BTreeMap<String, String>,
     pub body: Option<String>,
     /// Binary request representation on the wire. Independent of response type.
@@ -362,6 +375,11 @@ impl ScriptHttpRequest {
         self.validate_and_decode_body().map(drop)
     }
     pub fn validate_and_decode_body(&self) -> anyhow::Result<Option<Vec<u8>>> {
+        if let Some(address) = &self.document_url {
+            if self.base.is_none() || LocationParts::new(address)?.href != *address {
+                anyhow::bail!("Invalid HTTP document URL");
+            }
+        }
         let module = self.script.as_ref().is_some_and(|script| script.module);
         if !self.id_valid()
             || (module && (self.method != "GET" || self.body.is_some() || !self.allow_cors))
@@ -919,6 +937,7 @@ mod tests {
             method: "POST".into(),
             target: "/endpoint".into(),
             base: None,
+            document_url: None,
             headers: BTreeMap::from([("x-fixture".into(), "ok".into())]),
             body: Some("body".into()),
             body_is_base64: false,
@@ -932,6 +951,21 @@ mod tests {
             media_probe: false,
         };
         assert!(request.validate().is_ok());
+        request.document_url = Some("https://fixture.invalid/a".into());
+        assert!(request.validate().is_err());
+        request.base = Some("assets/".into());
+        assert!(request.validate().is_ok());
+        for invalid in [
+            "../",
+            "https://user@example.com/",
+            "https://example.com/../x",
+            "data:,doc",
+        ] {
+            request.document_url = Some(invalid.into());
+            assert!(request.validate().is_err(), "{invalid}");
+        }
+        request.document_url = None;
+        request.base = None;
         for header in [
             "cookie",
             "authorization",

@@ -63,6 +63,7 @@
   const navigationTiming=JSON.parse(globalThis.__metisNavigationTiming);delete globalThis.__metisNavigationTiming;
   const navigationOffset=navigationTiming?.script_start_ms ?? 0;
   const timeOrigin=navigationTiming?.time_origin_ms ?? Date.now();
+  const documentURLsFactory=globalThis.__metisDocumentURLsFactory;delete globalThis.__metisDocumentURLsFactory;
   const locationFactory=globalThis.__metisLocationFactory;delete globalThis.__metisLocationFactory;
   const locationParts=JSON.parse(globalThis.__metisLocationParts);delete globalThis.__metisLocationParts;
   const admittedBase=JSON.parse(globalThis.__metisAdmittedBase);delete globalThis.__metisAdmittedBase;
@@ -1657,18 +1658,6 @@
   document=createDocument({tree:initial,html:true,view:globalThis});
   buildingInitialTree=false;
 
-  const readBase=(owner=document)=>{
-    for(const node of elementsByTag(owner,'base')){
-      const href=apply(elementGetAttribute,node,['href']);
-      if(href!==null)return href;
-    }
-    return null;
-  };
-  const locations=locationFactory(DOMException,Event,locationParts,readBase,(href,key,value)=>{
-    const url=new URLInterface(href);
-    apply(urlProperties[key].set,url,[key==='hash' && value===''?'#':value]);
-    return apply(urlProperties.href.get,url,[]);
-  });
   // Scripts made by a script are async unless the page says otherwise.
   defineProperty(htmlElements.classes.HTMLScriptElement.prototype,'async',{
     get(){elementName(this);return ownProperty(this.attrs,'async') || createdScripts.has(this) && !orderedScripts.get(this);},
@@ -1871,7 +1860,7 @@
     };
   })();
   const xhr=xhrFactory(DOMException,events,{
-    string:domString,base:readBase,requestURL,bodyBytes:value=>fetchPlatform.bodyBytes(value),
+    string:domString,requestURL:value=>requestURL(value),bodyBytes:value=>fetchPlatform.bodyBytes(value),
     encodedBody:value=>queryParams.encodedBody(value),
   });
   const mediaStates=new PrivateWeakMap(), pendingMedia=new PrivateMap();
@@ -1957,7 +1946,7 @@
   }
   globalThis.XMLHttpRequest=xhr.XMLHttpRequest;
   const fetchPlatform=fetchFactory(xhr.XMLHttpRequest,xhr.wasRedirected,xhr.isCors,xhr.restrictOrigin,xhr.omitCredentials,domString,DOMException,events,{
-    requestURL,timeout:(callback,delay)=>scheduleTimeout(callback,delay),
+    requestURL:value=>requestURL(value),open:xhr.openCaptured,timeout:(callback,delay)=>scheduleTimeout(callback,delay),
     encodedBody:value=>queryParams.encodedBody(value),
     blob:(bytes,type)=>new blobs.Blob([bytes],{type}),
   });
@@ -1980,72 +1969,13 @@
   const URLInterface=urlFactory(urlCore,queryParams,domString);
   globalThis.URL=URLInterface;
   const urlProperties=Object.getOwnPropertyDescriptors(URLInterface.prototype);
-  function baseAddress(owner){
-    const state=documentData(owner);
-    if(owner!==document){
-      const href=state.html?readBase(owner):null;
-      if(href!==null && href.length<=8192){
-        try{return new URLInterface(href,state.url).href;}catch(_){}
-      }
-      return state.url;
-    }
-    if(admittedBase && readBase()===admittedBase[0])return admittedBase[1];
-    return locations.location.href;
-  }
-  function resolveReflectedURL(node,value,useDocumentURL){
-    if(value.length>32768)return value;
-    const owner=nodeDocument(node);
-    const base=useDocumentURL
-      ? (owner===document ? locations.location.href : documentData(owner).url)
-      : baseAddress(owner);
-    const input=value.replace(/[\uD800-\uDFFF]/gu,'\uFFFD');
-    const url=urlCore.basicURLParse(input,{baseURL:urlCore.basicURLParse(base)});
-    return url===null ? value : urlCore.serializeURL(url);
-  }
-  // Capture the route before a script can change it again. A dynamic or
-  // unapproved base still has to be resolved under the broker's base policy.
-  function requestURL(value) {
-    if(value.length>8192 || /^data:/i.test(value))return value;
-    const raw=readBase();
-    if(raw!==null && (!admittedBase || admittedBase[0]!==raw))return value;
-    const url=new URLInterface(value,raw===null?locations.location.href:admittedBase[1]);
-    if(apply(urlProperties.username.get,url,[]) || apply(urlProperties.password.get,url,[]))
-      throw new TypeError('Request credentials are not supported');
-    return apply(urlProperties.href.get,url,[]);
-  }
-  function linkURL(node){
-    const href=apply(elementGetAttribute,node,['href']);
-    if(href===null)return null;
-    try{return new URLInterface(href,baseAddress(nodeDocument(node)));}
-    catch(_){return null;}
-  }
-  function readLinkPart(node,part){
-    const url=linkURL(node);
-    return url===null ? (part==='protocol'?':':'') : apply(urlProperties[part].get,url,[]);
-  }
-  function writeLinkPart(node,part,value){
-    value=domString(value);
-    const url=linkURL(node);
-    if(url===null)return;
-    apply(urlProperties[part].set,url,[value]);
-    apply(elementSetAttribute,node,['href',apply(urlProperties.href.get,url,[])]);
-  }
+  const {locations,baseAddress,baseCandidate,layoutBase,resolveReflectedURL,readLinkPart,writeLinkPart,resolveHistory,requestURL}
+    =documentURLsFactory(URLInterface,urlCore,locationFactory,DOMException,Event,locationParts,admittedBase,document,
+      {elementsByTag,elementGetAttribute,elementSetAttribute,nodeDocument,documentData,domString,isHTML});
   const sessionHistory=historyFactory(DOMException,Event,globalThis,{
     clone:cloneMessage,dispatch:events.dispatchTrusted,location:locations.location,
     reload:()=>locations.location.reload(),string:domString,
-    commit:locations.commit,stageHistory:locations.stageHistory,
-    resolve(value,previous){
-      const base=admittedBase && readBase()===admittedBase[0] ? admittedBase[1] : previous;
-      try{
-        const url=new URLInterface(value,base);
-        const part=name=>apply(urlProperties[name].get,url,[]);
-        if(part('origin')!==locations.location.origin || !['http:','https:'].includes(part('protocol'))
-            || part('username') || part('password'))return null;
-        return {href:part('href'),origin:part('origin'),protocol:part('protocol'),
-          host:part('host'),hostname:part('hostname'),port:part('port'),
-          pathname:part('pathname'),search:part('search'),hash:part('hash')};
-      }catch{return null;}
-    },
+    commit:locations.commit,stageHistory:locations.stageHistory,resolve:resolveHistory,
   });
   globalThis.Range=ranges.Range;
   globalThis.History=sessionHistory.History;
@@ -2254,7 +2184,8 @@
     const attr=name=>apply(elementGetAttribute,node,[name]);
     const crossOrigin=attr('crossorigin');
     activeDynamicScripts.set(id,node);if(orderedScripts.get(node))orderedScript=node;
-    return {id,method:'GET',target:attr('src'),base:readBase(),headers:{},body:null,
+    const base=baseCandidate();
+    return {id,method:'GET',target:attr('src'),base,document_url:base===null?null:locations.location.href,headers:{},body:null,
       timeout_ms:0,interactive:false,
       allow_cors:crossOrigin!==null && selectors.lower(crossOrigin)!=='use-credentials',
       script:{nonce:attr('nonce'),integrity:attr('integrity'),allow_embedding:crossOrigin===null}};
@@ -2306,6 +2237,10 @@
           data.text=name?'':node.text;
           if(frame.click && node.tag==='a')data.clickable=true;
           data.attrs=node.attrs;data.attribute_namespaces=attributeNamespaces.get(node);
+          if(node.tag==='base'){
+            const href=layoutBase(node);
+            if(href!==null)data.attrs=assignObject(createObject(null),node.attrs,{href});
+          }
           if(node.tag==='option' && choiceState.has(node)){
             data.attrs=assignObject(createObject(null),node.attrs);
             if(choiceState.get(node))data.attrs.selected='';

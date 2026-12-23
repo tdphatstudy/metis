@@ -264,14 +264,10 @@ impl Session {
         let values = crate::csp::combined(&document, headers)?;
         let policy = crate::csp::Policy::new(base, &values);
         let document_url = url::Url::parse(base)?;
-        let admitted_base = document
-            .select(&Selector::parse("base[href]").expect("static selector"))
-            .find(|node| crate::html_tree::active(*node))
-            .and_then(|node| node.value().attr("href"))
-            .and_then(|href| {
-                let target = document_url.join(href).ok()?;
-                policy.base(&target).then(|| (href.to_owned(), target))
-            });
+        let admitted_base = crate::html_tree::base_href(&document).and_then(|href| {
+            let target = document_url.join(href).ok()?;
+            policy.base(&target).then(|| (href.to_owned(), target))
+        });
         let resource_base = admitted_base
             .as_ref()
             .map_or(&document_url, |(_, base)| base);

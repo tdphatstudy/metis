@@ -57,6 +57,13 @@
     state.status = 0; state.statusText = ''; state.url = ''; state.redirected = false; state.cors = false;
     state.text = ''; state.response = null; state.headers = create(null);
   }
+  function openCaptured(xhr,method,address) {
+    const state=data(xhr);
+    invalidate(state);clear(state);
+    const changed=state.ready!==1;
+    state.ready=1;state.method=method;state.address=address;state.requestHeaders=create(null);
+    if(changed)fire(xhr,'readystatechange');
+  }
   class XMLHttpRequest extends EventTarget {
     constructor() {
       super();
@@ -96,7 +103,7 @@
       state.credentials = !!value;
     }
     open(method,url,async=true,user=null,password=null) {
-      const state = data(this);
+      data(this);
       if (arguments.length < 2) throw new TypeError('open requires method and URL');
       method = string(method).toUpperCase(); url = usv(url);
       if (!/^[!#$%&'*+.^_`|~0-9A-Z-]+$/.test(method)) fail('Invalid HTTP method','SyntaxError');
@@ -104,13 +111,11 @@
         fail('Forbidden HTTP method','SecurityError');
       if (!async || user !== null || password !== null || (method !== 'GET' && method !== 'HEAD' && method !== 'POST'))
         fail('Unsupported XMLHttpRequest configuration','NotSupportedError');
-      try { url=adapters.requestURL(url); }
+      let address;
+      try { address=adapters.requestURL(url); }
       catch { fail('Invalid request URL','SyntaxError'); }
-      if (url.length > (method === 'GET' && /^data:/i.test(url) ? 65536 : 8192)) fail('Request URL limit','QuotaExceededError');
-      invalidate(state);clear(state);
-      const changed = state.ready !== 1;
-      state.ready = 1; state.method = method; state.target = url; state.requestHeaders = create(null);
-      if (changed) fire(this,'readystatechange');
+      if (address.url.length > (method === 'GET' && /^data:/i.test(address.url) ? 65536 : 8192)) fail('Request URL limit','QuotaExceededError');
+      openCaptured(this,method,address);
     }
     setRequestHeader(name,value) {
       const state = data(this);
@@ -165,12 +170,11 @@
       if (apply(size,active,[]) >= 8 || queue.length >= 8 || sequence >= 64)
         fail('Document request limit','QuotaExceededError');
       const id = ++sequence;
-      const candidate = adapters.base();
-      const base = candidate === null ? null : usv(candidate);
+      const {target,base,document_url}=state.address;
       state.id = id;
       apply(set,active,[id,this]);
       define(queue,queue.length,{value:{
-        id,method:state.method,target:state.target,base,headers:state.requestHeaders,body,body_is_base64:bytes!==null,
+        id,method:state.method,target,base,document_url,headers:state.requestHeaders,body,body_is_base64:bytes!==null,
         timeout_ms:state.timeout,interactive,binary:state.type==='arraybuffer',
         allow_cors:!state.sameOrigin,omit_credentials:state.omitCredentials===true,include_credentials:state.credentials
       },writable:true,configurable:true});
@@ -230,7 +234,7 @@
     if (state.ready === 4 && !state.id) fire(xhr,'loadend');
   }
   return {
-    XMLHttpRequest,wasRedirected:request=>data(request).redirected,isCors:request=>data(request).cors,
+    XMLHttpRequest,openCaptured,wasRedirected:request=>data(request).redirected,isCors:request=>data(request).cors,
     restrictOrigin:request=>{data(request).sameOrigin=true;},
     omitCredentials:request=>{data(request).omitCredentials=true;},
     beacon(target,body) {

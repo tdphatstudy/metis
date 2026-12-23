@@ -20,12 +20,12 @@ impl Broker {
             }
             return Ok(target);
         }
-        let base = request
-            .base
-            .as_ref()
-            .and_then(|value| document.join(value).ok())
-            .filter(|url| http_url(url).is_ok() && policy.base(url))
-            .unwrap_or_else(|| document.clone());
+        let base = request_base(
+            &document,
+            &policy,
+            request.document_url.as_deref(),
+            request.base.as_deref(),
+        )?;
         let target = if request.kind == crate::protocol::NavigationKind::Reload {
             document
         } else {
