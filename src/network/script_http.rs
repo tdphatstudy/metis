@@ -254,16 +254,17 @@ impl Broker {
         target.set_fragment(None);
         let origin = document.origin();
         let data = target.scheme() == "data";
+        let cross_origin = !data && target.origin() != origin;
+        let credentials = !cross_origin && !request.omit_credentials;
         if data && (request.method != "GET" || request.script.is_some()) {
             bail!("Script data URL blocked");
         }
         if !data {
             http_url(&target)?;
-            if crate::blocklist::blocked(&target) {
+            if crate::blocklist::blocked(&target, request.script.is_some() && !credentials) {
                 bail!("Tracker request blocked");
             }
         }
-        let cross_origin = !data && target.origin() != origin;
         let embedding = cross_origin
             && request.script.as_ref().is_some_and(|script| {
                 script.allow_embedding && script.integrity.is_none() && !request.allow_cors
@@ -287,7 +288,6 @@ impl Broker {
         {
             bail!("Script HTTP target blocked");
         }
-        let credentials = !cross_origin && !request.omit_credentials;
         if request.method == "POST" {
             let fingerprint = ScriptPost {
                 url: target.to_string(),

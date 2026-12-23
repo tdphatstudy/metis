@@ -16,6 +16,27 @@ def page(body, csp=None):
 
 def pages(other_base):
     return {
+        # An intercepted click changes route immediately, then waits for a
+        # classic script and a data request before committing the new view.
+        '/results': page(f"""<a id=go href="/watch">Open result</a><main>Still searching</main>
+            <script>
+            document.querySelector('#go').addEventListener('click', async event => {{
+                event.preventDefault();
+                history.pushState(null, '', '/watch');
+                const load = name => new Promise(resolve => {{
+                    const script = document.createElement('script');
+                    script.onload = () => resolve('ok');
+                    script.onerror = () => resolve('denied');
+                    script.src = '{other_base}/' + name + '.js';
+                    document.head.append(script);
+                }});
+                const [title, first, second] = await Promise.all([
+                    fetch('/title').then(r => r.text()), load('view'), load('private-view')]);
+                if (first === 'ok' && second === 'denied' && !globalThis.leak)
+                    showView(title);
+            }});
+            </script>"""),
+        '/title': page('LOCAL_WATCH_TITLE'),
         # Nothing is preloaded: dep.js and leaf.js are found and fetched on demand.
         '/empty': page("""<p id=r>Waiting</p><script type=module>
             import '/static-empty.js';
@@ -104,7 +125,12 @@ class Handler(BaseHTTPRequestHandler):
         csp = None
         if self.IS_OTHER:
             other_headers.append((self.path, self.headers.get('Origin'), self.headers.get('Cookie')))
-        if self.IS_OTHER and self.path in CDN:
+        if self.IS_OTHER and self.path in ('/view.js', '/private-view.js'):
+            body = (b"globalThis.showView = title => document.querySelector('main').innerHTML = "
+                    b"'<video></video><p>' + title + '</p>';" if self.path == '/view.js'
+                    else b'globalThis.leak = true;')
+            kind = 'text/javascript'
+        elif self.IS_OTHER and self.path in CDN:
             body = CDN[self.path].encode()
             kind = 'text/css' if self.path == '/wrong-mime.js' else 'Text/JavaScript; charset=UTF-8'
         elif self.path in self.PAGES:
@@ -123,6 +149,10 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header('Location', '/must-not-follow')
         if self.path == '/lazy':
             self.send_header('Set-Cookie', 'same-host=private; Path=/')
+        if self.path == '/view.js':
+            self.send_header('Cross-Origin-Resource-Policy', 'cross-origin')
+        if self.path == '/private-view.js':
+            self.send_header('Cross-Origin-Resource-Policy', 'same-origin')
         if self.IS_OTHER and self.path in CDN and self.path != '/denied.js':
             self.send_header('Access-Control-Allow-Origin', self.headers.get('Origin', '*'))
             if self.path == '/two-origins.js':
@@ -172,6 +202,16 @@ with tempfile.TemporaryDirectory(prefix='metis-modules-') as data:
             assert requested.count(path) == 1, requested
         visit(s, '/lazy', 'GRAPH_OK_LEAF')
         assert '/lib/dep.js' in requested and '/lib/leaf.js' in requested, requested
+        start = len(other_headers)
+        visit(s, '/results', 'Still searching')
+        s.send(b'1\r')
+        s.wait_loaded(base + '/watch')
+        s.wait_for('LOCAL_WATCH_TITLE')
+        assert '[video]' in s.screen_text() and 'Still searching' not in s.screen_text()
+        assert '/watch' not in requested and requested.count('/title') == 1, requested
+        assert sorted(other_headers[start:]) == [
+            ('/private-view.js', None, None), ('/view.js', None, None)
+        ], other_headers[start:]
         # A cross-origin module needs Access-Control-Allow-Origin; without it nothing runs.
         visit(s, '/cors-no', 'VISIBLE_NO')
         assert 'LEAKED_NO' not in s.screen_text(), 'a cross-origin module without CORS ran'

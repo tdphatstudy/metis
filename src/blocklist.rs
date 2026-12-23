@@ -1,7 +1,5 @@
-//! Hosts and paths that only collect telemetry or serve ads. Requests a page's
-//! own scripts make to them are answered locally instead of waiting on the
-//! network: each brokered request blocks the page's timers while it runs, so a
-//! slow beacon stalls the whole document.
+//! Local filtering for brokered script, beacon and data requests. Rejecting
+//! known telemetry before dispatch leaves transfer slots free for page content.
 
 /// Registrable domains whose subdomains are blocked too.
 const DOMAINS: &[&str] = &[
@@ -65,9 +63,12 @@ const PATHS: &[(&str, &str)] = &[
     ("youtube.com", "/csi_204"),
     ("google.com", "/gen_204"),
     ("google.com", "/pagead/"),
-    ("google.com", "/js/th/"),
     ("gstatic.com", "/csi"),
 ];
+// These paths also serve scripts required for navigation. Filter data
+// requests here, leaving anonymous HTTPS scripts subject to the usual CSP,
+// CORS or explicit embedding grant, MIME, size and redirect checks.
+const DATA_PATHS: &[(&str, &str)] = &[("google.com", "/js/th/")];
 
 fn on_domain(host: &str, domain: &str) -> bool {
     host == domain
@@ -76,15 +77,20 @@ fn on_domain(host: &str, domain: &str) -> bool {
             .is_some_and(|rest| rest.ends_with('.'))
 }
 /// True when requesting `url` would only feed an ad or telemetry service.
-pub fn blocked(url: &url::Url) -> bool {
+pub fn blocked(url: &url::Url, anonymous_script: bool) -> bool {
     let Some(host) = url.host_str() else {
         return false;
     };
-    let host = host.to_ascii_lowercase();
-    DOMAINS.iter().any(|domain| on_domain(&host, domain))
-        || PATHS
+    let host = host.trim_end_matches('.');
+    let matches_path = |paths: &[(&str, &str)]| {
+        paths
             .iter()
-            .any(|(domain, prefix)| on_domain(&host, domain) && url.path().starts_with(prefix))
+            .any(|(domain, prefix)| on_domain(host, domain) && url.path().starts_with(prefix))
+    };
+    let script = anonymous_script && url.scheme() == "https" && url.path().ends_with(".js");
+    DOMAINS.iter().any(|domain| on_domain(host, domain))
+        || matches_path(PATHS)
+        || (!script && matches_path(DATA_PATHS))
 }
 
 #[cfg(test)]
@@ -102,8 +108,13 @@ mod tests {
             "https://www.youtube.com/generate_204",
             "https://www.google.com/gen_204?x=1",
             "https://googleads.g.doubleclick.net/pagead/id",
+            "https://doubleclick.net./script.js",
+            "https://www.google.com/pagead/example.js",
+            "https://www.google.com/js/th/beacon",
+            "http://www.google.com/js/th/entry.js",
         ] {
-            assert!(blocked(&url(text)), "{text}");
+            assert!(blocked(&url(text), false), "{text}");
+            assert!(blocked(&url(text), true), "{text}");
         }
         for text in [
             "https://www.youtube.com/youtubei/v1/next",
@@ -113,7 +124,14 @@ mod tests {
             "https://en.wikipedia.org/w/index.php",
             "https://doubleclick.net.example.com/x",
         ] {
-            assert!(!blocked(&url(text)), "{text}");
+            assert!(!blocked(&url(text), false), "{text}");
+            assert!(!blocked(&url(text), true), "{text}");
         }
+    }
+    #[test]
+    fn mixed_use_paths_distinguish_anonymous_scripts_from_data_requests() {
+        let target = url("https://www.google.com/js/th/site.js?v=1");
+        assert!(!blocked(&target, true));
+        assert!(blocked(&target, false));
     }
 }
