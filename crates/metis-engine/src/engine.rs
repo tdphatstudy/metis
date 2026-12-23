@@ -50,6 +50,40 @@ fn skips_layout(element: ElementRef<'_>) -> bool {
     )
 }
 
+/// The name of a checkbox that a page announces as a button: a menu toggle
+/// drawn through its label, whose empty box tells the reader nothing.
+fn menu_toggle_name(element: ElementRef<'_>) -> Option<&str> {
+    let el = element.value();
+    (el.name() == "input"
+        && el
+            .attr("type")
+            .is_some_and(|kind| kind.eq_ignore_ascii_case("checkbox"))
+        && el.attr("role") == Some("button"))
+    .then(|| el.attr("aria-label"))
+    .flatten()
+    .filter(|name| !name.trim().is_empty())
+}
+
+/// The menu toggle right before a label that only repeats its name: the same
+/// words, or a label the page itself hides from assistive technology.
+fn toggle_named_by(label: ElementRef<'_>) -> Option<ElementRef<'_>> {
+    if label.value().name() != "label" {
+        return None;
+    }
+    let id = label.value().attr("for")?;
+    let toggle = label.prev_siblings().find_map(ElementRef::wrap)?;
+    let name = menu_toggle_name(toggle).filter(|_| toggle.value().attr("id") == Some(id))?;
+    let words = |text: &str| {
+        text.split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .to_lowercase()
+    };
+    (label.value().attr("aria-hidden") == Some("true")
+        || words(&crate::html_tree::text(label)) == words(name))
+    .then_some(toggle)
+}
+
 fn action_label_for(element: ElementRef<'_>) -> Option<&str> {
     element
         .value()
@@ -518,6 +552,17 @@ impl Layout {
         }
         Ok(action_label)
     }
+    /// The toggle already shows its name beside its number; its label would
+    /// repeat it some rows away. Pages often hide the checkbox and draw only the
+    /// label, which is then the one place the name appears.
+    fn repeats_menu_name(&self, label: ElementRef<'_>, inherited: &crate::css::Style) -> bool {
+        toggle_named_by(label).is_some_and(|toggle| {
+            let style = self.element_style(toggle, inherited);
+            !style.hidden
+                && !style.invisible
+                && !(self.page.reader && (reader::secondary(toggle) || style.fixed))
+        })
+    }
     fn walk(
         &mut self,
         node: NodeRef<'_, Node>,
@@ -559,7 +604,7 @@ impl Layout {
             Node::Element(el) => {
                 let tag = el.name();
                 let element = ElementRef::wrap(node).expect("element node");
-                if skips_layout(element) {
+                if skips_layout(element) || self.repeats_menu_name(element, inherited) {
                     return Ok(());
                 }
                 if self.hoisted.contains(&node.id()) && self.hoisting != Some(node.id()) {
@@ -765,6 +810,9 @@ impl Layout {
                 {
                     heading = Some((self.page.lines.len(), self.visible_glyphs));
                 }
+                // A horizontal margin separates an inline element from its
+                // neighbour; without it "Issues" and its counter read as one word.
+                self.space |= style.margin[3] > 0;
                 action_label = self.paint_element(element, &style)?;
             }
             _ => {}
@@ -792,6 +840,9 @@ impl Layout {
                 self.normal(" ")?;
                 self.normal(&label)?;
             }
+        }
+        if matches!(node.value(), Node::Element(_)) {
+            self.space |= style.margin[1] > 0;
         }
         if let Some((start, _)) = heading.filter(|(_, before)| *before != self.visible_glyphs) {
             // Descendant padding may precede the first word. Inline headings
@@ -823,7 +874,17 @@ impl Layout {
                 // borders and links. Keep intentional short gaps and text boxes.
                 let video_space = self.video_labels != previous_videos
                     && height.saturating_sub(used) > postprocess::BLANK_RUN_LIMIT;
-                if !video_space {
+                // Pages size one-line rows and controls in pixels (a 40px
+                // file row) and flex-centre the text in them. A terminal row
+                // is already that line; padding it only doubles the list. Empty
+                // spacers and boxes with a painted edge or fill keep their size.
+                let one_line_box = style.flex
+                    && style.align_items == crate::css::Align::Center
+                    && used == 1
+                    && height <= 3
+                    && border.is_none()
+                    && background.is_none();
+                if !video_space && !one_line_box {
                     for _ in used..height {
                         self.flush()?;
                     }

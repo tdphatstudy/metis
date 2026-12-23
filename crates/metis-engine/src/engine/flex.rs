@@ -18,7 +18,16 @@ impl Layout {
             auto_left: bool,
             auto_right: bool,
             valign: crate::css::Align,
+            /// Width its words would take unwrapped.
+            natural: usize,
+            /// Margins, padding and borders outside the content width.
+            extras: usize,
+            /// For an item that holds only pictures, the cells they paint. Known only
+            /// in a row that squeezes something: finding out walks the whole item.
+            picture: Option<usize>,
         }
+        /// Below this many cells a column of prose reads as a stack of words.
+        const SQUEEZED: usize = 30;
         let available = self.width.saturating_sub(self.left).max(1);
         let gap = style.column_gap.min(available / 4);
         let mut items = Vec::with_capacity(children.len());
@@ -83,7 +92,38 @@ impl Layout {
                 auto_left: child_style.auto_margin_left,
                 auto_right: child_style.auto_margin_right,
                 valign: child_style.align_self.unwrap_or(style.align_items),
+                natural: intrinsic_max + extras,
+                extras,
+                picture: None,
             });
+        }
+        // A page reserves a wide pixel box for a photograph that a terminal
+        // paints as a few cells. Hand the rest to the text it is squeezing.
+        let squeezed =
+            |i: &Item| i.picture.is_none() && i.basis < i.natural.min(i.max).min(SQUEEZED);
+        if items.iter().any(squeezed) {
+            for (item, child) in items.iter_mut().zip(children) {
+                item.picture = picture_cells(*child).map(|cells| cells + item.extras);
+            }
+        }
+        if items.iter().any(squeezed) {
+            let mut freed = 0;
+            for item in &mut items {
+                let Some(cells) = item.picture.filter(|&cells| cells < item.basis) else {
+                    continue;
+                };
+                freed += item.basis - cells;
+                item.basis = cells;
+                item.min = item.min.min(cells);
+                item.grow = 0.0;
+            }
+            for item in &mut items {
+                if squeezed(item) {
+                    let add = (item.natural.min(item.max).min(available) - item.basis).min(freed);
+                    item.basis += add;
+                    freed -= add;
+                }
+            }
         }
         // Group into lines. Terminals cannot scroll horizontally, so a row that
         // cannot fit even at minimum sizes wraps like `flex-wrap: wrap`.
@@ -345,4 +385,34 @@ impl Layout {
         }
         Ok(true)
     }
+}
+
+/// The cells an element paints when it holds pictures and nothing else: each
+/// image's alt text (cut short) behind a link marker.
+fn picture_cells(element: ElementRef<'_>) -> Option<usize> {
+    if !crate::html_tree::text(element).trim().is_empty() {
+        return None;
+    }
+    // A search box has no words either; a control needs its full width.
+    let control = element
+        .descendants()
+        .filter_map(ElementRef::wrap)
+        .any(|child| {
+            matches!(
+                child.value().name(),
+                "input" | "select" | "textarea" | "button" | "form" | "video" | "table"
+            )
+        });
+    if control {
+        return None;
+    }
+    element
+        .descendants()
+        .filter_map(ElementRef::wrap)
+        .filter(|child| child.value().name() == "img")
+        .map(|image| {
+            let alt = image.value().attr("alt").unwrap_or("").trim();
+            UnicodeWidthStr::width(alt).clamp(1, 12) + 5
+        })
+        .max()
 }

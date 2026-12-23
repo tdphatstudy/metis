@@ -259,6 +259,14 @@ pub(super) fn declarations(text: &str) -> Vec<(String, Value, bool)> {
         } else if name == "gap" {
             result.push(("row-gap".into(), Value::Gap(value.clone(), 0), important));
             result.push(("column-gap".into(), Value::Gap(value, 1), important));
+        } else if matches!(name.as_str(), "margin-inline-start" | "margin-inline-end") {
+            // Layout is left to right, so the logical edges are the physical ones.
+            let side = if name.ends_with("start") {
+                "margin-left"
+            } else {
+                "margin-right"
+            };
+            result.push((side.into(), Value::Direct(value), important));
         } else if matches!(name.as_str(), "margin" | "padding") {
             for (index, side) in ["top", "right", "bottom", "left"].iter().enumerate() {
                 result.push((

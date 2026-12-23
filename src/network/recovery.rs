@@ -132,3 +132,7 @@ impl Broker {
         self.follow_navigation(reply, width, height)
     }
 }
+
+#[cfg(test)]
+#[path = "recovery_tests.rs"]
+mod tests;

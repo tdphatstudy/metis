@@ -2045,3 +2045,147 @@ fn grid_auto_flow_dense_fills_holes_left_by_wide_items() {
     assert_eq!(rows(""), ["A", "B C"]);
     assert_eq!(rows("grid-auto-flow:row dense"), ["A C", "B"]);
 }
+
+#[test]
+fn a_single_line_in_a_pixel_sized_row_is_not_padded_to_a_blank_row() {
+    let rows = "<style>.row{display:flex;align-items:center;height:40px}</style>\
+        <div class=row><a href=/a>first</a></div><div class=row><a href=/b>second</a></div>\
+        <table><tr><td><div class=row>third</div></td></tr><tr><td><div class=row>fourth</div></td></tr></table>";
+    let text = render(rows.as_bytes(), 80).unwrap().text();
+    let lines: Vec<&str> = text.lines().map(str::trim).collect();
+    let at = |word: &str| lines.iter().position(|l| l.contains(word)).unwrap();
+    assert_eq!(at("second"), at("first") + 1, "{text}");
+    assert_eq!(at("fourth"), at("third") + 1, "{text}");
+    // Without centring, or with a fill, an edge or a clearly tall box, the size stays.
+    let centred = "display:flex;align-items:center;";
+    for kept in [
+        "<div style='height:40px'>x</div>".to_string(),
+        format!("<div style='{centred}height:40px;background:navy'>x</div>"),
+        format!("<div style='{centred}height:40px;border:1px solid red'>x</div>"),
+        format!("<div style='{centred}height:96px'>x</div>"),
+    ] {
+        let page = format!("<p>before</p>{kept}<p>after</p>");
+        let text = render(page.as_bytes(), 80).unwrap().text();
+        let plain = render(b"<p>before</p><div>x</div><p>after</p>", 80)
+            .unwrap()
+            .text();
+        assert!(
+            text.lines().count() > plain.lines().count(),
+            "{kept}\n{text}"
+        );
+    }
+}
+
+#[test]
+fn a_checkbox_that_acts_as_a_menu_button_shows_its_name_instead_of_an_empty_box() {
+    let page = |html: &str| render(html.as_bytes(), 80).unwrap().text();
+    let labelled = page("<input type=checkbox role=button id=m aria-label='Main menu'><label for=m>Main menu</label>");
+    assert!(!labelled.contains("[ ]"), "{labelled}");
+    assert_eq!(labelled.matches("Main menu").count(), 1, "{labelled}");
+    let bare = page("<input type=checkbox role=button aria-label=Tools>");
+    assert!(bare.contains("Tools") && !bare.contains("[ ]"), "{bare}");
+    // An ordinary checkbox keeps its box and state, and so does a button with no name.
+    let plain =
+        page("<input type=checkbox id=a><label for=a>Agree</label><input type=checkbox checked>");
+    assert!(plain.contains("[ ]") && plain.contains("[x]"), "{plain}");
+    assert!(page("<input type=checkbox role=button>").contains("[ ]"));
+    let open = page("<input type=checkbox role=button checked aria-label=Tools>");
+    assert!(open.contains("[x]Tools"), "{open}");
+}
+
+#[test]
+fn a_menu_label_is_dropped_only_when_its_toggle_shows_the_same_name() {
+    let page = |style: &str, label: &str| {
+        let html = format!(
+            "<style>.gone{{display:none}}.unseen{{visibility:hidden}}</style>\
+             <input type=checkbox role=button id=m {style} aria-label='Main menu'>{label}"
+        );
+        render(html.as_bytes(), 80).unwrap().text()
+    };
+    let same = "<label for=m> main  Menu </label>";
+    // A page that hides the checkbox leaves its label as the only name.
+    for hidden in [
+        "style='display:none'",
+        "class=gone",
+        "class=unseen",
+        "hidden",
+    ] {
+        let text = page(hidden, same);
+        assert_eq!(
+            text.to_lowercase().matches("menu").count(),
+            1,
+            "{hidden}: {text}"
+        );
+    }
+    let text = page("", same);
+    assert_eq!(text.to_lowercase().matches("menu").count(), 1, "{text}");
+    // A toggle hidden from assistive technology is still drawn once.
+    let html = b"<main><p>Text</p><input type=checkbox role=button id=m aria-hidden=true aria-label=Menu><label for=m>Menu</label></main>";
+    let text = render(html, 80).unwrap().text();
+    assert_eq!(text.matches("Menu").count(), 1, "{text}");
+    // Other words are not a repetition, unless the page marks them as decoration.
+    let text = page("", "<label for=m>Show 12 filters</label>");
+    assert!(
+        text.contains("Main menu") && text.contains("Show 12 filters"),
+        "{text}"
+    );
+    let text = page("", "<label for=m aria-hidden=true>12 languages</label>");
+    assert!(
+        text.contains("Main menu") && !text.contains("12 languages"),
+        "{text}"
+    );
+}
+
+#[test]
+fn horizontal_margins_on_inline_elements_keep_words_apart() {
+    let text = |html: &str| render(html.as_bytes(), 80).unwrap().text();
+    let spaced = text(
+        "<p><span>Issues</span><span style='margin-left:8px'>5k</span></p>\
+         <p><span style='margin-right:8px'>Code</span><span>6k</span></p>",
+    );
+    assert!(spaced.contains("Issues 5k"), "{spaced}");
+    assert!(spaced.contains("Code 6k"), "{spaced}");
+    let logical = text(
+        "<style>.c{margin-inline-start:var(--x,.5rem)}</style>\
+         <p><span>Pulls</span><span class=c>7k</span></p>",
+    );
+    assert!(logical.contains("Pulls 7k"), "{logical}");
+    // No margin, or only padding (code spans before punctuation), stays joined.
+    let joined = text(
+        "<p><span>micro</span><span>scope</span></p>\
+         <p>Run <code style='padding:2px 4px'>cargo</code>.</p>",
+    );
+    assert!(joined.contains("microscope"), "{joined}");
+    assert!(joined.contains("Run cargo."), "{joined}");
+}
+
+#[test]
+fn a_picture_column_gives_its_unused_width_to_squeezed_text() {
+    let words = "lễ khai mạc Triển lãm quốc phòng quốc tế diễn ra tại sân bay Gia Lâm sáng nay";
+    let row = |picture: &str| {
+        let html = format!(
+            "<div style='display:flex'>{picture}<div style='width:calc(100% - 385px)'>{words}</div></div>"
+        );
+        render(html.as_bytes(), 50).unwrap().text()
+    };
+    let widest = |text: &str| {
+        text.lines()
+            .map(|l| l.trim().chars().count())
+            .max()
+            .unwrap()
+    };
+    let freed = row("<a href=/a style='width:380px'><img src=/a.png></a>");
+    assert!(widest(&freed) >= 30, "{freed}");
+    // A column with words of its own keeps the width the page gave it.
+    let kept = row("<div style='width:380px'>caption</div>");
+    assert!(
+        kept.lines().filter(|l| !l.trim().is_empty()).count() >= 6,
+        "{kept}"
+    );
+    // So does a box with a control in it, even beside a picture.
+    let form = row("<div style='width:380px'><img src=/a.png><input value=search></div>");
+    assert!(
+        form.lines().filter(|l| !l.trim().is_empty()).count() >= 6,
+        "{form}"
+    );
+}

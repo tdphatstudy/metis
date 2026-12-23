@@ -107,6 +107,17 @@ impl Layout {
             return Ok(());
         }
 
+        if let Some(name) = menu_toggle_name(element) {
+            // Unchecked is the resting state; an open menu still shows its mark.
+            let mark = if el.attr("checked").is_some() {
+                "[x]"
+            } else {
+                ""
+            };
+            let name = name.chars().take(160).collect::<String>();
+            return self.normal(&format!("{mark}{}", safe_text(&name)));
+        }
+
         let value = el.attr("value").unwrap_or("");
         let display = match kind.as_str() {
             "password" => "••••••••",

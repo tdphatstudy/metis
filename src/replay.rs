@@ -270,6 +270,22 @@ fn execute(job: Job) -> Result<Report> {
     Ok(report)
 }
 
+/// The engine asks for absolute addresses; older captures stored a same-origin
+/// request under the root-relative address the page wrote.
+fn cached_response<'a>(
+    resources: &'a std::collections::BTreeMap<String, String>,
+    base: &str,
+    target: &str,
+) -> Option<&'a String> {
+    resources.get(target).or_else(|| {
+        let base = url::Url::parse(base).ok()?;
+        let target = url::Url::parse(target).ok()?;
+        (base.origin() == target.origin())
+            .then(|| resources.get(&target[url::Position::BeforePath..]))
+            .flatten()
+    })
+}
+
 fn run_document(
     doc: &RenderRequest,
     ticks: u32,
@@ -302,7 +318,7 @@ fn run_document(
     for step in 1..=ticks {
         session.tick(step * 100)?;
         while let Some(request) = session.take_script_http()? {
-            let known = doc.resources.get(&request.target);
+            let known = cached_response(&doc.resources, &doc.base_url, &request.target);
             if known.is_none() && request.method == "GET" && request.body.is_none() {
                 report.requests.push(request.target.clone());
             }
@@ -400,4 +416,31 @@ fn colour_report(page: &Page) -> (usize, usize, usize) {
         }
     }
     (distinct.len(), coloured, unreadable)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::cached_response;
+
+    #[test]
+    fn root_relative_captures_answer_only_same_origin_requests() {
+        let resources = [("/ajax?x=1".to_string(), "body".to_string())].into();
+        let base = "https://news.invalid/page";
+        for target in ["/ajax?x=1", "https://news.invalid/ajax?x=1"] {
+            assert!(
+                cached_response(&resources, base, target).is_some(),
+                "{target}"
+            );
+        }
+        for target in [
+            "https://other.invalid/ajax?x=1",
+            "http://news.invalid/ajax?x=1",
+            "https://news.invalid/ajax?x=2",
+        ] {
+            assert!(
+                cached_response(&resources, base, target).is_none(),
+                "{target}"
+            );
+        }
+    }
 }
