@@ -5,14 +5,14 @@ impl Session {
         ctx: &rquickjs::Ctx<'_>,
         yield_at: Instant,
         remaining: &mut usize,
-    ) -> bool {
+    ) -> Result<bool> {
         while *remaining > 0 && Instant::now() < yield_at {
-            if !ctx.execute_pending_job() {
-                return true;
+            if !jobs::step(ctx)? {
+                return Ok(true);
             }
             *remaining -= 1;
         }
-        false
+        Ok(false)
     }
     pub(super) fn run_background_callbacks(
         bridge: &rquickjs::Object<'_>,
@@ -97,7 +97,7 @@ impl Session {
                     let drained = Self::drain_background_jobs(&ctx, yield_at, &mut remaining_jobs);
                     Self::ensure_budget(&self.deadline)
                         .context("JavaScript execution deadline exceeded (microtask deadline)")?;
-                    Ok(drained)
+                    drained
                 };
                 if resume_checkpoint {
                     // A pending checkpoint belongs to the previous task. Advance

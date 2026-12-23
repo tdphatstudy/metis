@@ -17,6 +17,7 @@ mod cpu_budget;
 mod fragment_parser;
 mod http;
 mod input;
+mod jobs;
 mod modules;
 mod snapshot;
 mod url_parser;
@@ -583,12 +584,7 @@ impl Session {
             let script_event: rquickjs::Function = bridge.get("scriptEvent")?;
             let notify_script = |slot, event: &str| -> Result<()> {
                 script_event.call::<_, ()>((slot, event))?;
-                for _ in 0..100 {
-                    if !ctx.execute_pending_job() {
-                        break;
-                    }
-                }
-                Self::ensure_budget(&deadline)
+                jobs::checkpoint(&ctx, &deadline)
             };
             ctx.store_userdata(modules::ImportBridge(bridge.get("importStub")?))
                 .map_err(|_| anyhow::anyhow!("Module bridge unavailable"))?;
@@ -600,12 +596,7 @@ impl Session {
                 if script.deferred && !is_interactive {
                     interactive.call::<_, ()>(())?;
                     is_interactive = true;
-                    for _ in 0..100 {
-                        if !ctx.execute_pending_job() {
-                            break;
-                        }
-                    }
-                    Self::ensure_budget(&deadline)?;
+                    jobs::checkpoint(&ctx, &deadline)?;
                 }
                 let Some(source) = script.source else {
                     notify_script(script.slot, "error")?;
@@ -698,15 +689,9 @@ impl Session {
                 // A completed classic script is a microtask checkpoint. Drain
                 // bounded native promise/observer jobs before the next script
                 // or DOMContentLoaded, within the same document CPU budget.
-                for _ in 0..100 {
-                    if !ctx.execute_pending_job() {
-                        break;
-                    }
-                }
+                let result = jobs::checkpoint(&ctx, &deadline);
                 script_state.set("index", 0)?;
-                if cpu_budget::overdue(&deadline) {
-                    bail!("JavaScript execution deadline exceeded (script {index} microtasks)");
-                }
+                result.map_err(|error| anyhow::anyhow!("{error} (script {index} microtasks)"))?;
                 if script.external {
                     notify_script(script.slot, "load")?;
                 }
@@ -723,12 +708,7 @@ impl Session {
                 }
                 Self::ensure_budget(&deadline)
                     .with_context(|| format!("{phase} event deadline"))?;
-                for _ in 0..100 {
-                    if !ctx.execute_pending_job() {
-                        break;
-                    }
-                }
-                Self::ensure_budget(&deadline)
+                jobs::checkpoint(&ctx, &deadline)
                     .with_context(|| format!("{phase} microtask deadline"))?;
             }
             let tick: rquickjs::Function = bridge.get("tick")?;
@@ -739,12 +719,7 @@ impl Session {
             Self::ensure_budget(&deadline).context("Initial timer deadline")?;
             // Initial zero-delay timers may queue promise/observer jobs, but
             // port messages are separate tasks driven by subsequent ticks.
-            for _ in 0..100 {
-                if !ctx.execute_pending_job() {
-                    break;
-                }
-            }
-            Self::ensure_budget(&deadline).context("Initial timer microtask deadline")?;
+            jobs::checkpoint(&ctx, &deadline).context("Initial timer microtask deadline")?;
             Self::drain_errors(&bridge, &mut warnings)
                 .context("Initial event diagnostic drain failed")?;
             warnings.truncate(100);

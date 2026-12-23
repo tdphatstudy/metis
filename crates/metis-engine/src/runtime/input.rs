@@ -33,12 +33,7 @@ impl Session {
             let bridge = self.bridge.clone().restore(&ctx)?;
             let commit: rquickjs::Function = bridge.get("commitLocation")?;
             commit.call::<_, ()>((serde_json::to_string(parts)?, serde_json::to_string(&kind)?))?;
-            for _ in 0..100 {
-                if !ctx.execute_pending_job() {
-                    break;
-                }
-            }
-            Self::ensure_budget(&self.deadline)?;
+            jobs::checkpoint(&ctx, &self.deadline)?;
             Self::drain_errors(&bridge, &mut self.warnings)
         })
     }
@@ -85,7 +80,7 @@ impl Session {
                 let drained =
                     Self::drain_background_jobs(&ctx, self.deadline.get(), &mut remaining);
                 Self::ensure_budget(&self.deadline)?;
-                Ok::<_, anyhow::Error>(drained)
+                drained
             };
             let drained = checkpoint()?;
             let prevented = if let Some(enter) = result.as_function() {
@@ -143,12 +138,7 @@ impl Session {
             }
             Self::ensure_budget(&self.deadline)?;
             if result? {
-                for _ in 0..100 {
-                    if !ctx.execute_pending_job() {
-                        break;
-                    }
-                }
-                Self::ensure_budget(&self.deadline)?;
+                jobs::checkpoint(&ctx, &self.deadline)?;
                 Self::drain_errors(&bridge, &mut self.warnings)?;
             }
             Ok(())

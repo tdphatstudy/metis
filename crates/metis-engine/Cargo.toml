@@ -14,7 +14,7 @@ url = "2"
 unicode-width = "0.2"
 scraper = { version = "0.29", default-features = false }
 ego-tree = "0.11"
-rquickjs = { version = "0.14", features = ["loader"] }
+rquickjs = { version = "0.15", features = ["loader"] }
 sha2 = "0.10"
 base64 = "0.22"
 unicode-segmentation = "1"

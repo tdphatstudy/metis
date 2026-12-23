@@ -271,7 +271,7 @@ fn expired_microtask_slice_keeps_pending_jobs_for_next_tick() {
     session.context.with(|ctx| {
         ctx.eval::<(), _>("Promise.resolve().then(()=>{document.title='Resumed job';});")
             .unwrap();
-        Session::drain_background_jobs(&ctx, Instant::now(), &mut 32);
+        assert!(!Session::drain_background_jobs(&ctx, Instant::now(), &mut 32).unwrap());
     });
     assert!(session.has_timers().unwrap());
     assert!(crate::engine::render(&session.snapshot().unwrap(), 80)

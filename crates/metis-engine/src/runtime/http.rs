@@ -116,11 +116,7 @@ impl Session {
                         }
                     }
                 }
-                for _ in 0..100 {
-                    if !ctx.execute_pending_job() {
-                        break;
-                    }
-                }
+                jobs::checkpoint(&ctx, &self.deadline)?;
                 Ok(())
             })?;
             Self::ensure_budget(&self.deadline)?;
@@ -167,11 +163,7 @@ impl Session {
                         }
                     }
                 }
-                for _ in 0..100 {
-                    if !ctx.execute_pending_job() {
-                        break;
-                    }
-                }
+                jobs::checkpoint(&ctx, &self.deadline)?;
                 Self::drain_errors(&bridge, &mut self.warnings)
             })?;
             Self::ensure_budget(&self.deadline)?;
@@ -248,12 +240,7 @@ impl Session {
                             return Err(error.into());
                         }
                     }
-                    for _ in 0..100 {
-                        if !ctx.execute_pending_job() {
-                            break;
-                        }
-                    }
-                    Self::ensure_budget(&self.deadline)?;
+                    jobs::checkpoint(&ctx, &self.deadline)?;
                 }
                 let finish: rquickjs::Function = bridge.get("finishDynamicScript")?;
                 finish.call::<_, ()>((if loaded { "load" } else { "error" },))
@@ -266,12 +253,7 @@ impl Session {
             }
             Self::ensure_budget(&self.deadline)?;
             call?;
-            for _ in 0..100 {
-                if !ctx.execute_pending_job() {
-                    break;
-                }
-            }
-            Self::ensure_budget(&self.deadline)?;
+            jobs::checkpoint(&ctx, &self.deadline)?;
             Self::drain_errors(&bridge, &mut self.warnings)
         });
         if completed.is_err() && heap_pressure && !self.background_heap_recovered {
