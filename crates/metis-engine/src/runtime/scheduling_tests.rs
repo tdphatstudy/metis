@@ -362,6 +362,34 @@ fn due_timers_run_in_order_with_a_microtask_checkpoint_between_them() {
 }
 
 #[test]
+fn frame_callbacks_wait_for_prior_jobs_including_a_yielded_checkpoint() {
+    let mut session = Session::new(
+        br#"<script>
+        let firstStamp, count=0;
+        requestAnimationFrame(stamp=>{
+            firstStamp=stamp;
+            for(let i=0;i<50;i++) Promise.resolve().then(()=>count++);
+            queueMicrotask(()=>cancelAnimationFrame(cancelled));
+        });
+        const cancelled=requestAnimationFrame(()=>document.title='ran too soon');
+        requestAnimationFrame(stamp=>document.title+='done '+count+' '+(stamp===firstStamp));
+        </script>"#,
+        &Default::default(),
+    )
+    .unwrap();
+    session.tick(16).unwrap();
+    assert!(session.has_timers().unwrap());
+    let first = crate::engine::render(&session.snapshot().unwrap(), 80).unwrap();
+    assert!(first.title.is_empty(), "{}", first.title);
+    for time in [32, 48, 64] {
+        session.tick(time).unwrap();
+    }
+    let last = crate::engine::render(&session.snapshot().unwrap(), 80).unwrap();
+    assert_eq!(last.title, "done 50 true");
+    assert!(!session.has_timers().unwrap());
+}
+
+#[test]
 fn interrupted_animation_batch_resumes_with_its_original_timestamp() {
     factory_case(
         r#"

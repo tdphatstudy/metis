@@ -85,4 +85,27 @@ mod tests {
             assert!(ctx.eval::<bool, _>("ok").unwrap());
         });
     }
+
+    #[test]
+    fn repeated_job_errors_are_consumed_and_the_queue_stays_usable() {
+        let runtime = rquickjs::Runtime::new().unwrap();
+        let context = rquickjs::Context::full(&runtime).unwrap();
+        context.with(|ctx| {
+            ctx.eval::<(), _>(
+                "globalThis.done=0;
+                 for (const reason of [null, undefined, 42, 'bad', new Error('job')]) {
+                    queueMicrotask(()=>{throw reason});
+                    queueMicrotask(()=>done++);
+                 }",
+            )
+            .unwrap();
+            for expected in 1..=5 {
+                assert!(step(&ctx).is_err());
+                assert!(!ctx.has_exception());
+                assert!(step(&ctx).unwrap());
+                assert_eq!(ctx.eval::<i32, _>("done").unwrap(), expected);
+            }
+            assert!(!step(&ctx).unwrap());
+        });
+    }
 }

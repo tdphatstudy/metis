@@ -21,24 +21,24 @@ impl Session {
         deadline: &Cell<Instant>,
         mut checkpoint: impl FnMut() -> Result<bool>,
     ) -> Result<()> {
-        let check = |result: rquickjs::Result<()>, phase: &'static str| {
+        fn check<T>(
+            deadline: &Cell<Instant>,
+            result: rquickjs::Result<T>,
+            phase: &'static str,
+        ) -> Result<T> {
             if cpu_budget::overdue(deadline) {
                 bail!("JavaScript execution deadline exceeded ({phase} callback deadline)");
             }
             result.context(phase)
-        };
+        }
         let start: rquickjs::Function = bridge.get("startTimerTurn")?;
         let run: rquickjs::Function = bridge.get("runDueTimer")?;
-        check(start.call::<_, ()>((milliseconds,)), "timer")?;
+        check(deadline, start.call::<_, ()>((milliseconds,)), "timer")?;
         for _ in 0..8 {
             if Instant::now() >= yield_at {
                 break;
             }
-            let ran = run.call::<_, bool>(());
-            if cpu_budget::overdue(deadline) {
-                bail!("JavaScript execution deadline exceeded (timer callback deadline)");
-            }
-            if !ran.context("timer")? {
+            if !check(deadline, run.call::<_, bool>(()), "timer")? {
                 break;
             }
             if !checkpoint()? {
@@ -46,28 +46,36 @@ impl Session {
             }
         }
         if Instant::now() < yield_at {
-            check(
-                (|| {
-                    let start: rquickjs::Function = bridge.get("startFrame")?;
-                    let run: rquickjs::Function = bridge.get("runFrameCallback")?;
-                    if start.call::<_, bool>(())? {
-                        while Instant::now() < yield_at && run.call::<_, bool>(())? {}
-                    }
-                    Ok(())
-                })(),
-                "animation frame",
-            )?;
+            let start: rquickjs::Function = bridge.get("startFrame")?;
+            let run: rquickjs::Function = bridge.get("runFrameCallback")?;
+            let mut more = check(deadline, start.call::<_, bool>(()), "animation frame")?;
+            // Observer callbacks in startFrame and each animation callback
+            // can queue jobs that cancel a sibling or mutate its inputs.
+            // Keep the frame's timestamp and cursor when a checkpoint yields.
+            if !checkpoint()? {
+                return Ok(());
+            }
+            while more && Instant::now() < yield_at {
+                more = check(deadline, run.call::<_, bool>(()), "animation frame")?;
+                if !checkpoint()? {
+                    return Ok(());
+                }
+            }
         }
         for (name, phase) in [("runMessageTask", "message"), ("runHistoryTask", "history")] {
             if Instant::now() >= yield_at {
                 break;
             }
             check(
+                deadline,
                 bridge
                     .get::<_, rquickjs::Function>(name)
-                    .and_then(|task| task.call(())),
+                    .and_then(|task| task.call::<_, ()>(())),
                 phase,
             )?;
+            if !checkpoint()? {
+                return Ok(());
+            }
         }
         Ok(())
     }
