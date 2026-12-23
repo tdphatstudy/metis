@@ -22,7 +22,7 @@ class QualityGate(unittest.TestCase):
         self.baseline.write_text(json.dumps(self.scores))
         self.site = self.root / "example"
         patches = patch.multiple(quality, CORPUS=self.root, BASELINE=self.baseline,
-                                 SITES={"example": "https://example.com/"}, COLUMNS=120)
+                                 SITES={"example": "https://example.com/"}, COLUMNS=120, ROWS=24)
         patches.start()
         self.addCleanup(patches.stop)
 
@@ -77,6 +77,54 @@ class QualityGate(unittest.TestCase):
         with patch.dict(os.environ, PATH=str(self.root)):
             self.assert_failure()
             self.assertFalse((self.site / "out.txt").exists())
+
+    def test_css_and_scripts_get_the_same_viewport_including_snapshot_replay(self):
+        self.fixture()
+        (self.site / "page.html").write_text("""
+            <style>@media (max-height: 400px) { #high { display: none; } }</style>
+            <p id="high">Tall page</p><p id="size"></p>
+            <script>document.querySelector('#size').textContent=innerWidth+' by '+innerHeight;</script>
+        """)
+        for cols, rows in quality.VIEWPORTS:
+            for raw in (False, True):
+                text, _ = quality.render("example", static_snapshot=raw, viewport=(cols, rows))
+                self.assertIn(f"{cols * 10} by {rows * 16}", text)
+                self.assertEqual("Tall page" in text, rows > 25)
+        for bad in [(9, 24), (80, 0), (80, 241)]:
+            text, _ = quality.render("example", viewport=bad)
+            self.assertIsNone(text)
+        with patch.object(quality, "ROWS", 36):
+            self.assert_failure()
+
+    def test_matrix_compares_like_sizes_and_rejects_missing_or_stale_scores(self):
+        self.fixture()
+        (self.site / "cache_js").mkdir()
+        saved = self.baseline.read_bytes()
+        before, after = self.root / "before.json", self.root / "after.json"
+
+        def sample(name, js, viewport, **kwargs):
+            return "word " * viewport[0], (1, (1, 1, 0))
+
+        with contextlib.redirect_stdout(io.StringIO()), patch.object(quality, "render", side_effect=sample):
+            self.assertEqual(quality.matrix(before), 0)
+            self.assertEqual(quality.matrix(after, before), 0)
+            scores = json.loads(before.read_text())
+            self.assertEqual(scores["80x24"]["example"]["words"], 80)
+            self.assertEqual(scores["200x50"]["example@js"]["words"], 200)
+            scores["80x24"]["example"]["words"] = 120
+            before.write_text(json.dumps(scores))
+            self.assertEqual(quality.matrix(after, before), 1)
+            scores["80x24"]["example"]["words"] = 80
+            del scores["120x36"]["example@js"]
+            before.write_text(json.dumps(scores))
+            self.assertEqual(quality.matrix(after, before), 1)
+            with self.assertRaises(ValueError):
+                quality.matrix(self.baseline)
+            with self.assertRaises(ValueError):
+                quality.matrix(before, before)
+            (self.site / "cache_js").rmdir()
+            self.assertEqual(quality.matrix(after), 1)
+        self.assertEqual(self.baseline.read_bytes(), saved)
 
     def test_untrusted_urls_never_trigger_capture_outside_public_https(self):
         for url in ["file:///etc/hosts", "https://127.0.0.1/", "https://localhost/"]:

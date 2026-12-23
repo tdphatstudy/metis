@@ -9,6 +9,7 @@ so a change is judged on all sites at once.
   tests/render_quality.py fetch [SITE]         download the corpus (network, once)
   tests/render_quality.py fetch-js [SITE]      also download the scripts and the requests they make
   tests/render_quality.py run [--js] [--update] score it; fail if a site regressed
+  tests/render_quality.py matrix REPORT [REFERENCE]    measure three sizes in both modes
   tests/render_quality.py show [--js] SITE     print one site's rendering
 
 --js scores the DOM after the page's own JavaScript ran (baseline keys "SITE@js").
@@ -29,6 +30,8 @@ CORPUS = Path(os.environ.get("METIS_RENDER_CORPUS", Path.home() / ".cache/metis-
 BASELINE = Path(__file__).with_name("render_quality_baseline.json")
 DUMP = Path(os.environ.get("METIS_DUMP_BINARY", ROOT / "target/release/examples/dump_dom"))
 COLUMNS = int(os.environ.get("METIS_RENDER_COLUMNS", "120"))
+ROWS = int(os.environ.get("METIS_RENDER_ROWS", "24"))
+VIEWPORTS = [(80, 24), (120, 36), (200, 50)]
 SITES = {
     "wikipedia": "https://en.wikipedia.org/wiki/Rust_(programming_language)",
     "github": "https://github.com/rust-lang/rust",
@@ -99,10 +102,13 @@ def capture(operation, only=None):
         subprocess.run([str(DUMP), "--capture", operation, url, str(site)], check=True, timeout=300)
 
 
-def render(name, js=False, static_snapshot=False):
+def render(name, js=False, static_snapshot=False, viewport=None, output_dir=None):
+    columns, rows = viewport or (COLUMNS, ROWS)
     site = CORPUS / name
     url = (site / "url.txt").read_text()
     out = site / ("out_js" if js else "out")
+    if output_dir is not None:
+        out = output_dir / out.name
     cache = site / ("cache_js" if js else "cache")
     if js and not cache.exists():
         return None, "no js cache (run fetch-js)"
@@ -114,8 +120,8 @@ def render(name, js=False, static_snapshot=False):
     for attempt in range(5):
         Path(f"{out}.txt").unlink(missing_ok=True)
         r = subprocess.run(
-            [str(DUMP), str(source), url, str(cache), str(out), str(COLUMNS),
-             "raw" if static_snapshot else "-", str(JS_TICKS if js else 1)],
+            [str(DUMP), str(source), url, str(cache), str(out), str(columns),
+             "raw" if static_snapshot else "-", str(JS_TICKS if js else 1), str(rows)],
             capture_output=True, text=True, timeout=240 if js else 120,
         )
         # The JS wall deadline depends on machine load; a loaded host is not a rendering change.
@@ -131,7 +137,7 @@ def render(name, js=False, static_snapshot=False):
     return txt.read_text(), (int(layout.group(1)), tuple(map(int, col.groups())))
 
 
-def score(text, timing):
+def score(text, timing, columns=None):
     layout_ms, (distinct, coloured, unreadable) = timing
     lines = text.split("\n")
     n = max(len(lines), 1)
@@ -165,7 +171,7 @@ def score(text, timing):
             seen[t] = seen.get(t, 0) + 1
     dup = sum(c - 2 for c in seen.values() if c > 2)
     # Rows wider than the terminal: horizontal overflow a terminal cannot scroll.
-    wide = sum(1 for l in lines if len(l) > COLUMNS + 40)
+    wide = sum(1 for l in lines if len(l) > (columns or COLUMNS) + 40)
     words = len(re.findall(r"\w+", text))
     return {
         "rows": len(lines),
@@ -189,17 +195,9 @@ LOWER_IS_BETTER = {"unreadable_runs": 3, "blank_pct": 3, "max_blank_run": 1, "sl
 HIGHER_IS_BETTER = {"words": 0.05, "colors": 0.3}
 
 
-def run(update, js=False):
+def measure(js, viewport=None, output_dir=None):
+    columns, _ = viewport or (COLUMNS, ROWS)
     results = {}
-    baseline = json.loads(BASELINE.read_text()) if BASELINE.exists() else {}
-    required = {k for k in baseline if k.endswith("@js") == js}
-    if not required and not update:
-        print("No reference scores for this mode")
-        return 1
-    if update and COLUMNS != 120:
-        print("Reference scores must be measured at 120 columns")
-        return 1
-    failed = []
     suffix = "@js" if js else ""
     for name in SITES:
         if not (CORPUS / name / "page.html").exists():
@@ -207,7 +205,7 @@ def run(update, js=False):
         if js and not (CORPUS / name / "cache_js").exists():
             continue
         try:
-            text, extra = render(name, js)
+            text, extra = render(name, js, viewport=viewport, output_dir=output_dir)
         except (OSError, ValueError, subprocess.TimeoutExpired) as error:
             text, extra = None, str(error)
         if text is None:
@@ -215,16 +213,85 @@ def run(update, js=False):
             results[name + suffix] = None
             continue
         if re.search(r"\[\d+\][+-](?:\s|$)", text):
-            results[name + "@live" + suffix] = score(text, extra)
+            results[name + "@live" + suffix] = score(text, extra, columns)
             try:
-                text, extra = render(name, js, static_snapshot=True)
+                text, extra = render(name, js, static_snapshot=True, viewport=viewport, output_dir=output_dir)
             except (OSError, ValueError, subprocess.TimeoutExpired) as error:
                 text, extra = None, str(error)
             if text is None:
                 print(f"{name}: static render failed {extra}")
                 results[name + suffix] = None
                 continue
-        results[name + suffix] = score(text, extra)
+        results[name + suffix] = score(text, extra, columns)
+    return results
+
+
+def regressions(name, s, b):
+    failed = []
+    for key, slack in LOWER_IS_BETTER.items():
+        if key in b and s[key] > b[key] + slack:
+            failed.append(f"{name}: {key} {b[key]} -> {s[key]}")
+    for key, frac in HIGHER_IS_BETTER.items():
+        if key in b and s[key] < b[key] * (1 - frac):
+            failed.append(f"{name}: {key} {b[key]} -> {s[key]}")
+    return failed
+
+
+def matrix(report, reference=None):
+    """Never compare compact or tall layouts with the 120x24 reference."""
+    if report.resolve() == BASELINE.resolve() or (reference and report.resolve() == reference.resolve()):
+        raise ValueError("A matrix report must be separate from its reference")
+    required = {k for k in json.loads(BASELINE.read_text()) if "@live" not in k}
+    if not required or not any(k.endswith("@js") for k in required):
+        raise ValueError("Both corpus modes are required")
+    before = json.loads(reference.read_text()) if reference else {}
+    scores, failed = {}, []
+    for viewport in VIEWPORTS:
+        label = "%dx%d" % viewport
+        previous = before.get(label, {})
+        # Keep each page and its disclosure snapshot together, without
+        # overwriting the regular corpus render or reusing stale files.
+        with tempfile.TemporaryDirectory(prefix="metis-matrix-") as directory:
+            results = {}
+            for js in (False, True):
+                values = measure(js, viewport, Path(directory))
+                results.update(values)
+                sites = sum("@live" not in name for name in values)
+                print(f"{label} {'JS' if js else 'HTML'} {sites} sites", flush=True)
+        scores[label] = results
+        for name in sorted((required | previous.keys()) - results.keys()):
+            failed.append(f"{label} {name}: missing render")
+        if reference:
+            for name in sorted(required - previous.keys()):
+                failed.append(f"{label} {name}: missing reference")
+        for name, metrics in results.items():
+            if not metrics:
+                failed.append(f"{label} {name}: render failed")
+            elif name in previous:
+                old = previous[name]
+                if not old or not (LOWER_IS_BETTER.keys() | HIGHER_IS_BETTER.keys()) <= old.keys():
+                    failed.append(f"{label} {name}: incomplete reference")
+                else:
+                    failed.extend(regressions(f"{label} {name}", metrics, old))
+    report.write_text(json.dumps(scores, sort_keys=True, indent=1) + "\n")
+    if failed:
+        print("FAILED:\n  " + "\n  ".join(failed))
+        return 1
+    print("PASS: " + ("no layout regression at matching sizes" if reference else "matrix collected"))
+    return 0
+
+
+def run(update, js=False):
+    baseline = json.loads(BASELINE.read_text()) if BASELINE.exists() else {}
+    required = {k for k in baseline if k.endswith("@js") == js}
+    if not required and not update:
+        print("No reference scores for this mode")
+        return 1
+    if (COLUMNS, ROWS) != (120, 24):
+        print("Use matrix for sizes other than the 120x24 reference")
+        return 1
+    failed = []
+    results = measure(js)
     missing = required.difference(results)
     if missing:
         failed.append("missing required renders: " + ", ".join(sorted(missing)))
@@ -239,12 +306,7 @@ def run(update, js=False):
         b = baseline.get(name)
         if not b or update:
             continue
-        for key, slack in LOWER_IS_BETTER.items():
-            if key in b and s[key] > b[key] + slack:
-                failed.append(f"{name}: {key} {b[key]} -> {s[key]}")
-        for key, frac in HIGHER_IS_BETTER.items():
-            if key in b and s[key] < b[key] * (1 - frac):
-                failed.append(f"{name}: {key} {b[key]} -> {s[key]}")
+        failed.extend(regressions(name, s, b))
     if failed:
         print("FAILED:\n  " + "\n  ".join(failed))
         return 1
@@ -263,6 +325,8 @@ if __name__ == "__main__":
     cmd = sys.argv[1] if len(sys.argv) > 1 else "run"
     if cmd in ("fetch", "fetch-js", "reinline"):
         capture(cmd, sys.argv[2] if len(sys.argv) > 2 else None)
+    elif cmd == "matrix" and len(sys.argv) in (3, 4):
+        sys.exit(matrix(*map(Path, sys.argv[2:])))
     elif cmd == "show":
         args = [a for a in sys.argv[2:] if not a.startswith("--")]
         text, diagnostics = render(args[0], "--js" in sys.argv)
@@ -272,4 +336,4 @@ if __name__ == "__main__":
     elif cmd == "run" and all(flag in ("--update", "--js") for flag in sys.argv[2:]):
         sys.exit(run("--update" in sys.argv, "--js" in sys.argv))
     else:
-        raise SystemExit("usage: render_quality.py run [--js] [--update] | fetch [name] | fetch-js [name] | reinline | show [--js] name")
+        raise SystemExit("usage: render_quality.py run [--js] [--update] | matrix REPORT [REFERENCE] | fetch [name] | fetch-js [name] | reinline | show [--js] name")

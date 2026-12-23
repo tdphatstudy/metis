@@ -1,6 +1,6 @@
 //! Offline render-quality tool. Only the parent opens the corpus. Parsing, layout,
 //! script execution and resource discovery all run in an isolated child.
-//! cargo run --example dump_dom -- page.html https://base/ cache/ out [columns] [raw|-] [ticks]
+//! cargo run --example dump_dom -- page.html https://base/ cache/ out [columns] [raw|-] [ticks] [rows]
 #[path = "replay/capture.rs"]
 mod capture;
 #[path = "network/guard.rs"]
@@ -13,7 +13,8 @@ use metis_engine::{
     engine::{self, Page},
     limits::{Limits, ResourceMode},
     protocol::{self, NavigationTiming, RenderRequest, ScriptHttpResult},
-    runtime::Session,
+    runtime::{DocumentSources, Session},
+    Viewport,
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -88,7 +89,7 @@ fn main() -> Result<()> {
         }
         _ if args.len() >= 5 => replay(&args),
         _ => anyhow::bail!(
-            "usage: dump_dom page.html base-url cache-dir out-prefix [columns] [raw|-] [ticks]"
+            "usage: dump_dom page.html base-url cache-dir out-prefix [columns] [raw|-] [ticks] [rows]"
         ),
     }
 }
@@ -147,6 +148,7 @@ fn replay(args: &[String]) -> Result<()> {
     };
     let mut job = Job::new(operation, &args[2]);
     job.document.width = args.get(5).map_or(Ok(100), |s| s.parse())?;
+    job.document.rows = args.get(8).map_or(Ok(24), |s| s.parse())?;
     let bytes = read_file(Path::new(&args[1]), MODE.page_bytes_ceiling())?;
     job.document.html = String::from_utf8_lossy(&bytes).into_owned();
     load_cache(Path::new(&args[3]), &mut job.document)?;
@@ -220,7 +222,8 @@ fn execute(job: Job) -> Result<Report> {
             && doc.html.len() <= doc.limits.page_bytes
             && doc.resources.len() <= MAX_CACHE_ENTRIES
             && doc.resource_size() <= doc.limits.resource_bytes
-            && (10..=240).contains(&doc.width),
+            && (10..=240).contains(&doc.width)
+            && (1..=240).contains(&doc.rows),
         "Invalid replay input"
     );
     let page = match job.operation {
@@ -237,13 +240,15 @@ fn execute(job: Job) -> Result<Report> {
         }
         Operation::Static | Operation::Discover => {
             let start = Instant::now();
-            let page = engine::render_with_policy_in_mode(
-                doc.html.as_bytes(),
-                doc.width,
-                &doc.resources,
+            let page = engine::render_parsed(
+                &engine::ParsedDocument::parse(doc.html.as_bytes(), MODE)?,
+                Viewport::new(doc.width, doc.rows),
+                css_import::Sources {
+                    raw: &doc.resources,
+                    expanded: &Default::default(),
+                },
                 &doc.base_url,
                 &[],
-                MODE,
             )?;
             report.layout_ms = start.elapsed().as_millis() as u64;
             if matches!(job.operation, Operation::Discover) {
@@ -273,13 +278,20 @@ fn run_document(
 ) -> Result<Page> {
     ensure!(ticks <= 1000, "Replay tick limit exceeded");
     let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis() as u64;
-    let mut session = Session::new_document(
+    let viewport = Viewport::new(doc.width, doc.rows);
+    let mut session = Session::new_document_with_sources(
         doc.html.as_bytes(),
-        &doc.resources,
+        DocumentSources {
+            scripts: &doc.resources,
+            styles: css_import::Sources {
+                raw: &doc.resources,
+                expanded: &Default::default(),
+            },
+        },
         &doc.base_url,
         &[],
         &doc.limits,
-        doc.width,
+        viewport,
         Some(NavigationTiming {
             time_origin_ms: now.saturating_sub(500),
             response_start_ms: 100,
@@ -333,7 +345,7 @@ fn run_document(
     let parsed = engine::ParsedDocument::parse_snapshot(&dom, MODE)?;
     let page = engine::render_parsed(
         &parsed,
-        doc.width,
+        viewport,
         css_import::Sources {
             raw: &doc.resources,
             expanded: &Default::default(),
