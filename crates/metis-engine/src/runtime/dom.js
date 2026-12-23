@@ -487,7 +487,7 @@
   messaging=messagingFactory(DOMException,events,cloneMessage);
   const media=mediaFactory(DOMException,events,viewportColumns,viewportRows);
   const mutations=mutationFactory(DOMException,observerMultiplier,{isNode:node=>ids.has(node),parent:parentOf,reportError:events.reportError});
-  const styles=styleFactory(DOMException);
+  const styles=styleFactory(DOMException,selectors.compile);
   function readTextValue(){if(!textValues.has(this))throw new TypeError('Illegal CharacterData invocation');return textValues.get(this);}
   function updateTextValue(node,value,offset,removed,inserted){
     const oldValue=textValues.get(node);textValues.set(node,value);styleVersion++;
@@ -2071,6 +2071,7 @@
     messaging.postToWindow(globalThis,message,options,locationParts.origin);
   },writable:true,enumerable:true,configurable:true});
   globalThis.CSSStyleDeclaration=styles.CSSStyleDeclaration;
+  globalThis.CSS=styles.CSS;
   globalThis.getComputedStyle=computedStyles.getComputedStyle;
   globalThis.console=Object.freeze({log(){},warn(){},error(){},debug(){},info(){}});
   let id=0;const timers=new PrivateMap();

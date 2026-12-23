@@ -16,6 +16,32 @@ fn verify(fixture: &str, script: &str) -> crate::engine::Page {
 }
 
 #[test]
+fn css_namespace_escapes_identifiers_and_queries_existing_parsers() {
+    verify(
+        "<div id='3:Điện.⚡' style='color: red'>Target</div>",
+        r#"
+        const element=document.querySelector('#'+CSS.escape('3:Điện.⚡'));
+        check(element.textContent==='Target','escaped query');
+        check(CSS.escape('-2a')==='-\\32 a' && CSS.escape('-')==='\\-','leading digit or dash');
+        check(CSS.escape('\x00 \x7f')==='\ufffd\\ \\7f ','controls');
+        check(CSS.supports('display','grid') && CSS.supports(' ( display: flex ) '),'layout');
+        check(CSS.supports('--shade','navy') && CSS.supports('color: var(--shade)'),'custom property');
+        check(CSS.supports('selector(div:first-child)') && !CSS.supports('selector([)'),'selector');
+        for(const condition of ['color:', 'unknown:x', 'padding:-2px', 'display:grid;opacity:0',
+                                 '(width: 10px', 'display: webgpu', 'color: red !important',
+                                 'color:'+'a'.repeat(4097)])
+          check(!CSS.supports(condition),condition.slice(0,32));
+        check(!CSS.supports('display','grid; color:red') && element.style.color==='red','no mutation');
+        for (const run of [()=>CSS.escape(),()=>CSS.supports(),()=>CSS.escape(Symbol()),
+                           ()=>CSS.supports('display',Symbol())]) {
+          let error; try {run()} catch(e){error=e}
+          check(error instanceof TypeError,'invalid argument');
+        }
+        "#,
+    );
+}
+
+#[test]
 fn live_style_identity_attribute_updates_and_named_access_render() {
     let page = verify(
         "<div id='target' style='color:red'>Styled content</div>",

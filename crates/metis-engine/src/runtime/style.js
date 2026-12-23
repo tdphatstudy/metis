@@ -1,4 +1,4 @@
-(DOMException => {
+((DOMException, compileSelector) => {
   'use strict';
   const MAX_TEXT = 65_536, MAX_VALUE = 4096, MAX_DECLARATIONS = 512;
   const styles = new WeakMap(), states = new WeakMap();
@@ -368,5 +368,55 @@
     try { return parse(raw); }
     catch(error) { if(error instanceof RangeError)return new Map(); throw error; }
   }
-  return {getStyle,CSSStyleDeclaration,computed:compute=>declaration({compute}),declarations};
+  // Use the same parser and quotas as element.style. Only single declaration
+  // conditions and selectors recognized by the DOM query engine are supported.
+  function supports(name, value) {
+    if (!arguments.length) throw new TypeError('CSS.supports requires a condition');
+    name = domString(name);
+    const pair = arguments.length > 1;
+    if (pair) value = domString(value);
+    if (name.length > MAX_VALUE) return false;
+    try {
+      if (!pair) {
+        let condition = trim(name);
+        if (condition.startsWith('selector(') && condition.endsWith(')')) {
+          compileSelector(condition.slice(9, -1));
+          return true;
+        }
+        if (condition.startsWith('(') && condition.endsWith(')'))
+          condition = trim(condition.slice(1, -1));
+        const colon = condition.indexOf(':');
+        if (colon < 1) return false;
+        name = trim(condition.slice(0, colon));
+        value = condition.slice(colon + 1);
+      }
+      const key = pair ? property(name) : cssIdentifier(name);
+      const parsed = key && valueTokens(value, false);
+      return !!(parsed && expand(key, parsed));
+    } catch (error) {
+      if (error instanceof RangeError || error instanceof DOMException) return false;
+      throw error;
+    }
+  }
+  function escape(value) {
+    if (!arguments.length) throw new TypeError('CSS.escape requires an identifier');
+    const text = domString(value);
+    quota(text, MAX_TEXT, 'CSS identifier');
+    let result = '';
+    for (let i = 0; i < text.length; i++) {
+      const code = text.charCodeAt(i);
+      const digit = code >= 48 && code <= 57;
+      if (code === 0) result += '\uFFFD';
+      else if (code < 32 || code === 127 || (digit && (i === 0 || (i === 1 && text[0] === '-'))))
+        result += '\\' + code.toString(16) + ' ';
+      else if (code >= 128 || digit || code === 95 || (code === 45 && text.length > 1)
+               || (code >= 65 && code <= 90) || (code >= 97 && code <= 122))
+        result += text[i];
+      else result += '\\' + text[i];
+    }
+    return result;
+  }
+  const CSS = {escape, supports};
+  Object.defineProperty(CSS, Symbol.toStringTag, {value:'CSS', configurable:true});
+  return {getStyle,CSSStyleDeclaration,computed:compute=>declaration({compute}),declarations,CSS};
 })
