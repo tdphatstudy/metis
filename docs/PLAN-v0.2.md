@@ -165,7 +165,7 @@ Tối đa 2 luồng viết code cùng lúc, mỗi luồng một git worktree. Kh
 - *Bẫy:* bỏ chữ có `checkVisibility()` sai, rộng/cao dưới 2 px hoặc nằm ngoài khung. Không đưa dữ liệu trang vào repo.
 - *Xong khi:* có dữ liệu cho 41 trang cũ cộng các trang mục 7 vào được; mở lại `chrome.json` đối chiếu bằng mắt 3 trang.
 
-**[ ] 0.3 Điểm bố cục `tests/layout_score.py run|show SITE|update`**
+**[x] 0.3 Điểm bố cục `tests/layout_score.py run|show SITE|update`**
 - Render `chrome.dom.html` bằng `dump_dom` ở chế độ `snapshot` (xem `tools/reference/README.md`), nên **điểm này không phụ thuộc JS**; bỏ qua trang `blocked`. So với `chrome.json`:
 
 | Chỉ số | Cách tính | Mục tiêu |

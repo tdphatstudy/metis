@@ -10,7 +10,7 @@
   const escapeAttr = (s) => s.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
   const styleText = (s) => s.replace(/</g, '\\3c ');
   const links = [], images = [], segments = [], used = new Map();
-  let html = '', size = 0, scopes = 0, clipped = false, missing = 0;
+  let html = '', size = 0, scopes = 0, clipped = false, missing = 0, blocks = 0;
   const push = (s) => {
     size += s.length;
     if (size <= MAX_DOM) html += s; else clipped = true;
@@ -69,7 +69,9 @@
         t: y ? box.t : -1e9, b: y ? box.b : 1e9 });
       if (css.position !== 'static') positioned = clip;
     }
-    return { hidden, clip, positioned, css };
+    // Text of one box (paragraph, cell, button, flex item) shares a number.
+    const block = css.display === 'inline' || css.display === 'contents' ? state.block : ++blocks;
+    return { hidden, clip, positioned, css, block };
   };
 
   const transform = (word, css) => css.textTransform === 'uppercase' ? word.toUpperCase()
@@ -94,7 +96,7 @@
         line.h = Math.max(line.h, seen.h);
       } else {
         if (line) segments.push(line);
-        line = { text: word, ...seen };
+        line = { text: word, block: state.block, ...seen };
       }
     }
     if (line) segments.push(line);
@@ -225,7 +227,7 @@
   rewind(document);
   scrollTo({ top: 0, left: 0, behavior: 'instant' });
 
-  walk(document.documentElement, { hidden: false, clip: infinite, positioned: infinite }, 0);
+  walk(document.documentElement, { hidden: false, clip: infinite, positioned: infinite, block: 0 }, 0);
   const root = document.scrollingElement || document.documentElement;
   return {
     html: '<!DOCTYPE html>' + html,

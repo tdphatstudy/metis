@@ -26,6 +26,7 @@ jobs:
       - run: cargo test --locked --example dump_dom
       - run: cargo build --locked --example dump_dom
       - run: METIS_DUMP_BINARY=target/debug/examples/dump_dom python3 tests/render_gate.py
+      - run: METIS_DUMP_BINARY=target/debug/examples/dump_dom python3 tests/layout_score_test.py
       - name: Deterministic PTY, security, limits and resource gates
         run: |
           python3 tests/terminal_decoder.py

@@ -68,7 +68,8 @@ scripts/dev.sh shot /tmp/page.png https://example.com 5   # screenshot of a live
 The current work plan is [docs/PLAN-v0.2.md](docs/PLAN-v0.2.md).
 
 [tools/reference](tools/reference/README.md) records what Chrome shows for the
-same sites, as the reference for layout work.
+same sites, as the reference for layout work. `python3 tests/layout_score.py run`
+scores Metis against it (`show SITE` for the two side by side).
 
 ## Live compatibility
 

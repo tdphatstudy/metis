@@ -70,6 +70,67 @@ word-count comparison. A shell can still be empty offline (for example the stati
 A non-empty snapshot cannot prove that navigation or playback works.
 The metrics catch symptoms, not whether text sits in the right place. This is supporting evidence, not v0.1 acceptance evidence.
 
+## Layout score against Chrome
+
+`tests/layout_score.py` compares where Metis puts text with where headless Chrome
+put it (`tools/reference`). Both lay out the DOM Chrome ended with, so it measures
+layout and CSS only: no script of Metis runs, and it says nothing about clicking,
+speed or pages Chrome could not read. Run it after layout, CSS or DOM changes; a
+page dropping more than 3 points on the same capture fails. It needs the local
+captures, so CI runs only the scorer's own tests (`tests/layout_score_test.py`).
+
+First scores, 2026-12-25, 45 captured pages, 120 columns, mean 85.3. Refused or
+unreachable in Chrome and not scored: chatgpt, gnu, googlesearch, nytimes,
+oldreddit, reddit, shopee, stackoverflow, x.
+
+| Page | Score | Recall | Precision | Order | Relation |
+|---|---|---|---|---|---|
+| thegioididong | 65.4 | 99.8 | 58.7 | 46.2 | 50.8 |
+| stripe | 65.8 | 98.4 | 57.7 | 57.5 | 47.5 |
+| ycombinator | 73.3 | 95.9 | 90.5 | 67.6 | 54.8 |
+| python | 76.9 | 100.0 | 98.1 | 58.0 | 63.6 |
+| mdn | 77.5 | 99.7 | 42.2 | 75.0 | 70.8 |
+| w3schools | 77.6 | 96.9 | 85.9 | 68.3 | 65.6 |
+| vuejs | 78.8 | 98.3 | 69.6 | 59.7 | 75.9 |
+| golang | 79.4 | 98.4 | 52.6 | 76.8 | 73.2 |
+| gitlab | 79.5 | 98.8 | 64.0 | 69.8 | 73.8 |
+| apple | 79.6 | 100.0 | 84.3 | 63.0 | 71.5 |
+| microsoft | 79.6 | 99.8 | 84.4 | 72.5 | 66.7 |
+| archlinux | 80.5 | 100.0 | 98.2 | 54.0 | 74.7 |
+| tailwind | 80.7 | 97.8 | 85.7 | 76.7 | 68.5 |
+| nasa | 81.0 | 100.0 | 89.7 | 67.9 | 71.2 |
+| tuoitre | 81.2 | 100.0 | 77.2 | 65.2 | 76.1 |
+| wikinews | 82.1 | 100.0 | 95.2 | 69.3 | 71.7 |
+| dantri | 82.5 | 100.0 | 91.8 | 64.2 | 76.1 |
+| youtube | 82.6 | 100.0 | 43.3 | 53.5 | 94.0 |
+| vnexpress | 82.7 | 99.9 | 75.0 | 71.9 | 77.1 |
+| debian | 82.8 | 100.0 | 76.9 | 69.8 | 77.8 |
+| lazada | 83.0 | 100.0 | 71.9 | 64.9 | 82.1 |
+| theverge | 83.4 | 100.0 | 85.7 | 66.8 | 78.7 |
+| youtubesearch | 84.5 | 99.9 | 65.6 | 75.7 | 82.1 |
+| tiki | 86.0 | 99.9 | 89.9 | 71.5 | 81.8 |
+| sqlite | 86.9 | 97.7 | 96.0 | 76.7 | 81.6 |
+| bootstrap | 87.4 | 100.0 | 95.4 | 76.1 | 81.5 |
+| svelte | 88.0 | 100.0 | 41.5 | 100.0 | 84.6 |
+| mozilla | 88.1 | 100.0 | 90.3 | 85.3 | 80.0 |
+| reactdev | 88.4 | 99.7 | 83.2 | 77.1 | 86.8 |
+| github | 88.6 | 98.0 | 86.4 | 79.4 | 86.6 |
+| docsrs | 88.7 | 98.7 | 98.3 | 87.3 | 79.6 |
+| kernel | 88.7 | 100.0 | 94.8 | 82.6 | 81.7 |
+| devto | 89.1 | 100.0 | 87.4 | 86.2 | 82.7 |
+| pkggodev | 89.4 | 100.0 | 78.7 | 87.5 | 85.0 |
+| lobsters | 92.3 | 100.0 | 88.2 | 88.4 | 89.5 |
+| rustlang | 92.3 | 100.0 | 94.3 | 92.5 | 85.9 |
+| nodejs | 92.7 | 100.0 | 91.0 | 90.0 | 89.0 |
+| discord | 93.4 | 100.0 | 88.5 | 72.7 | 100.0 |
+| uctalent | 94.2 | 99.8 | 94.5 | 93.5 | 90.2 |
+| wikipedia | 94.7 | 99.4 | 98.8 | 92.8 | 91.0 |
+| facebook | 95.0 | 100.0 | 98.1 | 92.9 | 91.4 |
+| pythondocs | 96.9 | 100.0 | 98.4 | 94.6 | 95.4 |
+| algolia | 98.5 | 100.0 | 99.3 | 98.1 | 97.3 |
+| hackernews | 99.8 | 100.0 | 99.9 | 99.0 | 100.0 |
+| example | 100.0 | 100.0 | 100.0 | 100.0 | 100.0 |
+
 ## Open evidence since the alpha
 
 The following checks cover development builds. The alpha requirements above retain their original status.

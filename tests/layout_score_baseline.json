@@ -1,0 +1,407 @@
+{
+ "algolia": {
+  "captured": "2026-12-24T19:10:04.092Z",
+  "length": 1.02,
+  "order": 98.1,
+  "precision": 99.3,
+  "recall": 100.0,
+  "relation": 97.3,
+  "score": 98.5
+ },
+ "apple": {
+  "captured": "2026-12-24T19:10:02.097Z",
+  "length": 0.65,
+  "order": 63.0,
+  "precision": 84.3,
+  "recall": 100.0,
+  "relation": 71.5,
+  "score": 79.6
+ },
+ "archlinux": {
+  "captured": "2026-12-24T19:10:01.454Z",
+  "length": 2.14,
+  "order": 54.0,
+  "precision": 98.2,
+  "recall": 100.0,
+  "relation": 74.7,
+  "score": 80.5
+ },
+ "bootstrap": {
+  "captured": "2026-12-24T19:10:07.871Z",
+  "length": 0.6,
+  "order": 76.1,
+  "precision": 95.4,
+  "recall": 100.0,
+  "relation": 81.5,
+  "score": 87.4
+ },
+ "dantri": {
+  "captured": "2026-12-24T19:10:13.658Z",
+  "length": 0.93,
+  "order": 64.2,
+  "precision": 91.8,
+  "recall": 100.0,
+  "relation": 76.1,
+  "score": 82.5
+ },
+ "debian": {
+  "captured": "2026-12-24T19:10:10.966Z",
+  "length": 0.85,
+  "order": 69.8,
+  "precision": 76.9,
+  "recall": 100.0,
+  "relation": 77.8,
+  "score": 82.8
+ },
+ "devto": {
+  "captured": "2026-12-24T19:10:18.930Z",
+  "length": 0.62,
+  "order": 86.2,
+  "precision": 87.4,
+  "recall": 100.0,
+  "relation": 82.7,
+  "score": 89.1
+ },
+ "discord": {
+  "captured": "2026-12-24T19:12:58.498Z",
+  "length": 0.3,
+  "order": 72.7,
+  "precision": 88.5,
+  "recall": 100.0,
+  "relation": 100.0,
+  "score": 93.4
+ },
+ "docsrs": {
+  "captured": "2026-12-24T19:10:15.942Z",
+  "length": 0.84,
+  "order": 87.3,
+  "precision": 98.3,
+  "recall": 98.7,
+  "relation": 79.6,
+  "score": 88.7
+ },
+ "example": {
+  "captured": "2026-12-24T19:10:17.482Z",
+  "length": 0.55,
+  "order": 100.0,
+  "precision": 100.0,
+  "recall": 100.0,
+  "relation": 100.0,
+  "score": 100.0
+ },
+ "facebook": {
+  "captured": "2026-12-24T19:12:55.938Z",
+  "length": 0.68,
+  "order": 92.9,
+  "precision": 98.1,
+  "recall": 100.0,
+  "relation": 91.4,
+  "score": 95.0
+ },
+ "github": {
+  "captured": "2026-12-24T19:10:22.229Z",
+  "length": 0.71,
+  "order": 79.4,
+  "precision": 86.4,
+  "recall": 98.0,
+  "relation": 86.6,
+  "score": 88.6
+ },
+ "gitlab": {
+  "captured": "2026-12-24T19:10:24.346Z",
+  "length": 0.46,
+  "order": 69.8,
+  "precision": 64.0,
+  "recall": 98.8,
+  "relation": 73.8,
+  "score": 79.5
+ },
+ "golang": {
+  "captured": "2026-12-24T19:10:26.431Z",
+  "length": 0.82,
+  "order": 76.8,
+  "precision": 52.6,
+  "recall": 98.4,
+  "relation": 73.2,
+  "score": 79.4
+ },
+ "hackernews": {
+  "captured": "2026-12-24T19:13:57.541Z",
+  "length": 1.06,
+  "order": 99.0,
+  "precision": 99.9,
+  "recall": 100.0,
+  "relation": 100.0,
+  "score": 99.8
+ },
+ "kernel": {
+  "captured": "2026-12-24T19:10:29.275Z",
+  "length": 0.93,
+  "order": 82.6,
+  "precision": 94.8,
+  "recall": 100.0,
+  "relation": 81.7,
+  "score": 88.7
+ },
+ "lazada": {
+  "captured": "2026-12-24T19:13:11.342Z",
+  "length": 1.0,
+  "order": 64.9,
+  "precision": 71.9,
+  "recall": 100.0,
+  "relation": 82.1,
+  "score": 83.0
+ },
+ "lobsters": {
+  "captured": "2026-12-24T19:10:33.638Z",
+  "length": 1.5,
+  "order": 88.4,
+  "precision": 88.2,
+  "recall": 100.0,
+  "relation": 89.5,
+  "score": 92.3
+ },
+ "mdn": {
+  "captured": "2026-12-24T19:10:39.795Z",
+  "length": 3.01,
+  "order": 75.0,
+  "precision": 42.2,
+  "recall": 99.7,
+  "relation": 70.8,
+  "score": 77.5
+ },
+ "microsoft": {
+  "captured": "2026-12-24T19:10:47.062Z",
+  "length": 0.62,
+  "order": 72.5,
+  "precision": 84.4,
+  "recall": 99.8,
+  "relation": 66.7,
+  "score": 79.6
+ },
+ "mozilla": {
+  "captured": "2026-12-24T19:10:53.931Z",
+  "length": 0.52,
+  "order": 85.3,
+  "precision": 90.3,
+  "recall": 100.0,
+  "relation": 80.0,
+  "score": 88.1
+ },
+ "nasa": {
+  "captured": "2026-12-24T19:10:59.185Z",
+  "length": 0.45,
+  "order": 67.9,
+  "precision": 89.7,
+  "recall": 100.0,
+  "relation": 71.2,
+  "score": 81.0
+ },
+ "nodejs": {
+  "captured": "2026-12-24T19:11:03.140Z",
+  "length": 0.67,
+  "order": 90.0,
+  "precision": 91.0,
+  "recall": 100.0,
+  "relation": 89.0,
+  "score": 92.7
+ },
+ "pkggodev": {
+  "captured": "2026-12-24T19:11:14.033Z",
+  "length": 0.55,
+  "order": 87.5,
+  "precision": 78.7,
+  "recall": 100.0,
+  "relation": 85.0,
+  "score": 89.4
+ },
+ "python": {
+  "captured": "2026-12-24T19:11:18.071Z",
+  "length": 1.56,
+  "order": 58.0,
+  "precision": 98.1,
+  "recall": 100.0,
+  "relation": 63.6,
+  "score": 76.9
+ },
+ "pythondocs": {
+  "captured": "2026-12-24T19:11:21.327Z",
+  "length": 0.66,
+  "order": 94.6,
+  "precision": 98.4,
+  "recall": 100.0,
+  "relation": 95.4,
+  "score": 96.9
+ },
+ "reactdev": {
+  "captured": "2026-12-24T19:11:23.986Z",
+  "length": 0.46,
+  "order": 77.1,
+  "precision": 83.2,
+  "recall": 99.7,
+  "relation": 86.8,
+  "score": 88.4
+ },
+ "rustlang": {
+  "captured": "2026-12-24T19:11:27.517Z",
+  "length": 0.39,
+  "order": 92.5,
+  "precision": 94.3,
+  "recall": 100.0,
+  "relation": 85.9,
+  "score": 92.3
+ },
+ "sqlite": {
+  "captured": "2026-12-24T19:11:33.313Z",
+  "length": 0.66,
+  "order": 76.7,
+  "precision": 96.0,
+  "recall": 97.7,
+  "relation": 81.6,
+  "score": 86.9
+ },
+ "stripe": {
+  "captured": "2026-12-24T19:11:40.785Z",
+  "length": 0.81,
+  "order": 57.5,
+  "precision": 57.7,
+  "recall": 98.4,
+  "relation": 47.5,
+  "score": 65.8
+ },
+ "svelte": {
+  "captured": "2026-12-24T19:11:48.040Z",
+  "length": 0.79,
+  "order": 100.0,
+  "precision": 41.5,
+  "recall": 100.0,
+  "relation": 84.6,
+  "score": 88.0
+ },
+ "tailwind": {
+  "captured": "2026-12-24T19:11:53.720Z",
+  "length": 0.81,
+  "order": 76.7,
+  "precision": 85.7,
+  "recall": 97.8,
+  "relation": 68.5,
+  "score": 80.7
+ },
+ "thegioididong": {
+  "captured": "2026-12-24T19:13:05.470Z",
+  "length": 0.95,
+  "order": 46.2,
+  "precision": 58.7,
+  "recall": 99.8,
+  "relation": 50.8,
+  "score": 65.4
+ },
+ "theverge": {
+  "captured": "2026-12-24T19:12:12.269Z",
+  "length": 0.69,
+  "order": 66.8,
+  "precision": 85.7,
+  "recall": 100.0,
+  "relation": 78.7,
+  "score": 83.4
+ },
+ "tiki": {
+  "captured": "2026-12-24T19:13:01.293Z",
+  "length": 0.79,
+  "order": 71.5,
+  "precision": 89.9,
+  "recall": 99.9,
+  "relation": 81.8,
+  "score": 86.0
+ },
+ "tuoitre": {
+  "captured": "2026-12-24T19:12:20.894Z",
+  "length": 1.04,
+  "order": 65.2,
+  "precision": 77.2,
+  "recall": 100.0,
+  "relation": 76.1,
+  "score": 81.2
+ },
+ "uctalent": {
+  "captured": "2026-12-24T19:12:45.915Z",
+  "length": 0.79,
+  "order": 93.5,
+  "precision": 94.5,
+  "recall": 99.8,
+  "relation": 90.2,
+  "score": 94.2
+ },
+ "vnexpress": {
+  "captured": "2026-12-24T19:12:28.343Z",
+  "length": 1.6,
+  "order": 71.9,
+  "precision": 75.0,
+  "recall": 99.9,
+  "relation": 77.1,
+  "score": 82.7
+ },
+ "vuejs": {
+  "captured": "2026-12-24T19:12:29.493Z",
+  "length": 0.64,
+  "order": 59.7,
+  "precision": 69.6,
+  "recall": 98.3,
+  "relation": 75.9,
+  "score": 78.8
+ },
+ "w3schools": {
+  "captured": "2026-12-24T19:12:35.811Z",
+  "length": 0.68,
+  "order": 68.3,
+  "precision": 85.9,
+  "recall": 96.9,
+  "relation": 65.6,
+  "score": 77.6
+ },
+ "wikinews": {
+  "captured": "2026-12-24T19:12:33.505Z",
+  "length": 1.32,
+  "order": 69.3,
+  "precision": 95.2,
+  "recall": 100.0,
+  "relation": 71.7,
+  "score": 82.1
+ },
+ "wikipedia": {
+  "captured": "2026-12-24T19:12:38.956Z",
+  "length": 0.83,
+  "order": 92.8,
+  "precision": 98.8,
+  "recall": 99.4,
+  "relation": 91.0,
+  "score": 94.7
+ },
+ "ycombinator": {
+  "captured": "2026-12-24T19:12:43.373Z",
+  "length": 0.35,
+  "order": 67.6,
+  "precision": 90.5,
+  "recall": 95.9,
+  "relation": 54.8,
+  "score": 73.3
+ },
+ "youtube": {
+  "captured": "2026-12-24T19:12:46.730Z",
+  "length": 2.18,
+  "order": 53.5,
+  "precision": 43.3,
+  "recall": 100.0,
+  "relation": 94.0,
+  "score": 82.6
+ },
+ "youtubesearch": {
+  "captured": "2026-12-24T19:12:57.381Z",
+  "length": 0.94,
+  "order": 75.7,
+  "precision": 65.6,
+  "recall": 99.9,
+  "relation": 82.1,
+  "score": 84.5
+ }
+}

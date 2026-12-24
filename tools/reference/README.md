@@ -57,7 +57,7 @@ All positions are CSS pixels from the top left of the page, 1200×800 window.
 | `capturedAt`, `browser`, `viewport`, `title` | Provenance |
 | `width`, `height` | Size of the whole page |
 | `words` | Words in `segments` |
-| `segments` | `{text,x,y,w,h}`: one per line of each text node, in DOM order, `text-transform` applied |
+| `segments` | `{text,x,y,w,h,block}`: one per line of each text node, in DOM order, `text-transform` applied. `block` numbers the nearest box that is not inline, so the lines of a paragraph share it |
 | `images` | `{x,y,w,h,tag,alt}` for `img`, `svg`, `video`, `canvas` |
 | `links` | `{text,href,x,y}` |
 

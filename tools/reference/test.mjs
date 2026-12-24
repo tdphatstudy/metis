@@ -48,7 +48,7 @@ const fixture = `<!DOCTYPE html><title>Fixture</title><style>
 <div class=cut><div>First row</div><div>Clipped row</div></div><span class=sr>Reader only</span>
 <p class=up>loud</p><details><summary>Summary line</summary><p>Folded away</p></details>
 <div class=scroller><div>Top item</div><div style="height:200px"></div></div>
-<div id=host><span>Slotted text</span><span slot=none>Never slotted</span></div>
+<p>Plain <b>bold</b> tail</p><div id=host><span>Slotted text</span><span slot=none>Never slotted</span></div>
 <a href="https://s.test/next"><img alt="logo" width=20 height=20>Next page</a>
 <input type=checkbox id=box><input type=password value="secret"><input id=name>
 <iframe srcdoc="Framed words"></iframe><noscript>No script</noscript>
@@ -74,6 +74,10 @@ try {
     'Never slotted', 'Framed', 'No script']) {
     assert.ok(!text.includes(word), `${word} is hidden: ${text}`);
   }
+  const block = (word) => result.data.segments.find((s) => s.text === word).block;
+  assert.equal(block('Plain'), block('bold'), 'inline text stays in its paragraph');
+  assert.equal(block('Plain'), block('tail'));
+  assert.notEqual(block('Plain'), block('Shown words'));
   const at = (word) => result.data.segments.find((s) => s.text === word).y;
   assert.ok(at('Top item') > at('Summary line'), 'a scrolled box is measured from its top');
   assert.deepEqual(result.data.links.map((l) => [l.text, l.href]), [['Next page', 'https://s.test/next']]);
