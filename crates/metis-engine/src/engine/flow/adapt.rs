@@ -15,6 +15,7 @@ const COMFORT: usize = 30;
 pub(super) fn make_readable(tree: &mut Tree) -> bool {
     let mut changed = false;
     for index in 0..tree.nodes.len() {
+        changed |= separate(tree, index);
         let node = &tree.nodes[index];
         let row = matches!(node.kind, Kind::Flex)
             && matches!(
@@ -54,4 +55,34 @@ pub(super) fn make_readable(tree: &mut Tree) -> bool {
         }
     }
     changed
+}
+
+/// Padding of a few pixels rounds to no cell at all, so neighbours in a row can end up as one
+/// word ("123456" for six page buttons). A row whose words touch is given a cell between items.
+fn separate(tree: &mut Tree, index: usize) -> bool {
+    let node = &tree.nodes[index];
+    if !matches!(node.kind, Kind::Flex)
+        || !matches!(node.style.flex_direction, taffy::FlexDirection::Row)
+        || node.style.gap.width != taffy::LengthPercentage::length(0.0)
+    {
+        return false;
+    }
+    let touching = node.children.windows(2).any(|pair| {
+        let [left, right] = [&tree.nodes[pair[0]], &tree.nodes[pair[1]]];
+        let plain = |node: &super::tree::Node| {
+            node.decor.chars > 0
+                && node.decor.sides.is_none()
+                && node.decor.background.is_none()
+                && node.style.padding.left == taffy::LengthPercentage::length(0.0)
+                && node.style.padding.right == taffy::LengthPercentage::length(0.0)
+        };
+        plain(left)
+            && plain(right)
+            && left.layout.location.y == right.layout.location.y
+            && left.layout.location.x + left.layout.size.width >= right.layout.location.x
+    });
+    if touching {
+        tree.nodes[index].style.gap.width = taffy::LengthPercentage::length(1.0);
+    }
+    touching
 }

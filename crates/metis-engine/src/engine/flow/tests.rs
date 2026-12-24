@@ -225,3 +225,13 @@ fn newspaper_columns_stand_side_by_side_in_order() {
     assert_eq!(words, ["one", "three", "five"]);
     assert_eq!(rows(html, 10).len(), 6, "narrow screens stack them");
 }
+
+#[test]
+fn words_of_neighbouring_boxes_do_not_run_together() {
+    let page = rows(
+        "<style>body,ul{margin:0;padding:0}ul{display:flex;list-style:none}</style>\
+         <ul><li><button>1</button></li><li><button>2</button></li><li><button>3</button></li></ul>",
+        30,
+    );
+    assert_eq!(page, ["1 2 3"]);
+}
