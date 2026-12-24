@@ -272,47 +272,172 @@ pub fn value(text: &str) -> Option<String> {
         .map(|value| value.trim().to_owned())
 }
 type Declaration = (String, String, bool);
-struct Declarations;
-impl<'i> DeclarationParser<'i> for Declarations {
-    type Declaration = Declaration;
+/// What a style rule's body holds: declarations, and rules nested inside it.
+enum Item {
+    Declaration(Declaration),
+    Nested(Rule),
+}
+/// Whether a value has a `{}` block outside its strings, as only a nested rule has.
+fn has_block(value: &str) -> bool {
+    let (mut quote, mut escaped) = (None, false);
+    value.chars().any(|c| {
+        if escaped {
+            escaped = false;
+        } else if c == '\\' {
+            escaped = true;
+        } else if let Some(open) = quote {
+            if c == open {
+                quote = None;
+            }
+        } else if c == '"' || c == '\'' {
+            quote = Some(c);
+        } else {
+            return c == '{';
+        }
+        false
+    })
+}
+struct Body;
+impl<'i> DeclarationParser<'i> for Body {
+    type Declaration = Item;
     type Error = ();
     fn parse_value(
         &mut self,
         name: CowRcStr<'i>,
         input: &mut Parser<'i>,
         _: &ParserState,
-    ) -> Result<Declaration, ParseError<()>> {
+    ) -> Result<Item, ParseError<()>> {
         if name.len() > 128 {
             return Err(ParseError::custom(()));
         }
         let value = input.parse_until_before(Delimiter::Bang, |p| tokens(p, 0))?;
+        // `a:hover {…}` reads like a declaration of `a`; the block gives it away.
+        if !name.starts_with("--") && has_block(&value) {
+            return Err(ParseError::custom(()));
+        }
         let important = input.try_parse(cssparser::parse_important).is_ok();
-        Ok((name.to_string(), value.trim().to_owned(), important))
+        Ok(Item::Declaration((
+            name.to_string(),
+            value.trim().to_owned(),
+            important,
+        )))
     }
 }
-impl<'i> AtRuleParser<'i> for Declarations {
-    type Prelude = ();
-    type AtRule = Declaration;
+impl<'i> AtRuleParser<'i> for Body {
+    type Prelude = (String, bool);
+    type AtRule = Item;
     type Error = ();
+    fn parse_prelude(
+        &mut self,
+        name: CowRcStr<'i>,
+        input: &mut Parser<'i>,
+    ) -> Result<(String, bool), ParseError<()>> {
+        AtRuleParser::parse_prelude(&mut Rules, name, input)
+    }
+    fn parse_block(
+        &mut self,
+        prelude: (String, bool),
+        start: &ParserState,
+        input: &mut Parser<'i>,
+    ) -> Result<Item, ParseError<()>> {
+        AtRuleParser::parse_block(&mut Rules, prelude, start, input).map(Item::Nested)
+    }
 }
-impl<'i> QualifiedRuleParser<'i> for Declarations {
-    type Prelude = ();
-    type QualifiedRule = Declaration;
+impl<'i> QualifiedRuleParser<'i> for Body {
+    type Prelude = String;
+    type QualifiedRule = Item;
     type Error = ();
+    fn parse_prelude(&mut self, input: &mut Parser<'i>) -> Result<String, ParseError<()>> {
+        Ok(source(input))
+    }
+    fn parse_block(
+        &mut self,
+        prelude: String,
+        start: &ParserState,
+        input: &mut Parser<'i>,
+    ) -> Result<Item, ParseError<()>> {
+        QualifiedRuleParser::parse_block(&mut Rules, prelude, start, input).map(Item::Nested)
+    }
 }
-impl<'i> RuleBodyItemParser<'i, Declaration, ()> for Declarations {
+impl<'i> RuleBodyItemParser<'i, Item, ()> for Body {
     fn parse_declarations(&self) -> bool {
         true
     }
     fn parse_qualified(&self) -> bool {
-        false
+        true
     }
 }
-pub fn declarations(text: &str) -> Vec<Declaration> {
-    RuleBodyParser::new(&mut Parser::new(text), &mut Declarations)
+fn items(text: &str) -> Vec<Item> {
+    RuleBodyParser::new(&mut Parser::new(text), &mut Body)
         .take(512)
         .filter_map(Result::ok)
         .collect()
+}
+pub fn declarations(text: &str) -> Vec<Declaration> {
+    items(text)
+        .into_iter()
+        .filter_map(|item| match item {
+            Item::Declaration(declaration) => Some(declaration),
+            Item::Nested(_) => None,
+        })
+        .collect()
+}
+/// The rules written inside a style rule.
+pub fn nested(text: &str) -> Vec<Rule> {
+    if !text.contains('{') {
+        return Vec::new();
+    }
+    items(text)
+        .into_iter()
+        .filter_map(|item| match item {
+            Item::Nested(rule) => Some(rule),
+            Item::Declaration(_) => None,
+        })
+        .collect()
+}
+/// The selectors a nested rule stands for under its parents, as CSS Nesting reads them:
+/// `&` is the parent, and a selector without it is one of the parent's descendants.
+pub fn resolve(parents: &[String], children: &[String]) -> Vec<String> {
+    const MOST: usize = 64;
+    let mut resolved = Vec::new();
+    for child in children {
+        for parent in parents {
+            let (parent, child) = (parent.trim(), child.trim());
+            let (mut quote, mut escaped, mut used) = (None, false, false);
+            let mut joined = String::new();
+            for c in child.chars() {
+                if escaped {
+                    escaped = false;
+                } else if c == '\\' {
+                    escaped = true;
+                } else if let Some(open) = quote {
+                    if c == open {
+                        quote = None;
+                    }
+                } else if c == '"' || c == '\'' {
+                    quote = Some(c);
+                } else if c == '&' {
+                    used = true;
+                    joined.push_str(parent);
+                    continue;
+                }
+                joined.push(c);
+                if joined.len() > 4096 {
+                    break;
+                }
+            }
+            if !used {
+                joined = format!("{parent} {joined}");
+            }
+            if joined.len() <= 4096 {
+                resolved.push(joined);
+            }
+            if resolved.len() >= MOST {
+                return resolved;
+            }
+        }
+    }
+    resolved
 }
 /// CSS pixels a terminal column stands for when evaluating media queries and
 /// `innerWidth`. 10 makes a 90-column terminal a 900 px desktop viewport, so

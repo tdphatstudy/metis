@@ -761,38 +761,86 @@ impl Sheet {
             return;
         }
         for rule in crate::css_rules::rules(text) {
-            if rule.media {
-                if self.matches_media(Some(&rule.prelude)) {
-                    self.add_nested(&rule.body, depth + 1, layered || rule.layer, limit);
-                }
-                continue;
+            self.add_rule(rule, &[], depth, layered, limit);
+        }
+    }
+
+    /// One rule, standing alone or written inside the style rule `parents` select.
+    fn add_rule(
+        &mut self,
+        rule: crate::css_rules::Rule,
+        parents: &[String],
+        depth: usize,
+        layered: bool,
+        limit: usize,
+    ) {
+        if depth >= 16 || self.size() >= limit {
+            return;
+        }
+        if rule.media {
+            if !self.matches_media(Some(&rule.prelude)) {
+                return;
             }
-            for selector in crate::css_rules::selectors(&rule.prelude) {
+            let layered = layered || rule.layer;
+            if parents.is_empty() {
+                self.add_nested(&rule.body, depth + 1, layered, limit);
+            } else {
+                // What a grouping rule inside a style rule declares is that rule's.
+                self.add_style(parents, &rule, depth, layered, limit);
+            }
+            return;
+        }
+        let mut selectors = crate::css_rules::selectors(&rule.prelude);
+        if !parents.is_empty() {
+            selectors = crate::css_rules::resolve(parents, &selectors);
+        }
+        self.add_style(&selectors, &rule, depth, layered, limit);
+    }
+
+    fn add_style(
+        &mut self,
+        selectors: &[String],
+        rule: &crate::css_rules::Rule,
+        depth: usize,
+        layered: bool,
+        limit: usize,
+    ) {
+        let inner = crate::css_rules::nested(&rule.body);
+        // A rule that only holds other rules declares nothing of its own.
+        if inner.is_empty() || !crate::css_rules::declarations(&rule.body).is_empty() {
+            for selector in selectors {
                 if self.size() >= limit {
                     return;
                 }
-                let selector = static_selector(&selector);
-                if let Some((owner, after)) = generated_selector(selector.trim()) {
-                    if let Ok(parsed) = Selector::parse(&owner) {
-                        let viewport = self.viewport;
-                        self.generated[usize::from(after)]
-                            .get_or_insert_with(|| Box::new(Self::new(viewport)))
-                            .insert(&owner, parsed, &rule, layered);
-                    }
-                    continue;
-                }
-                if let Some((parsed, boundary)) = shadow::Boundary::parse(selector.trim()) {
-                    self.index.boundary.push((self.rules.len(), boundary));
-                    self.rules.push(Rule {
-                        layered,
-                        selector: parsed,
-                        specificity: specificity(&selector),
-                        declarations: declarations(&rule.body),
-                    });
-                } else if let Ok(parsed) = Selector::parse(selector.trim()) {
-                    self.insert(selector.trim(), parsed, &rule, layered);
-                }
+                self.add_selector(selector, rule, layered);
             }
+        }
+        for child in inner {
+            self.add_rule(child, selectors, depth + 1, layered, limit);
+        }
+    }
+
+    fn add_selector(&mut self, selector: &str, rule: &crate::css_rules::Rule, layered: bool) {
+        let selector = static_selector(selector);
+        if let Some((owner, after)) = generated_selector(selector.trim()) {
+            if let Ok(parsed) = Selector::parse(&owner) {
+                let viewport = self.viewport;
+                self.generated[usize::from(after)]
+                    .get_or_insert_with(|| Box::new(Self::new(viewport)))
+                    .insert(&owner, parsed, rule, layered);
+            }
+            return;
+        }
+        if let Some((parsed, boundary)) = shadow::Boundary::parse(selector.trim()) {
+            self.index.boundary.push((self.rules.len(), boundary));
+            self.rules.push(Rule {
+                layered,
+                selector: parsed,
+                specificity: specificity(&selector),
+                declarations: declarations(&rule.body),
+            });
+        } else if let Ok(parsed) = Selector::parse(selector.trim()) {
+            self.insert(selector.trim(), parsed, rule, layered);
         }
     }
 }

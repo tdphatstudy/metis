@@ -460,3 +460,18 @@ fn menu_items_whose_link_fills_them_share_a_row() {
         "{page:?}"
     );
 }
+
+#[test]
+fn rules_written_inside_a_rule_select_what_is_inside_it() {
+    let page = rows(
+        "<style>body{margin:0}#nav{& li{display:inline-block;margin-right:1ch}\
+         .gone{display:none}> li.first{text-transform:uppercase}\
+         @media (min-width:1px){ul{margin:0;padding:0}}}\
+         a:not([x='&{']){color:red}</style>\
+         <div id=nav><ul><li>one</li><li>two</li><li class=gone>three</li></ul></div>\
+         <ul><li class=gone>outside</li></ul>",
+        60,
+    );
+    assert!(page.iter().any(|row| row == "one two"), "{page:?}");
+    assert!(page.iter().any(|row| row.contains("outside")), "{page:?}");
+}
