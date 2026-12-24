@@ -1,5 +1,7 @@
 # Runtime and web quality follow-up
 
+> Superseded by [PLAN-v0.2.md](PLAN-v0.2.md). Kept as history; do not take new tasks from this file.
+
 The starting point is `cc7c93f` on `fix/runtime-and-web-quality`. The existing
 compatibility contract and published alpha evidence stay in force. Keep changes
 independently testable and record results and open checks in

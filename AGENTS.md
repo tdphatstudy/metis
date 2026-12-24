@@ -8,3 +8,4 @@
 - Changes affecting the DOM/layout/runtime/network/protocol need behavior tests, including failure cases where relevant.
 - Run cargo fmt --check, cargo test --locked and cargo clippy --locked --all-targets -- -D warnings. TUI changes require tests/startup.py and tests/browsing.py. Security changes require tests/security_browser.py.
 - Release artifacts must pass the memory, terminal and distro checks. Keep generated caches and dist files out of source control.
+- Current work follows docs/PLAN-v0.2.md (Vietnamese). Read its rules (sections 2 and 3) and take one task at a time.

@@ -1,5 +1,7 @@
 # Web compatibility fix plan
 
+> Superseded by [PLAN-v0.2.md](PLAN-v0.2.md). Kept as history; do not take new tasks from this file.
+
 Goal: make Metis dependable on a fixed set of real sites at many terminal sizes,
 instead of chasing "every page". Each phase ends with measurable evidence; do not
 mark a requirement done in docs/IMPLEMENTATION.md from narrower tests.

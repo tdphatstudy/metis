@@ -1,5 +1,7 @@
 # Browser experience upgrade
 
+> Superseded by [PLAN-v0.2.md](PLAN-v0.2.md). Kept as history; do not take new tasks from this file.
+
 The previous alpha's narrow acceptance tests did not establish the browsing experience the user expects. This work keeps the profile-picker → browser TUI workflow and the owned/sandboxed engine, while expanding rendering and browser features. The goal remains open until all requirements below have working behavior and direct evidence. The published alpha and its evidence remain historical snapshots.
 
 ## Remaining stages for everyday terminal use

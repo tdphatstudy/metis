@@ -55,6 +55,18 @@ The reusable engine crate is under `crates/metis-engine`; the executable owns TU
 
 Video acceptance requires the optional system `ffmpeg` package. The standard Rust unit suite does not run external codecs automatically; `tests/videos.py` does so through the TUI, and `cargo test --locked --bin metis video::tests::sandbox_decodes_actual_webm_and_mp4 -- --ignored` runs the direct codec check. `METIS_VIDEO_RUNTIME` can select a trusted installed runtime root (containing `usr/bin/ffmpeg` and its libraries); the default is `/`.
 
+## Development helpers
+
+```sh
+scripts/dev.sh build                              # optimized metis and dump_dom in target/fast
+scripts/dev.sh corpus                             # offline render scores, static and scripted
+scripts/dev.sh shot /tmp/page.png https://example.com 5   # screenshot of a live session
+```
+
+`corpus` reads pages saved outside the repository (`~/.cache/metis-render-corpus`). On a new machine, fill it once with `python3 tests/render_quality.py fetch` and `fetch-js`, with `METIS_DUMP_BINARY=target/fast/examples/dump_dom`. It compares with the committed baseline, so run it before changing code and compare the two results. `shot` needs Pillow; it does not draw Sixel or Kitty pictures.
+
+The current work plan is [docs/PLAN-v0.2.md](docs/PLAN-v0.2.md).
+
 ## Live compatibility
 
 Use `python3 tests/live_pages.py todos --report /tmp/todomvc.json` to exercise eight live TodoMVC implementations through the TUI. The runner reports every site, including failures, then exits nonzero if any check failed. The separate Live web compatibility workflow runs this suite weekly on the default branch and supports manual dispatch. It uploads only the result names, status and elapsed time. Network availability and site changes can affect these results.
