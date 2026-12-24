@@ -2226,3 +2226,57 @@ fn an_unnamed_image_link_does_not_spell_its_address_down_a_column() {
     .unwrap();
     assert!(!page.text().contains("Que"), "{}", page.text());
 }
+
+#[test]
+fn an_unusable_resource_reference_costs_only_itself() {
+    let long = "a".repeat(9000);
+    for tag in [
+        format!("<link rel=stylesheet href='/x?{long}'>"),
+        "<link rel=stylesheet href='/a\n.css'>".into(),
+        format!("<link rel=modulepreload href='/x?{long}'>"),
+        format!("<script src='data:text/javascript,{long}'></script>"),
+        format!("<script src=/a.js nonce={long}></script>"),
+        format!("<script src=/a.js integrity={long}></script>"),
+    ] {
+        let page = render(
+            format!("{tag}<script src=/kept.js></script><p>Readable content</p>").as_bytes(),
+            80,
+        )
+        .unwrap();
+        page.validate().unwrap();
+        assert!(page.text().contains("Readable content"));
+        let targets: Vec<_> = page.resources.iter().map(|r| r.target.as_str()).collect();
+        assert_eq!(targets, ["/kept.js"]);
+        assert!(page.warnings.iter().any(|w| w.starts_with("Skipped 1 ")));
+    }
+}
+
+#[test]
+fn oversized_form_state_keeps_the_page_and_blocks_only_that_form() {
+    let long = "a".repeat(9000);
+    let state = "v".repeat(70_000);
+    for form in [
+        format!("<form action='/x?{long}'><input name=q></form>"),
+        format!("<form><input type=hidden name=state value={state}><input name=q></form>"),
+        format!("<form><input name=q><button formaction='/x?{long}'>Go</button></form>"),
+    ] {
+        let page = render(
+            format!("{form}<form action='/a\nb' method=something-else><input name=ok type='&#1;'><button type=SUBMIT>Send</button></form><p>Readable</p>").as_bytes(),
+            80,
+        )
+        .unwrap();
+        page.validate().unwrap();
+        assert!(page.text().contains("Readable"));
+        assert!(!page.forms[0].supported);
+        // Nothing shortened is left to send by accident.
+        assert!(page.forms[0].fields.iter().all(|f| f.value.is_empty()));
+        let other = &page.forms[1];
+        assert!(other.supported);
+        assert_eq!(
+            (other.method.as_str(), other.action.as_str()),
+            ("GET", "/ab")
+        );
+        assert_eq!(other.fields[0].kind, "text");
+        assert_eq!(other.buttons().count(), 1);
+    }
+}

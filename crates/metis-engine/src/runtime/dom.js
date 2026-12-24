@@ -3,6 +3,8 @@
   const formControlsFactory=globalThis.__metisFormControlsFactory;delete globalThis.__metisFormControlsFactory;
   const computedStyleFactory=globalThis.__metisComputedStyleFactory;delete globalThis.__metisComputedStyleFactory;
   const styleAttributesAllowed=globalThis.__metisStyleAttributesAllowed;delete globalThis.__metisStyleAttributesAllowed;
+  const timelineFactory=globalThis.__metisTimelineFactory;delete globalThis.__metisTimelineFactory;
+  const selectionFactory=globalThis.__metisSelectionFactory;delete globalThis.__metisSelectionFactory;
   const installIdb=globalThis.__metisIdb;delete globalThis.__metisIdb;
   const installStorage=globalThis.__metisStorage;delete globalThis.__metisStorage;
   const storedData=JSON.parse(globalThis.__metisStoredData);delete globalThis.__metisStoredData;
@@ -192,6 +194,31 @@
   const nodeTypes=Object.assign(Object.create(null),{'#text':3,'#cdata-section':4,'#processing-instruction':7,'#comment':8,'#document':9,'#doctype':10,'#document-fragment':11});
   let treeVersion=0;
   const idIndexes=new PrivateWeakMap(),documentElements=new PrivateWeakMap();
+  // Browsers expose the element with id `menu` as `window.menu`. The names live on an object
+  // behind Window.prototype, where every real global and page variable hides them. A name
+  // whose element is gone reads as undefined.
+  const namedElements=createObject(null),namedPattern=/^[A-Za-z_$][\w$]*$/,matchPattern=RegExp.prototype.exec;
+  const namedTags=['embed','form','img','object'];
+  let namedCount=0;
+  function exposeName(node){
+    const names=[node.attrs.id,namedTags.includes(node.tag)?node.attrs.name:undefined];
+    for(let index=0;index<2;index++){
+      const name=names[index];
+      if(!name || namedCount>=2048 || name.length>64 || apply(matchPattern,namedPattern,[name])===null || name in namedElements || name in EventTarget.prototype)continue;
+      namedCount++;
+      defineProperty(namedElements,name,{configurable:true,
+        get(){
+          const found=apply(elementById,document,[name]);
+          if(found)return found;
+          for(let at=0;at<namedTags.length;at++){
+            const list=elementsByTag(document,namedTags[at]);
+            for(let item=0;item<list.length;item++)if(list[item].attrs.name===name)return list[item];
+          }
+        },
+        set(value){defineProperty(globalThis,name,{value,writable:true,enumerable:true,configurable:true});},
+      });
+    }
+  }
   function invalidateIndexes(node,idOnly=false){
     const owner=documents.has(node)?node:owners.get(node);
     if(!owner || (!idIndexes.get(owner) && !documentElements.get(owner)))return;
@@ -220,7 +247,31 @@
   }
   Object.defineProperty(DOMException.prototype,Symbol.toStringTag,{value:'DOMException',configurable:true});
   const readSelectorAttribute=(node,name)=>apply(elementGetAttribute,node,[name]);
-  const selectors=selectorFactory(DOMException,readSelectorAttribute,node=>customs.defined(node));
+  // State a script can ask about. There is no pointer, so `:hover` and `:active` stay unsupported.
+  const isLink=node=>(isHTML(node,'a','area') || node.namespaceURI==='http://www.w3.org/2000/svg' && node.localName==='a') && ownProperty(node.attrs,'href');
+  const canDisable=node=>isHTML(node,'button','input','select','textarea','option','optgroup','fieldset');
+  function isDisabled(node){
+    if(!canDisable(node))return false;
+    if(isHTML(node,'option')){
+      const group=parentOf(node);
+      if(group && isHTML(group,'optgroup') && ownProperty(group.attrs,'disabled'))return true;
+    }
+    return isHTML(node,'option','optgroup')?ownProperty(node.attrs,'disabled'):excludedControl(node);
+  }
+  const selectors=selectorFactory(DOMException,readSelectorAttribute,node=>customs.defined(node),{
+    checked:node=>isHTML(node,'option')?node.selected:isHTML(node,'input') && ['checkbox','radio'].includes(selectors.lower(node.attrs.type??'')) && checkedOf(node),
+    disabled:isDisabled,enabled:node=>canDisable(node) && !isDisabled(node),
+    link:isLink,'any-link':isLink,
+    focus:node=>focusedElement===node,'focus-visible':node=>focusedElement===node,
+    'focus-within':node=>{for(let at=focusedElement;at;at=composedParent(at))if(at===node)return true;return false;},
+    target:node=>{
+      const hash=locations.location.hash,id=node.attrs.id;
+      if(hash.length<2 || !id || rootOf(node)!==document)return false;
+      let name=hash.slice(1);
+      if(name!==id)try{name=decodeURIComponent(name);}catch{return false;}
+      return name===id && apply(elementById,document,[id])===node;
+    },
+  });
   const fail=name=>{throw new DOMException(name,name);};
   const snapshotName=/^[A-Za-z][A-Za-z0-9-]*$/;
   function snapshotSafe(node){return node.nodeType!==1 || snapshotName.test(node.localName) && (node.prefix===null || snapshotName.test(node.prefix));}
@@ -527,6 +578,7 @@
         defineProperty(node,'text',{enumerable:true,get:readTextValue,set:writeTextValue});
       }else if(data.tag.startsWith('#'))node.text=data.text||'';
       node.attrs=data.tag.startsWith('#') && (data.attrs===undefined || data.attrs===emptyAttributes)?emptyAttributes:assignObject(createObject(null),data.attrs);
+      if(element && (buildingInitialTree || owner===document))exposeName(node);
       if(data.attribute_namespaces)attributeNamespaces.set(node,assignObject(createObject(null),data.attribute_namespaces));
       if(element)elementNames.set(node,{localName:data.tag,namespaceURI:Object.hasOwn(data,'namespace')?data.namespace:HTML_NS,prefix:data.prefix ?? null,foldedQualified:null});
       childLists.set(node,[]); parents.set(node,null);
@@ -693,6 +745,7 @@
     styleVersion++;
     if(!ownProperty(element.attrs,name))detachListedAttribute(element,name,oldValue);
     if(namespace===null && name==='id')invalidateIndexes(element,true);
+    if(namespace===null && (name==='id'||name==='name') && owners.get(element)===document)exposeName(element);
     if(namespace===null && (name==='width'||name==='height'))canvas.reset(element);
     if(mutations.active())mutations.queue({type:'attributes',target:element,attributeName:metadata?.[1] ?? name,attributeNamespace:namespace,oldValue});
     if(namespace===null && name==='slot')shadow.changed(parentOf(element));
@@ -1163,6 +1216,20 @@
     loadMedia:node=>loadMedia(node),mediaState:(node,property)=>readMediaState(node,property),
     volumeChanged:node=>scheduling.queueMicrotask(()=>events.dispatchTrusted(node,new Event('volumechange'))),
     frameWindow:node=>frameWindow(node),
+    connected:node=>rootOf(node,true)===document,
+    focusInside:node=>{
+      const previous=focusedElement;
+      let target=null;
+      for(const child of collectElements(node,child=>focusable(child))){
+        if(ownProperty(child.attrs,'autofocus')){target=child;break;}
+        target??=child;
+      }
+      if(target)changeFocus(target);
+      return previous;
+    },
+    focusAgain:node=>{if(focusable(node))changeFocus(node);},
+    dialogCancel:node=>events.dispatchTrusted(node,new Event('cancel',{cancelable:true})),
+    dialogClosed:node=>scheduling.queueMicrotask(()=>events.dispatchTrusted(node,new Event('close'))),
     writeLinkPart:(node,part,value)=>writeLinkPart(node,part,value),
     get:(node,name)=>apply(elementGetAttribute,node,[name]),
     set:(node,name,value)=>apply(elementSetAttribute,node,[name,value]),
@@ -1598,6 +1665,7 @@
       return customs.active()?reacting(adopt,[]):adopt();
     }
   }
+  const elementById=Document.prototype.getElementById;
   class DOMImplementation {
     constructor(){throw new TypeError('Illegal constructor');}
     createHTMLDocument(title){
@@ -1624,7 +1692,7 @@
   // Definite CSS sizes give no positioned pixel geometry for hit testing.
   methodOf(Document.prototype,'elementFromPoint',function elementFromPoint(x,y){documentData(this);if(arguments.length<2)throw new TypeError('elementFromPoint requires x and y');Number(x);Number(y);return null;});
   methodOf(Document.prototype,'elementsFromPoint',function elementsFromPoint(x,y){documentData(this);if(arguments.length<2)throw new TypeError('elementsFromPoint requires x and y');Number(x);Number(y);return [];});
-  const handlerTypes='click dblclick slotchange submit formdata beforeinput input change keydown keyup keypress focus blur focusin focusout load error DOMContentLoaded mouseover mouseout mousemove mousedown mouseup wheel resize scroll hashchange popstate animationstart animationend animationiteration animationcancel transitionrun transitionstart transitionend transitioncancel'.split(' ');
+  const handlerTypes='click dblclick slotchange submit formdata beforeinput input change cancel close selectionchange keydown keyup keypress focus blur focusin focusout load error DOMContentLoaded mouseover mouseout mousemove mousedown mouseup wheel resize scroll hashchange popstate animationstart animationend animationiteration animationcancel transitionrun transitionstart transitionend transitioncancel'.split(' ');
   events.defineHandlers(Node.prototype,handlerTypes);
   events.defineHandlers(Document.prototype,['visibilitychange']);
   defineProperty(Document.prototype,'styleSheets',{get(){
@@ -1791,6 +1859,16 @@
     }
   }
   globalThis.SubmitEvent=SubmitEvent;
+  // A form with method=dialog closes its dialog and sends nothing.
+  function closesDialog(form,submitter){
+    const method=(submitter && submitter.attrs.formmethod) ?? form.attrs.method ?? '';
+    if(selectors.lower(method)!=='dialog')return false;
+    for(let node=form;node;node=parentOf(node))if(isHTML(node,'dialog')){
+      htmlElements.closeDialog(node,submitter?.attrs.value);
+      break;
+    }
+    return true;
+  }
   function activate(node,origin){
     if(isHTML(node,'a') && node.attrs.href!==undefined){
       if(node.attrs.download!==undefined)events.reportError(new TypeError('Scripted downloads are not supported; use the download key'),'reportError');
@@ -1800,7 +1878,7 @@
       if(type==='checkbox' || type==='radio'){
         for(const name of ['input','change'])events.dispatchTrusted(node,new Event(name,{bubbles:true}));
       }else if(form && isSubmitter(node)){
-        if(events.dispatchTrusted(form,new SubmitEvent('submit',{bubbles:true,cancelable:true,submitter:node})))events.reportError(new TypeError('Scripted form submission is not supported; submit the form with the keyboard'),'reportError');
+        if(events.dispatchTrusted(form,new SubmitEvent('submit',{bubbles:true,cancelable:true,submitter:node})) && !closesDialog(form,node))events.reportError(new TypeError('Scripted form submission is not supported; submit the form with the keyboard'),'reportError');
       }
     }else if(isHTML(node,'label')){
       const id=node.attrs.for,control=id===undefined?collectElements(node,child=>isHTML(child,'input','button','select','textarea'))[0]:findId(node.getRootNode(),id);
@@ -1990,6 +2068,8 @@
   // object the Window/EventTarget chain; inert documents have no Window.
   class Window extends EventTarget {constructor(){throw new TypeError('Illegal constructor');}}
   Object.defineProperty(Window.prototype,Symbol.toStringTag,{value:'Window',configurable:true});
+  Object.setPrototypeOf(namedElements,EventTarget.prototype);
+  Object.setPrototypeOf(Window.prototype,namedElements);
   Object.setPrototypeOf(globalThis,Window.prototype);
   Object.defineProperty(globalThis,Symbol.toStringTag,{value:'Window',configurable:true});
   globalThis.Window=Window;
@@ -2013,7 +2093,7 @@
   globalThis.ErrorEvent=events.ErrorEvent;
   globalThis.PromiseRejectionEvent=events.PromiseRejectionEvent;
   globalThis.reportError=function(error){if(!arguments.length)throw new TypeError('reportError requires an argument');events.reportError(error,'reportError');};
-  globalThis.AnimationEvent=events.AnimationEvent;globalThis.TransitionEvent=events.TransitionEvent;globalThis.WheelEvent=events.WheelEvent;
+  globalThis.AnimationEvent=events.AnimationEvent;globalThis.TransitionEvent=events.TransitionEvent;globalThis.WheelEvent=events.WheelEvent;globalThis.PointerEvent=events.PointerEvent;
   globalThis.UIEvent=UIEvent;globalThis.MouseEvent=MouseEvent;globalThis.KeyboardEvent=events.KeyboardEvent;globalThis.FocusEvent=events.FocusEvent;globalThis.MessageEvent=events.MessageEvent;
   globalThis.matchMedia=media.matchMedia;globalThis.MediaQueryList=media.MediaQueryList;globalThis.MediaQueryListEvent=media.MediaQueryListEvent;
   for(const dim of ['innerWidth','outerWidth','innerHeight','outerHeight'])
@@ -2088,7 +2168,9 @@
   globalThis.clearTimeout=token=>timers.delete(token);
   globalThis.setInterval=(callback,delay=0,...args)=>{const token=setTimeout(callback,delay,...args);timers.get(token).interval=Math.max(1,Number(delay)||0);return token;};
   globalThis.clearInterval=globalThis.clearTimeout;
-  const scheduling=schedulingFactory({now:()=>now+navigationOffset,window:globalThis,reportError:events.reportError,timeOrigin,navigationTiming,documentURL:locationParts.href});
+  const scheduling=schedulingFactory({now:()=>now+navigationOffset,window:globalThis,reportError:events.reportError,timeOrigin,navigationTiming,documentURL:locationParts.href,
+    timeline:parts=>timelineFactory(DOMException,{...parts,clone:cloneMessage,report:events.reportError,defer:task=>scheduleTimeout(task,0)})});
+  assignObject(globalThis,scheduling.timing);
   globalThis.performance=scheduling.performance;
   // ---- Blank frames. A connected iframe with no document of its own still has a window in every
   // browser, with built-ins the page has not patched, and scripts create one to get them. Frame
@@ -2117,7 +2199,26 @@
     frameWindows.set(frame,view);
     return view;
   }
-  const idb=installIdb(events,DOMException,storedData.databases);
+  {
+    let announced=false;
+    const selections=selectionFactory(DOMException,{document,Range:ranges.Range,create:ranges.create,
+      inDocument:node=>{nodeCheck(node);return rootOf(node)===document;},
+      childCount:node=>{nodeCheck(node);return childrenOf(node).length;},
+      changed:()=>{
+        if(announced)return;
+        announced=true;scheduling.queueMicrotask(()=>{announced=false;events.dispatchTrusted(document,new Event('selectionchange'));});
+      }});
+    globalThis.Selection=selections.Selection;
+    for(const target of [globalThis,Document.prototype])defineProperty(target,'getSelection',{
+      value:function getSelection(){return this===undefined || this===globalThis || this===document?selections.getSelection():null;},
+      writable:true,enumerable:true,configurable:true});
+    // A script cannot wait for the reader here. Each prompt is answered as if dismissed, and
+    // its text goes to the page notices.
+    const dismissed=(kind,answer)=>function(message=''){events.note('Page '+kind+': '+domString(message));return answer;};
+    for(const [name,ask] of [['alert',dismissed('alert',undefined)],['confirm',dismissed('asked, answered No',false)],['prompt',dismissed('asked for text, none given',null)]])
+      defineProperty(globalThis,name,{value:ask,writable:true,enumerable:true,configurable:true});
+  }
+  const idb=installIdb(events,DOMException,storedData.databases,cloneMessage);
   const storage=installStorage({Event,dispatch:events.dispatchTrusted,PrivateMap,PrivateWeakMap,domString,DOMException,initial:storedData});
   globalThis.requestAnimationFrame=scheduling.requestAnimationFrame;
   globalThis.cancelAnimationFrame=scheduling.cancelAnimationFrame;
@@ -2373,6 +2474,11 @@
         : new Event(type,{bubbles:true});
       const allowed=events.dispatchTrusted(node,event);
       if(allowed && type==='click' && isHTML(node,'summary'))activate(node,node);
+      if(allowed && type==='submit' && closesDialog(node,submitter))return true;
+      if(allowed && type==='click' && isSubmitter(node)){
+        const form=formOf(node);
+        if(form && selectors.lower(node.attrs.formmethod??form.attrs.method??'')==='dialog'){activate(node,node);return true;}
+      }
       return !allowed;
     },
     contentLoaded(){

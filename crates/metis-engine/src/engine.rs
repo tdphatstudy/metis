@@ -486,7 +486,7 @@ impl Layout {
                 .labels
                 .get_or_insert_with(|| crate::forms::Labels::new(element));
             let field = crate::forms::parse_field(element, labels);
-            if field.standalone() {
+            if field.standalone() && field.admissible() {
                 self.page.links.push(Link {
                     target: format!("Edit {}", field.kind),
                     line: self.page.lines.len(),

@@ -182,6 +182,14 @@ pub fn render_parsed_view(
     let mut requested = Vec::new();
     // Module hints only use request slots the stylesheets and scripts left over.
     let mut hints = Vec::new();
+    let mut skipped = 0usize;
+    let mut admit = |list: &mut Vec<Resource>, resource: Resource| {
+        if !resource.admissible() {
+            skipped += 1;
+        } else if list.len() < 32 {
+            list.push(resource);
+        }
+    };
     for node in document
         .select(&Selector::parse("style,link,script[src]").expect("static selector"))
         .filter(|node| crate::html_tree::active(*node))
@@ -202,17 +210,20 @@ pub fn render_parsed_view(
                 }) =>
             {
                 if let Some(href) = node.value().attr("href") {
-                    hints.push(Resource {
-                        target: href.into(),
-                        script: true,
-                        nonce: node.value().attr("nonce").map(str::to_owned),
-                        integrity: node.value().attr("integrity").map(str::to_owned),
-                        use_credentials: node
-                            .value()
-                            .attr("crossorigin")
-                            .is_some_and(|value| value.eq_ignore_ascii_case("use-credentials")),
-                        cors: true,
-                    });
+                    admit(
+                        &mut hints,
+                        Resource {
+                            target: href.into(),
+                            script: true,
+                            nonce: node.value().attr("nonce").map(str::to_owned),
+                            integrity: node.value().attr("integrity").map(str::to_owned),
+                            use_credentials: node
+                                .value()
+                                .attr("crossorigin")
+                                .is_some_and(|value| value.eq_ignore_ascii_case("use-credentials")),
+                            cors: true,
+                        },
+                    );
                 }
             }
             "link"
@@ -240,38 +251,43 @@ pub fn render_parsed_view(
                         }
                     }
                     if requested.len() < 32 {
-                        requested.push(Resource {
-                            target: href.into(),
-                            script: false,
-                            nonce: node.value().attr("nonce").map(str::to_owned),
-                            integrity: node.value().attr("integrity").map(str::to_owned),
-                            use_credentials: node
-                                .value()
-                                .attr("crossorigin")
-                                .is_some_and(|value| value.eq_ignore_ascii_case("use-credentials")),
-                            cors: node.value().attr("crossorigin").is_some(),
-                        });
+                        admit(
+                            &mut requested,
+                            Resource {
+                                target: href.into(),
+                                script: false,
+                                nonce: node.value().attr("nonce").map(str::to_owned),
+                                integrity: node.value().attr("integrity").map(str::to_owned),
+                                use_credentials: node.value().attr("crossorigin").is_some_and(
+                                    |value| value.eq_ignore_ascii_case("use-credentials"),
+                                ),
+                                cors: node.value().attr("crossorigin").is_some(),
+                            },
+                        );
                     }
                 }
             }
             "script" => {
                 if let Some(src) = node.value().attr("src") {
                     if requested.len() < 32 {
-                        requested.push(Resource {
-                            target: src.into(),
-                            script: true,
-                            nonce: node.value().attr("nonce").map(str::to_owned),
-                            integrity: node.value().attr("integrity").map(str::to_owned),
-                            use_credentials: node
-                                .value()
-                                .attr("crossorigin")
-                                .is_some_and(|v| v.eq_ignore_ascii_case("use-credentials")),
-                            cors: node.value().attr("crossorigin").is_some()
-                                || node
+                        admit(
+                            &mut requested,
+                            Resource {
+                                target: src.into(),
+                                script: true,
+                                nonce: node.value().attr("nonce").map(str::to_owned),
+                                integrity: node.value().attr("integrity").map(str::to_owned),
+                                use_credentials: node
                                     .value()
-                                    .attr("type")
-                                    .is_some_and(|v| v.eq_ignore_ascii_case("module")),
-                        });
+                                    .attr("crossorigin")
+                                    .is_some_and(|v| v.eq_ignore_ascii_case("use-credentials")),
+                                cors: node.value().attr("crossorigin").is_some()
+                                    || node
+                                        .value()
+                                        .attr("type")
+                                        .is_some_and(|v| v.eq_ignore_ascii_case("module")),
+                            },
+                        );
                     }
                 }
             }
@@ -292,11 +308,13 @@ pub fn render_parsed_view(
             policies,
             base_url,
             url: document_url.into(),
-            warnings: if has_script {
-                vec!["JavaScript not executed yet".into()]
-            } else {
-                vec![]
-            },
+            warnings: has_script
+                .then(|| "JavaScript not executed yet".into())
+                .into_iter()
+                .chain((skipped > 0).then(|| {
+                    format!("Skipped {skipped} script or style links with an unusable address")
+                }))
+                .collect(),
             ..Page::default()
         },
         line: String::new(),

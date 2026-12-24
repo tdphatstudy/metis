@@ -667,3 +667,170 @@ fn url_parse_and_fetch_helpers_keep_live_queries_and_body_ownership() {
     "#);
     assert!(text.contains("verified"), "{text}");
 }
+
+#[test]
+fn elements_with_an_id_are_window_properties_until_something_hides_them() {
+    let text = run(&format!(
+        r#"
+        document.body.insertAdjacentHTML('beforeend','<p id=menu>a</p><form name=search></form><i id=setTimeout></i><i id=addEventListener></i><i id="two words"></i>');
+        check(menu===document.getElementById('menu') && window.menu===menu && 'menu' in window,true);
+        check(window.search===document.forms[0],true);
+        check(typeof setTimeout,'function');check(typeof addEventListener,'function');
+        check(typeof window['two words'],'undefined');
+        check(Object.keys(window).includes('menu') || Object.hasOwn(window,'menu'),false);
+        menu.id='other';check(window.menu,undefined);check(other.textContent,'a');
+        other='mine';check(other,'mine');check(document.getElementById('other').textContent,'a');
+        window.search=5;check(search,5);
+        fails('ReferenceError',()=>never_defined);
+        {{const result='shadow';check(result,'shadow');}}
+        {DONE}"#
+    ));
+    assert!(text.contains("verified"), "{text}");
+}
+
+#[test]
+fn performance_marks_measures_and_observers_share_the_document_clock() {
+    let text = run(&format!(
+        r#"
+        const seen=[];
+        check(PerformanceObserver.supportedEntryTypes.join(),'mark,measure,navigation');
+        performance.mark('early',{{startTime:5,detail:{{a:1}}}});
+        const late=new PerformanceObserver((list,self)=>{{seen.push('late '+list.getEntriesByType('mark').map(e=>e.name));self.disconnect();}});
+        late.observe({{type:'mark',buffered:true}});
+        const observer=new PerformanceObserver(list=>{{for(const e of list.getEntries())seen.push(e.entryType+' '+e.name);}});
+        observer.observe({{entryTypes:['measure','longtask']}});
+        fails('InvalidModificationError',()=>observer.observe({{type:'mark'}}));
+        fails('TypeError',()=>observer.observe({{}}));
+        new PerformanceObserver(()=>{{}}).observe({{type:'largest-contentful-paint',buffered:true}});
+        performance.mark('later',{{startTime:9}});
+        const span=performance.measure('span','early','later');
+        check([span.startTime,span.duration,span instanceof PerformanceMeasure].join(),'5,4,true');
+        check(performance.measure('sized',{{start:2,duration:3}}).duration,3);
+        fails('SyntaxError',()=>performance.measure('x','missing'));
+        check(performance.getEntriesByName('early')[0].detail.a,1);
+        check(seen.length,0);
+        performance.clearMarks('early');check(performance.getEntriesByType('mark').length,1);
+        for(let i=0;i<1500;i++)performance.mark('m');
+        check(performance.getEntries().length,1000);
+        setTimeout(()=>{{
+          const marks=seen[0].slice(5).split(',');
+          check(seen[0].startsWith('late ') && marks.includes('early') && marks.includes('later'),true);
+          check(seen.slice(1).join(),'measure sized,measure span');{DONE}}},50);"#
+    ));
+    assert!(text.contains("verified"), "{text}");
+}
+
+#[test]
+fn the_selection_follows_ranges_direction_and_removals() {
+    let text = run(&format!(
+        r#"
+        const box=document.createElement('div');box.innerHTML='<b>one</b><i>two</i><u>three</u>';document.body.append(box);
+        const s=getSelection(),texts=[...box.children].map(node=>node.firstChild);let changes=0;
+        document.addEventListener('selectionchange',()=>changes++);
+        check(s===document.getSelection() && s.rangeCount===0 && s.type==='None' && s.anchorNode===null,true);
+        fails('IndexSizeError',()=>s.getRangeAt(0));fails('InvalidStateError',()=>s.extend(box,0));
+        s.setBaseAndExtent(texts[2],2,texts[0],1);
+        check([s.toString(),s.direction,s.anchorNode===texts[2],s.focusOffset,s.type].join(),'netwoth,backward,true,1,Range');
+        s.extend(texts[2],5);check([s.toString(),s.direction].join(),'ree,forward');
+        s.selectAllChildren(box);check(s.containsNode(box.children[1]) && !s.containsNode(box) && s.containsNode(box,true),true);
+        box.children[0].remove();check(s.toString(),'twothree');
+        s.collapseToEnd();check([s.isCollapsed,s.type,s.focusNode===box].join(),'true,Caret,true');
+        const range=document.createRange();range.selectNodeContents(box);
+        s.addRange(range);check(s.isCollapsed,true);
+        s.removeAllRanges();s.addRange(range);check(s.getRangeAt(0)===range,true);
+        const loose=document.createElement('p');s.collapse(loose);check(s.getRangeAt(0)===range,true);
+        fails('IndexSizeError',()=>s.collapse(texts[1],99));
+        fails('TypeError',()=>new Selection());
+        setTimeout(()=>{{check(changes,1);{DONE}}},1);"#
+    ));
+    assert!(text.contains("verified"), "{text}");
+}
+
+#[test]
+fn pointer_events_carry_their_own_and_mouse_fields() {
+    let text = run(&format!(
+        r#"
+        const e=new PointerEvent('pointerdown',{{pointerId:7,pointerType:'mouse',isPrimary:true,clientX:3,button:0,bubbles:true}});
+        check([e.pointerId,e.pointerType,e.isPrimary,e.clientX,e.width,e.pressure,e instanceof MouseEvent].join(),'7,mouse,true,3,1,0,true');
+        fails('TypeError',()=>new PointerEvent('x',{{pressure:NaN}}));
+        fails('TypeError',()=>PointerEvent.prototype.pointerId);
+        {DONE}"#
+    ));
+    assert!(text.contains("verified"), "{text}");
+}
+
+#[test]
+fn dialogs_open_close_and_return_the_chosen_button() {
+    let html = br#"<button id=opener>open</button><p id=result></p><dialog id=d><p>DIALOG BODY</p>
+        <form method=dialog><input id=first name=a><button id=yes value=yes>Yes</button></form></dialog><script>
+        const d=document.getElementById('d'),log=[];
+        d.onclose=()=>{log.push('close '+d.returnValue+' '+document.activeElement.id);document.getElementById('result').textContent=log.join('|');};
+        d.oncancel=event=>{log.push('cancel');event.preventDefault();};
+        document.getElementById('opener').onclick=()=>{
+          d.showModal();log.push(document.activeElement.id);
+          try{d.show();}catch(e){log.push(e.name);}
+          d.requestClose('no');log.push(String(d.open));
+        };
+        try{document.createElement('dialog').showModal();}catch(e){log.push(e.name);}
+        </script>"#;
+    let mut session = Session::new(html, &Default::default()).unwrap();
+    let show = |session: &mut Session| {
+        let page = crate::engine::render(&session.snapshot().unwrap(), 100).unwrap();
+        (page.text(), page.forms.clone())
+    };
+    assert!(!show(&mut session).0.contains("DIALOG BODY"));
+    let id = |session: &mut Session, name: &str| {
+        let html = String::from_utf8(session.snapshot().unwrap()).unwrap();
+        let document = scraper::Html::parse_document(&html);
+        document
+            .select(&scraper::Selector::parse(&format!("#{name}")).unwrap())
+            .next()
+            .and_then(|node| node.value().attr("data-metis-node-id")?.parse().ok())
+            .unwrap()
+    };
+    let opener = id(&mut session, "opener");
+    session.event(opener, "click", None).unwrap();
+    let (text, forms) = show(&mut session);
+    assert!(text.contains("DIALOG BODY"), "{text}");
+    assert_eq!(forms[0].method, "DIALOG");
+    assert!(forms[0].supported);
+    let button = forms[0].buttons().next().unwrap().node_id.unwrap();
+    // Reported as handled, so the broker sends nothing.
+    assert!(session
+        .event(
+            forms[0].node_id.unwrap(),
+            "submit",
+            Some(&button.to_string())
+        )
+        .unwrap());
+    session.tick(10).unwrap();
+    let (text, _) = show(&mut session);
+    assert!(!text.contains("DIALOG BODY"), "{text}");
+    assert!(
+        text.contains("InvalidStateError|first|InvalidStateError|cancel|true|close yes"),
+        "{text}"
+    );
+    assert!(session.warnings.is_empty(), "{:?}", session.warnings);
+}
+
+#[test]
+fn page_prompts_are_dismissed_and_shown_as_notices() {
+    let mut session = Session::new(
+        b"<p id=r></p><script>document.getElementById('r').textContent=[alert('hi'),confirm('Delete\\u0007 it?'),prompt('Name','x')].map(String).join();</script>",
+        &Default::default(),
+    )
+    .unwrap();
+    session.tick(10).unwrap();
+    let text = crate::engine::render(&session.snapshot().unwrap(), 80)
+        .unwrap()
+        .text();
+    assert!(text.contains("undefined,false,null"), "{text}");
+    assert_eq!(
+        session.warnings,
+        [
+            "Page alert: hi",
+            "Page asked, answered No: Delete  it?",
+            "Page asked for text, none given: Name"
+        ]
+    );
+}

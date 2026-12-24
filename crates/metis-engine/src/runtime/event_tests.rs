@@ -6,7 +6,7 @@ fn window_is_the_actual_global_event_target_and_inert_documents_have_no_window()
       const check=(value,message)=>{if(!value)throw new Error(message);};
       check(window===self && window===globalThis && document.defaultView===window,'actual Window identity');
       check(window instanceof Window && window instanceof EventTarget && !(document instanceof Window),'Window/EventTarget inheritance');
-      check(Object.getPrototypeOf(window)===Window.prototype,'Window direct prototype');check(Object.getPrototypeOf(Window.prototype)===EventTarget.prototype,'Window EventTarget prototype');check(Object.prototype.toString.call(window)==='[object Window]','Window tag '+Object.prototype.toString.call(window));
+      check(Object.getPrototypeOf(window)===Window.prototype,'Window direct prototype');check(Object.getPrototypeOf(Object.getPrototypeOf(Window.prototype))===EventTarget.prototype,'Window EventTarget prototype');check(Object.prototype.toString.call(window)==='[object Window]','Window tag '+Object.prototype.toString.call(window));
       const inert=document.implementation.createHTMLDocument('inert');check(inert.defaultView===null && new Document().defaultView===null,'inert documents lack browsing context');
       let constructed=false;try{new Window();}catch(error){constructed=error instanceof TypeError;}check(constructed,'Window constructor is illegal');
       const forged=Object.create(Window.prototype);let rejected=false;

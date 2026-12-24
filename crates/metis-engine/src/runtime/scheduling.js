@@ -98,7 +98,10 @@
       responseEnd: origin + timing.response_end_ms};
     performance.timing = freeze({...legacy, toJSON: () => ({...legacy})});
   }
+  // The document adds marks, measures and observers on the same clock.
+  const timeline = adapters.timeline?.({now, origin, navigation, timing: performance.timing});
+  if (timeline) Object.assign(performance, timeline.methods);
   freeze(performance);
-  return {requestAnimationFrame, cancelAnimationFrame, queueMicrotask, performance, tick, startFrame, runFrameCallback,
+  return {requestAnimationFrame, cancelAnimationFrame, queueMicrotask, performance, timing: timeline?.classes, tick, startFrame, runFrameCallback,
     pending: () => size() > 0 || microtasks > 0};
 })

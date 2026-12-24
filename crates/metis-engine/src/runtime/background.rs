@@ -64,7 +64,6 @@ impl Session {
         }
         for (name, phase) in [
             ("runStorageTask", "storage"),
-            ("runDatabaseTask", "database"),
             ("runMessageTask", "message"),
             ("runHistoryTask", "history"),
         ] {
@@ -80,6 +79,17 @@ impl Session {
             )?;
             if !checkpoint()? {
                 return Ok(());
+            }
+        }
+        // Database requests are short and come in long rows, so one turn runs several. The
+        // page's promise jobs run after each, while its transaction is still open.
+        let database: rquickjs::Function = bridge.get("runDatabaseTask")?;
+        for _ in 0..64 {
+            if Instant::now() >= yield_at
+                || !check(deadline, database.call::<_, bool>(()), "database")?
+                || !checkpoint()?
+            {
+                break;
             }
         }
         Ok(())

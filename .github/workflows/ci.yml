@@ -62,6 +62,7 @@ jobs:
           python3 tests/faults.py
           python3 tests/site_data.py
           python3 tests/indexeddb.py
+          python3 tests/odd_pages.py
           python3 tests/everyday.py
           python3 tests/continuity.py
           python3 tests/uploads.py

@@ -1,4 +1,4 @@
-((DOMException, attribute, defined) => {
+((DOMException, attribute, defined, states) => {
   'use strict';
   const lower = text => text.replace(/[A-Z]/g, c => c.toLowerCase());
   const space = c => c !== undefined && /[\t\n\f\r ]/.test(c);
@@ -225,6 +225,7 @@
         const last = this.nth(type ? 'nth-last-of-type' : 'nth-last-child', '1');
         return {match: (node, scope, state) => (name.startsWith('first') || name.startsWith('only') ? first.match(node, scope, state) : true) && (name.startsWith('last') || name.startsWith('only') ? last.match(node, scope, state) : true)};
       }
+      if (Object.hasOwn(states,name)) return {match: states[name]};
       if (['has','lang','dir','enabled','disabled','checked','indeterminate','hover','focus','focus-within','focus-visible','active','visited','link','any-link','target','defined','host'].includes(name)) unsupported(':' + name);
       syntax();
     }

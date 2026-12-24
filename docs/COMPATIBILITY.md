@@ -25,9 +25,17 @@ Enter runs the selected element's ordinary action. For a plain HTTP(S) link, `L`
 
 A paused tab receives the net changes since suspension after it resumes. Each event reports the key, old and new values, the existing storage object and the last writing document URL. A clear of a nonempty store produces a null-key event before any remaining entries. The writer and sessionStorage receive no notifications. This subset coalesces repeated writes and uses a bounded queue of up to 2,049 events, processed one per background turn. It does not replay every intermediate value or run scripts in paused tabs.
 
-### IndexedDB subset
+### IndexedDB
 
-The development build offers `indexedDB` with versioned upgrades, object stores with explicit or single-field keys, and transactions with `put`, `add`, `get`, `delete`, `clear`, `count` and `getAll`. Indexes, cursors, key ranges, `getAllKeys`, compound keys and auto-increment keys are not available. Keys are strings and finite numbers. Values are stored as JSON, so dates, blobs, maps and typed arrays lose their type. All databases of one origin share about 87,000 characters. The broker files them per origin under the profile's 16 MiB site-data limit, and clearing site data removes them.
+The development build offers `indexedDB` with versioned upgrades, `versionchange` and `blocked` events, object stores with explicit, single, nested or compound key paths and key generators, indexes (unique, compound and multi-entry), key ranges, and value and key cursors in all four directions. Keys can be numbers, dates, strings, binary data and arrays. Values keep dates, maps, sets, regular expressions, big integers, buffers and typed arrays. Cyclic values, blobs and files are refused with DataCloneError. An error thrown inside a request handler is reported and does not abort the transaction.
+
+All databases of one origin share 256 KiB of serialized text, and a commit over that aborts with QuotaExceededError. One value can hold at most 4,096 objects and array entries. Transactions run one after another. The broker files the text per origin under the profile's 16 MiB site-data limit, and clearing site data removes it. A resumed tab takes over newer data from other tabs, which aborts its open transaction.
+
+### Page dialogs and prompts
+
+`<dialog>` supports `show`, `showModal`, `close`, `requestClose`, `returnValue`, and the `cancel` and `close` events. A modal dialog is drawn at its place in the document and takes the focus, which scrolls to it. The rest of the page stays usable. A form with `method=dialog` closes its dialog with the value of the chosen button and sends nothing.
+
+Scripts cannot wait for the reader. `alert`, `confirm` and `prompt` return at once as if dismissed (`undefined`, `false` and `null`), and their text appears in the page diagnostics (F8).
 
 ## HTML and layout
 
@@ -84,6 +92,14 @@ Terminal layout projects the assigned nodes without moving them in the DOM. Link
 Selector matching uses the projected elements. Selectors that depend on unassigned children or the original sibling order across slots can differ from a browser. Inline shadow sheets support `:host`, `:host(<compound>)`, `:host <selector>`, `:host > <compound>`, `<selector>::slotted(<compound>)` and `<selector>::part(<name>)`. Each form reaches only its immediate boundary: the host, a direct slot or an element whose `part` attribute names the part. `::slotted()` and `:host()` arguments must be one compound selector; combinators, commas and nested parentheses (for example `:host(:not(.a))`) are dropped without a warning. Normal declarations from the outer tree win over inner ones, and `!important` reverses that order, before layer ordering. Other pseudo-elements after `::part()`, `::slotted()` chains, `:host-context()`, external and adopted shadow stylesheets and full shadow style computation in JavaScript are unsupported. The projection omits shadow document metadata and form inputs. Closed roots, declarative Shadow DOM, manual slot assignment, focus delegation and cloning of roots remain unsupported.
 
 The first inline import map must pass CSP and supports `imports` and nested `scopes`. Exact matches and the longest directory prefix apply to bare and URL-like specifiers. The most specific matching referrer scope wins per key. Invalid and null targets block fallback. Keys are bounded to 512 bytes, with 512 entries across the map and a 64 KiB input limit. Only HTTP(S) addresses without embedded credentials are admitted. Script and module requests share the broker’s CSP, CORS and byte checks.
+
+`performance.mark`, `measure`, `clearMarks` and `clearMeasures` record up to 1,000 entries on the document clock. `PerformanceObserver` reports marks, measures and the navigation entry, and ignores other entry types such as paint and layout shift. `getSelection()` returns one scriptable selection with a direction. The terminal does not draw it, and `modify` and `deleteFromDocument` are missing. Pages can construct `PointerEvent`, but activating a control dispatches only `click`.
+
+Selectors in scripts accept `:checked`, `:enabled`, `:disabled`, `:link`, `:any-link`, `:target`, `:focus`, `:focus-visible` and `:focus-within`. `:hover`, `:active`, `:visited` and `:has()` still throw NotSupportedError.
+
+An element with an identifier-like `id`, or a form, image, embed or object with such a `name`, is available as a property of `window`, for the first 2,048 distinct names. Real globals and page variables hide it. The first match is returned where a browser would give a collection, and the name of a removed element reads as undefined.
+
+A script, stylesheet or module hint whose address, nonce or integrity value is longer than 8,192 bytes or contains control characters is skipped with a page warning. A form whose address is longer than that, or that has a field over 65,536 bytes, is shown but cannot be submitted.
 
 A successful JavaScript module response with an empty body is a valid module for both static imports and `import()`. Refused or failed loads still reject.
 

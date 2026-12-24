@@ -113,6 +113,16 @@ pub struct Resource {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub cors: bool,
 }
+impl Resource {
+    /// Whether the broker accepts this reference. The page leaves out any other one, so a
+    /// single odd tag costs that file and not the whole document.
+    pub(super) fn admissible(&self) -> bool {
+        std::iter::once(&self.target)
+            .chain(&self.nonce)
+            .chain(&self.integrity)
+            .all(|text| text.len() <= 8192 && !unsafe_text(text))
+    }
+}
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Link {
     pub target: String,
@@ -236,21 +246,8 @@ impl Page {
         {
             bail!("Invalid document policy metadata");
         }
-        if self.resources.iter().any(|r| {
-            r.integrity
-                .as_ref()
-                .is_some_and(|s| s.len() > 8192 || unsafe_text(s))
-        }) {
-            bail!("Invalid resource integrity metadata");
-        }
         if self.resources.len() > 32
-            || self.resources.iter().any(|r| {
-                r.target.len() > 8192
-                    || unsafe_text(&r.target)
-                    || r.nonce
-                        .as_ref()
-                        .is_some_and(|s| s.len() > 8192 || unsafe_text(s))
-            })
+            || self.resources.iter().any(|r| !r.admissible())
             || self.url.len() > 8192
             || unsafe_text(&self.url)
         {
@@ -329,21 +326,8 @@ impl Page {
             if field.node_id.is_some_and(|id| id > MAX_NODES) {
                 bail!("Invalid field target");
             }
-            for value in [&field.name, &field.label, &field.kind, &field.value] {
-                if value.len() > 65_536
-                    || value
-                        .chars()
-                        .any(|c| c.is_control() && !matches!(c, '\n' | '\t'))
-                {
-                    bail!("Invalid form field");
-                }
-            }
-            if field.options.len() > 256
-                || field.options.iter().any(|(v, l)| {
-                    v.len() > 8192 || l.len() > 8192 || unsafe_text(v) || unsafe_text(l)
-                })
-            {
-                bail!("Invalid select options");
+            if !field.admissible() {
+                bail!("Invalid form field");
             }
         }
         let mut previous = (0, 0);

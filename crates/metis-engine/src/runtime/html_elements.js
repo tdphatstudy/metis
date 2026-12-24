@@ -249,6 +249,41 @@
   ])for(const [property,value] of Object.entries(values))define(classes[name].prototype,property,{
     enumerable:true,configurable:true,get(){check(this,name);return value;},
   });
+  // A terminal page has one column, so a modal dialog stays at its place in the document. It
+  // takes the focus, which also scrolls to it. The rest of the page is not made inert.
+  const dialogs=new WeakMap(),dialogState=node=>{
+    check(node,'HTMLDialogElement');
+    let state=dialogs.get(node);
+    if(!state){state={value:'',modal:false,previous:null};dialogs.set(node,state);}
+    return state;
+  };
+  function openDialog(node,modal){
+    const state=dialogState(node);
+    if(dom.get(node,'open')!==null){if(state.modal===modal)return;dom.fail('InvalidStateError');}
+    if(modal && !dom.connected(node))dom.fail('InvalidStateError');
+    state.modal=modal;dom.set(node,'open','');state.previous=dom.focusInside(node);
+  }
+  function closeDialog(node,value){
+    const state=dialogState(node);
+    if(dom.get(node,'open')===null)return;
+    const previous=state.previous;
+    dom.remove(node,'open');state.modal=false;state.previous=null;
+    if(value!==undefined)state.value=value;
+    if(previous)dom.focusAgain(previous);
+    dom.dialogClosed(node);
+  }
+  for(const [property,value] of Object.entries({
+    show(){openDialog(this,false);},showModal(){openDialog(this,true);},
+    close(value){dialogState(this);closeDialog(this,value===undefined?undefined:dom.domString(value));},
+    requestClose(value){
+      dialogState(this);value=value===undefined?undefined:dom.domString(value);
+      if(dom.get(this,'open')!==null && dom.dialogCancel(this))closeDialog(this,value);
+    },
+  }))define(classes.HTMLDialogElement.prototype,property,{value,enumerable:true,configurable:true,writable:true});
+  define(classes.HTMLDialogElement.prototype,'returnValue',{
+    enumerable:true,configurable:true,
+    get(){return dialogState(this).value;},set(value){dialogState(this).value=dom.domString(value);},
+  });
   const audioSettings=new WeakMap();
   for(const property of ['muted','volume'])define(mediaPrototype,property,{
     enumerable:true,configurable:true,
@@ -326,5 +361,5 @@
     get(){check(this,'HTMLAnchorElement');return apply(dom.textGet,this,[]);},
     set(value){check(this,'HTMLAnchorElement');apply(dom.textSet,this,[dom.domString(value)]);},
   });
-  return {classes,FileList,type,validName,valueChanged};
+  return {classes,FileList,type,validName,valueChanged,closeDialog};
 })

@@ -811,6 +811,8 @@ mod html_fragment_tests;
 #[cfg(test)]
 mod idle_tests;
 #[cfg(test)]
+mod indexeddb_tests;
+#[cfg(test)]
 mod location_tests;
 #[cfg(test)]
 mod media_tests;

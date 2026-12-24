@@ -349,14 +349,58 @@ fn field_label(control: ElementRef<'_>, kind: &str, labels: &Labels) -> String {
     }
 }
 
+const MAX_ADDRESS: usize = 8192;
+
+fn shorten(mut label: String) -> String {
+    if let Some((end, _)) = label.char_indices().nth(1024) {
+        label.truncate(end);
+    }
+    label
+}
+
+impl Field {
+    /// Whether the broker accepts the field from the renderer.
+    pub(crate) fn admissible(&self) -> bool {
+        let fits = |text: &str, limit: usize| {
+            text.len() <= limit
+                && !text
+                    .chars()
+                    .any(|c| c.is_control() && !matches!(c, '\n' | '\t'))
+        };
+        [&self.name, &self.label, &self.kind, &self.value]
+            .into_iter()
+            .all(|text| fits(text, 65_536))
+            && self
+                .form_action
+                .as_ref()
+                .is_none_or(|text| fits(text, MAX_ADDRESS))
+            && self.options.len() <= 256
+            && self
+                .options
+                .iter()
+                .all(|(value, label)| fits(value, 8192) && fits(label, 8192))
+    }
+}
+
 pub(crate) fn parse_field(child: ElementRef<'_>, labels: &Labels) -> Field {
     let clean = crate::engine::safe_text;
     let e = child.value();
     let tag = e.name();
     let kind = if tag == "input" {
-        e.attr("type").unwrap_or("text").to_ascii_lowercase()
+        // A type no browser knows is a text field.
+        e.attr("type")
+            .filter(|kind| {
+                kind.len() <= 32 && kind.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            })
+            .unwrap_or("text")
+            .to_ascii_lowercase()
     } else if tag == "button" {
-        e.attr("type").unwrap_or("submit").into()
+        // Anything but these two words submits.
+        match e.attr("type").map(str::to_ascii_lowercase).as_deref() {
+            Some("button") => "button".into(),
+            Some("reset") => "reset".into(),
+            _ => "submit".into(),
+        }
     } else {
         tag.into()
     };
@@ -392,13 +436,14 @@ pub(crate) fn parse_field(child: ElementRef<'_>, labels: &Labels) -> Field {
             if (allow_default && options.is_empty()) || option.value().attr("selected").is_some() {
                 value = val.clone();
             }
-            options.push((clean(&val), clean(label)));
+            let label = clean(label).replace(['\n', '\t'], " ");
+            options.push((clean(&val), shorten(label)));
         }
     }
     Field {
         node_id: e.attr("data-metis-node-id").and_then(|v| v.parse().ok()),
         name: clean(e.attr("name").unwrap_or("")),
-        label: clean(&field_label(child, &kind, labels)),
+        label: shorten(clean(&field_label(child, &kind, labels))),
         kind: kind.clone(),
         value: clean(&value),
         checked: e.attr("checked").is_some(),
@@ -412,7 +457,7 @@ pub(crate) fn parse_field(child: ElementRef<'_>, labels: &Labels) -> Field {
         form_method: e
             .attr("formmethod")
             .map(str::to_ascii_uppercase)
-            .filter(|method| matches!(method.as_str(), "GET" | "POST")),
+            .filter(|method| matches!(method.as_str(), "GET" | "POST" | "DIALOG")),
     }
 }
 pub fn parse(element: ElementRef<'_>) -> Form {
@@ -420,17 +465,34 @@ pub fn parse(element: ElementRef<'_>) -> Form {
 }
 pub(crate) fn parse_with(element: ElementRef<'_>, labels: &Labels) -> Form {
     let clean = |s: &str| crate::engine::safe_text(s);
+    let mut complete = true;
     let fields: Vec<Field> = element
         .select(&Selector::parse("input,textarea,select,button").expect("static selector"))
         .filter(|node| crate::html_tree::active(*node))
         .take(256)
         .map(|field| parse_field(field, labels))
+        .map(|mut field| {
+            // Hidden state can exceed what the broker takes. Show the page without
+            // it, and never send a shortened value.
+            if !field.admissible() {
+                complete = false;
+                field.name.clear();
+                field.value.clear();
+                field.options.clear();
+                field.form_action = None;
+            }
+            field
+        })
         .collect();
-    let method = element
-        .value()
-        .attr("method")
-        .unwrap_or("get")
-        .to_ascii_uppercase();
+    let action = clean(element.value().attr("action").unwrap_or("")).replace(['\n', '\t'], "");
+    complete &= action.len() <= MAX_ADDRESS;
+    let method = match element.value().attr("method") {
+        Some(method) if method.eq_ignore_ascii_case("post") => "POST",
+        Some(method) if method.eq_ignore_ascii_case("dialog") => "DIALOG",
+        // As in every browser, an unknown method means GET.
+        _ => "GET",
+    }
+    .to_owned();
     let multipart = element
         .value()
         .attr("enctype")
@@ -443,7 +505,7 @@ pub(crate) fn parse_with(element: ElementRef<'_>, labels: &Labels) -> Form {
                 .count()
                 == 1
     } else {
-        matches!(method.as_str(), "GET" | "POST")
+        matches!(method.as_str(), "GET" | "POST" | "DIALOG")
             && element
                 .value()
                 .attr("enctype")
@@ -454,9 +516,13 @@ pub(crate) fn parse_with(element: ElementRef<'_>, labels: &Labels) -> Form {
             .value()
             .attr("data-metis-node-id")
             .and_then(|v| v.parse().ok()),
-        action: clean(element.value().attr("action").unwrap_or("")),
+        action: if action.len() <= MAX_ADDRESS {
+            action
+        } else {
+            String::new()
+        },
         method,
-        supported,
+        supported: supported && complete,
         multipart,
         fields,
         novalidate: element.value().attr("novalidate").is_some(),

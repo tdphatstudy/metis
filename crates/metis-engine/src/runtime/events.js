@@ -119,6 +119,11 @@
       context === 'reportError' ? 'Reported error' : 'Event listener';
     errors.push(label + ': ' + text);
   }
+  // Something the reader should know that is not a script failure.
+  function note(text) {
+    if (errors.length >= 32) omittedErrors++;
+    else errors.push(clean(text, 240));
+  }
   function initialize(event, type, options) {
     const state = {
       type, bubbles: !!options.bubbles, cancelable: !!options.cancelable, composed: !!options.composed,
@@ -513,6 +518,34 @@
     defineProperty(WheelEvent.prototype,name,{value,enumerable:true});
   }
   defineProperty(WheelEvent.prototype,Symbol.toStringTag,{value:'WheelEvent',configurable:true});
+  const pointerEvents = new NativeWeakMap(), pointerFields = {
+    pointerId: long, width: value => value === undefined ? 1 : coordinate(value), height: value => value === undefined ? 1 : coordinate(value),
+    pressure: coordinate, tangentialPressure: coordinate, tiltX: long, tiltY: long, twist: long,
+    altitudeAngle: value => value === undefined ? Math.PI / 2 : coordinate(value), azimuthAngle: coordinate,
+    pointerType: value => value === undefined ? '' : domString(value), isPrimary: value => !!value,
+  };
+  // Terminal activation sends plain clicks. Pages construct these events themselves.
+  class PointerEvent extends MouseEvent {
+    constructor(type, options = {}) {
+      if (!arguments.length) throw new TypeError('PointerEvent requires a type');
+      const init = dictionary(options);
+      super(type,init);
+      const state = createObject(null);
+      for (const name in pointerFields) state[name] = pointerFields[name](init[name]);
+      weakSet(pointerEvents,this,state);
+    }
+    getCoalescedEvents() { pointerData(this); return []; }
+    getPredictedEvents() { pointerData(this); return []; }
+  }
+  function pointerData(event) {
+    const state = weakGet(pointerEvents,event);
+    if (!state) throw new TypeError('Illegal PointerEvent invocation');
+    return state;
+  }
+  for (const name in pointerFields) defineProperty(PointerEvent.prototype,name,{
+    enumerable:true,configurable:true,get(){return pointerData(this)[name];},
+  });
+  defineProperty(PointerEvent.prototype,Symbol.toStringTag,{value:'PointerEvent',configurable:true});
   function createEvent(eventInterface) {
     if (arguments.length < 1) throw new TypeError('createEvent requires an interface');
     const source = domString(eventInterface);
@@ -715,5 +748,5 @@
   return {
     hasClick: target => weakGet(targets,target)?.clicks > 0,
     clickVersion: () => clickVersion,
-    eventObject: (Type,type,init) => {const event=createObject(Type.prototype);initialize(event,eventType(type),dictionary(init));return event;}, isPlatform: value => weakHas(targets,value) || weakHas(events,value), Event, CustomEvent, UIEvent, MouseEvent, KeyboardEvent, FocusEvent, AnimationEvent, TransitionEvent, WheelEvent, ErrorEvent, emitError, PromiseRejectionEvent, promiseRejection, MessageEvent, messageEvent: (data, origin = '', source = null) => {const event=makeMessage(MessageEvent, 'message', createObject(null));const state=messageData(event);state.data=data;state.origin=origin;state.source=source;return event;}, EventTarget, createEvent, bind, register, dispatch, dispatchTrusted, defineHandlers, takeErrors, reportError: report};
+    eventObject: (Type,type,init) => {const event=createObject(Type.prototype);initialize(event,eventType(type),dictionary(init));return event;}, isPlatform: value => weakHas(targets,value) || weakHas(events,value), Event, CustomEvent, UIEvent, MouseEvent, KeyboardEvent, FocusEvent, AnimationEvent, TransitionEvent, WheelEvent, PointerEvent, ErrorEvent, emitError, PromiseRejectionEvent, promiseRejection, MessageEvent, messageEvent: (data, origin = '', source = null) => {const event=makeMessage(MessageEvent, 'message', createObject(null));const state=messageData(event);state.data=data;state.origin=origin;state.source=source;return event;}, EventTarget, createEvent, bind, register, dispatch, dispatchTrusted, defineHandlers, takeErrors, reportError: report, note};
 })

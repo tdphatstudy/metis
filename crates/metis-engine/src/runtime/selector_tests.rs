@@ -265,3 +265,32 @@ fn single_compounds_keep_query_scope_and_positional_filters() {
         "#,
     );
 }
+
+#[test]
+fn state_selectors_follow_live_controls_focus_and_the_address() {
+    let session = Session::new_document(
+        br#"<p id=r>pending</p><form><input id=a type=checkbox><input id=t value=x><select><option>1<option id=o selected>2</select>
+        <fieldset disabled><legend><input id=ok></legend><input id=off><button id=b>x</button></fieldset></form><a id=l href=/x>l</a><a id=plain>p</a><script>
+        const q=s=>[...document.querySelectorAll(s)].map(n=>n.id||n.tagName).join();
+        const same=(actual,expected)=>{if(actual!==expected)throw new Error(actual+' is not '+expected);};
+        same(q(':checked'),'o');document.getElementById('a').checked=true;same(q(':checked'),'a,o');
+        same(q('input:disabled,button:disabled,fieldset:disabled'),'FIELDSET,off,b');same(q('input:enabled'),'a,t,ok');
+        same(q(':link'),'l');same(q('a:not(:any-link)'),'plain');same(q(':target'),'t');
+        document.getElementById('t').focus();same(q('input:focus'),'t');same(q('form:focus-within'),'FORM');
+        same(document.getElementById('t').matches(':focus-visible'),true);
+        document.getElementById('r').textContent='verified';</script>"#,
+        &Default::default(),
+        "https://example.com/#t",
+        &[],
+        &crate::limits::Limits::default(),
+        80,
+        None,
+    )
+    .unwrap();
+    assert!(session.warnings.is_empty(), "{:?}", session.warnings);
+    let html = session.snapshot().unwrap();
+    assert!(crate::engine::render(&html, 80)
+        .unwrap()
+        .text()
+        .contains("verified"));
+}

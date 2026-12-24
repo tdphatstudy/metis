@@ -9,13 +9,14 @@ const log=text=>document.getElementById('result').textContent=text;
 const open=indexedDB.open('tasks',1);
 open.onupgradeneeded=e=>{
   const store=e.target.result.createObjectStore('items',{keyPath:'id'});
+  store.createIndex('text','text',{unique:true});
   store.add({id:1,text:'first'});
 };
 open.onsuccess=()=>{
   const db=open.result;
   if(location.pathname==='/write'){
     const t=db.transaction('items','readwrite');
-    const obj={id:2,text:'kept'};
+    const obj={id:2,text:'kept',at:new Date(7)};
     t.objectStore('items').put(obj);obj.text='changed';
     t.oncomplete=()=>{
       const bad=db.transaction('items','readwrite');
@@ -30,7 +31,12 @@ open.onsuccess=()=>{
     const tx=db.transaction('items');
     const store=tx.objectStore('items');
     try{store.clear();log('unexpected write');return;}catch(e){if(e.name!=='ReadOnlyError')throw e;}
-    store.getAll().onsuccess=e=>log('Rows '+e.target.result.map(x=>x.text).join(','));
+    const seen=[];
+    store.index('text').openCursor(null,'prev').onsuccess=e=>{
+      const cursor=e.target.result;
+      if(cursor){seen.push(cursor.key+(cursor.value.at instanceof Date?'@'+cursor.value.at.getTime():''));cursor.continue();}
+      else log('Rows '+seen.join(','));
+    };
   }
 };
 </script>"""
@@ -52,7 +58,7 @@ with tempfile.TemporaryDirectory() as folder, ThreadingHTTPServer(('127.0.0.1', 
     try:
         for host, path, want in [('127.0.0.1', 'write', 'Rolled back ConstraintError'),
                                  ('localhost', 'read', 'Rows first'),
-                                 ('127.0.0.1', 'read', 'Rows first,kept'),
+                                 ('127.0.0.1', 'read', 'Rows kept@7,first'),
                                  ('127.0.0.1', 'clear', 'Database deleted'),
                                  ('127.0.0.1', 'read', 'Rows first')]:
             url = f'http://{host}:{server.server_port}/{path}'
@@ -67,4 +73,4 @@ with tempfile.TemporaryDirectory() as folder, ThreadingHTTPServer(('127.0.0.1', 
                 session.close()
     finally:
         server.shutdown()
-print('PASS: IndexedDB upgrade, rollback, readonly, restart, origin isolation and deletion')
+print('PASS: IndexedDB upgrade, rollback, readonly, restart, origin isolation and deletion, with an index, a cursor and typed values')
