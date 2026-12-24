@@ -248,3 +248,14 @@ fn a_row_pushed_past_the_left_edge_wraps() {
         assert!(text.contains(name), "{page:?}");
     }
 }
+
+#[test]
+fn a_small_icon_beside_words_adds_none() {
+    let page = lay(
+        "<a href=/a>Docs <img src=/i.svg alt='submenu dropdown icon' width=24 height=24></a> \
+         <a href=/b><img src=/j.svg alt=Search width=24 height=24></a>",
+        60,
+    );
+    assert_eq!(page.lines, ["[1]Docs [2]Search"]);
+    assert_eq!(page.images.len(), 2);
+}

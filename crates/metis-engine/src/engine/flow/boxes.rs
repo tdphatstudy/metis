@@ -125,6 +125,19 @@ fn frame(
     })
 }
 
+/// A picture at most three cells wide inside a link or button that also has words.
+fn icon_beside_words(element: ElementRef<'_>, css: &Style) -> bool {
+    matches!(
+        css.picture.width.flatten(),
+        Some(Length::Cells(cells)) if cells <= 3
+    ) && element
+        .ancestors()
+        .filter_map(ElementRef::wrap)
+        .take(4)
+        .find(|parent| matches!(parent.value().name(), "a" | "button" | "summary"))
+        .is_some_and(|control| !crate::html_tree::text(control).trim().is_empty())
+}
+
 fn clean(text: &str, limit: usize) -> String {
     safe_text(text)
         .replace(['\n', '\t'], " ")
@@ -1005,6 +1018,8 @@ impl<'a> Builder<'a> {
         let el = element.value();
         let label = picture_text(el, css, self.source.links).into_owned();
         let style = self.paint(css);
+        // An icon beside a control's own words says nothing they do not.
+        let spare = self.source.pictures.is_none() && icon_beside_words(element, css);
         let source =
             picture_source(element).filter(|_| !css.invisible && self.page.images.len() < 128);
         let Some(source) = source else {
@@ -1026,6 +1041,10 @@ impl<'a> Builder<'a> {
             width: 0,
             height: 0,
         });
+        if spare {
+            flow.run.push(Item::Anchor(Anchor::Image(index)));
+            return;
+        }
         self.emit(
             flow,
             Item::Picture(std::boxed::Box::new(Picture {
