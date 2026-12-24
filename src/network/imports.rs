@@ -58,6 +58,19 @@ impl ImportFetcher<'_> {
     }
 
     fn fetch(&mut self, target: &url::Url) -> Option<String> {
+        let asked = std::time::Instant::now();
+        let body = self.load(target);
+        crate::trace::line(|| {
+            let took = asked.elapsed().as_millis();
+            match &body {
+                Some(body) => format!("@import {} bytes in {took} ms {target}", body.len()),
+                None => format!("@import not loaded after {took} ms {target}"),
+            }
+        });
+        body
+    }
+
+    fn load(&mut self, target: &url::Url) -> Option<String> {
         if target.origin() != self.origin || http_url(target).is_err() {
             self.warnings
                 .push("Cross-origin stylesheet blocked".to_string());

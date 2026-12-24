@@ -20,7 +20,8 @@ for (let i = 0; i < 10000; i++) console.error('mount failed', i);
 </script>"""
 FOREVER = """<title>Clock</title><p id=t>ticking</p><script>setInterval(() => {}, 50);</script>"""
 PAGES = {'/app': ('text/html', APP), '/blank': ('text/html', BLANK), '/clock': ('text/html', FOREVER),
-         '/site.css': ('text/css', 'main{color:#333}'), '/data': ('text/plain', 'Loaded from the server')}
+         '/site.css': ('text/css', '@import "/more.css";main{color:#333}'),
+         '/more.css': ('text/css', 'p{margin:0}'), '/data': ('text/plain', 'Loaded from the server')}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -53,7 +54,7 @@ with tempfile.TemporaryDirectory() as folder, ThreadingHTTPServer(('127.0.0.1', 
     traced = dump('/app', '--trace')
     assert traced.returncode == 0 and traced.stdout == plain.stdout, traced
     log = traced.stderr
-    for part in ('document 200', 'discovered', f'style 16 bytes', f'{base}/site.css',
+    for part in ('document 200', 'discovered', 'style 36 bytes', '@import 11 bytes', f'{base}/site.css',
                  'script failed', '/gone.js', 'running scripts and layout', 'page ready',
                  'request 200 22 bytes', 'GET ', 'background ticks; quiet', 'console log: booting 3',
                  'console error: [object]', 'undefinedCall'):
