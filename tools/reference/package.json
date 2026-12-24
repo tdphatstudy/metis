@@ -1,0 +1,10 @@
+{
+  "name": "metis-reference",
+  "private": true,
+  "type": "module",
+  "description": "Development tool: capture what Chrome shows, to score Metis layout against it.",
+  "scripts": { "test": "node test.mjs" },
+  "dependencies": {
+    "playwright-core": "1.63.0"
+  }
+}

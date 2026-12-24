@@ -1,6 +1,6 @@
 //! Offline render-quality tool. Only the parent opens the corpus. Parsing, layout,
 //! script execution and resource discovery all run in an isolated child.
-//! cargo run --example dump_dom -- page.html https://base/ cache/ out [columns] [raw|-] [ticks] [rows]
+//! cargo run --example dump_dom -- page.html https://base/ cache/ out [columns] [raw|snapshot|-] [ticks] [rows]
 #[path = "replay/capture.rs"]
 mod capture;
 #[path = "network/guard.rs"]
@@ -36,7 +36,13 @@ enum Operation {
     Imports,
     Expand,
     Static,
-    Run { ticks: u32, empty_ok: bool },
+    /// A saved DOM after its scripts ran, shadow trees marked: a VM snapshot
+    /// or `chrome.dom.html` from tools/reference.
+    Snapshot,
+    Run {
+        ticks: u32,
+        empty_ok: bool,
+    },
 }
 
 #[derive(Serialize, Deserialize)]
@@ -140,13 +146,13 @@ fn load_cache(path: &Path, request: &mut RenderRequest) -> Result<()> {
 }
 
 fn replay(args: &[String]) -> Result<()> {
-    let operation = if args.get(6).is_some_and(|s| s == "raw") {
-        Operation::Static
-    } else {
-        Operation::Run {
+    let operation = match args.get(6).map(String::as_str) {
+        Some("raw") => Operation::Static,
+        Some("snapshot") => Operation::Snapshot,
+        _ => Operation::Run {
             ticks: args.get(7).map_or(Ok(0), |s| s.parse())?,
             empty_ok: std::env::var_os("DUMP_EMPTY_OK").is_some(),
-        }
+        },
     };
     let mut job = Job::new(operation, &args[2]);
     job.document.width = args.get(5).map_or(Ok(100), |s| s.parse())?;
@@ -240,10 +246,15 @@ fn execute(job: Job) -> Result<Report> {
                 .context("Stylesheet expansion failed")?;
             return Ok(report);
         }
-        Operation::Static | Operation::Discover => {
+        Operation::Static | Operation::Snapshot | Operation::Discover => {
             let start = Instant::now();
+            let parse = if matches!(job.operation, Operation::Snapshot) {
+                engine::ParsedDocument::parse_snapshot
+            } else {
+                engine::ParsedDocument::parse
+            };
             let page = engine::render_parsed(
-                &engine::ParsedDocument::parse(doc.html.as_bytes(), MODE)?,
+                &parse(doc.html.as_bytes(), MODE)?,
                 Viewport::new(doc.width, doc.rows),
                 css_import::Sources {
                     raw: &doc.resources,
@@ -424,6 +435,27 @@ fn colour_report(page: &Page) -> (usize, usize, usize) {
 #[cfg(test)]
 mod tests {
     use super::cached_response;
+
+    #[test]
+    fn snapshot_mode_keeps_shadow_styles_inside_their_tree() {
+        use super::{execute, Job, Operation};
+        let text = |operation| {
+            let mut job = Job::new(operation, "https://page.invalid/");
+            job.document.html = concat!(
+                r#"<style data-metis-scope="1">p{display:none}</style>"#,
+                r#"<div><p data-metis-scope="1">Inside</p></div><p>Outside</p>"#
+            )
+            .into();
+            execute(job).unwrap().text
+        };
+        let snapshot = text(Operation::Snapshot);
+        assert!(
+            snapshot.contains("Outside") && !snapshot.contains("Inside"),
+            "{snapshot}"
+        );
+        // A plain document has no shadow trees, so the same rule hides both.
+        assert!(!text(Operation::Static).contains("Outside"));
+    }
 
     #[test]
     fn root_relative_captures_answer_only_same_origin_requests() {

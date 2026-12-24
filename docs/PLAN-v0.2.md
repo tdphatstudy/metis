@@ -157,7 +157,7 @@ Tối đa 2 luồng viết code cùng lúc, mỗi luồng một git worktree. Kh
 - `scripts/shot.py OUT.png URL GIÂY [PHÍM]`: chụp TUI thành ảnh, dựa trên `tests/startup.py::Session`.
 - *Xong khi:* người mới clone chạy được cả ba lệnh theo hướng dẫn trong `CONTRIBUTING.md`.
 
-**[ ] 0.2 Chuẩn tham chiếu từ Chrome** (công cụ dev, không đi kèm bản phát hành)
+**[x] 0.2 Chuẩn tham chiếu từ Chrome** (công cụ dev, không đi kèm bản phát hành)
 - `tools/reference/capture.mjs`, dùng `playwright-core` và Chromium có sẵn trong `~/.cache/ms-playwright`. Thiếu `libasound.so.2` thì tải gói `.deb`, giải nén vào `~/.cache/metis-reference/lib` rồi đặt `LD_LIBRARY_PATH`; không cần sudo.
 - Với mỗi trang: khung nhìn 1200×800, JS bật, ẩn danh, giữ sandbox của Chrome, tối đa 20 giây. Lưu vào `~/.cache/metis-render-corpus/<site>/`:
   - `chrome.dom.html`: DOM cuối cùng, đã bỏ `<script>`; nội dung stylesheet vào `chrome_cache/` theo định dạng mà `src/replay.rs` đọc.
@@ -166,7 +166,7 @@ Tối đa 2 luồng viết code cùng lúc, mỗi luồng một git worktree. Kh
 - *Xong khi:* có dữ liệu cho 41 trang cũ cộng các trang mục 7 vào được; mở lại `chrome.json` đối chiếu bằng mắt 3 trang.
 
 **[ ] 0.3 Điểm bố cục `tests/layout_score.py run|show SITE|update`**
-- Render `chrome.dom.html` bằng `dump_dom` ở chế độ `raw`, nên **điểm này không phụ thuộc JS**. So với `chrome.json`:
+- Render `chrome.dom.html` bằng `dump_dom` ở chế độ `snapshot` (xem `tools/reference/README.md`), nên **điểm này không phụ thuộc JS**; bỏ qua trang `blocked`. So với `chrome.json`:
 
 | Chỉ số | Cách tính | Mục tiêu |
 |---|---|---|

@@ -4,3 +4,6 @@ __pycache__/
 
 /.validation-cache/
 /dist/
+
+# Development tool dependencies
+node_modules/

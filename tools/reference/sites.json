@@ -1,0 +1,15 @@
+{
+  "uctalent": "https://uctalent.io/jobs",
+  "reddit": "https://www.reddit.com/r/rust/",
+  "youtubesearch": "https://www.youtube.com/results?search_query=rust+programming",
+  "facebook": "https://www.facebook.com/",
+  "x": "https://x.com/",
+  "discord": "https://discord.com/login",
+  "chatgpt": "https://chatgpt.com/",
+  "tiki": "https://tiki.vn/",
+  "thegioididong": "https://www.thegioididong.com/",
+  "shopee": "https://shopee.vn/",
+  "lazada": "https://www.lazada.vn/",
+  "stackoverflow": "https://stackoverflow.com/questions",
+  "googlesearch": "https://www.google.com/search?q=rust+programming"
+}

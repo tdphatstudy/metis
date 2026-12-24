@@ -67,6 +67,9 @@ scripts/dev.sh shot /tmp/page.png https://example.com 5   # screenshot of a live
 
 The current work plan is [docs/PLAN-v0.2.md](docs/PLAN-v0.2.md).
 
+[tools/reference](tools/reference/README.md) records what Chrome shows for the
+same sites, as the reference for layout work.
+
 ## Live compatibility
 
 Use `python3 tests/live_pages.py todos --report /tmp/todomvc.json` to exercise eight live TodoMVC implementations through the TUI. The runner reports every site, including failures, then exits nonzero if any check failed. The separate Live web compatibility workflow runs this suite weekly on the default branch and supports manual dispatch. It uploads only the result names, status and elapsed time. Network availability and site changes can affect these results.
