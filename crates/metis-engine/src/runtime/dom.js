@@ -248,7 +248,8 @@
     Object.defineProperty(DOMException.prototype,exceptionConstants[i],{value:i+1,enumerable:true});
   }
   Object.defineProperty(DOMException.prototype,Symbol.toStringTag,{value:'DOMException',configurable:true});
-  const readSelectorAttribute=(node,name)=>apply(elementGetAttribute,node,[name]);
+  // Callers pass lower-case names only.
+  const readSelectorAttribute=(node,name)=>ownProperty(node.attrs,name)?node.attrs[name]:null;
   // State a script can ask about. There is no pointer, so `:hover` and `:active` stay unsupported.
   const isLink=node=>(isHTML(node,'a','area') || node.namespaceURI==='http://www.w3.org/2000/svg' && node.localName==='a') && ownProperty(node.attrs,'href');
   const canDisable=node=>isHTML(node,'button','input','select','textarea','option','optgroup','fieldset');
@@ -273,7 +274,7 @@
       if(name!==id)try{name=decodeURIComponent(name);}catch{return false;}
       return name===id && apply(elementById,document,[id])===node;
     },
-  });
+  },node=>elementNames.has(node));
   const fail=name=>{throw new DOMException(name,name);};
   const snapshotName=/^[A-Za-z][A-Za-z0-9-]*$/;
   function snapshotSafe(node){return node.nodeType!==1 || snapshotName.test(node.localName) && (node.prefix===null || snapshotName.test(node.prefix));}
@@ -517,7 +518,7 @@
       return names.every(name=>selectors.hasWord(value,name));
     }):[];
   }
-  let messaging=null;
+  let messaging=null,mayHaveBase=false;
   const events=eventFactory(DOMException,{
     now:()=>now,window:globalThis,
     isWindow:value=>value===globalThis,
@@ -572,6 +573,7 @@
       const element=!data.tag.startsWith('#');
       // Only elements can appear as terminal action targets or document IDs.
       if(element)nodes.set(count,new NativeWeakRef(node));
+      if(data.tag==='base')mayHaveBase=true;
       ids.set(node,count);owners.set(node,data.tag==='#document'?null:owner);
       if(buildingInitialTree && data.initial_script)initialScripts.set(data.initial_script,node);
       node.tag=data.tag;
@@ -2073,7 +2075,7 @@
     return true;
   }
   globalThis.XMLHttpRequest=xhr.XMLHttpRequest;
-  const fetchPlatform=fetchFactory(xhr.XMLHttpRequest,xhr.wasRedirected,xhr.isCors,xhr.restrictOrigin,xhr.omitCredentials,domString,DOMException,events,{
+  const fetchPlatform=fetchFactory(xhr.XMLHttpRequest,xhr.wasRedirected,xhr.isCors,xhr.decodedText,xhr.restrictOrigin,xhr.omitCredentials,domString,DOMException,events,{
     requestURL:value=>requestURL(value),open:xhr.openCaptured,timeout:(callback,delay)=>scheduleTimeout(callback,delay),
     encodedBody:value=>queryParams.encodedBody(value),
     blob:(bytes,type)=>new blobs.classes.Blob([bytes],{type}),
@@ -2089,8 +2091,12 @@
   globalThis.URLSearchParams=queryParams.URLSearchParams;
   globalThis.FormData=queryParams.FormData;
   globalThis.FormDataEvent=queryParams.FormDataEvent;
+  // The parser encodes one character at a time, nearly always an ASCII one, and only reads the result.
+  const asciiBytes=[];
+  for(let code=0;code<128;code++)asciiBytes[code]=new Uint8Array([code]);
+  const characterCode=String.prototype.charCodeAt;
   const urlCore=urlParserFactory(
-    class {encode(value){return fetchPlatform.encodeUtf8(value);}},
+    class {encode(value){return (value.length===1?asciiBytes[apply(characterCode,value,[0])]:undefined)??fetchPlatform.encodeUtf8(value);}},
     class {decode(bytes){return fetchPlatform.decodeUtf8(bytes.buffer,false);}},
     urlMappingTable
   );
@@ -2104,7 +2110,7 @@
   const urlProperties=Object.getOwnPropertyDescriptors(URLInterface.prototype);
   const {locations,baseAddress,baseCandidate,layoutBase,resolveReflectedURL,readLinkPart,writeLinkPart,resolveHistory,requestURL}
     =documentURLsFactory(URLInterface,urlCore,locationFactory,DOMException,Event,locationParts,admittedBase,document,
-      {elementsByTag,elementGetAttribute,elementSetAttribute,nodeDocument,documentData,domString,isHTML});
+      {elementsByTag,elementGetAttribute,elementSetAttribute,nodeDocument,documentData,domString,isHTML,mayHaveBase:()=>mayHaveBase});
   const sessionHistory=historyFactory(DOMException,Event,globalThis,{
     clone:cloneMessage,dispatch:events.dispatchTrusted,location:locations.location,
     reload:()=>locations.location.reload(),string:domString,
@@ -2501,7 +2507,7 @@
       if(orderedScript===node){orderedScript=null;scannedScriptTree=-1;}
       events.dispatchTrusted(node,new Event(type));
     },
-    completeScriptHttp(encoded){const result=JSON.parse(encoded);if(!completeMediaProbe(result))xhr.complete(result);},
+    completeScriptHttp(encoded,bytes,decoded){const result=JSON.parse(encoded);result.bytes=bytes??null;result.decoded=decoded??null;if(!completeMediaProbe(result))xhr.complete(result);},
     refreshLocal(entries,source,cleared,databases){storage.refresh(entries,source,cleared);idb.refresh(databases);},
     runStorageTask:storage.tick,
     runDatabaseTask:idb.tick,

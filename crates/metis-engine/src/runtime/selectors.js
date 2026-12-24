@@ -1,4 +1,4 @@
-((DOMException, attribute, defined, states) => {
+((DOMException, attribute, defined, states, isElement) => {
   'use strict';
   const lower = text => text.replace(/[A-Z]/g, c => c.toLowerCase());
   const space = c => c !== undefined && /[\t\n\f\r ]/.test(c);
@@ -24,7 +24,7 @@
   }
   const syntax = () => { throw new DOMException('Invalid selector', 'SyntaxError'); };
   const unsupported = feature => { throw new DOMException('Selector feature unsupported: ' + feature, 'NotSupportedError'); };
-  const cache = new Map();
+  const cache = new Map(), sources = new Map();
   // HTML's value-matching list; explicit i/s flags override these defaults.
   const insensitive = new Set(('accept accept-charset align alink axis bgcolor charset checked clear codetype color compact declare defer dir direction disabled enctype face frame hreflang http-equiv lang language link media method multiple nohref noresize noshade nowrap readonly rel rev rules scope scrolling selected shape target text type valign valuetype vlink').split(' '));
 
@@ -182,7 +182,7 @@
       const id = ++this.budget.positions, type = name.endsWith('of-type'), last = name.startsWith('nth-last');
       return {match: (node, scope, state) => {
         const parent = node.parentNode || node;
-        let positions = state.positions.get(parent);
+        let positions = (state.positions ??= new WeakMap()).get(parent);
         if (!positions) { positions = new Map(); state.positions.set(parent, positions); }
         const key = id + (type ? ':' + node.tag : '');
         let group = positions.get(key);
@@ -234,7 +234,7 @@
       if (this.source[this.i] === '*') { this.i++; tests.push({match: () => true}); }
       else if (this.startsName()) {
         const name=this.identifier(),folded=lower(name);
-        tests.push({match:node=>node.namespaceURI==='http://www.w3.org/1999/xhtml' && node.ownerDocument?.contentType==='text/html'?node.tag===folded:node.tag===name});
+        tests.push({match:name===folded?node=>node.tag===name:node=>node.namespaceURI==='http://www.w3.org/1999/xhtml' && node.ownerDocument?.contentType==='text/html'?node.tag===folded:node.tag===name});
       }
       if (this.source[this.i] === '|') unsupported('type namespaces');
       for (;;) {
@@ -242,7 +242,7 @@
         if (c === '#' || c === '.') {
           this.i++; const value = this.identifier();
           const validClass = !/[\t\n\f\r ]/.test(value);
-          tests.push({match: node => c === '#' ? attribute(node,'id') === value : validClass && hasWord(attribute(node,'class'),value)});
+          tests.push({match: c === '#' ? node => attribute(node,'id') === value : node => validClass && hasWord(attribute(node,'class'),value)});
         } else if (c === '[') tests.push(this.attribute());
         else if (c === ':') tests.push(this.pseudo());
         else break;
@@ -270,16 +270,23 @@
       }
     }
   }
+  function matchAll(node, tests, scope, state) {
+    for (let i = 0; i < tests.length; i++) if (!tests[i].match(node, scope, state)) return false;
+    return true;
+  }
   function matchComplex(node, complex, index, scope, state) {
     if (!node) return false;
     const part = complex.parts[index];
-    if (node.nodeType !== 1 && !(node === scope && node.nodeType === 11 && part.tests.every(test => test.virtual))) return false;
-    if (complex.parts.length === 1) return part.tests.every(test => test.match(node, scope, state));
-    let memo = state.memo.get(node);
+    if (!isElement(node) && !(node === scope && node.nodeType === 11 && part.tests.every(test => test.virtual))) return false;
+    if (complex.parts.length === 1) return matchAll(node, part.tests, scope, state);
+    // Most candidates already fail here; only the ones that go on to walk the tree are remembered.
+    if (!matchAll(node, part.tests, scope, state)) return false;
+    if (index === 0) return true;
+    let memo = (state.memo ??= new WeakMap()).get(node);
     const key = complex.id * 1024 + index;
     if (memo?.has(key)) return memo.get(key);
-    let result = part.tests.every(test => test.match(node, scope, state));
-    if (result && index > 0) {
+    let result = true;
+    {
       if (part.relation === '>') result = matchComplex(node.parentNode, complex, index - 1, scope, state);
       else if (part.relation === '+') result = matchComplex(node.previousElementSibling, complex, index - 1, scope, state);
       else {
@@ -294,12 +301,20 @@
     if (!memo) { memo = new Map(); state.memo.set(node, memo); }
     memo.set(key, result); return result;
   }
-  function matchList(node, list, scope, state) { return list.some(complex => matchComplex(node, complex, complex.parts.length - 1, scope, state)); }
+  function matchList(node, list, scope, state) {
+    for (let i = 0; i < list.length; i++) if (matchComplex(node, list[i], list[i].parts.length - 1, scope, state)) return true;
+    return false;
+  }
   function compile(text) {
     if (typeof text === 'symbol') throw new TypeError('Cannot convert a Symbol to DOMString');
     text = String(text);
     if (text.length > 4096) throw new RangeError('Selector length limit');
-    const source = preprocess(text);
+    let source = sources.get(text);
+    if (source === undefined) {
+      source = preprocess(text);
+      if (sources.size >= 256) sources.delete(sources.keys().next().value);
+      sources.set(text, source);
+    }
     let list = cache.get(source);
     if (!list) {
       try { list = new Parser(source, {tokens: 0, positions: 0, complexes: 0}).list(); }
@@ -307,11 +322,11 @@
         if (error instanceof DOMException && error.name === 'SyntaxError') throw new DOMException('Invalid selector: ' + source.slice(0, 96), 'SyntaxError');
         throw error;
       }
-      if (cache.size >= 64) cache.delete(cache.keys().next().value);
+      if (cache.size >= 256) cache.delete(cache.keys().next().value);
       cache.set(source, list);
     }
     return scope => {
-      const state = {memo: new WeakMap(), positions: new WeakMap()};
+      const state = {memo: null, positions: null};
       return node => matchList(node, list, scope, state);
     };
   }

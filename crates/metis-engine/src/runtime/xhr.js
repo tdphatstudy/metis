@@ -10,7 +10,6 @@
   const replace = String.prototype.replace;
   const Bytes = Uint8Array;
   const bigint = BigInt;
-  const byteBuffer = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(Bytes.prototype),'buffer').get;
   const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
   const lengthOf=Object.getOwnPropertyDescriptor(Object.getPrototypeOf(Bytes.prototype),'length').get;
   function encodeBytes(bytes) {
@@ -23,21 +22,6 @@
            +(i+1<length?alphabet[word>>>6 & 63]:'=')+(i+2<length?alphabet[word & 63]:'=');
     }
     return text;
-  }
-  const digits = create(null);
-  for (let index=0;index<alphabet.length;index++) digits[alphabet[index]]=index;
-  function decodeBytes(encoded) {
-    const length=encoded.length;
-    const padding=encoded[length-2]==='='?2:encoded[length-1]==='='?1:0;
-    const size=length/4*3-padding, bytes=new Bytes(size);
-    for(let input=0,output=0;input<length;input+=4) {
-      const word=(digits[encoded[input]]<<18)|(digits[encoded[input+1]]<<12)|
-        (digits[encoded[input+2]]<<6)|digits[encoded[input+3]];
-      bytes[output++]=word>>>16;
-      if(output<size)bytes[output++]=word>>>8;
-      if(output<size)bytes[output++]=word;
-    }
-    return apply(byteBuffer,bytes,[]);
   }
   const string = adapters.string;
   const usv = value => apply(replace,string(value),[/[\uD800-\uDFFF]/gu,'\uFFFD']);
@@ -55,7 +39,7 @@
   }
   function clear(state) {
     state.status = 0; state.statusText = ''; state.url = ''; state.redirected = false; state.cors = false;
-    state.text = ''; state.response = null; state.headers = create(null);
+    state.text = ''; state.response = null; state.decoded = null; state.headers = create(null);
   }
   function openCaptured(xhr,method,address) {
     const state=data(xhr);
@@ -218,14 +202,14 @@
       for (const key of keys(result.headers)) state.headers[key] = result.headers[key];
       state.ready = 2;fire(xhr,'readystatechange');
       if (state.ready !== 2 || state.id !== result.id) return;
-      if (result.text !== '' || result.bytes_base64) {
+      if (result.text !== '' || result.decoded) {
         state.text = result.text;state.ready = 3;fire(xhr,'readystatechange');
         if (state.ready !== 3 || state.id !== result.id) return;
       }
       if (state.type === 'json') {
         try { state.response = parse(state.text); } catch (_) { state.response = null; }
-      } else if (state.type === 'arraybuffer' && typeof result.bytes_base64 === 'string') {
-        state.response = decodeBytes(result.bytes_base64);
+      } else if (state.type === 'arraybuffer' && result.bytes !== null) {
+        state.response = result.bytes;state.decoded = result.decoded;
       }
     }
     invalidate(state);state.ready = 4;fire(xhr,'readystatechange');
@@ -235,6 +219,8 @@
   }
   return {
     XMLHttpRequest,openCaptured,wasRedirected:request=>data(request).redirected,isCors:request=>data(request).cors,
+    // The body as text, decoded outside the page. Only for a caller that never shares the bytes.
+    decodedText:request=>data(request).decoded,
     restrictOrigin:request=>{data(request).sameOrigin=true;},
     omitCredentials:request=>{data(request).omitCredentials=true;},
     beacon(target,body) {

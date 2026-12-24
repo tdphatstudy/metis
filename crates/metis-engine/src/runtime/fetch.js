@@ -1,4 +1,4 @@
-((XHR, wasRedirected, isCors, restrictOrigin, omitCredentials, string, DOMException, events, adapters) => {
+((XHR, wasRedirected, isCors, decodedText, restrictOrigin, omitCredentials, string, DOMException, events, adapters) => {
   'use strict';
   const requests = new WeakMap(), responses = new WeakMap(), headers = new WeakMap();
   const PromiseType = Promise, parse = JSON.parse, stringify = JSON.stringify;
@@ -15,7 +15,7 @@
   const bufferLength = Object.getOwnPropertyDescriptor(ArrayBuffer.prototype,'byteLength').get;
   const isView = ArrayBuffer.isView;
   const setBytes = typedArray.set;
-  const fromCodePoint = String.fromCodePoint;
+  const fromCodePoint = String.fromCodePoint, fromCharCode = String.fromCharCode, sliceBytes = typedArray.subarray, min = Math.min;
   const codePointAt = String.prototype.codePointAt;
   const replace = String.prototype.replace;
   const apply = Reflect.apply;
@@ -106,17 +106,23 @@
     sequence: while (index<size) {
       const start=index;
       const first=bytes[index++];
-      if (first<0x80) { text+=fromCodePoint(first); continue; }
-      let count=0, code=0, min=0x80, max=0xbf;
+      if (first<0x80) {
+        // Whole runs of plain text at once, not one call per character.
+        const limit=min(size,start+4096);
+        while(index<limit && bytes[index]<0x80)index++;
+        text+=index===start+1 ? fromCodePoint(first) : apply(fromCharCode,null,apply(sliceBytes,bytes,[start,index]));
+        continue;
+      }
+      let count=0, code=0, low=0x80, high=0xbf;
       if (first>=0xc2 && first<=0xdf) { count=1; code=first&31; }
       else if (first>=0xe0 && first<=0xef) {
         count=2; code=first&15;
-        if (first===0xe0) min=0xa0;
-        if (first===0xed) max=0x9f;
+        if (first===0xe0) low=0xa0;
+        if (first===0xed) high=0x9f;
       } else if (first>=0xf0 && first<=0xf4) {
         count=3; code=first&7;
-        if (first===0xf0) min=0x90;
-        if (first===0xf4) max=0x8f;
+        if (first===0xf0) low=0x90;
+        if (first===0xf4) high=0x8f;
       }
       if (!count) {
         if(fatal)throw new TypeError('Invalid UTF-8');
@@ -125,9 +131,9 @@
       while (count) {
         const next=bytes[index];
         if(next===undefined && streaming){index=start;break sequence;}
-        if (next===undefined || next<min || next>max) break;
+        if (next===undefined || next<low || next>high) break;
         code=(code<<6)|(next&63);
-        index++; count--; min=0x80; max=0xbf;
+        index++; count--; low=0x80; high=0xbf;
       }
       if(count && fatal)throw new TypeError('Invalid UTF-8');
       text+=count?'\uFFFD':fromCodePoint(code);
@@ -137,8 +143,9 @@
   function decodeUtf8(buffer, stripBOM=true) {
     return decodeUtf8Chunk(new Bytes(buffer),stripBOM,false,false).text;
   }
+  const decodedTexts=new WeakMap();
   function textBody(value) {
-    return typeof value==='string' ? value : decodeUtf8(value);
+    return typeof value==='string' ? value : (value && decodedTexts.get(value)) ?? decodeUtf8(value);
   }
   function utf8Width(code) {
     return code<=0x7f ? 1 : code<=0x7ff ? 2 : code<=0xffff ? 3 : 4;
@@ -493,6 +500,8 @@
           headers.get(list).immutable=true;
           const result=Object.create(Response.prototype);
           const body=state.method==='HEAD'||[204,205,304].includes(xhr.status) ? null : xhr.response;
+          const decoded=body===null ? null : decodedText(xhr);
+          if(decoded!==null)decodedTexts.set(body,decoded);
           responses.set(result,{status:xhr.status,statusText:xhr.statusText,body,headers:list,url:xhr.responseURL,type:isCors(xhr)?'cors':'basic',redirected:wasRedirected(xhr),used:false});
           resolve(result);
         } catch(error) { reject(error); }

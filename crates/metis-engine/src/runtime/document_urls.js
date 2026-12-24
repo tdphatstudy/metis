@@ -1,8 +1,10 @@
 ((URLInterface, urlCore, locationFactory, DOMException, Event, locationParts, admittedBase, document, adapters) => {
   'use strict';
-  const {elementsByTag,elementGetAttribute,elementSetAttribute,nodeDocument,documentData,domString,isHTML}=adapters;
+  const {elementsByTag,elementGetAttribute,elementSetAttribute,nodeDocument,documentData,domString,isHTML,mayHaveBase}=adapters;
   const apply=Reflect.apply, urlProperties=Object.getOwnPropertyDescriptors(URLInterface.prototype);
   function firstBase(owner) {
+    // Scripts read `link.href` thousands of times. Without a base element there is nothing to find.
+    if(!mayHaveBase())return null;
     for(const node of elementsByTag(owner,'base')){
       if(!isHTML(node,'base'))continue;
       const href=apply(elementGetAttribute,node,['href']);
@@ -50,9 +52,7 @@
     const base=useDocumentURL
       ? (owner===document ? locations.location.href : documentData(owner).url)
       : baseAddress(owner);
-    const input=value.replace(/[\uD800-\uDFFF]/gu,'\uFFFD');
-    const url=urlCore.basicURLParse(input,{baseURL:urlCore.basicURLParse(base)});
-    return url===null ? value : urlCore.serializeURL(url);
+    return urlCore.resolve(value,base)?.href ?? value;
   }
   function requestURL(value) {
     if(value.length>8192 || /^data:/i.test(value))

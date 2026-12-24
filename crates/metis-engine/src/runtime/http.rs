@@ -276,7 +276,17 @@ impl Session {
                 finish.call::<_, ()>((if loaded { "load" } else { "error" },))
             } else {
                 let complete: rquickjs::Function = bridge.get("completeScriptHttp")?;
-                complete.call::<_, ()>((serde_json::to_string(result)?,))
+                let (fields, bytes) = split_body(result)?;
+                // Decoding here instead of in the page's own interpreter: a list of a few
+                // hundred kilobytes took it longer than the rest of the update.
+                let text = bytes.as_ref().map(|bytes| {
+                    String::from_utf8_lossy(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes))
+                        .into_owned()
+                });
+                let bytes = bytes
+                    .map(|bytes| rquickjs::ArrayBuffer::new(ctx.clone(), bytes))
+                    .transpose()?;
+                complete.call::<_, ()>((fields, bytes, text))
             };
             if let Err(error) = &call {
                 heap_pressure = Self::is_heap_pressure(&ctx, error);
@@ -294,4 +304,27 @@ impl Session {
         }
         completed
     }
+}
+
+/// An answer without its body, and the body as bytes. Text answers keep theirs in the fields.
+fn split_body(result: &crate::protocol::ScriptHttpResult) -> Result<(String, Option<Vec<u8>>)> {
+    use base64::Engine as _;
+    let Some(encoded) = &result.bytes_base64 else {
+        return Ok((serde_json::to_string(result)?, None));
+    };
+    let bytes = base64::engine::general_purpose::STANDARD.decode(encoded)?;
+    let fields = crate::protocol::ScriptHttpResult {
+        id: result.id,
+        status: result.status,
+        status_text: result.status_text.clone(),
+        url: result.url.clone(),
+        headers: result.headers.clone(),
+        text: result.text.clone(),
+        timed_out: result.timed_out,
+        redirected: result.redirected,
+        cors: result.cors,
+        muted_script_errors: result.muted_script_errors,
+        bytes_base64: None,
+    };
+    Ok((serde_json::to_string(&fields)?, Some(bytes)))
 }

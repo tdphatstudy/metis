@@ -1,17 +1,20 @@
 ((core, params, domString) => {
   'use strict';
-  const records=new WeakMap();
+  const records=new WeakMap(), wellFormed=String.prototype.toWellFormed, apply=Reflect.apply;
   const MAX_URL=32768;
   function input(value) {
     const text=domString(value);
     if(text.length>MAX_URL)throw new RangeError('URL input limit exceeded');
-    return text.replace(/[\uD800-\uDFFF]/gu,'\uFFFD');
+    return apply(wellFormed,text,[]);
   }
   function parse(value,base) {
     value=input(value);
-    const baseURL=base===undefined ? null : core.basicURLParse(input(base));
-    if(base!==undefined && baseURL===null)return null;
-    return core.basicURLParse(value,{baseURL});
+    if(base!==undefined)base=input(base);
+    const known=core.resolve(value,base);
+    if(known===null)return null;
+    // The record behind a URL object changes with its setters; the remembered one must not.
+    const {url}=known;
+    return {...url,path:typeof url.path==='string' ? url.path : [...url.path]};
   }
   function record(receiver) {
     const result=records.get(receiver);

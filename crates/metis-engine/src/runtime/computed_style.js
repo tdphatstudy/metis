@@ -50,7 +50,7 @@
       for(let i=0;i<sheet.rules.length;i++){
         const rule=sheet.rules[i],conditions=[];
         for(let j=0;j<rule.media.length;j++)append(conditions,media.condition(rule.media[j]));
-        append(compiled,{rule,conditions,selector:null,values:null});
+        append(compiled,{rule,conditions,selector:null,values:null,match:null,state:null,scope:null});
       }
       sheet.compiled=compiled;
     }
@@ -88,7 +88,8 @@
     generation={tree,revision,width,height,sheets,index,cache:new NativeWeakMap()};
     return generation;
   }
-  function cascade(element,scope,pseudo,index){
+  function cascade(element,scope,pseudo,state){
+    const index=state.index;
     const winners=new NativeMap();
     function offer(record,rank,order){
       const {name,priority}=record,previous=winners.get(name),important=priority==='important';
@@ -106,7 +107,9 @@
           try{item.selector=dom.compile(rule.selector);}
           catch(_){item.selector=false;continue;}
         }
-        if(!item.selector(scope)(element))continue;
+        // One matcher serves every element until the tree changes, with what it learned about ancestors.
+        if(item.state!==state || item.scope!==scope){item.match=item.selector(scope);item.state=state;item.scope=scope;}
+        if(!item.match(element))continue;
         if(!item.values)item.values=styles.declarations(rule.declarations);
         for(const record of item.values.values())offer(record,rule.specificity,order);
       }
@@ -150,7 +153,7 @@
     return number(size) && size<=1000000?size:null;
   }
   function compute(node,scope,parent,pseudo,state){
-    const winners=cascade(node,scope,pseudo,state.index), tag=dom.tag(node);
+    const winners=cascade(node,scope,pseudo,state), tag=dom.tag(node);
     const baseFont=parent?.font??16,baseRoot=parent?.root??16;
     const font=resolveSize(winners.get('font-size')?.value??'inherit',baseFont,baseRoot,state.width)??baseFont;
     const root=parent?baseRoot:font,records=new NativeMap();
