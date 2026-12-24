@@ -121,6 +121,8 @@ struct Breaker<'a, 'r> {
     glued: bool,
     room: &'a mut Room<'r>,
     longest: usize,
+    /// Cells the rows after a list marker are indented by, to stand under its text.
+    hang: usize,
 }
 
 impl Breaker<'_, '_> {
@@ -128,7 +130,8 @@ impl Breaker<'_, '_> {
         // A row the floats leave no room on is passed over.
         let (row, left, right) = (self.room)(self.line.y);
         self.line.y = row;
-        self.left = left;
+        let hang = if self.lines.is_empty() { 0 } else { self.hang };
+        self.left = left + hang.min(right.saturating_sub(left) / 2);
         self.right = right.max(left + 1);
     }
     fn newline(&mut self) {
@@ -374,6 +377,12 @@ pub(super) fn break_lines(
         glued: false,
         room,
         longest: 0,
+        hang: match items.first() {
+            Some(Item::Marker {
+                text, link: None, ..
+            }) => UnicodeWidthStr::width(text.trim_end()) + 1,
+            _ => 0,
+        },
     };
     breaker.open();
     for (index, item) in items.iter().enumerate() {
@@ -448,7 +457,7 @@ pub(super) fn break_lines(
 }
 
 /// Cells a line reaches to.
-fn extent(line: &Line) -> usize {
+pub(super) fn extent(line: &Line) -> usize {
     let text = line.fragments.last().map_or(0, |last| {
         last.column + UnicodeWidthStr::width(last.text.trim_end())
     });

@@ -8,7 +8,7 @@ use super::super::sizing::picture_text;
 use super::super::{
     action_label_for, is_block_tag, menu_toggle_name, painted_label, safe_text, scopes,
     select_text, skips_layout, toggle_named_by, Image, Link, Page, Pictures, TextStyle, Video,
-    MAX_NODES, WORD_FLOOR,
+    INSIDE_FRAME, MAX_NODES, WORD_FLOOR,
 };
 use super::inline::{Anchor, Inline, Item, Picture};
 use super::style;
@@ -78,6 +78,9 @@ pub(super) struct Builder<'a> {
     visited: usize,
     nesting: usize,
     width: usize,
+    written_frames: usize,
+    /// Elements around the current one that are too narrow for a name.
+    narrow: usize,
     /// Text and pictures emitted so far.
     seen: usize,
     labels: Option<crate::forms::Labels>,
@@ -203,6 +206,8 @@ impl<'a> Builder<'a> {
             visited: 0,
             nesting: 0,
             width: 0,
+            written_frames: 0,
+            narrow: 0,
             seen: 0,
             labels: None,
             pending: Vec::new(),
@@ -668,6 +673,8 @@ impl<'a> Builder<'a> {
     ) -> Result<()> {
         let label = self.marks(element, css, flow)?;
         let seen = self.seen;
+        let icon_column = matches!(css.width, Some(Length::Cells(1..=8)));
+        self.narrow += usize::from(icon_column);
         self.generated(element, css, flow, false)?;
         match element.value().name() {
             "sup" if self.exponent(element, css, flow) => {}
@@ -677,9 +684,16 @@ impl<'a> Builder<'a> {
             _ => self.children(element, css, flow, depth)?,
         }
         self.generated(element, css, flow, true)?;
+        let in_icon_column = self.narrow > 0;
+        self.narrow -= usize::from(icon_column);
         if let Some(label) = label {
             if seen == self.seen {
-                let label = safe_text(&painted_label(label, *element));
+                let invented = label.is_empty();
+                let mut label = safe_text(&painted_label(label, *element));
+                // A name read off an address would run down an icon's column.
+                if invented && in_icon_column && !label.is_empty() {
+                    label = "\u{25aa}".into();
+                }
                 if !label.trim().is_empty() {
                     if let Some(Item::Marker { space_after, .. }) = self.pending.last_mut() {
                         *space_after = true;
@@ -1564,8 +1578,8 @@ impl<'a> Builder<'a> {
         {
             return Ok(());
         }
-        if el.attr("srcdoc").is_some() {
-            return Ok(());
+        if let Some(html) = el.attr("srcdoc") {
+            return self.written_frame(html, &css, flow);
         }
         let Some(target) = el
             .attr("src")
@@ -1607,6 +1621,56 @@ impl<'a> Builder<'a> {
         );
         let host = safe_text(target.host_str().unwrap_or_default());
         self.say(flow, &format!("Open frame: {name}{host}"), &css);
+        self.close_run(flow)
+    }
+
+    /// A frame written into the page shows its text. Nothing in it can be used, so its
+    /// links carry no numbers, and frames written inside it are left alone.
+    fn written_frame(&mut self, html: &str, css: &Style, flow: &mut Flow) -> Result<()> {
+        const BYTES: usize = 65_536;
+        const LINES: usize = 200;
+        if html.len() > BYTES || self.written_frames >= 4 || INSIDE_FRAME.replace(true) {
+            return Ok(());
+        }
+        self.written_frames += 1;
+        let page = super::super::document::render_with_policy(
+            html.as_bytes(),
+            self.width.max(8),
+            &Default::default(),
+            &self.page.url,
+            &self.page.policies,
+        );
+        INSIDE_FRAME.set(false);
+        // A frame that cannot be laid out must not take the page with it.
+        let Ok(mut page) = page else { return Ok(()) };
+        for (index, link) in page.links.iter().enumerate() {
+            if let Some(line) = page.lines.get_mut(link.line) {
+                for marker in [
+                    format!("[{}]", index + 1),
+                    format!("[{}: open form]", index + 1),
+                ] {
+                    *line = line.replacen(&marker, "", 1);
+                }
+            }
+        }
+        let text = page
+            .lines
+            .iter()
+            .take(LINES)
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+            .join("\n");
+        if text.trim().is_empty() {
+            return Ok(());
+        }
+        let style = self.paint(css);
+        self.close_run(flow)?;
+        flow.run.push(Item::Text {
+            text,
+            style,
+            space: WhiteSpace::Preserve,
+        });
+        flow.chars += 40;
         self.close_run(flow)
     }
 

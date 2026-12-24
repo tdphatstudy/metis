@@ -108,7 +108,8 @@ impl ParsedDocument {
             document,
             has_scopes: false,
             live: false,
-            new_layout: false,
+            // `METIS_LAYOUT=new cargo test` runs the layout tests against the new layout.
+            new_layout: cfg!(test) && std::env::var_os("METIS_LAYOUT").is_some_and(|v| v == "new"),
             pictures: None,
             dialog: text.contains("dialog"),
             // Limit both markup size and expansion from many small elements.

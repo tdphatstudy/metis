@@ -306,12 +306,14 @@ pub(super) fn element(css: &Style, areas: &[Vec<String>], calc: &mut Calc) -> ta
         }
     }
     // Text never touches the float it flows around.
+    // (Columns sized in percent are meant to fill the row.)
+    let shared = matches!(css.width, Some(Length::Percent(_)));
     let touching = match style.float {
         Float::Left => Some(&mut style.margin.right),
         Float::Right => Some(&mut style.margin.left),
         Float::None => None,
     };
-    if let Some(margin) = touching.filter(|m| **m == LengthPercentageAuto::length(0.0)) {
+    if let Some(margin) = touching.filter(|m| !shared && **m == LengthPercentageAuto::length(0.0)) {
         *margin = LengthPercentageAuto::length(1.0);
     }
     style

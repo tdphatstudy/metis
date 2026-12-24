@@ -283,3 +283,77 @@ fn a_closed_menu_out_of_the_flow_keeps_no_room() {
     assert_eq!(page.lines.len(), 1, "{:?}", page.lines);
     assert_eq!(page.links.len(), 2);
 }
+
+#[test]
+fn the_rows_of_a_list_item_stand_under_its_text() {
+    let page = rows(
+        &format!(
+            "<style>body{{margin:0}}</style><ul><li>{}</ul>",
+            "word ".repeat(12)
+        ),
+        30,
+    );
+    assert!(page[0].starts_with("• word"), "{page:?}");
+    assert!(page[1].starts_with("  word"), "{page:?}");
+}
+
+#[test]
+fn a_frame_written_into_the_page_shows_its_words_but_not_the_frames_inside_it() {
+    let page = lay(
+        "<style>body{margin:0}</style><p>Before</p>\
+         <iframe srcdoc=\"<p>Note</p><a href=/x>Read</a><iframe srcdoc='deep'></iframe>\"></iframe>\
+         <p>After</p>",
+        40,
+    );
+    let text = page.text();
+    assert!(text.contains("Note") && text.contains("Read"), "{text}");
+    assert!(!text.contains("deep") && !text.contains("[1]"), "{text}");
+    assert!(page.links.is_empty());
+    let many = "<iframe srcdoc='<p>inner</p>'></iframe>".repeat(9);
+    assert_eq!(lay(&many, 40).text().matches("inner").count(), 4);
+    let huge = format!(
+        "<iframe srcdoc='{}'></iframe><p>Rest</p>",
+        "x ".repeat(40_000)
+    );
+    assert_eq!(lay(&huge, 40).text().trim(), "Rest");
+}
+
+#[test]
+fn a_banner_pinned_to_the_bottom_is_numbered_after_the_page() {
+    let page = lay(
+        "<style>body{margin:0}.c{position:fixed;bottom:0;left:0;right:0}</style>\
+         <div class=c>We use cookies <a href=/accept>Accept</a></div><a href=/>Home</a>",
+        60,
+    );
+    assert_eq!(page.links[0].target, "/");
+    assert_eq!(page.links[1].target, "/accept");
+    assert!(page.links[0].line < page.links[1].line, "{:?}", page.lines);
+}
+
+#[test]
+fn cards_that_hold_blocks_sit_side_by_side_and_wrap() {
+    let html = "<style>body{margin:0}.card{display:inline-block;margin-right:1ch}</style>\
+        <div><div class=card><p>Alpha</p></div><div class=card><p>Beta</p></div></div>";
+    let wide = rows(html, 40);
+    assert!(wide.iter().any(|r| r.contains("Alpha Beta")), "{wide:?}");
+    let narrow = rows(html, 8);
+    assert!(
+        !narrow.iter().any(|r| r.contains("Alpha Beta")),
+        "{narrow:?}"
+    );
+}
+
+#[test]
+fn a_table_of_data_is_ruled_and_one_that_arranges_the_page_is_not() {
+    let table = "<tr><td>Name</td><td>Value</td></tr><tr><td>One</td><td>1</td></tr>";
+    let data = rows(
+        &format!("<style>body{{margin:0}}</style><table>{table}</table>"),
+        40,
+    );
+    assert_eq!(data, ["Name | Value", "One  | 1"]);
+    let layout = rows(
+        &format!("<style>body{{margin:0}}</style><table border=0>{table}</table>"),
+        40,
+    );
+    assert!(!layout.join("").contains('|'), "{layout:?}");
+}

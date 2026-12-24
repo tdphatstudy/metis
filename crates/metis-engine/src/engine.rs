@@ -2,6 +2,8 @@
 mod document;
 mod fixed;
 mod flex;
+// Set while a frame written into a page is being laid out, so that its own are left alone.
+thread_local!(static INSIDE_FRAME: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
 mod flow;
 mod fragment;
 mod generated;
@@ -775,10 +777,9 @@ impl Layout {
         self.boundary()
     }
     fn written_frame(&mut self, html: &str) -> Result<()> {
-        thread_local!(static INSIDE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
         const BYTES: usize = 65_536;
         const LINES: usize = 200;
-        if html.len() > BYTES || self.written_frames >= 4 || INSIDE.replace(true) {
+        if html.len() > BYTES || self.written_frames >= 4 || INSIDE_FRAME.replace(true) {
             return Ok(());
         }
         self.written_frames += 1;
@@ -789,7 +790,7 @@ impl Layout {
             &self.page.url,
             &self.page.policies,
         );
-        INSIDE.set(false);
+        INSIDE_FRAME.set(false);
         // A frame that cannot be laid out must not take the page with it.
         let Ok(mut page) = page else { return Ok(()) };
         // Its links and forms are not wired up, so their numbers would mislead.
