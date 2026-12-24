@@ -141,7 +141,7 @@ Rules nested inside other rules apply (`&`, descendant and combinator forms, and
 
 The box layout (`METIS_LAYOUT=new`, not yet the default) also keeps `white-space: nowrap` text on its line where it fits, and wraps it where it does not. `text-overflow: ellipsis` is not supported.
 
-A same-origin HTTP(S) Fetch or XMLHttpRequest response can be up to 1 MiB in Standard and 4 MiB in Expanded. The cross-origin limit is 1 MiB in both modes. Fetch, XMLHttpRequest and media probes share 16 MiB per document.
+A same-origin HTTP(S) Fetch or XMLHttpRequest response can be up to 1 MiB in Standard and 4 MiB in Expanded. The cross-origin limit is 1 MiB in both modes. A document may make 64 Fetch and XHR requests, of which 32 may be waiting at once; past either, `send` throws `QuotaExceededError`. Fetch, XMLHttpRequest and media probes share 16 MiB per document.
 
 Fetch and XMLHttpRequest accept POST bodies as text, `URLSearchParams`, `ArrayBuffer` or an ArrayBuffer view. The broker allows at most 65,536 body bytes. The text path also limits the input to 32,768 UTF-16 units. A page supplying a binary body may explicitly declare gzip encoding. Metis passes those bytes through unchanged. File uploads and multipart bodies remain unsupported.
 

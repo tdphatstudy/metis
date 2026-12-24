@@ -151,7 +151,8 @@
         if(encoded!==null && state.requestHeaders['content-type']===undefined)
           apply(setHeader,this,['Content-Type','application/x-www-form-urlencoded;charset=UTF-8']);
       }
-      if (apply(size,active,[]) >= 8 || queue.length >= 8 || sequence >= 64)
+      // A browser queues what a page asks for at once; past this the page is turned away.
+      if (apply(size,active,[]) >= 32 || queue.length >= 32 || sequence >= 64)
         fail('Document request limit','QuotaExceededError');
       const id = ++sequence;
       const {target,base,document_url}=state.address;

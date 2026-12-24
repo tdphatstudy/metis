@@ -445,6 +445,27 @@ fn background_heap_recovery_preserves_later_timers_without_repeating_a_callback(
 }
 
 #[test]
+fn requests_made_at_once_wait_their_turn_up_to_a_limit() {
+    let mut session = Session::new(
+        br#"<script>
+        let sent=0,refused='';
+        try{for(let i=0;i<40;i++){const x=new XMLHttpRequest();x.open('GET','/'+i);x.send();sent++;}}
+        catch(e){refused=e.name;}
+        document.title=sent+' '+refused;
+        </script>"#,
+        &Default::default(),
+    )
+    .unwrap();
+    let page = crate::engine::render(&session.snapshot().unwrap(), 80).unwrap();
+    assert_eq!(page.title, "32 QuotaExceededError");
+    let mut taken = 0;
+    while session.take_script_http().unwrap().is_some() {
+        taken += 1;
+    }
+    assert_eq!(taken, 32);
+}
+
+#[test]
 fn heap_pressure_while_completing_a_request_is_recovered_once() {
     let mut session = Session::new(
         br#"<script>
