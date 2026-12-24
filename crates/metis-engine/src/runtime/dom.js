@@ -2168,6 +2168,7 @@
   globalThis.DOMStringMap=DOMStringMap;
   globalThis.CustomElementRegistry=customs.CustomElementRegistry;defineProperty(globalThis,'customElements',{get:()=>customs.customElements,enumerable:true,configurable:true});
   globalThis.Image=Image;globalThis.Audio=Audio;globalThis.CanvasRenderingContext2D=canvas.CanvasRenderingContext2D;
+  globalThis.CanvasGradient=canvas.CanvasGradient;globalThis.CanvasPattern=canvas.CanvasPattern;globalThis.Path2D=canvas.Path2D;
   globalThis.Document=Document;globalThis.DocumentType=DocumentType;globalThis.DOMImplementation=DOMImplementation;
   globalThis.DOMParser=fragments.DOMParser;
   globalThis.CharacterData=CharacterData;globalThis.Text=Text;globalThis.CDATASection=CDATASection;globalThis.Comment=Comment;globalThis.ProcessingInstruction=ProcessingInstruction;

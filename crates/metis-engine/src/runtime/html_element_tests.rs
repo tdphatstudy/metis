@@ -300,6 +300,38 @@ fn canvas_color_sampling_draws_real_bounded_pixels() {
 }
 
 #[test]
+fn canvas_drawing_calls_a_page_makes_do_not_stop_it() {
+    verify(
+        "<canvas id='c' width='4' height='4'></canvas>",
+        r#"
+        const canvas=document.getElementById('c'),context=canvas.getContext('2d');
+        const sample=(x,y)=>Array.from(context.getImageData(x,y,1,1).data).join(',');
+        // A code or chart component: paths, text, pictures and gradients are accepted.
+        context.save();context.beginPath();context.moveTo(0,0);context.lineTo(4,4);context.arc(2,2,1,0,7);
+        context.fill(new Path2D('M0 0h1v1z'));context.stroke();context.clip();context.drawImage(canvas,0,0);
+        context.fillText('hi',0,0);context.lineWidth=3;context.font='20px serif';context.restore();
+        check(context.lineWidth===1 && context.font==='10px sans-serif','state restored');
+        check(context.measureText('abcd').width===22,'text has a width');
+        const gradient=context.createLinearGradient(0,0,1,1);gradient.addColorStop(0,'red');
+        context.fillStyle=gradient;check(context.fillStyle===gradient,'gradient kept');
+        context.fillRect(0,0,4,4);check(sample(0,0)==='0,0,0,0','a gradient is not drawn');
+        reject(()=>gradient.addColorStop(2,'red'),'IndexSizeError');
+        // Scale and translation move what is drawn.
+        context.fillStyle='#ff0000';context.translate(1,1);context.scale(2,2);context.fillRect(0,0,1,1);
+        check(sample(0,0)==='0,0,0,0' && sample(1,1)==='255,0,0,255' && sample(2,2)==='255,0,0,255' && sample(3,3)==='0,0,0,0','scaled rectangle');
+        context.resetTransform();context.clearRect(0,0,4,4);context.rotate(1);context.fillRect(0,0,4,4);
+        check(sample(2,2)==='0,0,0,0','a turned rectangle is not drawn');
+        const image=context.createImageData(1,1);image.data.set([1,2,3,255]);context.putImageData(image,3,0);
+        check(sample(3,0)==='1,2,3,255','image data is drawn');
+        check(canvas.toDataURL()==='data:,','never encoded');
+        for(let i=0;i<10000;i++)context.save();
+        reject(()=>context.createImageData(10000,10000),'QuotaExceededError');
+        reject(()=>CanvasRenderingContext2D.prototype.beginPath.call({}),'TypeError');
+        "#,
+    );
+}
+
+#[test]
 fn dataset_reflects_data_attributes_and_feeds_dom_selectors() {
     verify(
         "<div id='player' data-video-id='one'></div>",
