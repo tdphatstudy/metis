@@ -189,7 +189,7 @@ Tối đa 2 luồng viết code cùng lúc, mỗi luồng một git worktree. Kh
 **[x] 0.5 Bộ trang thật `tests/sites.toml` + `tests/live_sites.py`**
 - Mỗi trang ở mục 7: URL, chữ phải có, số link tối thiểu, thời gian tối đa, trạng thái mong đợi (`ok`, `login`, `blocked`). Chạy 3 trang song song, in bảng, không nằm trong CI chặn merge.
 
-**[ ] 0.6 Test chập chờn `tests/videos.py`** ("old pictures pile up in the terminal", đã trượt một lần trên Arch)
+**[x] 0.6 Test chập chờn `tests/videos.py`** ("old pictures pile up in the terminal", đã trượt một lần trên Arch)
 - Chạy 20 lần khi máy tải nặng để tái hiện, rồi sửa nguyên nhân. Không tăng thời gian chờ cho qua.
 
 **Cổng M0:** có bảng điểm ban đầu của mọi trang trong `docs/IMPLEMENTATION.md`, và đã chạy `--trace` cho 5 trang trắng, ghi lỗi console của từng trang.

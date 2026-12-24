@@ -133,6 +133,12 @@ oldreddit, reddit, shopee, stackoverflow, x.
 
 ## Open evidence since the alpha
 
+`tests/videos.py` "old pictures pile up" (task 0.6, 2026-12-25) was a test fault:
+it counted pictures while a new one was only half read. Under load it failed 2 of
+13 runs before the fix and 0 of 19 after it. A separate failure remains: the debug
+build can miss the Sixel rate of 3 pictures per second on a loaded machine (1 of
+20 runs).
+
 `--dump --trace` (tests/trace.py, console tests in `runtime/console_tests.rs`)
 first runs on 2026-12-25, Expanded mode. Causes are leads for milestone 5, not yet
 confirmed by a reduced test:
