@@ -109,6 +109,7 @@ impl Broker {
                             script_http: Vec::new(),
                             import_targets: Vec::new(),
                             commits: Vec::new(),
+                            storage: Default::default(),
                         },
                         Outcome::Download(response) => {
                             if !downloads_allowed {
@@ -279,6 +280,7 @@ impl Broker {
                     script_http: Vec::new(),
                     import_targets: Vec::new(),
                     commits: Vec::new(),
+                    storage: Default::default(),
                 };
                 let reply = self.follow_navigation(reply, width, height)?;
                 self.commits = reply.commits;

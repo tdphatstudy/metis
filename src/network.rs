@@ -1,6 +1,7 @@
 //! Network broker: workers never receive sockets or cookie/database access.
 mod document;
 pub use document::{Document, Load};
+pub(crate) mod auth;
 #[cfg(test)]
 mod dispatch_tests;
 mod exchange;
@@ -16,6 +17,7 @@ mod private_tests;
 mod recovery;
 mod render;
 mod script_http;
+pub(crate) mod site_data;
 mod subresources;
 mod transfer;
 use crate::{engine::Page, protocol::RenderRequest};
@@ -116,6 +118,7 @@ struct ScriptPost {
 struct Cached {
     history: history::DocumentHistory,
     status: reqwest::StatusCode,
+    challenge: Option<auth::Challenge>,
     request: RenderRequest,
     url: String,
     warnings: Vec<String>,
@@ -156,6 +159,8 @@ pub struct Broker {
     navigation: Option<crate::protocol::NavigationRequest>,
     commits: Vec<crate::protocol::NavigationCommit>,
     download: Option<reqwest::blocking::Response>,
+    site_data: site_data::SiteData,
+    logins: Arc<auth::Credentials>,
     chains: std::collections::BTreeMap<u64, (usize, std::time::Instant)>,
     resource_cache: crate::resource_cache::Cache,
     clients: exchange::Clients,
@@ -185,6 +190,7 @@ impl Broker {
         let db = Connection::open(profile.join("browser.sqlite"))?;
         db.busy_timeout(std::time::Duration::from_secs(2))?;
         db.execute_batch("CREATE TABLE IF NOT EXISTS cookie_store(id INTEGER PRIMARY KEY CHECK(id=1), data BLOB NOT NULL)")?;
+        site_data::initialize(&db)?;
         let data: Option<Vec<u8>> = db
             .query_row("SELECT data FROM cookie_store WHERE id=1", [], |r| r.get(0))
             .optional()?;
@@ -212,6 +218,8 @@ impl Broker {
             commits: Vec::new(),
             download: None,
             reader_next: false,
+            site_data: Default::default(),
+            logins: Default::default(),
             chains: Default::default(),
             resource_cache: crate::resource_cache::Cache::open(profile),
             clients: exchange::Clients::new()?,
@@ -228,6 +236,14 @@ impl Broker {
     }
     /// Only the broker knows the HTTP response code of the selected document.
     /// Resource failures and page-provided messages cannot change it.
+    /// Names and passwords the reader gave in this session, shared with the screens.
+    pub fn logins(&self) -> Arc<auth::Credentials> {
+        self.logins.clone()
+    }
+    /// The selected document is a server's request to sign in.
+    pub fn challenge(&self) -> Option<auth::Challenge> {
+        self.cache.get(&self.key)?.challenge.clone()
+    }
     pub fn document_error(&self) -> Option<reqwest::StatusCode> {
         let status = self.cache.get(&self.key)?.status;
         (status.is_client_error() || status.is_server_error()).then_some(status)
@@ -260,6 +276,7 @@ impl Broker {
         self.chains.remove(&id);
         self.cache.retain(|(tab, _), _| *tab != id);
         self.images.retain(|(tab, _), _| *tab != id);
+        self.site_data.close_tab(id);
         if self.active.as_ref().is_some_and(|(key, _)| key.0 == id) {
             self.suspend();
         }
@@ -326,12 +343,17 @@ impl Broker {
             .cache
             .get(&self.key)
             .context("Document is no longer cached; reload the page")?;
+        let address = cached.url.clone();
+        let csp = cached.request.csp.clone();
         let resumed = self.active.as_ref().is_none_or(|(key, _)| *key != self.key);
         if resumed {
             self.transfers.abandon();
             self.active = None;
-            let mut worker = crate::worker::Worker::spawn(&cached.request.limits)?;
-            worker.render(&cached.request)?;
+            let mut request = cached.request.clone();
+            request.storage = self.stored_data(&address, &csp);
+            let mut worker = crate::worker::Worker::spawn(&request.limits)?;
+            let started = worker.render_reply(&request)?;
+            self.record_storage(&address, &csp, &started.storage);
             self.active = Some((self.key, worker));
         }
         let toggled = match &command {
@@ -353,7 +375,13 @@ impl Broker {
             self.active = None;
         }
         let mut reply = result?;
+        let unsaved = self.record_storage(&address, &csp, &std::mem::take(&mut reply.storage));
+        let cached = self
+            .cache
+            .get(&self.key)
+            .context("Document is no longer cached; reload the page")?;
         if let Some(page) = &mut reply.page {
+            page.warnings.extend(unsaved);
             page.url = cached.url.clone();
             page.warnings.extend(cached.warnings.iter().cloned());
             page.validate()?;

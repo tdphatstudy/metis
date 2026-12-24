@@ -39,6 +39,7 @@ type BuildContext = (
     Option<(String, url::Url)>,
     Rc<modules::Shared>,
     Option<Warm>,
+    String,
 );
 
 /// Ticks that count as the page starting up: a framework renders its first screen in a handful of
@@ -117,6 +118,7 @@ impl rquickjs::loader::Loader for ModuleSet {
 pub struct DocumentSources<'a> {
     pub scripts: &'a BTreeMap<String, String>,
     pub styles: crate::css_import::Sources<'a>,
+    pub storage: &'a crate::protocol::StoredData,
 }
 
 struct ClassicScript<'a> {
@@ -238,6 +240,7 @@ impl Session {
                     raw: resources,
                     expanded: &BTreeMap::new(),
                 },
+                storage: &Default::default(),
             },
             base,
             headers,
@@ -453,7 +456,14 @@ impl Session {
             policy,
             limits,
             base,
-            (viewport.into(), timing, admitted_base, modules, warm),
+            (
+                viewport.into(),
+                timing,
+                admitted_base,
+                modules,
+                warm,
+                serde_json::to_string(sources.storage)?,
+            ),
         )
     }
 
@@ -464,7 +474,7 @@ impl Session {
         policy: crate::csp::Policy,
         limits: &crate::limits::Limits,
         document_url: &str,
-        (viewport, timing, admitted_base, modules, warm): BuildContext,
+        (viewport, timing, admitted_base, modules, warm, storage): BuildContext,
     ) -> Result<Self> {
         fn strip_handlers(node: &mut DomNode, policy: &crate::csp::Policy) {
             node.attrs.retain(|key, value| {
@@ -545,6 +555,7 @@ impl Session {
                     &admitted_base.as_ref().map(|(raw, url)| (raw, url.as_str())),
                 )?,
             )?;
+            ctx.globals().set("__metisStoredData", storage)?;
             let observer_multiplier = match (limits.mode, limits.javascript_memory_mb) {
                 (crate::limits::ResourceMode::Expanded, 128..) => 8,
                 (crate::limits::ResourceMode::Expanded, 64..) => 4,

@@ -192,7 +192,7 @@ fn template_rows_and_controls_do_not_leak_into_active_tables_or_forms() {
     );
     assert_eq!(page.forms.len(), 1);
     assert_eq!(
-        page.forms[0].params(),
+        page.forms[0].params(page.forms[0].button(None)),
         vec![
             ("actual".into(), "one".into()),
             ("pick".into(), "good".into())

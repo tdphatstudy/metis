@@ -4,6 +4,7 @@ fn cached() -> Cached {
     Cached {
         history: Default::default(),
         status: reqwest::StatusCode::OK,
+        challenge: None,
         request: RenderRequest {
             version: 1,
             html: String::new(),
@@ -17,6 +18,7 @@ fn cached() -> Cached {
             base_url: "https://document.invalid/dir/page?old=1#start".into(),
             csp: vec![],
             navigation_timing: None,
+            storage: Default::default(),
             limits: Default::default(),
         },
         url: "https://document.invalid/dir/page?old=1#start".into(),

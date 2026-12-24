@@ -17,6 +17,24 @@ impl Session {
             Ok(request)
         })
     }
+    /// What scripts changed in `localStorage` and `sessionStorage` since the last call.
+    pub fn take_storage(&self) -> Result<crate::protocol::StorageChanges> {
+        #[cfg(test)]
+        let _test_vm = isolate_test_vm();
+        self.reset_deadline();
+        self.context.with(|ctx| -> Result<_> {
+            let bridge = self.bridge.clone().restore(&ctx)?;
+            let take: rquickjs::Function = bridge.get("takeStorage")?;
+            let changes = take.call::<_, Option<String>>(());
+            if changes.is_err() {
+                ctx.catch();
+            }
+            Ok(changes?.map_or_else(
+                || Ok(Default::default()),
+                |text| serde_json::from_str(&text),
+            )?)
+        })
+    }
     pub fn commit_location(&mut self, parts: &crate::protocol::LocationParts) -> Result<()> {
         self.commit_navigation(parts, crate::protocol::NavigationKind::Assign)
     }

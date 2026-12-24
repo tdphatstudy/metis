@@ -66,9 +66,13 @@ pub struct Manager {
     pub handle: Handle,
 }
 impl Manager {
-    pub fn new(profile: &Path, cookies: Arc<crate::cookies::Jar>) -> Result<Self> {
+    pub fn new(
+        profile: &Path,
+        directory: PathBuf,
+        cookies: Arc<crate::cookies::Jar>,
+        logins: Arc<crate::network::auth::Credentials>,
+    ) -> Result<Self> {
         let database = profile.join("browser.sqlite");
-        let directory = profile.join("downloads");
         fs::create_dir_all(&directory)?;
         let metadata = fs::symlink_metadata(&directory)?;
         if metadata.file_type().is_symlink() || !metadata.is_dir() {
@@ -128,7 +132,14 @@ impl Manager {
             .spawn(move || {
                 let Ok(db) = connect(&database) else { return };
                 while let Ok(work) = receiver.recv() {
-                    let result = transfer(&db, &shared, &directory, &cookies, work.id, work.source);
+                    let result = transfer(
+                        &db,
+                        &shared,
+                        &directory,
+                        (&cookies, &logins),
+                        work.id,
+                        work.source,
+                    );
                     update(&db, &shared, work.id, |job| match result {
                         Ok(path) => {
                             job.state = "Completed".into();
@@ -212,6 +223,11 @@ impl Handle {
         self.enqueue(&url, Source::Prepared(response))
     }
     fn enqueue(&self, url: &str, source: Source) -> Result<i64> {
+        let policy = crate::admin::policy();
+        if policy.no_downloads {
+            bail!("Downloads are turned off by administrator policy");
+        }
+        policy.check(&url::Url::parse(url)?)?;
         if url.len() > 8192 {
             bail!("Download URL is too long");
         }
@@ -337,7 +353,7 @@ fn transfer(
     db: &Connection,
     shared: &Mutex<Shared>,
     directory: &Path,
-    cookies: &crate::cookies::Jar,
+    (cookies, logins): (&crate::cookies::Jar, &crate::network::auth::Credentials),
     id: i64,
     source: Source,
 ) -> Result<PathBuf> {
@@ -361,7 +377,8 @@ fn transfer(
             hint,
         } => {
             let jar = Arc::new(cookies.fork(initiator.as_deref(), true));
-            let response = crate::network::http_client()
+            let login = logins.get(&url::Url::parse(&url)?);
+            let request = crate::network::http_client()
                 .cookie_provider(jar)
                 .timeout(Duration::from_secs(5))
                 .redirect(reqwest::redirect::Policy::custom(|attempt| {
@@ -369,13 +386,20 @@ fn transfer(
                         || crate::network::http_url(attempt.url()).is_err()
                     {
                         attempt.error("Download redirect rejected")
+                    } else if let Err(error) = crate::admin::policy().check(attempt.url()) {
+                        attempt.error(error.to_string())
                     } else {
                         attempt.follow()
                     }
                 }))
                 .build()?
-                .get(url)
-                .send()?;
+                .get(url);
+            // The client drops the login when a redirect leaves the host or port.
+            let response = match login {
+                Some(login) => request.basic_auth(login.user, Some(login.password)),
+                None => request,
+            }
+            .send()?;
             (response, hint)
         }
     };

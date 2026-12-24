@@ -83,6 +83,7 @@ impl Broker {
             let jar = Arc::new(self.cookies.fork(Some(&cached.url), false));
             let redirect_policy = policy.clone();
             let redirect_document = document.clone();
+            let same_origin = document.origin() == target.origin();
             let result = Exchange::new(
                 self.clients.for_document(&document, true),
                 reqwest::Method::GET,
@@ -90,6 +91,7 @@ impl Broker {
                 std::time::Duration::from_secs(10),
             )
             .cookies(jar)
+            .logins(self.logins_for(same_origin))
             .follow(move |next| {
                 if http_url(next).is_err()
                     || !redirect_policy.image(next)
@@ -104,6 +106,14 @@ impl Broker {
             read_image(result?.response.error_for_status()?, None)?
         };
         self.remember_image(bytes, address.into(), columns, rows)
+    }
+    /// A picture on another origin never causes that origin's login to be sent.
+    fn logins_for(&self, same_origin: bool) -> Arc<auth::Credentials> {
+        if same_origin {
+            self.logins.clone()
+        } else {
+            Arc::default()
+        }
     }
     pub fn preview_video(
         &mut self,
@@ -127,6 +137,7 @@ impl Broker {
         }
         let redirects = policy.clone();
         let redirect_document = document.clone();
+        let same_origin = document.origin() == target.origin();
         let jar = Arc::new(self.cookies.fork(Some(&cached.url), false));
         let result = Exchange::new(
             self.clients.for_document(&document, true),
@@ -135,6 +146,7 @@ impl Broker {
             std::time::Duration::from_secs(10),
         )
         .cookies(jar)
+        .logins(self.logins_for(same_origin))
         .follow(move |next| {
             if http_url(next).is_err()
                 || !redirects.media(next)

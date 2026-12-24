@@ -87,7 +87,7 @@ try:
             # Any other key withdraws the confirmation.
             session.send(b'\x1b[A\x1b[B'); session.wait_until(lambda: 'Enter confirms' not in session.screen_text(), label='withdrawn')
             session.send(b'\r'); session.wait_for('Enter confirms')
-            session.send(b'\r'); session.wait_for('Cookies cleared')
+            session.send(b'\r'); session.wait_for('Cookies and site data cleared')
             session.send(b'\x1b')
             release.set()
             session.wait_for('Late response delivered')

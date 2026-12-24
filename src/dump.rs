@@ -1,29 +1,28 @@
 //! `metis --dump URL`: the same broker, sandbox and layout as the browser, printed once.
 //! Nothing is kept: cookies and caches go to a directory that is removed afterwards.
 use crate::{limits::ResourceMode, network};
-use anyhow::{bail, Context, Result};
-use std::{io::Write, os::unix::fs::DirBuilderExt, path::PathBuf};
+use anyhow::{bail, Result};
+use std::{io::Write, path::PathBuf};
 
-struct Scratch(PathBuf);
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
+/// A signal does not unwind, so it has to take the directory along itself.
+fn end_on_signal(dir: PathBuf) -> Result<()> {
+    crate::signals::install()?;
+    std::thread::spawn(move || loop {
+        if let Some(signal) = crate::signals::received() {
+            let _ = std::fs::remove_dir_all(&dir);
+            std::process::exit(128 + signal);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    });
+    Ok(())
 }
 
 pub fn run(address: &str, width: usize, mode: Option<ResourceMode>) -> Result<()> {
     let url = crate::normalize_address(address)?;
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)?
-        .as_nanos();
-    let dir = std::env::temp_dir().join(format!("metis-dump-{}-{stamp}", std::process::id()));
-    std::fs::DirBuilder::new()
-        .mode(0o700)
-        .create(&dir)
-        .context("Cannot create a temporary directory")?;
-    let scratch = Scratch(dir);
+    let scratch = crate::scratch::Scratch::new("dump")?;
+    end_on_signal(scratch.path().to_owned())?;
     let limits = crate::limits::Limits::for_mode(mode.unwrap_or_default());
-    let mut broker = network::Broker::new(&scratch.0, limits)?;
+    let mut broker = network::Broker::new(scratch.path(), limits)?;
     broker.select((1, 1));
     let outcome = match broker.begin_load(&url, width, 24, None, None, None)? {
         network::Load::Fetch(transfer) => {

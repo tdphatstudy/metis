@@ -316,7 +316,7 @@ def main():
             # Help opens from F1 and from ?, scrolls and closes without leaving the page.
             session.send(b'\x1bOP')
             session.wait_for('Metis keys')
-            assert 'Ctrl+D/U' in session.screen_text()
+            session.wait_for('Ctrl+D/U')
             session.send(b'\x1b')
             session.wait_until(lambda: 'Metis keys' not in session.screen_text(), 10, 'help closed')
             session.send(b'?')
@@ -448,8 +448,8 @@ def main():
             # The mouse can be switched off, and the choice is saved with the profile.
             session.send(b's')
             session.wait_for('Settings')
-            session.send(b'j' * 9 + b'\r')
-            session.wait_for('Mouse: false')
+            session.send(b'j' * 10 + b'\r')
+            session.wait_for('Mouse: off')
             assert b'\x1b[?1000l' in session.output, 'mouse reporting is released'
             config = next(Path(data).rglob('config.toml'))
             assert tomllib.loads(config.read_text())['mouse'] is False

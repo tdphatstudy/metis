@@ -38,6 +38,7 @@ fn serialized_document_cannot_raise_trusted_worker_capacity() {
         base_url: "https://fixture.invalid/".into(),
         csp: vec![],
         navigation_timing: None,
+        storage: Default::default(),
         limits: Limits::expanded(),
     };
     let serialized = serde_json::to_vec(&request).unwrap();
@@ -61,6 +62,7 @@ fn failed_script_initialization_reports_bounded_cause_and_keeps_original_html() 
         base_url: "https://fixture.invalid/".into(),
         csp: vec![],
         navigation_timing: None,
+        storage: Default::default(),
         limits: crate::limits::Limits {
             javascript_timeout_ms: 10,
             ..Default::default()
@@ -96,7 +98,7 @@ fn idle_timer_and_message_queues_publish_their_final_pending_state_without_dom_c
             reader: false,
             script_sources: Default::default(),
             style_imports: Default::default(),
-            resources: Default::default(),base_url:"https://fixture.invalid/".into(),navigation_timing:None,csp:vec![],limits:Default::default(),
+            resources: Default::default(),base_url:"https://fixture.invalid/".into(),navigation_timing:None,storage:Default::default(),csp:vec![],limits:Default::default(),
         };
         let mut document=Document::new(request).unwrap();
         let first=document.page(80,false).unwrap().unwrap();
@@ -121,6 +123,7 @@ fn reflow_document(html: &str, javascript: bool) -> Document {
         resources: Default::default(),
         base_url: "https://fixture.invalid/".into(),
         navigation_timing: None,
+        storage: Default::default(),
         csp: vec![],
         limits: Default::default(),
     })
@@ -460,6 +463,7 @@ fn heavy_changing_pages_are_throttled_but_light_ones_are_not() {
         resources: Default::default(),
         base_url: "https://fixture.invalid/".into(),
         navigation_timing: None,
+        storage: Default::default(),
         csp: vec![],
         limits: Default::default(),
     };

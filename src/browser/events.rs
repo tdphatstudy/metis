@@ -8,7 +8,7 @@ impl<'a> App<'a> {
         } else if self.tabs.list[self.tabs.active].url.is_empty()
             && self.tabs.list[self.tabs.active].page.title == "Metis home"
         {
-            self.tabs.list[self.tabs.active].set_page(crate::chrome::home(self.profile));
+            self.tabs.list[self.tabs.active].set_page(home_page(self.db, self.profile));
             self.tabs.list[self.tabs.active].scroll = 0;
             self.tabs.list[self.tabs.active].horizontal = 0;
         }
@@ -18,7 +18,12 @@ impl<'a> App<'a> {
     pub(super) fn on_paste(&mut self, text: &str) -> Result<Flow> {
         if matches!(
             self.mode,
-            Mode::Address | Mode::Find | Mode::SettingValue | Mode::Hints | Mode::Rename
+            Mode::Address
+                | Mode::Find
+                | Mode::SettingValue
+                | Mode::Hints
+                | Mode::Rename
+                | Mode::ImportBookmarks
         ) {
             if self.mode == Mode::Address {
                 if std::mem::take(&mut self.field.selected) {
@@ -33,6 +38,10 @@ impl<'a> App<'a> {
         } else if self.mode == Mode::Control {
             if let Some(control) = &mut self.control {
                 control.paste(text);
+            }
+        } else if self.mode == Mode::SignIn {
+            if let Some(form) = &mut self.sign_in {
+                form.paste(text);
             }
         } else if self.mode == Mode::Form {
             self.editor.paste(text);
@@ -223,8 +232,7 @@ impl<'a> App<'a> {
             return Ok(Flow::Next);
         }
         if k.key.code == KeyCode::F(2) {
-            self.mode = Mode::Settings;
-            self.config.row = 0;
+            self.open_settings();
             return Ok(Flow::Next);
         }
         if k.ctrl && k.key.code == KeyCode::Char('l') {
@@ -245,7 +253,8 @@ impl<'a> App<'a> {
                 );
                 return Ok(Flow::Next);
             }
-            let new_tab = Tab::home(self.tabs.next_id, self.profile);
+            let mut new_tab = Tab::home(self.tabs.next_id, self.profile);
+            new_tab.set_page(home_page(self.db, self.profile));
             self.status.clear();
             if !activate_tab(&self.net.tx, &new_tab, None, &mut self.status) {
                 return Ok(Flow::Next);
@@ -271,7 +280,8 @@ impl<'a> App<'a> {
             };
             self.status.clear();
             if self.tabs.list.len() == 1 {
-                let new_tab = Tab::home(self.tabs.next_id, self.profile);
+                let mut new_tab = Tab::home(self.tabs.next_id, self.profile);
+                new_tab.set_page(home_page(self.db, self.profile));
                 if !activate_tab(&self.net.tx, &new_tab, closed, &mut self.status) {
                     return Ok(Flow::Next);
                 }
@@ -311,8 +321,23 @@ impl<'a> App<'a> {
             self.open_palette();
             return Ok(Flow::Next);
         }
-        if k.key.code == KeyCode::F(6) || (k.ctrl && k.key.code == KeyCode::Tab) {
-            let next = if k.key.modifiers.contains(KeyModifiers::SHIFT) {
+        // Alt+9 is the last tab, however many there are.
+        let numbered = match k.key.code {
+            KeyCode::Char('9') if k.alt => Some(self.tabs.list.len() - 1),
+            KeyCode::Char(c @ '1'..='8') if k.alt => Some(c as usize - '1' as usize),
+            _ => None,
+        };
+        if numbered.is_some_and(|index| index >= self.tabs.list.len()) {
+            self.status = "No tab with that number".into();
+            return Ok(Flow::Next);
+        }
+        if numbered.is_some()
+            || k.key.code == KeyCode::F(6)
+            || (k.ctrl && k.key.code == KeyCode::Tab)
+        {
+            let next = if let Some(index) = numbered {
+                index
+            } else if k.key.modifiers.contains(KeyModifiers::SHIFT) {
                 (self.tabs.active + self.tabs.list.len() - 1) % self.tabs.list.len()
             } else {
                 (self.tabs.active + 1) % self.tabs.list.len()

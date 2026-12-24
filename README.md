@@ -71,6 +71,43 @@ Keys: `?` or F1 shows every key. `Ctrl+L`, `o` or a click on the address box edi
 
 Press `]` or `[` to jump between visible headings, including headings in tables. `Y` sends the rendered page text to the terminal clipboard over OSC 52, up to 48 KiB. Clipboard access depends on terminal settings. `y` copies the address. `R` switches between the full page and a reader view of the visible `main` landmark or single article, without navigation, sidebars and fixed overlays; pages with neither keep the full view. Back, forward and reload return in the view the page was left in; a newly entered address starts with the full page. If the landmark disappears, for example after a resize, the full page is shown with a status message and the reader view returns when the landmark does.
 
+### Language, per-site budget and crashes
+
+Settings (`s`) switches menus and messages between English and Vietnamese. Messages that carry details, such as network errors, stay in English. `X` renders the current site with the Expanded budget from then on (`expanded_sites` in the profile's `config.toml`) and reloads it; `X` again undoes it. If the renderer dies while loading a page with scripts, Metis loads it once more without them and says why under F8.
+
+Keys typed while a page is still loading are dropped together: after the first ignored character the rest of the word is ignored too.
+
+### Private sessions
+
+`metis --private`, or `p` in the profile picker, browses with an empty throwaway profile. History, cookies, site data, cache and settings go to a temporary directory that is removed when Metis ends; only a crash of the machine or `kill -9` can leave it behind. Files you download or save stay in `~/.local/share/metis-private-downloads`.
+
+### Signing in, bookmarks and search keywords
+
+- A site that asks for HTTP Basic authentication opens a name and password form. The answer is kept in memory for that site only.
+- `W` writes all bookmarks to `bookmarks.html` in the profile's download directory, in the format other browsers import. `I` adds the links of such a file; the sandboxed renderer reads it.
+- `c` copies the selected link's address. Alt+1 to Alt+8 go to a tab, Alt+9 to the last one. `Not secure` marks pages loaded over plain HTTP.
+- Settings can clear cookies with stored site data, or the browsing history.
+- A search keyword sends the words after it to a search of its own: with the lines below, `w rust` searches Wikipedia.
+
+```toml
+# ~/.config/metis/profiles/NAME/config.toml
+[search_keywords]
+w = "https://en.wikipedia.org/w/index.php?search={query}"
+```
+
+### Administrator policy
+
+`/etc/metis/policy.toml` restricts every profile on a machine: `allowed_hosts`, `blocked_hosts`, and `javascript`, `downloads`, `search_suggestions`, `external_player` set to `false`. `METIS_POLICY` may name one more file, which can only add restrictions. A policy that cannot be read stops Metis. See [the man page](docs/metis.1).
+
+### Debian package
+
+```sh
+cargo build --release --locked
+python3 scripts/deb.py --binary target/release/metis
+```
+
+Build the binary on the oldest release you support (see [release instructions](docs/RELEASE.md)); the package declares glibc 2.36 or newer.
+
 ### Own keys
 
 A profile can map a typed character to another command in reading mode. Text fields are not affected.
@@ -109,7 +146,7 @@ The usual `http_proxy`, `https_proxy`, `all_proxy` and `no_proxy` variables are 
 - Per-profile TOML settings and TUI editor for homepage, search, theme, ASCII borders and JavaScript. Config lives in `$XDG_CONFIG_HOME/metis/profiles/NAME/config.toml` (or `~/.config/metis/profiles/NAME/config.toml`).
 - Bubblewrap namespaces with no host home directory or network visible to the renderer. Rendering refuses to proceed if sandbox launch fails.
 - Profile-separated SQLite history/bookmarks/cookies and process locks. Persistent cookies survive restart; session cookies stay in memory. Cookie policy enforces public suffix rejection, Secure prefixes and schemeful SameSite context.
-- Same-origin URL-encoded GET/POST forms via a TUI editor: text/password inputs, hidden tokens, checkboxes/radio and single selects. Enter a form link or press `f`; fields marked `*` are required. Password values are masked.
+- Same-origin URL-encoded GET/POST forms via a TUI editor: text/password inputs, hidden tokens, checkboxes/radio and single selects. Enter a form link or press `f`; fields marked `*` are required, and each submit button has its own row. Password values are masked.
 
 ## Web platform and limits
 

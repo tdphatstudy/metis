@@ -17,8 +17,9 @@ pub enum Load {
 
 pub struct Transfer {
     exchange: Exchange,
-    page_bytes: usize,
-    mode: crate::limits::ResourceMode,
+    logins: Arc<super::auth::Credentials>,
+    /// The session's budget; the address that finally answers may be given a larger one.
+    limits: crate::limits::Limits,
     script_navigation: bool,
     downloads_allowed: bool,
 }
@@ -36,6 +37,7 @@ pub struct Text {
     pub(super) headers: Vec<String>,
     pub(super) final_url: Url,
     pub(super) status: reqwest::StatusCode,
+    pub(super) challenge: Option<super::auth::Challenge>,
     pub(super) redirected: bool,
     pub(super) navigation_start: Instant,
     pub(super) time_origin_ms: Option<u64>,
@@ -54,6 +56,7 @@ impl Broker {
     ) -> Result<Transfer> {
         let mut url = url::Url::parse(address)?;
         http_url(&url)?;
+        crate::admin::policy().check(&url)?;
         let form_origin = if let Some(form) = &submission {
             let source = url::Url::parse(&form.source)?;
             if let Some(cached) = self
@@ -118,6 +121,7 @@ impl Broker {
         };
         let mut exchange = Exchange::new(&self.clients.site, method, url, timeout)
             .cookies(Arc::new(jar))
+            .logins(self.logins.clone())
             .header(
                 reqwest::header::ACCEPT,
                 "text/html,application/xhtml+xml,*/*;q=0.8",
@@ -146,10 +150,10 @@ impl Broker {
         });
         Ok(Transfer {
             exchange,
-            page_bytes: self.limits.page_bytes,
-            mode: self.limits.mode,
+            logins: self.logins.clone(),
+            limits: self.limits.clone(),
             script_navigation,
-            downloads_allowed,
+            downloads_allowed: downloads_allowed && !crate::admin::policy().no_downloads,
         })
     }
 }
@@ -176,6 +180,7 @@ impl Transfer {
         } = self.exchange.send()?;
         let response_start_ms = elapsed_ms();
         let status = response.status();
+        let challenge = self.logins.challenge(&response);
         if response
             .headers()
             .get("content-disposition")
@@ -225,6 +230,7 @@ impl Transfer {
         if !content_type.is_empty()
             && !content_type.starts_with("text/")
             && !content_type.starts_with("application/xhtml+xml")
+            && challenge.is_none()
         {
             if !self.downloads_allowed {
                 bail!("Downloads blocked by page sandbox policy");
@@ -233,13 +239,15 @@ impl Transfer {
         }
         let mime = content_type.split(';').next().unwrap_or("").trim();
         let is_html = matches!(mime, "text/html" | "application/xhtml+xml");
-        let html =
-            read_active(response, self.page_bytes, &mut 0, None, cancelled).with_context(|| {
+        let limits = crate::admin::limits_for(&final_url, &self.limits);
+        let html = read_active(response, limits.page_bytes, &mut 0, None, cancelled).with_context(
+            || {
                 format!(
                     "Document read failed ({} byte limit, {} mode)",
-                    self.page_bytes, self.mode
+                    limits.page_bytes, limits.mode
                 )
-            })?;
+            },
+        )?;
         let response_end_ms = elapsed_ms();
         Ok(Document::Text(Box::new(Text {
             html,
@@ -247,6 +255,7 @@ impl Transfer {
             headers,
             final_url,
             status,
+            challenge,
             redirected,
             navigation_start,
             time_origin_ms,

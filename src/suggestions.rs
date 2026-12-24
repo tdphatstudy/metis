@@ -100,6 +100,11 @@ fn fetch(template: &str, query: &str) -> Result<Vec<String>> {
     let origin = endpoint(template)?.origin();
     let encoded: String = url::form_urlencoded::byte_serialize(query.as_bytes()).collect();
     let url = url::Url::parse(&template.replace("{query}", &encoded))?;
+    let policy = crate::admin::policy();
+    if policy.no_suggestions {
+        bail!("Search suggestions are turned off by administrator policy");
+    }
+    policy.check(&url)?;
     let client = crate::network::http_client()
         .timeout(Duration::from_millis(1500))
         .redirect(reqwest::redirect::Policy::custom(move |attempt| {

@@ -38,6 +38,7 @@ impl Broker {
             headers,
             final_url,
             status,
+            challenge,
             redirected,
             navigation_start,
             time_origin_ms,
@@ -55,6 +56,8 @@ impl Broker {
                     .replace('>', "&gt;")
             )
         };
+        let javascript = javascript && !crate::admin::policy().no_javascript;
+        let limits = crate::admin::limits_for(&final_url, &self.limits);
         let mut request = RenderRequest {
             version: 1,
             html,
@@ -66,10 +69,11 @@ impl Broker {
             script_sources: Default::default(),
             style_imports: Default::default(),
             resources: Default::default(),
-            limits: self.limits.clone(),
+            limits: limits.clone(),
             base_url: final_url.to_string(),
             csp: headers.clone(),
             navigation_timing: None,
+            storage: Default::default(),
         };
         // MIME admission and the bounded document read above preserve the old
         // realm for rejected targets, attachments and failed network reads.
@@ -85,12 +89,12 @@ impl Broker {
         // so only the compiling, which waits for the worker, runs on another thread.
         let prewarm = (javascript
             && is_html
-            && self.limits.mode == crate::limits::ResourceMode::Standard
+            && limits.mode == crate::limits::ResourceMode::Standard
             && crate::worker::may_run_script(&request.html))
-        .then(|| crate::worker::Worker::spawn(&self.limits).ok())
+        .then(|| crate::worker::Worker::spawn(&limits).ok())
         .flatten()
         .map(|mut worker| {
-            let limits = self.limits.clone();
+            let limits = limits.clone();
             std::thread::spawn(move || -> Result<crate::worker::Worker> {
                 worker.prepare(&limits)?;
                 Ok(worker)
@@ -112,11 +116,7 @@ impl Broker {
         if status.is_client_error() || status.is_server_error() {
             warnings.push(format!("HTTP {}", status.as_u16()));
         }
-        let mut resources: Vec<_> = page
-            .resources
-            .iter()
-            .take(self.limits.resource_count)
-            .collect();
+        let mut resources: Vec<_> = page.resources.iter().take(limits.resource_count).collect();
         let document_origin = final_url.origin().ascii_serialization();
         if javascript {
             // Under the shared byte ceiling, a large stylesheet must not starve
@@ -127,17 +127,18 @@ impl Broker {
         // Plan sequentially so policy decisions and warnings keep their order,
         // then download the admitted resources concurrently.
         let plan = subresources::plan(&resources, javascript, &resource_base, &policy, &final_url);
-        let resource_bytes = self.limits.resource_bytes;
+        let resource_bytes = limits.resource_bytes;
         let env = subresources::FetchEnv {
             start,
             cache: &self.resource_cache,
             clients: &self.clients,
             cookies: &page_cookies,
+            logins: &self.logins,
             document: &final_url,
             document_origin: &document_origin,
             allowed_origin: &allowed_origin,
             resource_bytes,
-            limit_mode: self.limits.mode,
+            limit_mode: limits.mode,
         };
         // Stylesheets are small and block first paint; scripts start after them.
         let outputs = subresources::download_all(&env, &resources, &plan.jobs);
@@ -203,7 +204,28 @@ impl Broker {
                 script_start_ms: elapsed_ms(),
             });
         }
-        let mut reply = worker.render_reply(&request)?;
+        if request.javascript {
+            request.storage = self.stored_data(final_url.as_str(), &request.csp);
+        }
+        let mut reply = match worker.render_reply(&request) {
+            Ok(reply) => reply,
+            // A renderer that died on a script-heavy page still owes the reader the text.
+            // One more attempt in a fresh sandbox, without scripts.
+            Err(error) if worker.crashed() && request.javascript => {
+                drop(worker);
+                request.javascript = false;
+                worker = crate::worker::Worker::spawn(&request.limits)?;
+                let Ok(reply) = worker.render_reply(&request) else {
+                    return Err(error);
+                };
+                warnings.push(format!("Scripts turned off for this page. {error:#}"));
+                reply
+            }
+            Err(error) => return Err(error),
+        };
+        // Read again from the store when this document is rebuilt.
+        request.storage = Default::default();
+        warnings.extend(self.record_storage(final_url.as_str(), &request.csp, &reply.storage));
         self.navigation = reply.navigation.take();
         page = reply.page.context("Missing rendered page")?;
         // Meta policies inserted by initial scripts must also constrain broker fetches.
@@ -224,6 +246,7 @@ impl Broker {
             Cached {
                 history: Default::default(),
                 status,
+                challenge,
                 request,
                 url: final_url.to_string(),
                 warnings: warnings.clone(),

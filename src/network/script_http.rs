@@ -102,6 +102,7 @@ struct Job {
     origin: url::Origin,
     client: reqwest::blocking::Client,
     jar: Option<Arc<crate::cookies::Jar>>,
+    logins: Arc<super::auth::Credentials>,
     policy: crate::csp::Policy,
     cors: bool,
     embedding: bool,
@@ -309,6 +310,7 @@ impl Broker {
         Ok(Job {
             client: self.clients.for_document(&document, credentials).clone(),
             jar: credentials.then(|| Arc::new(self.cookies.fork(Some(&cached.url), false))),
+            logins: self.logins.clone(),
             cors: cross_origin && !embedding,
             embedding,
             request,
@@ -369,7 +371,7 @@ impl Job {
             exchange = exchange.body(body);
         }
         if let Some(jar) = &self.jar {
-            exchange = exchange.cookies(jar.clone());
+            exchange = exchange.cookies(jar.clone()).logins(self.logins.clone());
         }
         let follows = target_origin == self.origin && !loading_script && !self.request.media_probe;
         let (policy, allowed) = (self.policy.clone(), self.origin.clone());

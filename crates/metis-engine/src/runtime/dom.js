@@ -4,6 +4,7 @@
   const computedStyleFactory=globalThis.__metisComputedStyleFactory;delete globalThis.__metisComputedStyleFactory;
   const styleAttributesAllowed=globalThis.__metisStyleAttributesAllowed;delete globalThis.__metisStyleAttributesAllowed;
   const installStorage=globalThis.__metisStorage;delete globalThis.__metisStorage;
+  const storedData=JSON.parse(globalThis.__metisStoredData);delete globalThis.__metisStoredData;
   const fetchFactory=globalThis.__metisFetchFactory;delete globalThis.__metisFetchFactory;
   const styleSheetFactory=globalThis.__metisStyleSheetFactory;delete globalThis.__metisStyleSheetFactory;
   const blobFactory=globalThis.__metisBlobFactory;delete globalThis.__metisBlobFactory;
@@ -2115,7 +2116,7 @@
     frameWindows.set(frame,view);
     return view;
   }
-  installStorage({PrivateMap,PrivateWeakMap,domString,DOMException});
+  const storage=installStorage({PrivateMap,PrivateWeakMap,domString,DOMException,initial:storedData});
   globalThis.requestAnimationFrame=scheduling.requestAnimationFrame;
   globalThis.cancelAnimationFrame=scheduling.cancelAnimationFrame;
   globalThis.queueMicrotask=scheduling.queueMicrotask;
@@ -2337,6 +2338,7 @@
       events.dispatchTrusted(node,new Event(type));
     },
     completeScriptHttp(encoded){const result=JSON.parse(encoded);if(!completeMediaProbe(result))xhr.complete(result);},
+    takeStorage(){const changes=storage.take();return changes===null?null:stringify(changes);},
     takeNavigation(){return stringify(sessionHistory.takeNavigation() ?? locations.takeNavigation());},
     addFrameRealm(view){spareFrames[spareFrameCount++]=view;},
     commitLocation(encoded,kind){sessionHistory.commit(JSON.parse(encoded),JSON.parse(kind));},
@@ -2355,11 +2357,14 @@
     event(id,type,value){
       const node=nodeById(id);if(!node)throw new Error('Unknown event target');
       xhr.activate();
-      if(value!==null && value!==undefined)node.value=value;
+      const given=value!==null && value!==undefined;
+      // A submit names the button that caused it, not a value.
+      const submitter=type==='submit' && given?nodeById(Number(value))??null:null;
+      if(given && type!=='submit')node.value=value;
       if(type==='click' && focusable(node))changeFocus(node);
       const event=type==='click'
         ? new MouseEvent(type,{bubbles:true,cancelable:true,composed:true,view:globalThis,detail:0})
-        : type==='submit' ? new SubmitEvent(type,{bubbles:true,cancelable:true})
+        : type==='submit' ? new SubmitEvent(type,{bubbles:true,cancelable:true,submitter})
         : new Event(type,{bubbles:true});
       const allowed=events.dispatchTrusted(node,event);
       if(allowed && type==='click' && isHTML(node,'summary'))activate(node,node);

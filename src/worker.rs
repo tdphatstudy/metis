@@ -23,8 +23,34 @@ pub struct Worker {
     sequence: u64,
     timeout: Duration,
     healthy: bool,
+    crashed: bool,
     mode: crate::limits::ResourceMode,
 }
+
+const STREAM_CLOSED: &str = "Renderer closed IPC stream";
+
+/// What ended the renderer, in words the reader can act on. The sandbox launcher reports a
+/// signal that ended the renderer inside it as 128 plus the signal number.
+fn crash_cause(status: std::process::ExitStatus) -> String {
+    use std::os::unix::process::ExitStatusExt;
+    let signal = status
+        .signal()
+        .or_else(|| status.code().and_then(|code| code.checked_sub(128)))
+        .filter(|signal| *signal > 0);
+    let cause = match signal {
+        Some(libc::SIGABRT) | Some(libc::SIGSEGV) | Some(libc::SIGBUS) => {
+            "it ran out of memory or stack".to_owned()
+        }
+        Some(libc::SIGKILL) | Some(libc::SIGXCPU) => {
+            "it used up its CPU time or the system stopped it".to_owned()
+        }
+        Some(libc::SIGSYS) => "the sandbox blocked a system call".to_owned(),
+        Some(signal) => format!("signal {signal}"),
+        None => format!("exit code {}", status.code().unwrap_or(-1)),
+    };
+    format!("The page renderer stopped: {cause}. Press r to reload, or E for Expanded mode")
+}
+
 impl Worker {
     pub fn spawn(limits: &crate::limits::Limits) -> Result<Self> {
         limits.validate()?;
@@ -46,7 +72,7 @@ impl Worker {
             let mut reader = BufReader::new(stdout);
             loop {
                 let result = protocol::frame(&mut reader, engine::MAX_OUTPUT)
-                    .and_then(|frame| frame.context("Renderer closed IPC stream"))
+                    .and_then(|frame| frame.context(STREAM_CLOSED))
                     .and_then(|data| {
                         serde_json::from_slice::<Reply>(&data).context("Invalid renderer reply")
                     });
@@ -69,6 +95,7 @@ impl Worker {
             sequence: 0,
             timeout: Duration::from_millis(limits.worker_timeout_ms),
             healthy: true,
+            crashed: false,
             mode: limits.mode,
         })
     }
@@ -189,10 +216,37 @@ impl Worker {
         })();
         if result.is_err() && !recoverable {
             self.healthy = false;
+            let ended = self.ended_by_itself();
             let _ = self.child.kill();
             let _ = self.child.wait();
+            // Only a lost stream is a crash; a refused reply already says why.
+            if let Some(status) = ended {
+                if result
+                    .as_ref()
+                    .is_err_and(|error| format!("{error:#}").contains(STREAM_CLOSED))
+                {
+                    self.crashed = true;
+                    return result.context(crash_cause(status));
+                }
+            }
         }
         result
+    }
+    /// The exit status of a renderer that stopped without being told to.
+    fn ended_by_itself(&mut self) -> Option<std::process::ExitStatus> {
+        // The pipe closes a moment before the process can be reaped.
+        for _ in 0..50 {
+            match self.child.try_wait() {
+                Ok(Some(status)) => return Some(status),
+                Ok(None) => std::thread::sleep(Duration::from_millis(2)),
+                Err(_) => break,
+            }
+        }
+        None
+    }
+    /// True once the renderer process has died on its own.
+    pub fn crashed(&self) -> bool {
+        self.crashed
     }
     pub fn render(&mut self, request: &RenderRequest) -> Result<Page> {
         self.render_reply(request)?
@@ -304,6 +358,7 @@ impl Document {
                         raw: &request.resources,
                         expanded: &expanded,
                     },
+                    storage: &request.storage,
                 },
                 &request.base_url,
                 &request.csp,
@@ -687,6 +742,7 @@ pub fn run(memory_mb: usize, mode: crate::limits::ResourceMode) -> Result<()> {
                 Command::Fields {
                     fields,
                     submit,
+                    submitter,
                     width,
                 } => {
                     if fields.len() > 256
@@ -694,7 +750,10 @@ pub fn run(memory_mb: usize, mode: crate::limits::ResourceMode) -> Result<()> {
                             .iter()
                             .any(|f| f.target > engine::MAX_NODES || f.value.len() > 65_536)
                         || fields.iter().map(|f| f.value.len()).sum::<usize>() > 65_536
-                        || submit.is_some_and(|id| id > engine::MAX_NODES)
+                        || [submit, submitter]
+                            .iter()
+                            .flatten()
+                            .any(|id| *id > engine::MAX_NODES)
                     {
                         bail!("Invalid form event batch");
                     }
@@ -708,7 +767,11 @@ pub fn run(memory_mb: usize, mode: crate::limits::ResourceMode) -> Result<()> {
                             }
                         }
                         if let Some(target) = submit {
-                            prevented = vm.event(target, "submit", None)?;
+                            prevented = vm.event(
+                                target,
+                                "submit",
+                                submitter.map(|id| id.to_string()).as_deref(),
+                            )?;
                         }
                     }
                     Ok((doc.page(width, false)?, prevented))
@@ -779,6 +842,13 @@ pub fn run(memory_mb: usize, mode: crate::limits::ResourceMode) -> Result<()> {
         } else {
             None
         };
+        // An error reply carries nothing, so changes made before it wait for the next one.
+        let storage = document
+            .as_ref()
+            .filter(|_| result.is_ok() && !clock_update)
+            .and_then(|doc| doc.vm.as_ref())
+            .and_then(|vm| vm.take_storage().ok())
+            .unwrap_or_default();
         let reply = match result {
             Ok((page, prevented)) => Reply {
                 id: envelope.id,
@@ -786,6 +856,7 @@ pub fn run(memory_mb: usize, mode: crate::limits::ResourceMode) -> Result<()> {
                 script_http,
                 import_targets,
                 commits: Vec::new(),
+                storage,
                 page,
                 frame: output_frame,
                 prevented,
@@ -797,6 +868,7 @@ pub fn run(memory_mb: usize, mode: crate::limits::ResourceMode) -> Result<()> {
                 script_http: Vec::new(),
                 import_targets: Vec::new(),
                 commits: Vec::new(),
+                storage: Default::default(),
                 page: None,
                 frame: None,
                 prevented: true,
@@ -884,4 +956,22 @@ fn failure_message(operation: &str, error: &anyhow::Error) -> String {
         causes.join(" <- ")
     };
     format!("Document operation failed or exceeded its limits ({operation}: {detail})")
+}
+
+#[cfg(test)]
+mod crash_tests {
+    use super::*;
+    use std::os::unix::process::ExitStatusExt;
+
+    #[test]
+    fn a_dead_renderer_says_what_ended_it() {
+        let status = |raw| crash_cause(std::process::ExitStatus::from_raw(raw));
+        // A direct signal and the launcher's 128 + signal exit code read the same.
+        for raw in [libc::SIGABRT, (128 + libc::SIGABRT) << 8] {
+            assert!(status(raw).contains("out of memory"), "{}", status(raw));
+        }
+        assert!(status(libc::SIGKILL).contains("CPU time"));
+        assert!(status(libc::SIGSYS).contains("sandbox blocked"));
+        assert!(status(3 << 8).contains("exit code 3"));
+    }
 }

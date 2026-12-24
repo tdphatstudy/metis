@@ -1,9 +1,11 @@
 mod app;
+mod bookmarks;
 mod browse;
 mod control;
 mod draw;
 mod events;
 mod history_view;
+pub(crate) mod keymap;
 mod loader;
 mod media;
 mod modes;
@@ -12,6 +14,8 @@ mod palette;
 mod reading;
 mod search;
 mod session;
+mod settings;
+mod sign_in;
 mod tab;
 #[cfg(test)]
 mod tests;
@@ -23,7 +27,7 @@ use crate::{
     clean,
     engine::{Link, Page},
 };
-use anyhow::Result;
+use anyhow::{bail, Context, Result};
 use app::{App, Ctx, Flow};
 use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
 use history_view::HistoryView;
@@ -107,6 +111,8 @@ enum Mode {
     VideoView,
     Palette,
     Rename,
+    ImportBookmarks,
+    SignIn,
 }
 enum Task {
     Load(loader::Progress, Option<i8>),
@@ -164,11 +170,16 @@ impl PendingNavigation {
         }
     }
 }
+/// The live form and button that a submission came from.
+struct Submitter {
+    form: usize,
+    button: Option<usize>,
+}
 enum After {
     Reader(bool),
     Navigate(String, String),
     Download(String, String, String),
-    Submit(String, crate::network::Submission, Option<usize>),
+    Submit(String, crate::network::Submission, Option<Submitter>),
 }
 struct Request {
     task: Task,
@@ -202,6 +213,7 @@ impl Request {
     }
 }
 struct Response {
+    challenge: Option<crate::network::auth::Challenge>,
     document_error: Option<reqwest::StatusCode>,
     video_preview: bool,
     video: Option<std::sync::Arc<crate::video::Clip>>,
@@ -219,7 +231,13 @@ fn tab_labels(tabs: &[Tab], active: usize, spinner: &str) -> Vec<String> {
     tabs.iter()
         .enumerate()
         .map(|(i, t)| {
-            let title = if t.loading.is_some() {
+            let ready = i != active && t.loading.as_ref().is_some_and(|load| load.fetched());
+            let host = ready
+                .then(|| url::Url::parse(&t.url).ok()?.host_str().map(str::to_owned))
+                .flatten();
+            let title = if let Some(host) = host.as_deref() {
+                host
+            } else if t.loading.is_some() {
                 "Loading"
             } else if !t.page.title.is_empty() {
                 t.page.title.as_str()
@@ -233,7 +251,11 @@ fn tab_labels(tabs: &[Tab], active: usize, spinner: &str) -> Vec<String> {
                 if i == active { "> " } else { "" },
                 i + 1,
                 title,
-                if t.loading.is_some() { spinner } else { "" }
+                match &t.loading {
+                    Some(_) if ready => " (ready)",
+                    Some(_) => spinner,
+                    None => "",
+                }
             )
         })
         .collect()
@@ -317,11 +339,11 @@ pub enum Exit {
 pub fn run<B: Backend<Error = std::io::Error>>(
     terminal: &mut Terminal<B>,
     db: &Connection,
-    profile: &str,
+    place: &crate::profiles::Place,
     initial: Option<String>,
     resource_mode: Option<crate::limits::ResourceMode>,
 ) -> Result<Exit> {
-    App::new(db, profile, initial, resource_mode)?.run_loop(terminal)
+    App::new(db, place, initial, resource_mode)?.run_loop(terminal)
 }
 /// Play in the chosen place. Playing in this terminal returns when the user quits mpv.
 fn play<B: Backend<Error = std::io::Error>>(
@@ -348,34 +370,11 @@ fn play<B: Backend<Error = std::io::Error>>(
 /// Rows shown after the control a page moved the focus to.
 const FOCUS_CONTEXT: usize = 6;
 
-fn bookmarks(db: &Connection) -> Result<Page> {
-    let mut statement = db.prepare("SELECT b.url,COALESCE(n.name,m.title,'') FROM bookmarks b LEFT JOIN bookmark_names n ON n.url=b.url LEFT JOIN page_metadata m ON m.url=b.url ORDER BY b.url LIMIT 200")?;
-    let rows = statement
-        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
-        .collect::<std::result::Result<Vec<_>, _>>()?;
-    let mut page = message(&format!(
-        "Bookmarks — {}\nTab selects · Enter opens · e renames · x removes · / finds\n",
-        plural(rows.len(), "site")
-    ));
-    page.title = "Bookmarks".into();
-    for (url, title) in rows {
-        page.links.push(Link {
-            target: url.clone(),
-            form: None,
-            node_id: None,
-            click_only: false,
-            download: None,
-            line: page.lines.len(),
-        });
-        let index = page.links.len();
-        page.lines.push(format!(
-            "[{index}] {}",
-            clean(if title.is_empty() { &url } else { &title })
-        ));
-        page.lines.push(format!("    {}", clean(&url)));
-        page.lines.push(String::new());
-    }
-    Ok(page)
+/// The home screen of this profile, with its saved pages. A database that cannot be read
+/// costs the list, never the screen.
+fn home_page(db: &Connection, profile: &str) -> Page {
+    let saved = bookmarks::saved(db).unwrap_or_default();
+    crate::chrome::home(profile, &saved)
 }
 
 fn plural(count: usize, noun: &str) -> String {

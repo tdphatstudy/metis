@@ -31,6 +31,10 @@ impl Progress {
             phase: Arc::new(AtomicU8::new(Self::QUEUED)),
         }
     }
+    /// Downloaded and only waiting for its tab to be opened.
+    pub(super) fn fetched(&self) -> bool {
+        self.phase.load(Ordering::Relaxed) == Self::WAITING
+    }
     pub(super) fn status(&self, spinner: &str) -> String {
         let label = match self.phase.load(Ordering::Relaxed) {
             Self::FETCHING => "Fetching page",
@@ -211,6 +215,7 @@ fn run(
                     script_http: Vec::new(),
                     import_targets: Vec::new(),
                     commits: broker.take_commits(),
+                    storage: Default::default(),
                     page,
                     frame: image,
                     prevented: false,
@@ -279,6 +284,7 @@ fn run(
         }
         if results
             .send(Response {
+                challenge: broker.challenge().filter(|_| navigation),
                 document_error: broker.document_error(),
                 video_preview,
                 video,

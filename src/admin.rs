@@ -1,0 +1,193 @@
+//! What the machine's administrator forbids, and the sites the reader gave the larger budget.
+//!
+//! `/etc/metis/policy.toml` applies to every profile. `METIS_POLICY` may name one more file.
+//! A second file can only add restrictions, so the variable is no way around the first. A
+//! policy that cannot be read stops Metis: an ignored policy would look like an obeyed one.
+use anyhow::{bail, Context, Result};
+use serde::Deserialize;
+use std::sync::{OnceLock, RwLock};
+
+const SYSTEM_POLICY: &str = "/etc/metis/policy.toml";
+const MAX_BYTES: usize = 65_536;
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct File {
+    /// When not empty, only these hosts and their subdomains may be requested.
+    allowed_hosts: Vec<String>,
+    blocked_hosts: Vec<String>,
+    javascript: Option<bool>,
+    downloads: Option<bool>,
+    search_suggestions: Option<bool>,
+    external_player: Option<bool>,
+}
+
+/// The restrictions of every policy file together.
+#[derive(Debug, Default)]
+pub struct Policy {
+    /// One list per file that has one; a host has to be on all of them.
+    allowed: Vec<Vec<String>>,
+    blocked: Vec<String>,
+    pub no_javascript: bool,
+    pub no_downloads: bool,
+    pub no_suggestions: bool,
+    pub no_player: bool,
+}
+
+fn hosts(list: Vec<String>) -> Result<Vec<String>> {
+    list.into_iter()
+        .map(|entry| {
+            let name = entry
+                .trim()
+                .trim_start_matches("*.")
+                .trim_matches('.')
+                .to_ascii_lowercase();
+            // The same normalization addresses get, so that international names match.
+            match url::Host::parse(&name) {
+                Ok(host) if !name.is_empty() => Ok(host.to_string()),
+                _ => bail!("Not a host name: {entry:?}"),
+            }
+        })
+        .collect()
+}
+
+fn on(host: &str, domain: &str) -> bool {
+    host == domain
+        || host
+            .strip_suffix(domain)
+            .is_some_and(|rest| rest.ends_with('.'))
+}
+
+impl Policy {
+    fn add(&mut self, text: &str) -> Result<()> {
+        let file: File = toml::from_str(text)?;
+        if !file.allowed_hosts.is_empty() {
+            self.allowed.push(hosts(file.allowed_hosts)?);
+        }
+        self.blocked.extend(hosts(file.blocked_hosts)?);
+        self.no_javascript |= file.javascript == Some(false);
+        self.no_downloads |= file.downloads == Some(false);
+        self.no_suggestions |= file.search_suggestions == Some(false);
+        self.no_player |= file.external_player == Some(false);
+        Ok(())
+    }
+    /// Refuse an address the policy does not admit.
+    pub fn check(&self, url: &url::Url) -> Result<()> {
+        let host = url.host_str().unwrap_or_default().trim_end_matches('.');
+        if self.blocked.iter().any(|domain| on(host, domain))
+            || !self
+                .allowed
+                .iter()
+                .all(|list| list.iter().any(|domain| on(host, domain)))
+        {
+            bail!("Blocked by administrator policy: {host}");
+        }
+        Ok(())
+    }
+}
+
+fn read(path: &std::path::Path, policy: &mut Policy, required: bool) -> Result<()> {
+    let text = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(error) if !required && error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error).with_context(|| format!("{}", path.display())),
+    };
+    if text.len() > MAX_BYTES {
+        bail!("Policy file too large: {}", path.display());
+    }
+    policy
+        .add(&text)
+        .with_context(|| format!("Invalid policy {}", path.display()))
+}
+
+static POLICY: OnceLock<Policy> = OnceLock::new();
+
+/// Read the policy files. Called once, before anything can reach the network.
+pub fn load() -> Result<()> {
+    let mut policy = Policy::default();
+    read(SYSTEM_POLICY.as_ref(), &mut policy, false)?;
+    if let Some(path) = std::env::var_os("METIS_POLICY") {
+        read(path.as_ref(), &mut policy, true)?;
+    }
+    let _ = POLICY.set(policy);
+    Ok(())
+}
+
+pub fn policy() -> &'static Policy {
+    POLICY.get_or_init(Policy::default)
+}
+
+static EXPANDED_SITES: RwLock<Vec<String>> = RwLock::new(Vec::new());
+
+/// The hosts of this profile that are rendered with the Expanded budget.
+pub fn set_expanded_sites(sites: &[String]) {
+    if let Ok(mut current) = EXPANDED_SITES.write() {
+        *current = sites.to_vec();
+    }
+}
+
+/// The budget for a document at `url`: the session's, or Expanded for a listed site.
+pub fn limits_for(url: &url::Url, session: &crate::limits::Limits) -> crate::limits::Limits {
+    let listed = url.host_str().is_some_and(|host| {
+        EXPANDED_SITES
+            .read()
+            .is_ok_and(|sites| sites.iter().any(|site| site == host))
+    });
+    if listed && session.mode == crate::limits::ResourceMode::Standard {
+        let mut limits = crate::limits::Limits::for_mode(crate::limits::ResourceMode::Expanded);
+        limits.max_tabs = session.max_tabs;
+        limits
+    } else {
+        session.clone()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn url(value: &str) -> url::Url {
+        url::Url::parse(value).unwrap()
+    }
+
+    #[test]
+    fn hosts_are_matched_with_their_subdomains_and_nothing_else() {
+        let mut policy = Policy::default();
+        policy
+            .add("blocked_hosts=['*.Ads.example', 'bücher.example']")
+            .unwrap();
+        for blocked in [
+            "http://ads.example/",
+            "https://a.ads.example./x",
+            "https://xn--bcher-kva.example/",
+        ] {
+            assert!(policy.check(&url(blocked)).is_err(), "{blocked}");
+        }
+        assert!(policy.check(&url("http://notads.example/")).is_ok());
+    }
+
+    #[test]
+    fn a_second_file_can_only_tighten() {
+        let mut policy = Policy::default();
+        policy
+            .add("allowed_hosts=['corp.example']\njavascript=false")
+            .unwrap();
+        policy
+            .add("allowed_hosts=['corp.example','evil.example']\njavascript=true")
+            .unwrap();
+        assert!(policy.check(&url("https://wiki.corp.example/")).is_ok());
+        assert!(policy.check(&url("https://evil.example/")).is_err());
+        assert!(policy.no_javascript);
+    }
+
+    #[test]
+    fn a_mistyped_policy_is_an_error_and_not_an_empty_one() {
+        for bad in [
+            "blocked_host=['a.example']",
+            "blocked_hosts=['a b']",
+            "javascript='no'",
+        ] {
+            assert!(Policy::default().add(bad).is_err(), "{bad}");
+        }
+    }
+}

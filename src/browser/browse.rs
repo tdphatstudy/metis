@@ -1,5 +1,38 @@
 use super::*;
 
+/// The status after characters typed during a load were thrown away.
+pub(super) const DROPPED_TYPING: &str = "Page is still loading; keys were ignored";
+/// A silence this long ends a run of typing.
+const TYPING_PAUSE: std::time::Duration = std::time::Duration::from_millis(700);
+
+/// Characters thrown away because the page was loading.
+#[derive(Clone, Copy)]
+pub(super) struct Dropped {
+    at: std::time::Instant,
+    character: char,
+    /// How often `character` came in a row. No word repeats a letter three times, so more
+    /// than that is a key being held down.
+    run: u32,
+}
+
+impl Dropped {
+    /// Whether `c`, typed now, still belongs to the words that were thrown away.
+    fn continues(&self, c: char, now: std::time::Instant) -> bool {
+        now.duration_since(self.at) < TYPING_PAUSE && !(self.character == c && self.run >= 2)
+    }
+    fn then(previous: Option<Self>, c: char, at: std::time::Instant) -> Self {
+        let run = match previous {
+            Some(last) if last.character == c => last.run.saturating_add(1),
+            _ => 1,
+        };
+        Self {
+            at,
+            character: c,
+            run,
+        }
+    }
+}
+
 impl<'a> App<'a> {
     pub(super) fn browse_keys<B: Backend<Error = std::io::Error>>(
         &mut self,
@@ -15,8 +48,26 @@ impl<'a> App<'a> {
             k.key.code,
             KeyCode::Char('q' | 'o' | 'r' | 'E' | 'h' | 'H' | 'B' | 's' | '?' | 'y')
         ) || (k.alt && matches!(k.key.code, KeyCode::Left | KeyCode::Right));
-        if t.loading.is_some() && !browser_key {
+        // Someone typing a word here means it for one place. Once one character of it was
+        // dropped, the rest must not act as commands: "comments" would open the address bar at
+        // its "o" and send "mments" to the search engine.
+        let typed = match k.key.code {
+            KeyCode::Char(c) if !k.ctrl && !k.alt => Some(c),
+            _ => None,
+        };
+        let now = std::time::Instant::now();
+        let typing_on = typed
+            .zip(self.dropped_typing)
+            .is_some_and(|(c, last)| last.continues(c, now));
+        if typing_on || t.loading.is_some() && !browser_key {
+            if let Some(c) = typed {
+                self.dropped_typing = Some(Dropped::then(self.dropped_typing, c, now));
+                self.status = DROPPED_TYPING.into();
+            }
             return Ok(Flow::Next);
+        }
+        if typed.is_some() {
+            self.dropped_typing = None;
         }
         if let Some(video) = t.video.as_mut().filter(|_| t.loading.is_none()) {
             match k.key.code {
@@ -98,9 +149,7 @@ impl<'a> App<'a> {
                 }
             }
             KeyCode::Char('s') | KeyCode::F(2) => {
-                self.mode = Mode::Settings;
-                self.config.row = 0;
-                self.status.clear();
+                self.open_settings();
             }
             KeyCode::Char('q') => return Ok(self.request_quit()),
             KeyCode::Char('E') if !k.ctrl => {
@@ -119,6 +168,36 @@ impl<'a> App<'a> {
                 } else {
                     self.intent.reopen = Some(t.url.clone());
                     return Ok(Flow::Quit);
+                }
+            }
+            KeyCode::Char('X') if !k.ctrl => {
+                let Some(host) = url::Url::parse(&t.url)
+                    .ok()
+                    .and_then(|url| url.host_str().map(str::to_owned))
+                else {
+                    self.status = "Open a page first.".into();
+                    return Ok(Flow::Next);
+                };
+                let mut candidate = self.config.settings.clone();
+                let listed = candidate.expanded_sites.contains(&host);
+                if listed {
+                    candidate.expanded_sites.retain(|site| *site != host);
+                } else {
+                    candidate.expanded_sites.push(host.clone());
+                }
+                match crate::config::save(&self.config.path, &candidate) {
+                    Ok(()) => {
+                        self.config.settings = candidate;
+                        crate::admin::set_expanded_sites(&self.config.settings.expanded_sites);
+                        self.status = if listed {
+                            format!("Standard budget again for {host}")
+                        } else {
+                            format!("Saved: {host} uses the Expanded budget")
+                        };
+                        self.intent.pending =
+                            Some(PendingNavigation::history(t.url.clone(), t.position));
+                    }
+                    Err(error) => self.status = format!("Cannot save settings: {error:#}"),
                 }
             }
             KeyCode::Char('o') => {
@@ -223,6 +302,26 @@ impl<'a> App<'a> {
                 crate::terminal::copy(&t.url);
                 self.status = "Address copied to the clipboard.".into();
             }
+            KeyCode::Char('c') if !k.ctrl => {
+                let address = t
+                    .page
+                    .links
+                    .get(t.link)
+                    .filter(|link| link.form.is_none() && !link.click_only)
+                    .and_then(|link| t.link_url(&link.target).ok());
+                self.status = match address {
+                    Some(address) => {
+                        crate::terminal::copy(address.as_str());
+                        format!("Link address copied: {address}")
+                    }
+                    None => "Select a link with Tab before copying its address".into(),
+                };
+            }
+            KeyCode::Char('W') if !k.ctrl => self.export_bookmarks(),
+            KeyCode::Char('I') if !k.ctrl => {
+                self.mode = Mode::ImportBookmarks;
+                self.field.text.clear();
+            }
             KeyCode::Char('b') if !t.url.is_empty() && t.failed => {
                 self.status = "This page did not load, so it was not bookmarked.".into();
             }
@@ -234,17 +333,7 @@ impl<'a> App<'a> {
             KeyCode::Char('x') | KeyCode::Delete
                 if t.url.is_empty() && t.page.title == "Bookmarks" =>
             {
-                if let Some(link) = t.page.links.get(t.link) {
-                    let target = link.target.clone();
-                    self.db
-                        .execute("DELETE FROM bookmarks WHERE url=?1", params![target])?;
-                    self.db
-                        .execute("DELETE FROM bookmark_names WHERE url=?1", params![target])?;
-                    let selected = t.link;
-                    t.set_page(bookmarks(self.db)?);
-                    t.link = selected.min(t.page.links.len().saturating_sub(1));
-                    self.status = format!("Bookmark removed: {}", clean(&target));
-                }
+                self.remove_bookmark()?;
             }
             KeyCode::Char('e') if t.url.is_empty() && t.page.title == "Bookmarks" => {
                 if t.page.links.get(t.link).is_some() {
@@ -257,7 +346,7 @@ impl<'a> App<'a> {
                 Some(row) => {
                     t.scroll = row.min(u16::MAX as usize) as u16;
                     // Tab continues from the content, not from the menus above it.
-                    if let Some(index) = t.page.links.iter().position(|link| link.line >= row) {
+                    if let Some(index) = tab::first_link_from(&t.page, row) {
                         t.link = index;
                     }
                     self.status = "Main content".into();
@@ -287,9 +376,9 @@ impl<'a> App<'a> {
             }
             KeyCode::Char('H' | 'B') => {
                 let page = if k.key.code == KeyCode::Char('H') {
-                    crate::chrome::home(self.profile)
+                    home_page(self.db, self.profile)
                 } else {
-                    bookmarks(self.db)?
+                    bookmarks::page(self.db)?
                 };
                 if activate_tab(&self.net.tx, t, Some(t.id), &mut self.status) {
                     t.show_builtin(page);
@@ -323,5 +412,23 @@ impl<'a> App<'a> {
         self.tabs.next_id += 1;
         self.tabs.active = self.tabs.list.len() - 1;
         self.intent.pending = Some(PendingNavigation::address(address));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_word_stays_dropped_and_a_held_key_works_again() {
+        let now = std::time::Instant::now();
+        let after = |text: &str| {
+            text.chars()
+                .fold(None, |d, c| Some(Dropped::then(d, c, now)))
+        };
+        assert!(after("com").unwrap().continues('m', now));
+        assert!(after("co").unwrap().continues('q', now));
+        assert!(!after("jj").unwrap().continues('j', now));
+        assert!(!after("co").unwrap().continues('m', now + TYPING_PAUSE));
     }
 }

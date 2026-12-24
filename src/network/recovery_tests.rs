@@ -8,6 +8,7 @@ fn cached(url: &str) -> Cached {
     Cached {
         history: Default::default(),
         status: reqwest::StatusCode::OK,
+        challenge: None,
         request: RenderRequest {
             version: 1,
             html: String::new(),
@@ -21,6 +22,7 @@ fn cached(url: &str) -> Cached {
             base_url: url.into(),
             csp: vec![],
             navigation_timing: None,
+            storage: Default::default(),
             limits: Default::default(),
         },
         url: url.into(),
@@ -183,6 +185,7 @@ fn exhausted(value: bool) -> Reply {
         script_http: Vec::new(),
         import_targets: Vec::new(),
         commits: Vec::new(),
+        storage: Default::default(),
     }
 }
 

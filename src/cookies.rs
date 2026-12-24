@@ -208,6 +208,10 @@ impl Jar {
         self.generation.fetch_add(1, Ordering::Release);
         Ok(())
     }
+    /// Grows each time the reader clears cookies and site data.
+    pub fn generation(&self) -> u64 {
+        self.generation.load(Ordering::Acquire)
+    }
     // Check while holding the store lock so a clear cannot race a write.
     fn current(&self) -> bool {
         self.started

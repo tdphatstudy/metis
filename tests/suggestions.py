@@ -34,7 +34,7 @@ try:
         try:
             s.wait_for('Create profile');s.send(b'suggest\r');s.wait_for('Welcome to Metis')
             s.send(b'rust');s.wait_for('Open / search');time.sleep(.5);assert not server.requests,'default sends keystrokes'
-            s.send(b'\x1b');s.wait_until(lambda:'Suggestions'not in s.screen_text(),label='address closed');s.send(b's');s.wait_for('Settings');s.send(b'\x1b[B'*5+b'\r');s.wait_for('Online search suggestions: true');s.send(b'\x1b\x0c')
+            s.send(b'\x1b');s.wait_until(lambda:'Suggestions'not in s.screen_text(),label='address closed');s.send(b's');s.wait_for('Settings');s.send(b'\x1b[B'*5+b'\r');s.wait_for('Online search suggestions: on');s.send(b'\x1b\x0c')
             s.send(b'r');time.sleep(.08);s.send(b'u');time.sleep(.08);s.send(b'st');s.wait_for('Search suggestion · rust guide')
             assert [q for _,q,_ in server.requests]==['rust'],server.requests
             assert all('cookie'not in headers for _,_,headers in server.requests),'profile cookies sent to provider'
@@ -56,7 +56,7 @@ try:
             assert all('cookie'not in headers for path,_,headers in server.requests if path.startswith('/ac'))
             assert all(headers.get('user-agent','').startswith('Metis/') and headers.get('accept-language')=='en-US' for _,_,headers in server.requests)
             # Disable via the TUI, persist that choice and stop all future requests.
-            s.send(b'\x1b');s.wait_until(lambda:'Suggestions'not in s.screen_text(),label='address closed');s.send(b's');s.wait_for('Settings');s.send(b'\x1b[B'*5+b'\r');s.wait_for('Online search suggestions: false');s.send(b'\x1b\x0cdisabled')
+            s.send(b'\x1b');s.wait_until(lambda:'Suggestions'not in s.screen_text(),label='address closed');s.send(b's');s.wait_for('Settings');s.send(b'\x1b[B'*5+b'\r');s.wait_for('Online search suggestions: off');s.send(b'\x1b\x0cdisabled')
             s.wait_for('Open / search · disabled');before=len(server.requests);time.sleep(.6);assert len(server.requests)==before
             assert 'search_suggestions = false'in config.read_text()
             s.send(b'\x1b');s.wait_until(lambda:'Suggestions'not in s.screen_text(),label='address closed');s.send(b'q');assert s.process.wait(timeout=5)==0

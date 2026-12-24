@@ -1,4 +1,5 @@
 use metis_engine::{csp, engine, limits, protocol, runtime};
+mod admin;
 mod blocklist;
 mod browser;
 mod chrome;
@@ -7,6 +8,7 @@ mod cookies;
 mod downloads;
 mod dump;
 mod forms;
+mod i18n;
 mod input;
 mod media_view;
 mod network;
@@ -14,6 +16,7 @@ mod page_background;
 mod player;
 mod profiles;
 mod resource_cache;
+mod scratch;
 mod security;
 mod signals;
 mod suggestions;
@@ -37,6 +40,9 @@ struct Args {
     /// Skip the profile picker and open this profile
     #[arg(long)]
     profile: Option<String>,
+    /// Browse with a throwaway profile: no history, cookies or cache are kept
+    #[arg(long, conflicts_with_all = ["profile", "dump"])]
+    private: bool,
     /// Capacity preset for this session: standard or expanded
     #[arg(long, value_name = "MODE")]
     resource_mode: Option<limits::ResourceMode>,
@@ -98,6 +104,7 @@ fn render(html: Vec<u8>, width: usize) -> Result<engine::Page> {
         base_url: "https://metis.invalid/".into(),
         csp: Vec::new(),
         navigation_timing: None,
+        storage: Default::default(),
     })
 }
 fn render_request(request: &protocol::RenderRequest) -> Result<engine::Page> {
@@ -118,6 +125,11 @@ fn normalize_address(value: &str) -> Result<String> {
         bail!("Enter an HTTP or HTTPS website address.");
     }
     Ok(url.into())
+}
+/// What a session holds on to until it ends.
+enum Kept {
+    Lock(#[allow(dead_code)] profiles::ProfileLock),
+    Scratch(#[allow(dead_code)] scratch::Scratch),
 }
 struct Screen;
 impl Drop for Screen {
@@ -148,6 +160,7 @@ fn main() -> Result<()> {
         println!("sandbox probe: true");
         return Ok(());
     }
+    admin::load()?;
     let base = root()?;
     if let Some(Action::Profile { action }) = args.command {
         match action {
@@ -174,7 +187,9 @@ fn main() -> Result<()> {
     let _screen = Screen;
     terminal::enter()?;
     let mut terminal = Terminal::new(CrosstermBackend::new(io::stdout()))?;
-    let (profile, _lock) = if let Some(name) = args.profile {
+    let choice = if args.private {
+        profiles::Choice::Private
+    } else if let Some(name) = args.profile {
         if !valid_name(&name) {
             bail!("Invalid profile name");
         }
@@ -182,37 +197,53 @@ fn main() -> Result<()> {
             profiles::create(&base, &name)?;
         }
         let lock = profiles::open(&base, &name)?;
-        (name, lock)
+        profiles::Choice::Profile(name, lock)
     } else {
-        match profiles::choose(&mut terminal, &base)? {
-            Some(chosen) => chosen,
-            None => match signals::received() {
-                Some(signal) => end(signal),
-                None => return Ok(()),
-            },
-        }
+        profiles::choose(&mut terminal, &base)?
     };
-    let dir = base.join(&profile);
-    let db = Connection::open(dir.join("browser.sqlite"))?;
+    // `kept` is the profile's lock or the private session's directory.
+    let (place, kept) = match choice {
+        profiles::Choice::Profile(name, lock) => {
+            (profiles::Place::profile(&base, &name)?, Kept::Lock(lock))
+        }
+        profiles::Choice::Private => {
+            let scratch = scratch::Scratch::new("private")?;
+            (
+                profiles::Place::private(&base, &scratch),
+                Kept::Scratch(scratch),
+            )
+        }
+        profiles::Choice::Quit => match signals::received() {
+            Some(signal) => end(signal),
+            None => return Ok(()),
+        },
+    };
+    let db = Connection::open(place.data.join("browser.sqlite"))?;
     db.busy_timeout(std::time::Duration::from_secs(2))?;
     db.pragma_update(None, "journal_mode", "WAL")?;
     db.execute_batch("CREATE TABLE IF NOT EXISTS history(url TEXT NOT NULL, visited INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS bookmarks(url TEXT PRIMARY KEY);")?;
-    match browser::run(&mut terminal, &db, &profile, args.url, args.resource_mode)? {
+    match browser::run(&mut terminal, &db, &place, args.url, args.resource_mode)? {
         browser::Exit::Quit => Ok(()),
         browser::Exit::Signal(signal) => {
             drop(db);
+            drop(kept);
             end(signal)
         }
         browser::Exit::Expanded(url) => {
             // Give the terminal and the profile back, then become a new Metis in Expanded mode.
             drop(terminal);
             drop(db);
-            drop(_lock);
+            let private = matches!(kept, Kept::Scratch(_));
+            drop(kept);
             drop(_screen);
             use std::os::unix::process::CommandExt;
-            let error = Command::new(std::env::current_exe()?)
-                .args(["--profile", &profile, "--resource-mode", "expanded", &url])
-                .exec();
+            let mut again = Command::new(std::env::current_exe()?);
+            if private {
+                again.arg("--private");
+            } else {
+                again.args(["--profile", &place.name]);
+            }
+            let error = again.args(["--resource-mode", "expanded", &url]).exec();
             bail!("Cannot restart in Expanded mode: {error}")
         }
     }

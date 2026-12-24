@@ -311,6 +311,7 @@ pub fn render_parsed_view(
         visited: 0,
         visible_glyphs: 0,
         video_labels: 0,
+        labels: None,
         painting: true,
         sheet: std::rc::Rc::new(sheet),
         style: TextStyle::default(),
@@ -389,6 +390,7 @@ pub fn render_parsed_view(
             layout.page = joined;
         }
     }
+    drop_empty_bullets(&mut layout.page);
     compact_blank_runs(&mut layout.page);
     drop_invisible_text_colors(&mut layout.page);
     layout.page.validate()?;

@@ -1,6 +1,9 @@
 //! One frame: the tab strip, the address row, the page (or a browser view over it) and two
 //! rows of hints and status.
+use super::browse::DROPPED_TYPING;
+use super::keymap;
 use super::*;
+use crate::i18n::tr;
 use ratatui::{layout::Rect, Frame};
 use unicode_width::UnicodeWidthStr;
 
@@ -8,9 +11,9 @@ use unicode_width::UnicodeWidthStr;
 pub(super) const CHROME_ROWS: u16 = 4;
 
 /// What every part of one frame needs.
-struct Paint {
+pub(super) struct Paint {
     base: Style,
-    depth: crate::terminal::Depth,
+    pub(super) depth: crate::terminal::Depth,
     ascii: bool,
     spinner: &'static str,
 }
@@ -122,8 +125,8 @@ impl<'a> App<'a> {
         let width = area.width as usize;
         let prefix_cells = prefix.width().min(width);
         // A narrow screen keeps the address and drops the hint.
-        let hint_cells = if width >= prefix_cells + hint.width() + 24 {
-            hint.width()
+        let hint_cells = if width >= prefix_cells + tr(hint).width() + 24 {
+            tr(hint).width()
         } else {
             0
         };
@@ -137,7 +140,8 @@ impl<'a> App<'a> {
             (t.url.as_str(), 0)
         };
         f.render_widget(
-            Paragraph::new(prefix.as_str()).style(theme::strong()),
+            Paragraph::new(prefix.as_str())
+                .style(theme::tone(paint.depth, theme::Tone::Accent).add_modifier(Modifier::BOLD)),
             Rect {
                 width: prefix_cells as u16,
                 ..area
@@ -153,13 +157,18 @@ impl<'a> App<'a> {
         } else {
             Style::default()
         };
-        f.render_widget(
-            Paragraph::new(Line::from(Span::styled(clean(address), style))),
-            field,
-        );
+        let mut shown = Vec::new();
+        if !editing && view::insecure(&t.url) {
+            shown.push(Span::styled(
+                format!("{} ", tr("Not secure")),
+                theme::tone(paint.depth, theme::Tone::Warning),
+            ));
+        }
+        shown.push(Span::styled(clean(address), style));
+        f.render_widget(Paragraph::new(Line::from(shown)), field);
         if hint_cells > 0 {
             f.render_widget(
-                Paragraph::new(hint).style(theme::dim()),
+                Paragraph::new(tr(hint)).style(theme::dim()),
                 Rect {
                     x: area.right() - hint_cells as u16,
                     width: hint_cells as u16,
@@ -315,7 +324,7 @@ impl<'a> App<'a> {
             Mode::Diagnostics => self.draw_diagnostics(f, area, paint),
             Mode::Help => f.render_widget(
                 NativeNotice {
-                    text: view::HELP,
+                    text: &keymap::help(area.width as usize),
                     base: paint.base,
                     scroll: self.panels.help_scroll,
                 },
@@ -389,7 +398,8 @@ impl<'a> App<'a> {
                 }
             }
             Mode::Form => self.editor.draw(f, area, &t.page.forms),
-            Mode::Settings | Mode::SettingValue => self.draw_settings(f, area),
+            Mode::Settings | Mode::SettingValue => self.draw_settings(f, area, paint),
+            Mode::SignIn => self.draw_sign_in(f, area, paint),
             Mode::Palette => self.draw_palette(f, area),
             _ => {}
         }
@@ -561,46 +571,6 @@ impl<'a> App<'a> {
         f.render_widget(Paragraph::new(lines), list);
     }
 
-    fn draw_settings(&self, f: &mut Frame, area: Rect) {
-        let entries = [
-            format!("Homepage: {}", self.config.settings.homepage),
-            format!("Search URL: {}", self.config.settings.search_url),
-            format!("Theme: {:?}", self.config.settings.theme),
-            format!("ASCII borders: {}", self.config.settings.ascii_borders),
-            format!("JavaScript: {}", self.config.settings.javascript),
-            format!(
-                "Online search suggestions: {} (sends typed searches to provider)",
-                self.config.settings.search_suggestions
-            ),
-            format!("Suggestion URL: {}", self.config.settings.suggestion_url),
-            format!(
-                "Resource preset: {} (active: {})",
-                self.config.settings.limits.mode, self.config.limits.mode
-            ),
-            if self.config.confirm_clear_cookies {
-                "Clear all cookies: sites will sign you out. Enter confirms".into()
-            } else {
-                "Clear all cookies".to_owned()
-            },
-            format!(
-                "Mouse: {} (Shift selects text while on)",
-                self.config.settings.mouse
-            ),
-        ];
-        let text = if self.mode == Mode::SettingValue {
-            format!("Edit setting\n\n{}", self.field.text)
-        } else {
-            let rows: Vec<_> = entries
-                .iter()
-                .enumerate()
-                .map(|(i, e)| format!("{} {e}", if i == self.config.row { ">" } else { " " }))
-                .collect();
-            format!("Settings\n\n{}", rows.join("\n"))
-        };
-        f.render_widget(Clear, area);
-        f.render_widget(Paragraph::new(text), area);
-    }
-
     /// The keys that matter in the current mode.
     fn hints(&self) -> &'static str {
         match self.mode {
@@ -612,6 +582,8 @@ impl<'a> App<'a> {
                 "Type to filter · Up/Down select · Enter opens · Delete removes URL visits"
             }
             Mode::Rename => "Enter saves (empty restores the title) | Esc cancels",
+            Mode::ImportBookmarks => "Enter imports the HTML file | Ctrl+U clear | Esc cancels",
+            Mode::SignIn => "Tab next field | Enter signs in | Esc cancels",
             Mode::Settings => "Up/Down selects | Enter edits | Esc returns",
             Mode::SettingValue => "Enter saves | Ctrl+U clear | Esc cancels",
             Mode::Palette => "Type to filter | Up/Down select | Enter runs | Esc cancels",
@@ -673,15 +645,25 @@ impl<'a> App<'a> {
             (Mode::Hints, ..) => format!("Open link number: {}", self.field.text),
             (Mode::Find, ..) => format!("Find: {}", self.field.text),
             (Mode::Rename, ..) => format!("New name: {}", self.field.text),
+            (Mode::ImportBookmarks, ..) => format!("{}: {}", tr("Bookmark file"), self.field.text),
             (_, Some(_), _) => "Ctrl+L address | H home | F6 switch tab | ? help".into(),
             (_, _, Some(link)) => format!("{link}  ? help · : commands"),
-            _ => self.hints().into(),
+            _ => tr(self.hints()).into(),
         };
         f.render_widget(Paragraph::new(top), first);
         let status = match self.mode {
-            Mode::Hints | Mode::Find | Mode::Rename => self.hints().into(),
+            Mode::Hints | Mode::Find | Mode::Rename | Mode::ImportBookmarks => {
+                tr(self.hints()).into()
+            }
             Mode::History => self.panels.history.notice.clone(),
-            _ => loading.unwrap_or_else(|| self.status.clone()),
+            _ => match loading {
+                // The loading line must still say that typed characters went nowhere.
+                Some(load) if self.dropped_typing.is_some() && self.status == DROPPED_TYPING => {
+                    format!("{load} · {}", tr(DROPPED_TYPING))
+                }
+                Some(load) => load,
+                None => self.status.clone(),
+            },
         };
         let place = (self.mode == Mode::Browse
             && t.loading.is_none()
@@ -700,8 +682,10 @@ impl<'a> App<'a> {
         .filter(|place| area.width as usize > place.width() + 24);
         // The position has its own cells, so a long status never runs underneath it.
         let reserved = place.as_ref().map_or(0, |p| p.width() as u16 + 1);
+        let color = theme::status_tone(&status)
+            .map_or_else(Style::default, |tone| theme::tone(paint.depth, tone));
         f.render_widget(
-            Paragraph::new(status),
+            Paragraph::new(tr(&status)).style(color),
             Rect {
                 width: second.width.saturating_sub(reserved),
                 ..second

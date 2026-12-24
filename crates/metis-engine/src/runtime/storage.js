@@ -1,7 +1,9 @@
-// Document-local stores. No shared state, disk access or profile bindings.
+// In-memory stores. They start with what the broker kept for this origin and report what
+// changed; there is no disk access or profile binding here.
 ((adapters)=>{
   'use strict';
-  const {PrivateMap,PrivateWeakMap,domString,DOMException}=adapters;
+  const {PrivateMap,PrivateWeakMap,domString,DOMException,initial}=adapters;
+  const wellFormed=String.prototype.toWellFormed,createObject=Object.create,defineProperty=Object.defineProperty,objectKeys=Object.keys;
   const apply=Reflect.apply,arrayPush=Array.prototype.push;
   const STORAGE_KEY_LIMIT=1024,STORAGE_CHAR_LIMIT=1048576;
   const storageStates=PrivateWeakMap();
@@ -24,14 +26,19 @@
       const old=state.data.has(name)?state.data.get(name):null;
       const next=state.chars-(old===null?0:name.length+old.length)+name.length+value.length;
       if(next>STORAGE_CHAR_LIMIT || old===null && state.data.size>=STORAGE_KEY_LIMIT)throw new DOMException('Storage quota exceeded','QuotaExceededError');
-      state.data.set(name,value);state.chars=next;
+      if(old===value)return;
+      state.data.set(name,value);state.chars=next;state.changed.set(name,value);
     }
     removeItem(name){
       if(arguments.length<1)throw new TypeError('removeItem requires a key');
       const state=storageState(this);name=domString(name);
-      if(state.data.has(name)){state.chars-=name.length+state.data.get(name).length;state.data.delete(name);}
+      if(state.data.has(name)){state.chars-=name.length+state.data.get(name).length;state.data.delete(name);state.changed.set(name,null);}
     }
-    clear(){const state=storageState(this);state.data.clear();state.chars=0;}
+    clear(){
+      const state=storageState(this);
+      if(!state.data.size)return;
+      state.data.clear();state.chars=0;state.changed.clear();state.cleared=true;
+    }
   }
   Object.defineProperty(Storage.prototype,Symbol.toStringTag,{value:'Storage',configurable:true});
   function storageState(receiver){
@@ -39,8 +46,9 @@
     if(!state)throw new TypeError('Illegal invocation');
     return state;
   }
-  function makeStorage(){
-    const state={data:PrivateMap(),chars:0};
+  function makeStorage(entries){
+    const state={data:PrivateMap(),chars:0,changed:PrivateMap(),cleared:false};
+    for(const name of objectKeys(entries)){state.data.set(name,entries[name]);state.chars+=name.length+entries[name].length;}
     const target=Object.create(Storage.prototype);
     const proxy=new Proxy(target,{
       get(object,key,receiver){
@@ -64,8 +72,27 @@
     storageStates.set(proxy,state);
     return proxy;
   }
-  const localStorageObject=makeStorage(),sessionStorageObject=makeStorage();
+  const localStorageObject=makeStorage(initial.local),sessionStorageObject=makeStorage(initial.session);
   globalThis.Storage=Storage;
   Object.defineProperty(globalThis,'localStorage',{get:()=>localStorageObject,enumerable:true,configurable:true});
   Object.defineProperty(globalThis,'sessionStorage',{get:()=>sessionStorageObject,enumerable:true,configurable:true});
+  // Page code can patch every prototype, so the report is built from own properties of
+  // objects without one. The wire carries no lone surrogates.
+  function take(storage){
+    const state=storageStates.get(storage),entries=createObject(null),report=createObject(null);
+    state.changed.forEach((value,name)=>{
+      defineProperty(entries,apply(wellFormed,name,[]),{value:value===null?null:apply(wellFormed,value,[]),enumerable:true,configurable:true,writable:true});
+    });
+    report.cleared=state.cleared;report.entries=entries;
+    state.changed.clear();state.cleared=false;
+    return report;
+  }
+  return {
+    take(){
+      const local=storageStates.get(localStorageObject),session=storageStates.get(sessionStorageObject);
+      if(!local.cleared && !session.cleared && !local.changed.size && !session.changed.size)return null;
+      const report=createObject(null);report.local=take(localStorageObject);report.session=take(sessionStorageObject);
+      return report;
+    },
+  };
 })

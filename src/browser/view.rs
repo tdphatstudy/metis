@@ -5,7 +5,7 @@ use crate::engine::Page;
 use unicode_width::UnicodeWidthStr;
 
 /// How many rows below its recorded line a link marker may have wrapped.
-const MARKER_SLACK: usize = 3;
+pub(super) const MARKER_SLACK: usize = 3;
 /// Longest label, in characters, drawn in reverse video after a marker.
 const LABEL_CHARS: usize = 40;
 
@@ -323,30 +323,19 @@ pub(super) fn window_title(title: &str, url: &str) -> String {
     }
 }
 
-/// Keys that work on a page. Shown by `?` and F1.
-pub(super) const HELP: &str = "\
-Metis keys · Esc, q, ? or F1 closes · Up/Down scroll
-Reading                                 R            reader / full page
-  j/k Up/Down      scroll a line          Space PgDn   a page down
-  PgUp             a page up              Ctrl+D/U     half a page
-  g / Home         top                    G / End      bottom
-  Left/Right       scroll sideways        / n N        find, next, previous
-  [ / ]            prev / next heading    m            main content
-Links
-  Tab / Shift+Tab  next / previous link   Enter        follow link, edit input
-  1-9, l           open a link by number  Mouse click  follow the link
-  O or number + O  open in a new tab      p / t        play in mpv / here
-Pages and tabs                          F9           restore last session
-  Ctrl+L or o      address or search      r / H        reload / home
-  Alt+Left/Right   back / forward         u            reopen closed tab
-  Ctrl+T / Ctrl+W  new / close tab        F6 / Shift+F6  next / previous tab
-Tools                                   : or Ctrl+P  command list
-  b / B / e / x    add, list, rename, remove          h or F4      history
-  F7               downloads              i / v        images / videos
-  d / D / S        save link, page, .md   y / Y        copy address / text
-  f / F8           forms / diagnostics    s or F2      settings
-  E                reopen in Expanded     q or Ctrl+C  quit
-Mouse: wheel scrolls, click follows. Hold Shift to select text.";
+/// Whether others on the way can read this connection: plain HTTP, unless it stays here.
+pub(super) fn insecure(address: &str) -> bool {
+    let Ok(url) = url::Url::parse(address) else {
+        return false;
+    };
+    let local = match url.host() {
+        Some(url::Host::Domain(name)) => name == "localhost" || name.ends_with(".localhost"),
+        Some(url::Host::Ipv4(address)) => address.is_loopback(),
+        Some(url::Host::Ipv6(address)) => address.is_loopback(),
+        None => true,
+    };
+    url.scheme() == "http" && !local
+}
 
 #[cfg(test)]
 mod tests {
@@ -655,28 +644,5 @@ mod tests {
         let narrow = tab_strip(&labels(10), 9, 30);
         let shown = narrow.slots.last().unwrap();
         assert_eq!(tab_at(&narrow, shown.start), Some(9));
-    }
-
-    #[test]
-    fn help_lists_every_key_this_module_promises() {
-        for key in [
-            "Ctrl+D/U",
-            "Space",
-            "Mouse click",
-            "F1",
-            "H ",
-            "Shift",
-            "R ",
-            "F9 ",
-            "Ctrl+P",
-            "main content",
-        ] {
-            assert!(HELP.contains(key), "{key}");
-        }
-        assert!(
-            HELP.lines().count() <= 24,
-            "help must fit a 24 row terminal"
-        );
-        assert!(HELP.lines().all(|line| line.chars().count() <= 78));
     }
 }

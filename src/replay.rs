@@ -61,6 +61,7 @@ impl Job {
                 base_url: url.to_owned(),
                 csp: Vec::new(),
                 navigation_timing: None,
+                storage: Default::default(),
                 limits: Limits::expanded(),
             },
         }
@@ -303,6 +304,7 @@ fn run_document(
                 raw: &doc.resources,
                 expanded: &Default::default(),
             },
+            storage: &Default::default(),
         },
         &doc.base_url,
         &[],

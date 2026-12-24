@@ -348,15 +348,18 @@ impl<'a> App<'a> {
             match outcome {
                 crate::forms::Outcome::Cancel => self.mode = Mode::Browse,
                 crate::forms::Outcome::Continue => {}
-                crate::forms::Outcome::Submit => {
+                crate::forms::Outcome::Submit(button) => {
                     if let Some(form) = t.page.forms.get(self.editor.form) {
-                        match resolve_form(&t.url, &t.page, &form.action) {
+                        let button = form.button(button);
+                        let action = form.action_for(button);
+                        match resolve_form(&t.url, &t.page, action) {
                             Ok(target) => {
                                 let submission = crate::network::Submission {
                                     source: t.url.clone(),
-                                    method: form.method.clone(),
-                                    fields: form.params(),
+                                    method: form.method_for(button).to_owned(),
+                                    fields: form.params(button),
                                 };
+                                let button = button.and_then(|button| button.node_id);
                                 let node = form.node_id;
                                 let fields = form.updates();
                                 if let Some(node) = node {
@@ -367,12 +370,13 @@ impl<'a> App<'a> {
                                         crate::protocol::Command::Fields {
                                             fields,
                                             submit: Some(node),
+                                            submitter: button,
                                             width,
                                         },
                                         Some(After::Submit(
                                             target.to_string(),
                                             submission,
-                                            Some(node),
+                                            Some(Submitter { form: node, button }),
                                         )),
                                     ) {
                                         self.mode = Mode::Browse;
@@ -390,91 +394,6 @@ impl<'a> App<'a> {
                         }
                     }
                 }
-            }
-            return Ok(Flow::Next);
-        }
-        Ok(Flow::Proceed)
-    }
-
-    pub(super) fn settings_keys(&mut self, k: &Ctx) -> Result<Flow> {
-        let confirmed_clear = std::mem::take(&mut self.config.confirm_clear_cookies);
-        if self.mode == Mode::Settings {
-            match k.key.code {
-                KeyCode::Enter if self.config.row == 8 => {
-                    if confirmed_clear {
-                        self.status = match self.net.cookies.clear(self.db) {
-                            Ok(()) => "Cookies cleared".into(),
-                            Err(e) => format!("Cookies were not cleared: {e:#}"),
-                        };
-                    } else {
-                        self.config.confirm_clear_cookies = true;
-                    }
-                }
-                KeyCode::Esc => self.mode = Mode::Browse,
-                KeyCode::Up | KeyCode::Char('k') => {
-                    self.config.row = self.config.row.saturating_sub(1)
-                }
-                KeyCode::Down | KeyCode::Char('j') => {
-                    self.config.row = (self.config.row + 1).min(9)
-                }
-                KeyCode::Enter => {
-                    match self.config.row {
-                        0 | 1 | 6 => {
-                            self.mode = Mode::SettingValue;
-                            self.field.text = if self.config.row == 0 {
-                                self.config.settings.homepage.clone()
-                            } else if self.config.row == 1 {
-                                self.config.settings.search_url.clone()
-                            } else {
-                                self.config.settings.suggestion_url.clone()
-                            };
-                        }
-                        2 => {
-                            self.config.settings.theme = match self.config.settings.theme {
-                                crate::config::Theme::Auto => crate::config::Theme::Dark,
-                                crate::config::Theme::Dark => crate::config::Theme::Light,
-                                crate::config::Theme::Light => crate::config::Theme::Monochrome,
-                                crate::config::Theme::Monochrome => crate::config::Theme::Auto,
-                            };
-                        }
-                        3 => {
-                            self.config.settings.ascii_borders = !self.config.settings.ascii_borders
-                        }
-                        4 => self.config.settings.javascript = !self.config.settings.javascript,
-                        5 => {
-                            self.config.settings.search_suggestions =
-                                !self.config.settings.search_suggestions
-                        }
-                        7 => {
-                            let next = if self.config.settings.limits.mode
-                                == crate::limits::ResourceMode::Standard
-                            {
-                                crate::limits::ResourceMode::Expanded
-                            } else {
-                                crate::limits::ResourceMode::Standard
-                            };
-                            let max_tabs = self.config.settings.limits.max_tabs;
-                            self.config.settings.limits = crate::limits::Limits::for_mode(next);
-                            self.config.settings.limits.max_tabs = max_tabs;
-                        }
-                        9 => {
-                            self.config.settings.mouse = !self.config.settings.mouse;
-                            crate::terminal::set_mouse(self.config.settings.mouse);
-                        }
-                        _ => {}
-                    }
-                    if self.mode == Mode::Settings {
-                        self.status =
-                            match crate::config::save(&self.config.path, &self.config.settings) {
-                                Ok(()) if self.config.row == 7 => {
-                                    "Resource preset saved; reopen this profile to apply".into()
-                                }
-                                Ok(()) => "Settings saved".into(),
-                                Err(e) => e.to_string(),
-                            };
-                    }
-                }
-                _ => {}
             }
             return Ok(Flow::Next);
         }
@@ -580,11 +499,20 @@ impl<'a> App<'a> {
                                 | Mode::SettingValue
                                 | Mode::Hints
                                 | Mode::Rename
+                                | Mode::ImportBookmarks
                         ) =>
                 {
                     self.field.text.clear();
                     self.field.caret = 0;
                     self.field.selected = false;
+                }
+                // No address starts with these, so on an empty box they keep their meaning.
+                KeyCode::Char('?') if self.mode == Mode::Address && self.field.text.is_empty() => {
+                    self.mode = Mode::Help;
+                    self.panels.help_scroll = 0;
+                }
+                KeyCode::Char(':') if self.mode == Mode::Address && self.field.text.is_empty() => {
+                    self.open_palette();
                 }
                 KeyCode::Char(c) if !k.ctrl && !k.alt => {
                     if self.mode == Mode::Address {
@@ -607,24 +535,11 @@ impl<'a> App<'a> {
                 }
                 KeyCode::Enter => {
                     if self.mode == Mode::SettingValue {
-                        let mut candidate = self.config.settings.clone();
-                        if self.config.row == 0 {
-                            candidate.homepage = self.field.text.clone();
-                        } else if self.config.row == 1 {
-                            candidate.search_url = self.field.text.clone();
-                        } else {
-                            candidate.suggestion_url = self.field.text.clone();
-                        }
-                        match crate::config::save(&self.config.path, &candidate) {
-                            Ok(()) => {
-                                self.config.settings = candidate;
-                                self.mode = Mode::Settings;
-                                self.status = "Settings saved".into();
-                            }
-                            Err(e) => self.status = e.to_string(),
-                        }
+                        self.save_setting_text();
                     } else if self.mode == Mode::Rename {
                         self.rename_bookmark()?;
+                    } else if self.mode == Mode::ImportBookmarks {
+                        self.import_bookmarks()?;
                     } else if self.mode == Mode::Address {
                         self.intent.pending = Some(PendingNavigation::address(
                             self.suggest
@@ -645,32 +560,5 @@ impl<'a> App<'a> {
             return Ok(Flow::Next);
         }
         Ok(Flow::Proceed)
-    }
-}
-
-impl<'a> App<'a> {
-    /// Give the selected bookmark the typed name; an empty one returns to the page's title.
-    fn rename_bookmark(&mut self) -> Result<()> {
-        let tab = &mut self.tabs.list[self.tabs.active];
-        if let Some(link) = tab.page.links.get(tab.link) {
-            let name = self.field.text.trim();
-            if name.is_empty() {
-                self.db.execute(
-                    "DELETE FROM bookmark_names WHERE url=?1",
-                    params![link.target],
-                )?;
-            } else {
-                self.db.execute(
-                    "INSERT OR REPLACE INTO bookmark_names VALUES(?1,?2)",
-                    params![link.target, name],
-                )?;
-            }
-            let selected = tab.link;
-            tab.set_page(bookmarks(self.db)?);
-            tab.link = selected;
-            self.status = "Bookmark renamed.".into();
-        }
-        self.mode = Mode::Browse;
-        Ok(())
     }
 }

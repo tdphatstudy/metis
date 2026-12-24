@@ -24,11 +24,18 @@ pub struct Settings {
     pub search_suggestions: bool,
     pub suggestion_url: String,
     pub theme: Theme,
+    pub language: crate::i18n::Language,
     pub ascii_borders: bool,
     pub javascript: bool,
     /// Report mouse clicks and wheel to the browser. Shift selects text while on.
     pub mouse: bool,
     pub limits: crate::limits::Limits,
+    /// Hosts rendered with the Expanded budget while the session is Standard.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub expanded_sites: Vec<String>,
+    /// Search shortcuts: `w = "https://…?q={query}"` makes "w rust" in the address box search there.
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub search_keywords: std::collections::BTreeMap<String, String>,
     /// Own keys for reading mode: the typed character on the left acts as the one on the right.
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub keys: std::collections::BTreeMap<String, String>,
@@ -41,10 +48,13 @@ impl Default for Settings {
             search_suggestions: false,
             suggestion_url: "https://duckduckgo.com/ac/?q={query}&type=list".into(),
             theme: Theme::Auto,
+            language: Default::default(),
             ascii_borders: false,
             javascript: true,
             mouse: true,
             limits: Default::default(),
+            expanded_sites: Vec::new(),
+            search_keywords: Default::default(),
             keys: Default::default(),
         }
     }
@@ -56,15 +66,23 @@ impl Settings {
         if self.keys.len() > 64 || !self.keys.iter().all(|(a, b)| single(a) && single(b)) {
             bail!("[keys] maps single characters to single characters");
         }
+        if self.expanded_sites.len() > 64 || self.expanded_sites.iter().any(|s| s.len() > 253) {
+            bail!("Too many or too long expanded_sites");
+        }
         crate::suggestions::endpoint(&self.suggestion_url)?;
         if !self.homepage.is_empty() {
             crate::normalize_address(&self.homepage).context("Invalid homepage")?;
         }
-        if self.search_url.matches("{query}").count() != 1 {
-            bail!("Search URL must contain exactly one {{query}} placeholder");
+        search_template(&self.search_url).context("Invalid search URL")?;
+        let word = |s: &String| {
+            (1..=32).contains(&s.len()) && s.chars().all(|c| c.is_alphanumeric() || c == '-')
+        };
+        if self.search_keywords.len() > 64 || !self.search_keywords.keys().all(word) {
+            bail!("[search_keywords] takes up to 64 names of letters, digits and '-'");
         }
-        crate::normalize_address(&self.search_url.replace("{query}", "test"))
-            .context("Invalid search URL")?;
+        for (name, template) in &self.search_keywords {
+            search_template(template).with_context(|| format!("Invalid search keyword {name}"))?;
+        }
         if self.homepage.len() > 8192 || self.search_url.len() > 8192 {
             bail!("Setting exceeds length limit");
         }
@@ -91,8 +109,12 @@ impl Settings {
         {
             return crate::normalize_address(input);
         }
+        let (template, input) = input
+            .split_once(char::is_whitespace)
+            .and_then(|(word, rest)| Some((self.search_keywords.get(word)?, rest.trim_start())))
+            .unwrap_or((&self.search_url, input));
         let query: String = url::form_urlencoded::byte_serialize(input.as_bytes()).collect();
-        crate::normalize_address(&self.search_url.replace("{query}", &query))
+        crate::normalize_address(&template.replace("{query}", &query))
     }
 }
 pub fn path(profile: &str) -> Result<PathBuf> {
@@ -108,6 +130,13 @@ pub fn path(profile: &str) -> Result<PathBuf> {
         .join("metis/profiles")
         .join(profile)
         .join("config.toml"))
+}
+fn search_template(template: &str) -> Result<()> {
+    if template.len() > 8192 || template.matches("{query}").count() != 1 {
+        bail!("Search URL must contain exactly one {{query}} placeholder");
+    }
+    crate::normalize_address(&template.replace("{query}", "test"))?;
+    Ok(())
 }
 pub fn load(path: &Path) -> Result<Settings> {
     let text = match fs::read_to_string(path) {
@@ -183,6 +212,26 @@ mod tests {
             "https://github.com/"
         );
         assert!(settings.destination("file:///etc/passwd").is_err());
+    }
+    #[test]
+    fn a_keyword_searches_its_own_site_and_only_with_words_after_it() {
+        let mut settings = Settings::default();
+        let wiki = "https://wiki.example/find?q={query}";
+        settings.search_keywords.insert("w".into(), wiki.into());
+        settings.validate().unwrap();
+        assert_eq!(
+            settings.destination("w rust  book").unwrap(),
+            "https://wiki.example/find?q=rust++book"
+        );
+        for plain in ["w", "what is rust"] {
+            let address = settings.destination(plain).unwrap();
+            assert!(address.starts_with("https://duckduckgo.com/"), "{address}");
+        }
+        for (name, template) in [("a b", wiki), ("", wiki), ("x", "https://x.example/")] {
+            let mut bad = settings.clone();
+            bad.search_keywords.insert(name.into(), template.into());
+            assert!(bad.validate().is_err(), "{name}");
+        }
     }
     #[test]
     fn round_trip_and_failed_save_preserves_previous() {

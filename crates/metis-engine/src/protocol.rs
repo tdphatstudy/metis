@@ -166,9 +166,87 @@ pub struct RenderRequest {
     pub csp: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub navigation_timing: Option<NavigationTiming>,
+    /// What this origin stored earlier. Empty when the document runs no script.
+    #[serde(default, skip_serializing_if = "StoredData::is_empty")]
+    pub storage: StoredData,
     #[serde(default)]
     pub limits: crate::limits::Limits,
 }
+/// Text one origin may keep in one storage area: names and values, in UTF-8 bytes. A script
+/// can hold more while its document lives, but only this much is saved.
+pub const STORAGE_BYTES: usize = 262_144;
+pub const STORAGE_KEYS: usize = 1024;
+
+/// `localStorage` and `sessionStorage` as a document finds them.
+#[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StoredData {
+    pub local: BTreeMap<String, String>,
+    pub session: BTreeMap<String, String>,
+}
+impl StoredData {
+    pub fn is_empty(&self) -> bool {
+        self.local.is_empty() && self.session.is_empty()
+    }
+    fn valid(&self) -> bool {
+        storable(&self.local) && storable(&self.session)
+    }
+}
+/// Whether one area is within what the broker keeps.
+pub fn storable(area: &BTreeMap<String, String>) -> bool {
+    let size: usize = area
+        .iter()
+        .map(|(name, value)| name.len() + value.len())
+        .sum();
+    area.len() <= STORAGE_KEYS && size <= STORAGE_BYTES
+}
+
+/// What a script changed in one area since the last reply. Only the difference is sent, so
+/// two tabs of one site do not undo each other's writes.
+#[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StorageChange {
+    /// Everything was removed before `entries` were written.
+    pub cleared: bool,
+    /// `None` removes the name.
+    pub entries: BTreeMap<String, Option<String>>,
+}
+impl StorageChange {
+    pub fn is_empty(&self) -> bool {
+        !self.cleared && self.entries.is_empty()
+    }
+    /// Apply the change, or leave the area alone and return false when it would not fit.
+    pub fn apply(&self, area: &mut BTreeMap<String, String>) -> bool {
+        let mut next = if self.cleared {
+            BTreeMap::new()
+        } else {
+            area.clone()
+        };
+        for (name, value) in &self.entries {
+            match value {
+                Some(value) => next.insert(name.clone(), value.clone()),
+                None => next.remove(name),
+            };
+        }
+        let fits = storable(&next);
+        if fits {
+            *area = next;
+        }
+        fits
+    }
+}
+#[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StorageChanges {
+    pub local: StorageChange,
+    pub session: StorageChange,
+}
+impl StorageChanges {
+    pub fn is_empty(&self) -> bool {
+        self.local.is_empty() && self.session.is_empty()
+    }
+}
+
 pub const MAX_STYLE_IMPORTS: usize = 32;
 pub const MAX_IMPORT_DEPTH: usize = 4;
 
@@ -255,6 +333,7 @@ impl RenderRequest {
                 .keys()
                 .any(|url| !valid_import_target(url))
             || self.resource_size() > self.limits.resource_bytes
+            || !self.storage.valid()
         {
             anyhow::bail!("Renderer request exceeds protocol limits");
         }
@@ -555,6 +634,9 @@ pub enum Command<R = Box<RenderRequest>, S = String> {
     Fields {
         fields: Vec<FieldUpdate>,
         submit: Option<usize>,
+        /// The button that submits, for the event the page sees.
+        #[serde(default)]
+        submitter: Option<usize>,
         width: usize,
     },
     Tick {
@@ -594,6 +676,9 @@ pub struct Reply {
     pub navigation: Option<NavigationRequest>,
     #[serde(default)]
     pub commits: Vec<NavigationCommit>,
+    /// Untrusted: the broker files it under the origin of the document it loaded.
+    #[serde(default, skip_serializing_if = "StorageChanges::is_empty")]
+    pub storage: StorageChanges,
     pub page: Option<crate::engine::Page>,
     #[serde(default)]
     pub frame: Option<crate::media::Frame>,
@@ -714,6 +799,7 @@ mod tests {
             base_url: "https://example.com/".into(),
             csp: vec![],
             navigation_timing: None,
+            storage: Default::default(),
             limits: Limits::default(),
         };
         assert!(request.validate().is_err());
@@ -778,6 +864,7 @@ mod tests {
             base_url: "https://example.com/".into(),
             csp: vec![],
             navigation_timing: None,
+            storage: Default::default(),
             limits: Default::default(),
         };
         request.validate().unwrap();
@@ -1069,6 +1156,7 @@ mod tests {
             base_url: "https://metis.invalid/".into(),
             csp: Vec::new(),
             navigation_timing: None,
+            storage: Default::default(),
         };
         assert!(request.validate().is_err());
         request.version = 1;

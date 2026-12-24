@@ -12,7 +12,7 @@ use ratatui::{
 use std::{
     fs::{self, File, OpenOptions},
     os::unix::fs::PermissionsExt,
-    path::Path,
+    path::{Path, PathBuf},
 };
 use unicode_width::UnicodeWidthStr;
 
@@ -49,6 +49,43 @@ pub fn create(base: &Path, name: &str) -> Result<()> {
     fs::create_dir(&dir)?;
     fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
     Ok(())
+}
+
+/// Where one session keeps its data.
+pub struct Place {
+    /// Shown next to the address.
+    pub name: String,
+    pub data: PathBuf,
+    pub config: PathBuf,
+    pub downloads: PathBuf,
+}
+impl Place {
+    pub fn profile(base: &Path, name: &str) -> Result<Self> {
+        let data = base.join(name);
+        Ok(Self {
+            name: name.to_owned(),
+            config: crate::config::path(name)?,
+            downloads: data.join("downloads"),
+            data,
+        })
+    }
+    /// A session whose data goes with `scratch`. Only what the reader saves on purpose
+    /// stays, next to the profiles rather than among them.
+    pub fn private(base: &Path, scratch: &crate::scratch::Scratch) -> Self {
+        Self {
+            name: "Private".into(),
+            data: scratch.path().to_owned(),
+            config: scratch.path().join("config.toml"),
+            downloads: base.with_file_name("metis-private-downloads"),
+        }
+    }
+}
+
+/// What the picker was left with.
+pub enum Choice {
+    Profile(String, ProfileLock),
+    Private,
+    Quit,
 }
 
 pub struct ProfileLock(File);
@@ -246,9 +283,9 @@ fn render_picker(
             }
         )
     } else if inner.width >= 58 {
-        "Up/Down or j/k select | Enter opens | n creates | q quits".into()
+        "Up/Down select | Enter opens | n creates | p private | q quits".into()
     } else {
-        "Up/Down select | Enter opens\nn creates | q quits".into()
+        "Up/Down select | Enter opens\nn creates | p private | q quits".into()
     };
     frame.render_widget(
         Paragraph::new(text).block(panel(
@@ -279,7 +316,7 @@ fn render_picker(
 pub fn choose<B: Backend<Error = std::io::Error>>(
     terminal: &mut Terminal<B>,
     base: &Path,
-) -> Result<Option<(String, ProfileLock)>> {
+) -> Result<Choice> {
     let mut names = list(base)?;
     let mut selected = 0usize;
     let mut creating = names.is_empty();
@@ -290,7 +327,7 @@ pub fn choose<B: Backend<Error = std::io::Error>>(
     let _ = event::poll(std::time::Duration::ZERO)?;
     loop {
         if crate::signals::received().is_some() {
-            return Ok(None);
+            return Ok(Choice::Quit);
         }
         let mut visible_rows = 1;
         terminal.draw(|f| {
@@ -313,7 +350,7 @@ pub fn choose<B: Backend<Error = std::io::Error>>(
                 continue;
             }
             if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
-                return Ok(None);
+                return Ok(Choice::Quit);
             }
             if creating {
                 match key.code {
@@ -328,7 +365,7 @@ pub fn choose<B: Backend<Error = std::io::Error>>(
                         crate::input::append(&mut name, c.encode_utf8(&mut [0; 4]), 64);
                     }
                     KeyCode::Enter => match create(base, &name).and_then(|()| open(base, &name)) {
-                        Ok(lock) => return Ok(Some((name, lock))),
+                        Ok(lock) => return Ok(Choice::Profile(name, lock)),
                         Err(e) => {
                             message = format!("{e}");
                             names = list(base)?;
@@ -338,11 +375,12 @@ pub fn choose<B: Backend<Error = std::io::Error>>(
                 }
             } else {
                 match key.code {
-                    KeyCode::Char('q') | KeyCode::Esc => return Ok(None),
+                    KeyCode::Char('q') | KeyCode::Esc => return Ok(Choice::Quit),
                     KeyCode::Up | KeyCode::Char('k') => selected = selected.saturating_sub(1),
                     KeyCode::Down | KeyCode::Char('j') => {
                         selected = (selected + 1).min(names.len())
                     }
+                    KeyCode::Char('p') => return Ok(Choice::Private),
                     KeyCode::Home => selected = 0,
                     KeyCode::End => selected = names.len(),
                     KeyCode::PageUp => selected = selected.saturating_sub(visible_rows),
@@ -358,7 +396,7 @@ pub fn choose<B: Backend<Error = std::io::Error>>(
                         message.clear();
                     }
                     KeyCode::Enter => match open(base, &names[selected]) {
-                        Ok(lock) => return Ok(Some((names[selected].clone(), lock))),
+                        Ok(lock) => return Ok(Choice::Profile(names[selected].clone(), lock)),
                         Err(e) => message = e.to_string(),
                     },
                     _ => {}

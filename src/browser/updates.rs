@@ -162,21 +162,26 @@ impl<'a> App<'a> {
                         let mut after = r.after;
                         if let Some(mut page) = reply.page {
                             let mut blocked_submit = false;
-                            if let Some(After::Submit(target, submission, Some(node))) = &mut after
+                            if let Some(After::Submit(target, submission, Some(from))) = &mut after
                             {
-                                if let Some(form) =
-                                    page.forms.iter().find(|f| f.node_id == Some(*node))
-                                {
-                                    blocked_submit = !form.supported;
-                                    submission.fields = form.params();
-                                    submission.method = form.method.clone();
-                                    if let Ok(url) = resolve_form(&t.url, &page, &form.action) {
-                                        *target = url.to_string();
-                                    } else {
-                                        blocked_submit = true;
+                                // The page's submit handler ran: read the form as it is now.
+                                let form = page.forms.iter().find(|f| f.node_id == Some(from.form));
+                                match form.map(|form| (form, form.button(from.button))) {
+                                    None => after = None,
+                                    // The chosen button is gone; another one means something else.
+                                    Some((_, None)) if from.button.is_some() => {
+                                        blocked_submit = true
                                     }
-                                } else {
-                                    after = None;
+                                    Some((form, button)) => {
+                                        submission.fields = form.params(button);
+                                        submission.method = form.method_for(button).to_owned();
+                                        let url =
+                                            resolve_form(&t.url, &page, form.action_for(button));
+                                        blocked_submit = !form.supported || url.is_err();
+                                        if let Ok(url) = url {
+                                            *target = url.to_string();
+                                        }
+                                    }
                                 }
                             }
                             if blocked_submit {
@@ -238,14 +243,26 @@ impl<'a> App<'a> {
                             }
                             if r.navigation {
                                 self.db.execute("INSERT INTO page_metadata VALUES(?1,?2) ON CONFLICT(url) DO UPDATE SET title=excluded.title", params![if page.url.is_empty(){&t.url}else{&page.url}, page.title])?;
-                                let skipped = tab::unstyled_main(&page);
+                                let skipped = tab::buried_main(&page);
+                                let cut = tab::styles_cut(&page);
                                 t.accept(r.generation, Ok(page));
                                 if skipped.is_some_and(|row| row == t.scroll as usize)
                                     && t.id == self.tabs.focused_id
                                     && load_status
                                 {
-                                    self.status = "Styles cut to fit: showing main content · Up for menus · E Expanded"
-                                        .into();
+                                    self.status = if cut {
+                                        "Styles cut to fit: showing main content · Up for menus · E Expanded"
+                                    } else {
+                                        "Skipped to the main content · g for the top of the page"
+                                    }
+                                    .into();
+                                }
+                                if let Some(challenge) = r.challenge {
+                                    if t.id == self.tabs.focused_id && self.mode == Mode::Browse {
+                                        self.sign_in = Some(sign_in::SignIn::new(t.id, challenge));
+                                        self.mode = Mode::SignIn;
+                                        self.status.clear();
+                                    }
                                 }
                                 t.image = returned_frame;
                                 t.video = r.video.map(crate::video::Playback::new);
@@ -575,6 +592,7 @@ impl<'a> App<'a> {
                 crate::protocol::Command::Fields {
                     fields,
                     submit: None,
+                    submitter: None,
                     width,
                 },
                 None,

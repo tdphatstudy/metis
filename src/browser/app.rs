@@ -94,7 +94,8 @@ pub(super) struct Config {
     pub(super) capacity_label: &'static str,
     /// The selected row of the settings view.
     pub(super) row: usize,
-    pub(super) confirm_clear_cookies: bool,
+    /// The row that asked whether to delete something.
+    pub(super) confirm: Option<settings::Row>,
 }
 
 /// Selection and scroll state of the views that cover the page.
@@ -124,6 +125,7 @@ pub(super) struct Net {
     pub(super) tx: std::sync::Arc<std::sync::mpsc::SyncSender<super::Request>>,
     pub(super) responses: mpsc::Receiver<super::Response>,
     pub(super) cookies: std::sync::Arc<crate::cookies::Jar>,
+    pub(super) logins: std::sync::Arc<crate::network::auth::Credentials>,
     /// Counts replies applied to any tab.
     pub(super) page_changes: u64,
 }
@@ -136,6 +138,7 @@ pub(super) struct App<'a> {
     pub(super) intent: Intent,
     pub(super) control: Option<control::Control>,
     pub(super) editor: crate::forms::Editor,
+    pub(super) sign_in: Option<sign_in::SignIn>,
     pub(super) downloads: Downloads,
     pub(super) config: Config,
     pub(super) panels: Panels,
@@ -148,6 +151,8 @@ pub(super) struct App<'a> {
     pub(super) last_tick: std::time::Instant,
     pub(super) animation_clock: std::time::Instant,
     pub(super) last_size: Option<(u16, u16)>,
+    /// When a typed character was last dropped because the page was loading.
+    pub(super) dropped_typing: Option<super::browse::Dropped>,
     pub(super) db: &'a Connection,
     pub(super) profile: &'a str,
 }
@@ -155,7 +160,7 @@ pub(super) struct App<'a> {
 impl<'a> App<'a> {
     pub(super) fn new(
         db: &'a Connection,
-        profile: &'a str,
+        place: &'a crate::profiles::Place,
         initial: Option<String>,
         resource_mode: Option<crate::limits::ResourceMode>,
     ) -> Result<Self> {
@@ -163,9 +168,12 @@ impl<'a> App<'a> {
             "CREATE TABLE IF NOT EXISTS page_metadata(url TEXT PRIMARY KEY,title TEXT NOT NULL);
              CREATE TABLE IF NOT EXISTS bookmark_names(url TEXT PRIMARY KEY,name TEXT NOT NULL)",
         )?;
-        let config_path = crate::config::path(profile)?;
+        let profile = place.name.as_str();
+        let config_path = place.config.clone();
         let settings = crate::config::load(&config_path)?;
         crate::terminal::set_mouse(settings.mouse);
+        crate::i18n::set(settings.language);
+        crate::admin::set_expanded_sites(&settings.expanded_sites);
         let mut limits = resource_mode
             .map(crate::limits::Limits::for_mode)
             .unwrap_or_else(|| settings.limits.clone());
@@ -176,10 +184,15 @@ impl<'a> App<'a> {
         } else {
             ""
         };
-        let broker = crate::network::Broker::new(&crate::root()?.join(profile), limits.clone())?;
+        let broker = crate::network::Broker::new(&place.data, limits.clone())?;
         let cookies = broker.cookies();
-        let manager =
-            crate::downloads::Manager::new(&crate::root()?.join(profile), cookies.clone())?;
+        let logins = broker.logins();
+        let manager = crate::downloads::Manager::new(
+            &place.data,
+            place.downloads.clone(),
+            cookies.clone(),
+            logins.clone(),
+        )?;
         let handle = manager.handle.clone();
         let (tx, responses) = loader::start(broker, handle.clone())?;
         let session = session::Session::open(db)?;
@@ -187,9 +200,11 @@ impl<'a> App<'a> {
         let pending = initial
             .or_else(|| (!settings.homepage.is_empty()).then(|| settings.homepage.clone()))
             .map(PendingNavigation::address);
+        let mut first = Tab::home(1, profile);
+        first.set_page(home_page(db, profile));
         Ok(Self {
             tabs: TabSet {
-                list: vec![Tab::home(1, profile)],
+                list: vec![first],
                 active: 0,
                 next_id: 2,
                 focused_id: 0,
@@ -204,6 +219,7 @@ impl<'a> App<'a> {
             },
             control: None,
             editor: Default::default(),
+            sign_in: None,
             downloads: Downloads {
                 handle,
                 selected: 0,
@@ -218,7 +234,7 @@ impl<'a> App<'a> {
                 limits,
                 capacity_label,
                 row: 0,
-                confirm_clear_cookies: false,
+                confirm: None,
             },
             panels: Panels {
                 diagnostic_scroll: 0,
@@ -236,6 +252,7 @@ impl<'a> App<'a> {
                 tx,
                 responses,
                 cookies,
+                logins,
                 page_changes: 0,
             },
             session,
@@ -243,6 +260,7 @@ impl<'a> App<'a> {
             last_tick: std::time::Instant::now(),
             animation_clock: std::time::Instant::now(),
             last_size: crossterm::terminal::size().ok(),
+            dropped_typing: None,
             db,
             profile,
         })
@@ -457,6 +475,7 @@ impl<'a> App<'a> {
         stage!(self.downloads_keys(&k));
         stage!(self.history_keys(terminal, &k));
         stage!(self.control_keys(terminal, &k));
+        stage!(self.sign_in_keys(&k));
         stage!(self.form_keys(terminal, &k));
         stage!(self.settings_keys(&k));
         stage!(self.text_mode_keys(&k));

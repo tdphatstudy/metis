@@ -38,6 +38,18 @@ pub(super) fn visible_lines<'a>(
     focus: Option<(usize, usize, usize)>,
     find: &str,
 ) -> Vec<Line<'a>> {
+    // Link numbers are Metis's own; drawn dim so they are not read as the page's footnotes.
+    let first_link = page
+        .links
+        .partition_point(|link| link.line + view::MARKER_SLACK < start);
+    let numbers: Vec<(usize, usize, usize)> = (first_link..page.links.len())
+        .take_while(|&index| page.links[index].line < start + height)
+        .filter_map(|index| {
+            let (line, from, _) = view::marker(page, index)?;
+            let close = page.lines[line][from..].find(']')?;
+            Some((line, from, from + close + 1))
+        })
+        .collect();
     page.lines
         .iter()
         .enumerate()
@@ -69,6 +81,13 @@ pub(super) fn visible_lines<'a>(
             if offset < text.len() {
                 segments.push((offset, text.len(), Style::default()));
             }
+            for &(line, from, to) in &numbers {
+                if line == index {
+                    segments = split(segments, from, to, |style| {
+                        style.add_modifier(Modifier::DIM)
+                    });
+                }
+            }
             // Search matches get a highlight, then the selected link is drawn in reverse video.
             // Both override whatever colors the page gave the text.
             let found = if find.is_empty() {
@@ -82,32 +101,17 @@ pub(super) fn visible_lines<'a>(
                     .map(|(_, from, to)| (from, to, false)),
             );
             for (from, to, is_match) in ranges {
-                segments = segments
-                    .into_iter()
-                    .flat_map(|(a, b, style)| {
-                        if b <= from || a >= to {
-                            return vec![(a, b, style)];
-                        }
-                        let mark = |style: Style| {
-                            if !is_match {
-                                style.add_modifier(Modifier::REVERSED)
-                            } else if depth == crate::terminal::Depth::Mono {
-                                style.add_modifier(Modifier::UNDERLINED | Modifier::BOLD)
-                            } else {
-                                style.fg(Color::Black).bg(Color::Yellow)
-                            }
-                        };
-                        let mut parts = Vec::with_capacity(3);
-                        if a < from {
-                            parts.push((a, from, style));
-                        }
-                        parts.push((a.max(from), b.min(to), mark(style)));
-                        if b > to {
-                            parts.push((to, b, style));
-                        }
-                        parts
-                    })
-                    .collect();
+                segments = split(segments, from, to, |style| {
+                    // The number under the focus or a match is shown at full strength.
+                    let style = style.remove_modifier(Modifier::DIM);
+                    if !is_match {
+                        style.add_modifier(Modifier::REVERSED)
+                    } else if depth == crate::terminal::Depth::Mono {
+                        style.add_modifier(Modifier::UNDERLINED | Modifier::BOLD)
+                    } else {
+                        style.fg(Color::Black).bg(Color::Yellow)
+                    }
+                });
             }
             Line::from(
                 segments
@@ -115,6 +119,32 @@ pub(super) fn visible_lines<'a>(
                     .map(|(a, b, style)| Span::styled(&text[a..b], style))
                     .collect::<Vec<_>>(),
             )
+        })
+        .collect()
+}
+
+/// Restyle the bytes `from..to` of a row, cutting the segments that cross either end.
+fn split(
+    segments: Vec<(usize, usize, Style)>,
+    from: usize,
+    to: usize,
+    mark: impl Fn(Style) -> Style,
+) -> Vec<(usize, usize, Style)> {
+    segments
+        .into_iter()
+        .flat_map(|(a, b, style)| {
+            if b <= from || a >= to {
+                return vec![(a, b, style)];
+            }
+            let mut parts = Vec::with_capacity(3);
+            if a < from {
+                parts.push((a, from, style));
+            }
+            parts.push((a.max(from), b.min(to), mark(style)));
+            if b > to {
+                parts.push((to, b, style));
+            }
+            parts
         })
         .collect()
 }

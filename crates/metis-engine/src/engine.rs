@@ -9,7 +9,8 @@ mod page;
 mod postprocess;
 mod reader;
 use postprocess::{
-    action_marker, compact_blank_runs, drop_invisible_text_colors, join_stranded_markers,
+    action_marker, compact_blank_runs, drop_empty_bullets, drop_invisible_text_colors,
+    join_stranded_markers,
 };
 mod scopes;
 mod sizing;
@@ -243,6 +244,8 @@ struct Layout {
     visible_glyphs: usize,
     // Unlike the source list this counts visible players without a URL too.
     video_labels: usize,
+    /// Read from the document the first time a form control needs them.
+    labels: Option<crate::forms::Labels>,
     painting: bool,
     sheet: std::rc::Rc<scopes::Sheets>,
     style: TextStyle,
@@ -359,7 +362,10 @@ impl Layout {
         let tag = el.name();
         let mut action_label = None;
         if tag == "form" && !style.invisible && self.page.forms.len() < 64 {
-            let mut form = crate::forms::parse(element);
+            let labels = self
+                .labels
+                .get_or_insert_with(|| crate::forms::Labels::new(element));
+            let mut form = crate::forms::parse_with(element, labels);
             let base = if form.action.is_empty() {
                 self.page.url.as_str()
             } else {
@@ -476,7 +482,10 @@ impl Layout {
                         || parent.attr("inert").is_some()
                 })
         {
-            let field = crate::forms::parse_field(element);
+            let labels = self
+                .labels
+                .get_or_insert_with(|| crate::forms::Labels::new(element));
+            let field = crate::forms::parse_field(element, labels);
             if field.standalone() {
                 self.page.links.push(Link {
                     target: format!("Edit {}", field.kind),
@@ -488,7 +497,13 @@ impl Layout {
                 });
                 self.normal(&format!("[{}]", self.page.links.len()))?;
                 if tag == "textarea" && field.value.is_empty() {
-                    self.normal(&format!("[{}]", field.label))?;
+                    // The page draws its own label; only a placeholder or name stands in here.
+                    let hint = el
+                        .attr("placeholder")
+                        .or_else(|| el.attr("aria-label"))
+                        .or_else(|| el.attr("name"))
+                        .unwrap_or("textarea");
+                    self.normal(&format!("[{}]", safe_text(hint).replace(['\n', '\t'], " ")))?;
                 }
                 self.page.controls.push(field);
             }

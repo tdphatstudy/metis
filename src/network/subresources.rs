@@ -23,6 +23,7 @@ pub(super) struct FetchEnv<'a> {
     pub(super) cache: &'a crate::resource_cache::Cache,
     pub(super) clients: &'a exchange::Clients,
     pub(super) cookies: &'a Arc<crate::cookies::Jar>,
+    pub(super) logins: &'a Arc<auth::Credentials>,
     pub(super) document: &'a url::Url,
     pub(super) document_origin: &'a str,
     pub(super) allowed_origin: &'a url::Origin,
@@ -73,6 +74,11 @@ pub(super) fn plan(
                 "stylesheet"
             };
             steps.push(Step::Warn(format!("Cross-origin {kind} blocked")));
+            continue;
+        }
+        // Before the cache is asked: a stored copy must not outlive a new policy.
+        if let Err(error) = crate::admin::policy().check(&target) {
+            steps.push(Step::Warn(error.to_string()));
             continue;
         }
         if !planned.insert((&resource.target, resource.script, &resource.integrity)) {
@@ -139,6 +145,7 @@ fn fetch_resource(
         cache: resource_cache,
         clients,
         cookies,
+        logins,
         document,
         document_origin,
         allowed_origin,
@@ -220,6 +227,7 @@ fn fetch_resource(
         if !cross_origin {
             outgoing = outgoing
                 .cookies(cookies.clone())
+                .logins((*logins).clone())
                 .follow(same_origin_redirects(allowed_origin));
         }
         if let Some(entry) = &stale {

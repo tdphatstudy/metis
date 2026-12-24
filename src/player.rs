@@ -18,6 +18,7 @@ use std::{
 pub struct Player {
     running: Option<(Child, String)>,
     started: Option<Instant>,
+    extractor: Extractor,
 }
 
 /// The address to play: the chosen target, or the page itself when a script feeds the
@@ -46,6 +47,28 @@ pub fn address(page: &str, base: &str, target: Option<&str>) -> Result<url::Url>
 fn installed(name: &str) -> bool {
     std::env::var_os("PATH")
         .is_some_and(|path| std::env::split_paths(&path).any(|dir| dir.join(name).is_file()))
+}
+
+/// Whether mpv has yt-dlp or youtube-dl to ask, looked up on a thread of its own: `PATH` may
+/// name a network or Windows directory that takes seconds to answer.
+#[derive(Default)]
+struct Extractor(Option<std::sync::mpsc::Receiver<bool>>);
+
+impl Extractor {
+    /// Look again for every video: it may have been installed meanwhile.
+    fn look_up(&mut self) {
+        let (found, receiver) = std::sync::mpsc::sync_channel(1);
+        let started = std::thread::Builder::new()
+            .name("metis-path".into())
+            .spawn(move || {
+                let _ = found.send(installed("yt-dlp") || installed("youtube-dl"));
+            });
+        self.0 = started.is_ok().then_some(receiver);
+    }
+    /// The answer, if there is one yet. Never waits.
+    fn found(&self) -> Option<bool> {
+        self.0.as_ref()?.try_recv().ok()
+    }
 }
 
 /// Where the picture goes.
@@ -135,20 +158,27 @@ fn wait(child: &mut Child) -> std::io::Result<std::process::ExitStatus> {
 }
 
 /// What a failed player means for the user. Quitting it (0, or 4 for Ctrl+C) is no failure.
-fn explain(status: std::process::ExitStatus, elapsed: Duration) -> Option<String> {
+fn explain(
+    status: std::process::ExitStatus,
+    elapsed: Duration,
+    extractor: Option<bool>,
+) -> Option<String> {
     if matches!(status.code(), Some(0 | 4)) {
         return None;
     }
     let early = elapsed < Duration::from_secs(60);
-    Some(
-        if early && !installed("yt-dlp") && !installed("youtube-dl") {
-            "mpv could not play this address; sites like YouTube also need yt-dlp".into()
-        } else if early {
-            "mpv could not play this address; an outdated yt-dlp is a common cause".into()
-        } else {
-            "mpv stopped with an error".into()
-        },
-    )
+    Some(if early {
+        match extractor {
+            Some(false) => "mpv could not play this address; sites like YouTube also need yt-dlp",
+            Some(true) => "mpv could not play this address; an outdated yt-dlp is a common cause",
+            None => {
+                "mpv could not play this address; a missing or outdated yt-dlp is a common cause"
+            }
+        }
+        .into()
+    } else {
+        "mpv stopped with an error".into()
+    })
 }
 
 fn spawn(command: &mut Command) -> Result<Child> {
@@ -161,9 +191,19 @@ fn spawn(command: &mut Command) -> Result<Child> {
     })
 }
 
+/// mpv connects on its own, so only the address it is given can be checked here.
+fn allowed(address: &url::Url) -> Result<()> {
+    let policy = crate::admin::policy();
+    if policy.no_player {
+        anyhow::bail!("The external player is turned off by administrator policy");
+    }
+    policy.check(address)
+}
+
 impl Player {
     /// Play an address, replacing what this session was playing.
     pub fn play(&mut self, address: &url::Url) -> Result<String> {
+        allowed(address)?;
         if let Some((child, playing)) = &mut self.running {
             // Key repeat must not restart the same video.
             if playing == address.as_str() && child.try_wait()?.is_none() {
@@ -172,6 +212,7 @@ impl Player {
         }
         self.stop()?;
         let child = spawn(&mut command(address, Place::Window, false))?;
+        self.extractor.look_up();
         self.running = Some((child, address.to_string()));
         self.started = Some(Instant::now());
         Ok(format!(
@@ -187,11 +228,13 @@ impl Player {
         explain(
             status,
             self.started.map(|at| at.elapsed()).unwrap_or_default(),
+            self.extractor.found(),
         )
     }
     /// Play in this terminal and return when the user quits. The terminal stays in raw
     /// mode: Ctrl+C then reaches mpv as a key instead of a signal that would end Metis.
     pub fn play_here(&mut self, address: &url::Url, place: Place) -> Result<Option<String>> {
+        allowed(address)?;
         self.stop()?;
         let remote = ["SSH_CONNECTION", "SSH_TTY"]
             .iter()
@@ -211,6 +254,7 @@ impl Player {
             MoveTo(0, 0),
             Print("Loading video in mpv...\r\n\r\nSpace pause | Left/Right seek | 9/0 volume | q return to Metis\r\n")
         )?;
+        self.extractor.look_up();
         let started = Instant::now();
         let result = spawn(&mut player).and_then(|mut child| Ok(wait(&mut child)?));
         execute!(
@@ -227,7 +271,7 @@ impl Player {
         while event::poll(Duration::from_millis(30))? {
             event::read()?;
         }
-        Ok(explain(result?, started.elapsed()))
+        Ok(explain(result?, started.elapsed(), self.extractor.found()))
     }
     fn stop(&mut self) -> Result<()> {
         if let Some((mut child, _)) = self.running.take() {
@@ -243,6 +287,21 @@ impl Player {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_slow_search_for_the_extractor_does_not_hold_up_the_failure_message() {
+        use std::os::unix::process::ExitStatusExt;
+        let failed = std::process::ExitStatus::from_raw(2 << 8);
+        let quick = Duration::from_secs(1);
+        // The search thread has not answered.
+        let (_pending, receiver) = std::sync::mpsc::sync_channel(1);
+        let slow = Extractor(Some(receiver));
+        let said = |found| explain(failed, quick, found).unwrap();
+        assert!(said(slow.found()).contains("missing or outdated"));
+        assert!(said(Some(false)).contains("also need yt-dlp"));
+        assert!(said(Some(true)).contains("an outdated"));
+        assert!(explain(std::process::ExitStatus::from_raw(0), quick, None).is_none());
+    }
 
     #[test]
     fn bookmarks_need_an_explicit_absolute_web_target() {

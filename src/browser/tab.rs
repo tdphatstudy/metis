@@ -50,7 +50,7 @@ impl Tab {
     pub(super) fn home(id: u64, profile: &str) -> Self {
         Self {
             id,
-            page: crate::chrome::home(profile),
+            page: crate::chrome::home(profile, &[]),
             ..Self::default()
         }
     }
@@ -232,8 +232,10 @@ impl Tab {
         } else if let Ok(page) = &result {
             // An address that names a place on the page keeps the reader's own choice.
             let anchored = page.url.contains('#') || self.url.contains('#');
-            if let Some(row) = unstyled_main(page).filter(|_| !anchored) {
+            if let Some(row) = buried_main(page).filter(|_| !anchored) {
                 self.scroll = row.min(u16::MAX as usize) as u16;
+                // Tab and Enter act on what is shown, not on the menus above it.
+                self.link = first_link_from(page, row).unwrap_or(0);
             }
         }
         if let Ok(page) = &result {
@@ -249,15 +251,25 @@ impl Tab {
         true
     }
 }
-/// Where to start reading a page whose stylesheets did not all fit: without them the menus a
-/// site keeps closed are spread out above the content, so start at the main landmark instead.
-pub(super) fn unstyled_main(page: &Page) -> Option<usize> {
-    let styles_cut = page
-        .warnings
-        .iter()
-        .any(|warning| warning.contains("(stylesheet)") && warning.contains("byte limit"));
+/// Rows of menus above the content, about two screens, that are worth skipping on their own.
+const LONG_PREAMBLE: usize = 40;
+
+/// Where to start reading when the content is buried: at the main landmark, if the menus above
+/// it run for screens, or if stylesheets did not fit and the menus a site keeps closed are
+/// spread out there.
+pub(super) fn buried_main(page: &Page) -> Option<usize> {
+    let styles_cut = styles_cut(page);
     page.main
-        .filter(|&row| styles_cut && row > 0 && row < page.lines.len())
+        .filter(|&row| row < page.lines.len() && (styles_cut && row > 0 || row > LONG_PREAMBLE))
+}
+/// The first link on or below a row.
+pub(super) fn first_link_from(page: &Page, row: usize) -> Option<usize> {
+    page.links.iter().position(|link| link.line >= row)
+}
+pub(super) fn styles_cut(page: &Page) -> bool {
+    page.warnings
+        .iter()
+        .any(|warning| warning.contains("(stylesheet)") && warning.contains("byte limit"))
 }
 
 pub(super) fn message(text: &str) -> Page {

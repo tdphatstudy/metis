@@ -1,48 +1,22 @@
 //! A filterable list of commands, so that no key has to be remembered. Running an entry is
 //! the same as pressing its key.
+use super::keymap::{self, Command};
 use super::*;
+use crate::i18n::tr;
 use crossterm::event::KeyEvent;
 
-/// Label, key code and modifiers.
-type Command = (&'static str, KeyCode, KeyModifiers);
-const NONE: KeyModifiers = KeyModifiers::NONE;
-const CTRL: KeyModifiers = KeyModifiers::CONTROL;
-const ALT: KeyModifiers = KeyModifiers::ALT;
-const COMMANDS: &[Command] = &[
-    ("Open address or search  (Ctrl+L)", KeyCode::Char('l'), CTRL),
-    ("New tab  (Ctrl+T)", KeyCode::Char('t'), CTRL),
-    ("Close tab  (Ctrl+W)", KeyCode::Char('w'), CTRL),
-    ("Reopen closed tab  (u)", KeyCode::Char('u'), NONE),
-    ("Restore last session  (F9)", KeyCode::F(9), NONE),
-    ("Back  (Alt+Left)", KeyCode::Left, ALT),
-    ("Forward  (Alt+Right)", KeyCode::Right, ALT),
-    ("Reload  (r)", KeyCode::Char('r'), NONE),
-    ("Home  (H)", KeyCode::Char('H'), NONE),
-    ("Find in page  (/)", KeyCode::Char('/'), NONE),
-    ("Jump to main content  (m)", KeyCode::Char('m'), NONE),
-    ("Reader view  (R)", KeyCode::Char('R'), NONE),
-    ("Add bookmark  (b)", KeyCode::Char('b'), NONE),
-    ("Bookmarks  (B)", KeyCode::Char('B'), NONE),
-    ("History  (h)", KeyCode::Char('h'), NONE),
-    ("Downloads  (F7)", KeyCode::F(7), NONE),
-    ("Save page as Markdown  (S)", KeyCode::Char('S'), NONE),
-    ("Save page file  (D)", KeyCode::Char('D'), NONE),
-    ("Copy address  (y)", KeyCode::Char('y'), NONE),
-    ("Copy page text  (Y)", KeyCode::Char('Y'), NONE),
-    ("Images in page  (i)", KeyCode::Char('i'), NONE),
-    ("Videos in page  (v)", KeyCode::Char('v'), NONE),
-    ("Page diagnostics  (F8)", KeyCode::F(8), NONE),
-    ("Settings  (s)", KeyCode::Char('s'), NONE),
-    ("Keyboard help  (?)", KeyCode::Char('?'), NONE),
-    ("Quit  (q)", KeyCode::Char('q'), NONE),
-];
+fn commands() -> impl Iterator<Item = &'static Command> {
+    keymap::BINDINGS
+        .iter()
+        .filter_map(|binding| binding.command.as_ref())
+}
 
 fn matching(filter: &str) -> Vec<&'static Command> {
     let words: Vec<String> = filter.split_whitespace().map(str::to_lowercase).collect();
-    COMMANDS
-        .iter()
+    commands()
         .filter(|(label, ..)| {
-            let label = label.to_lowercase();
+            // Either language finds a command.
+            let label = format!("{label} {}", tr(label)).to_lowercase();
             words.iter().all(|word| label.contains(word))
         })
         .collect()
@@ -107,7 +81,7 @@ impl<'a> App<'a> {
         f.render_widget(Clear, area);
         let found = matching(&self.field.text);
         let mut lines = vec![
-            Line::raw(format!("Command: {}", self.field.text)),
+            Line::raw(format!("{}: {}", tr("Command"), self.field.text)),
             Line::raw(""),
         ];
         let visible = (area.height.saturating_sub(2) as usize).max(1);
@@ -115,10 +89,13 @@ impl<'a> App<'a> {
         for (index, (label, ..)) in found.iter().enumerate().skip(first).take(visible) {
             let active = index == self.panels.palette_selected;
             let mark = if active { ">" } else { " " };
-            lines.push(Line::styled(format!("{mark} {label}"), theme::row(active)));
+            lines.push(Line::styled(
+                format!("{mark} {}", tr(label)),
+                theme::row(active),
+            ));
         }
         if found.is_empty() {
-            lines.push(Line::raw("No matching command"));
+            lines.push(Line::raw(tr("No matching command")));
         }
         f.render_widget(Paragraph::new(lines), area);
     }
@@ -130,7 +107,7 @@ mod tests {
 
     #[test]
     fn every_word_of_the_filter_must_match() {
-        assert_eq!(matching("").len(), COMMANDS.len());
+        assert_eq!(matching("").len(), commands().count());
         assert_eq!(matching("tab NEW").len(), 1);
         assert!(matching("no such command").is_empty());
     }

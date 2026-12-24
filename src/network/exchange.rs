@@ -81,6 +81,7 @@ type Admission = Box<dyn Fn(&Url) -> Result<()> + Send>;
 pub struct Exchange {
     client: Client,
     jar: Option<Arc<crate::cookies::Jar>>,
+    logins: Option<Arc<super::auth::Credentials>>,
     method: Method,
     url: Url,
     headers: HeaderMap,
@@ -102,6 +103,7 @@ impl Exchange {
         Self {
             client: client.clone(),
             jar: None,
+            logins: None,
             method,
             url,
             headers: HeaderMap::new(),
@@ -128,6 +130,11 @@ impl Exchange {
         self.jar = Some(jar);
         self
     }
+    /// Answer with the name and password known for the origin of each hop, if any.
+    pub fn logins(mut self, logins: Arc<super::auth::Credentials>) -> Self {
+        self.logins = Some(logins);
+        self
+    }
     /// Follow redirects that this check accepts. Without it a redirect is the answer.
     pub fn follow(mut self, admit: impl Fn(&Url) -> Result<()> + Send + 'static) -> Self {
         self.admit = Some(Box::new(admit));
@@ -147,22 +154,46 @@ impl Exchange {
         let mut fragment = self.url.fragment().map(str::to_owned);
         for hop in 0.. {
             self.check_active()?;
+            // Every hop: a redirect must not lead where the first request could not go.
+            crate::admin::policy().check(&self.url)?;
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
                 return Err(std::io::Error::from(std::io::ErrorKind::TimedOut).into());
             }
-            let mut request = self
-                .client
-                .request(self.method.clone(), self.url.clone())
-                .headers(self.headers.clone())
-                .timeout(remaining);
-            if let Some(cookie) = self.jar.as_ref().and_then(|jar| jar.cookies(&self.url)) {
-                request = request.header(header::COOKIE, cookie);
-            }
-            if let Some(body) = &self.body {
-                request = request.body(body.clone());
-            }
-            let response = request.send()?;
+            let request = |timeout: Duration| {
+                let mut request = self
+                    .client
+                    .request(self.method.clone(), self.url.clone())
+                    .headers(self.headers.clone())
+                    .timeout(timeout);
+                if let Some(cookie) = self.jar.as_ref().and_then(|jar| jar.cookies(&self.url)) {
+                    request = request.header(header::COOKIE, cookie);
+                }
+                let login = self
+                    .logins
+                    .as_ref()
+                    .filter(|_| !self.headers.contains_key(header::AUTHORIZATION))
+                    .and_then(|logins| logins.get(&self.url));
+                if let Some(login) = login {
+                    request = request.basic_auth(login.user, Some(login.password));
+                }
+                if let Some(body) = &self.body {
+                    request = request.body(body.clone());
+                }
+                request
+            };
+            let response = match request(remaining).send() {
+                // Nothing was sent if no connection was made, so a GET is safe to repeat.
+                Err(error) if error.is_connect() && self.method == Method::GET => {
+                    self.check_active()?;
+                    let remaining = deadline.saturating_duration_since(Instant::now());
+                    if remaining.is_zero() {
+                        return Err(error.into());
+                    }
+                    request(remaining).send()?
+                }
+                sent => sent?,
+            };
             // Ignore late headers, including Set-Cookie and redirects.
             self.check_active()?;
             if let Some(jar) = &self.jar {
@@ -213,4 +244,36 @@ fn location(response: &Response, current: &Url) -> Option<Url> {
     current
         .join(std::str::from_utf8(value.as_bytes()).ok()?)
         .ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::AtomicUsize;
+
+    /// How often a request connects to a server that drops every connection. For HTTPS that
+    /// is a failed connection; for HTTP the request itself was already on its way.
+    fn attempts(scheme: &str, method: Method) -> usize {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let seen = Arc::new(AtomicUsize::new(0));
+        let count = seen.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                count.fetch_add(1, Ordering::SeqCst);
+                drop(stream);
+            }
+        });
+        let url = Url::parse(&format!("{scheme}://127.0.0.1:{port}/")).unwrap();
+        let clients = Clients::new().unwrap();
+        let result = Exchange::new(&clients.site, method, url, Duration::from_secs(5)).send();
+        assert!(result.is_err());
+        seen.load(Ordering::SeqCst)
+    }
+
+    #[test]
+    fn only_a_get_that_never_connected_is_repeated_and_only_once() {
+        assert_eq!(attempts("https", Method::GET), 2);
+        assert_eq!(attempts("https", Method::POST), 1);
+    }
 }

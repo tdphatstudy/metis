@@ -17,7 +17,12 @@ pub struct Editor {
 pub enum Outcome {
     Continue,
     Cancel,
-    Submit,
+    /// The node of the chosen button, if the form has any.
+    Submit(Option<usize>),
+}
+/// A form without a button can still be submitted.
+fn button_rows(form: &Form) -> usize {
+    form.buttons().count().max(1)
 }
 impl Editor {
     pub fn new(form: usize) -> Self {
@@ -51,9 +56,14 @@ impl Editor {
         self.form = index;
         let before = old.visible();
         let after = form.visible();
-        if self.selected == before.len() && !self.editing {
-            // The Submit row follows the visible fields, even if their order changes.
-            self.selected = after.len();
+        if let Some(row) = self.selected.checked_sub(before.len()) {
+            // The buttons follow the visible fields. Stay on the same button, or stop.
+            let node = |form: &Form, row: usize| form.buttons().nth(row).map(|b| b.node_id);
+            let chosen = node(old, row);
+            match (0..button_rows(form)).find(|&other| node(form, other) == chosen) {
+                Some(other) => self.selected = after.len() + other,
+                None => self.invalidate(),
+            }
             return;
         }
         let Some(field) = before.get(self.selected).map(|&i| &old.fields[i]) else {
@@ -131,14 +141,11 @@ impl Editor {
                 text
             ));
         }
-        lines.push(format!(
-            "{} Submit",
-            if self.selected == visible.len() {
-                ">"
-            } else {
-                " "
-            }
-        ));
+        for row in 0..button_rows(form) {
+            let active = self.selected == visible.len() + row;
+            let label = form.buttons().nth(row).map_or("Submit", |b| &b.label);
+            lines.push(format!("{} [ {label} ]", if active { ">" } else { " " }));
+        }
         lines.push(String::new());
         lines.push(
             if self.editing {
@@ -202,7 +209,9 @@ impl Editor {
             match key.code {
                 KeyCode::Esc => return Outcome::Cancel,
                 KeyCode::Up => self.selected = self.selected.saturating_sub(1),
-                KeyCode::Down => self.selected = (self.selected + 1).min(visible.len()),
+                KeyCode::Down => {
+                    self.selected = (self.selected + 1).min(visible.len() + button_rows(form) - 1)
+                }
                 KeyCode::Left if self.form > 0 => {
                     self.form -= 1;
                     self.selected = 0;
@@ -213,14 +222,15 @@ impl Editor {
                     self.selected = 0;
                     self.message.clear();
                 }
-                KeyCode::Enter if self.selected == visible.len() => {
+                KeyCode::Enter if self.selected >= visible.len() => {
                     if !form.supported {
                         self.message =
                             "This form is blocked or uses an unsupported method/encoding".into();
-                    } else if form.missing_required() {
-                        self.message = "Fill the required fields before submitting".into();
+                    } else if let Some((field, reason)) = form.problem() {
+                        self.message = format!("Not submitted: {} {reason}", field.label);
                     } else {
-                        return Outcome::Submit;
+                        let button = form.buttons().nth(self.selected - visible.len());
+                        return Outcome::Submit(button.and_then(|button| button.node_id));
                     }
                 }
                 KeyCode::Enter => {
@@ -276,6 +286,7 @@ mod tests {
             action: "/save".into(),
             method: "POST".into(),
             supported: true,
+            novalidate: false,
             fields: field_ids
                 .iter()
                 .map(|&node| Field {
@@ -289,6 +300,8 @@ mod tests {
                     required: false,
                     disabled: false,
                     options: vec![],
+                    form_action: None,
+                    form_method: None,
                 })
                 .collect(),
         }

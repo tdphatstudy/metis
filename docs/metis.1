@@ -1,0 +1,89 @@
+.TH METIS 1 "December 2026" "metis 0.1.0-alpha.1" "User Commands"
+.SH NAME
+metis \- terminal browser with a sandboxed renderer
+.SH SYNOPSIS
+.B metis
+.RI [ options ]
+.RI [ url ]
+.br
+.B metis doctor
+.br
+.B metis profile
+.RB { list | create
+.IR name }
+.SH DESCRIPTION
+Without arguments Metis asks for a profile, then opens a browser with an address bar.
+Press
+.B ?
+for every key and
+.B :
+for the command list.
+.SH OPTIONS
+.TP
+.BI \-\-profile " name"
+Open this profile without asking.
+.TP
+.B \-\-private
+Browse with an empty throwaway profile that is removed at the end.
+.TP
+.BI \-\-resource\-mode " standard|expanded"
+Byte, memory and time budgets for this session.
+.TP
+.BI \-\-dump
+Print the page at
+.I url
+as text with its link list and exit.
+.TP
+.BI \-\-width " columns"
+Line width for
+.BR \-\-dump .
+.SH FILES
+.TP
+.I ~/.config/metis/profiles/NAME/config.toml
+Settings of one profile.
+.B expanded_sites
+lists hosts that get the Expanded budget,
+.B [search_keywords]
+maps a word to a search URL with {query},
+.B language
+is
+.B en
+or
+.BR vi .
+.TP
+.I ~/.local/share/metis/NAME/
+History, bookmarks, cookies, site data and downloads.
+.TP
+.I ~/.local/share/metis\-private\-downloads/
+Files saved in private sessions.
+.TP
+.I /etc/metis/policy.toml
+Restrictions for every user of this machine. All keys are optional:
+.RS
+.nf
+allowed_hosts = ["corp.example"]
+blocked_hosts = ["ads.example"]
+javascript = false
+downloads = false
+search_suggestions = false
+external_player = false
+.fi
+.PP
+A host entry includes its subdomains. A policy that cannot be read stops Metis.
+The player
+.BR mpv (1)
+connects on its own, so only the address given to it is checked; turn it off where
+a host list has to hold.
+.RE
+.SH ENVIRONMENT
+.TP
+.B METIS_POLICY
+One more policy file. It can only add restrictions.
+.TP
+.B NO_COLOR
+Turn colors off.
+.TP
+.BR http_proxy ", " https_proxy ", " all_proxy ", " no_proxy
+Proxy settings.
+.SH REQUIREMENTS
+x86_64 Linux, glibc 2.36 or newer, Bubblewrap, unprivileged user namespaces and seccomp.

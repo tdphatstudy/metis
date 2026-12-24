@@ -174,6 +174,13 @@ impl Policy {
                     })
         })
     }
+    /// False for a document that a sandbox directive puts in an origin of its own: it may
+    /// not touch what the address's real origin stored.
+    pub fn keeps_origin(&self) -> bool {
+        self.policies
+            .iter()
+            .all(|policy| Self::sandbox(policy, "allow-same-origin"))
+    }
     pub fn download(&self) -> bool {
         self.policies
             .iter()

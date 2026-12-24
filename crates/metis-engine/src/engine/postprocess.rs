@@ -84,6 +84,31 @@ pub(super) fn compact_blank_runs(page: &mut Page) {
     }
     drop_rows(page, &keep);
 }
+/// A list marker with nothing after it (an item holding only an icon or a hidden control)
+/// tells the reader nothing. One whose content starts on the next row stays.
+pub(super) fn drop_empty_bullets(page: &mut Page) {
+    let count = page.lines.len();
+    let mut keep = vec![true; count];
+    for row in (0..count).rev() {
+        if page.lines[row].trim() != "•" {
+            continue;
+        }
+        let content_follows = page
+            .lines
+            .get(row + 1)
+            .is_some_and(|next| keep[row + 1] && !next.trim().is_empty());
+        let covers = |line: usize, height: usize| (line..line + height.max(1)).contains(&row);
+        let used = page.links.iter().any(|l| l.line == row)
+            || page.images.iter().any(|i| i.line == row)
+            || page.videos.iter().any(|v| v.line == row)
+            || page.borders.iter().any(|b| covers(b.line, b.height))
+            || page.backgrounds.iter().any(|b| covers(b.line, b.height));
+        keep[row] = content_follows || used;
+    }
+    page.runs
+        .retain(|run| keep.get(run.line).copied().unwrap_or(true));
+    drop_rows(page, &keep);
+}
 pub(super) fn action_marker(token: &str) -> bool {
     token
         .strip_suffix(['+', '-'])
