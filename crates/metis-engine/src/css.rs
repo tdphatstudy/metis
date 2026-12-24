@@ -27,6 +27,8 @@ pub struct Style {
     pub invisible: bool,
     pub block: Option<bool>,
     pub white_space: WhiteSpace,
+    /// `white-space: nowrap`: the words ask to stand on one line.
+    pub nowrap: bool,
     pub color: Option<String>,
     pub background: Option<String>,
     pub bold: bool,

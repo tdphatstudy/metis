@@ -56,6 +56,8 @@ pub(super) struct Inline {
     pub(super) items: Vec<Item>,
     /// `text-align`: 0 start, 1 centre, 2 end.
     pub(super) align: u8,
+    /// All its words ask to stay on one line.
+    pub(super) nowrap: bool,
     pub(super) lines: Vec<Line>,
     pub(super) pictures: Option<std::rc::Rc<Pictures>>,
 }
@@ -477,6 +479,10 @@ fn align(lines: &mut [Line], side: u8, width: usize) {
     }
 }
 
+/// The most that text which does not wrap insists on: a wider box than this gives way, and
+/// the words wrap, since a screen cannot be scrolled sideways.
+const UNWRAPPED: usize = 32;
+
 /// Lays out an inline box: the leaf of the tree.
 pub(super) fn layout(
     tree: &mut Tree,
@@ -495,6 +501,8 @@ pub(super) fn layout(
         AvailableSpace::MinContent => 0,
         AvailableSpace::MaxContent => UNBOUNDED,
     });
+    // Clipped text is set on one line and cut; other text that asks for one line still
+    // wraps in a box too narrow for it, since a screen cannot be scrolled sideways.
     let context = context.filter(|context| context.has_floats());
     let mut room = |row: usize| match &context {
         Some(context) => {
@@ -519,6 +527,19 @@ pub(super) fn layout(
         &mut room,
     );
     let natural = lines.iter().map(extent).max().unwrap_or(0);
+    let longest = if inline.nowrap {
+        // How far text that does not wrap insists on its width.
+        let (unbroken, _) = break_lines(
+            &inline.items,
+            inline.pictures.as_deref(),
+            UNBOUNDED,
+            &mut |row| (row, 0, UNBOUNDED),
+        );
+        let unbroken = unbroken.iter().map(extent).max().unwrap_or(0);
+        unbroken.min(UNWRAPPED)
+    } else {
+        longest
+    };
     let outer = known.unwrap_or(match inputs.available_space.width {
         AvailableSpace::Definite(w) => natural.min(w.max(0.0) as usize),
         AvailableSpace::MinContent => longest,

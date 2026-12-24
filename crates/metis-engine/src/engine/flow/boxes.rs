@@ -57,9 +57,20 @@ struct Flow {
     /// A flex or grid container: every element child is a box of its own.
     items: bool,
     areas: Vec<Vec<String>>,
+    /// Whether the waiting text has words that stay on their line, and words that may wrap.
+    held: bool,
+    free: bool,
 }
 
 impl Flow {
+    /// Notes whether words waiting to be set may be broken onto a second line.
+    fn wraps_as(&mut self, text: &str, css: &Style) {
+        if !text.trim().is_empty() {
+            self.held |= css.nowrap;
+            self.free |= !css.nowrap;
+        }
+    }
+
     fn new(css: &Style) -> Self {
         Self {
             align: css.text_align,
@@ -312,6 +323,7 @@ impl<'a> Builder<'a> {
         let inline = Inline {
             items: std::mem::take(&mut flow.run),
             align: flow.align,
+            nowrap: flow.held && !flow.free,
             lines: Vec::new(),
             pictures: self.source.pictures.clone(),
         };
@@ -323,6 +335,7 @@ impl<'a> Builder<'a> {
         node.decor.longest = flow.longest;
         node.decor.chars = flow.chars;
         node.decor.action = flow.action;
+        (flow.held, flow.free) = (false, false);
         let node = self.add(node)?;
         flow.children.push(node);
         Ok(())
@@ -398,6 +411,7 @@ impl<'a> Builder<'a> {
 
     fn say(&mut self, flow: &mut Flow, text: &str, css: &Style) {
         let style = self.paint(css);
+        flow.wraps_as(text, css);
         self.emit(
             flow,
             Item::Text {
@@ -446,6 +460,7 @@ impl<'a> Builder<'a> {
                     return Ok(());
                 }
                 let style = self.paint(parent);
+                flow.wraps_as(&text, parent);
                 self.emit(
                     flow,
                     Item::Text {

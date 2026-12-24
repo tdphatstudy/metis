@@ -529,3 +529,26 @@ fn states_a_snapshot_shows_by_attributes_are_matched() {
         assert_eq!(page.contains(word), shown, "{word}: {page}");
     }
 }
+
+#[test]
+fn text_that_does_not_wrap_keeps_its_line_where_it_can() {
+    let style =
+        "<style>body{margin:0}.row{display:flex}.tab{white-space:nowrap;margin-right:8px}</style>";
+    let tabs = rows(
+        &format!(
+            "{style}<div class=row><div class=tab>Getting started</div><div class=tab>Release notes</div>\
+             <div>Alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu</div></div>"
+        ),
+        60,
+    );
+    assert!(
+        tabs[0].starts_with("Getting started Release notes"),
+        "{tabs:?}"
+    );
+    // Narrower than its words: it wraps, so nothing is lost off the edge of the screen.
+    let narrow = rows(
+        &format!("{style}<div class=tab>Getting started today</div>"),
+        10,
+    );
+    assert_eq!(narrow, ["Getting", "started", "today"]);
+}

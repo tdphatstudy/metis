@@ -68,7 +68,15 @@ pub(super) fn apply_declarations(
                     }
                 }
             }
+            "text-wrap" => style.nowrap = value == "nowrap",
             "white-space" => {
+                style.nowrap = match value.as_str() {
+                    "nowrap" => true,
+                    "normal" | "initial" | "pre" | "pre-wrap" | "pre-line" | "break-spaces" => {
+                        false
+                    }
+                    _ => parent.nowrap,
+                };
                 style.white_space = match value.as_str() {
                     "pre" => WhiteSpace::Preserve,
                     "pre-wrap" | "break-spaces" => WhiteSpace::PreserveWrap,

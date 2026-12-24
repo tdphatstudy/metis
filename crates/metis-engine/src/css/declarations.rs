@@ -351,6 +351,7 @@ pub(super) fn declarations(text: &str) -> Vec<(String, Value, bool)> {
                 | "right"
                 | "transform"
                 | "white-space"
+                | "text-wrap"
                 | "text-transform"
                 | "list-style-type"
                 | "overflow"

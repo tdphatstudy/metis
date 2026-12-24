@@ -210,6 +210,7 @@ impl Sheet {
             } else {
                 parent.white_space
             },
+            nowrap: parent.nowrap && element.value().name() != "pre",
             background: parent.background.clone(),
             // The browser's own indents, at half their width.
             margin: match element.value().name() {
