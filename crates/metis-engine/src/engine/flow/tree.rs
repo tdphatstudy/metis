@@ -30,6 +30,8 @@ pub(super) struct Decor {
     /// The widest word in it, and how much text it holds: what it needs to stay readable.
     pub(super) longest: usize,
     pub(super) chars: usize,
+    /// It holds a link or a button: its words are an action of their own.
+    pub(super) action: bool,
 }
 
 pub(super) struct Node {
@@ -43,6 +45,53 @@ pub(super) struct Node {
 }
 
 impl Node {
+    /// A block with one child and nothing of its own to place or paint.
+    pub(super) fn is_wrapper(&self) -> bool {
+        let style = &self.style;
+        let zero = taffy::LengthPercentage::length(0.0);
+        let free = taffy::LengthPercentageAuto::auto();
+        self.children.len() == 1
+            && matches!(self.kind, Kind::Block)
+            && style.display == taffy::Display::Block
+            && style.padding == taffy::Rect::zero()
+            && style.border == taffy::Rect::zero()
+            && style.margin == taffy::Rect::zero()
+            && style.size == taffy::Size::auto()
+            && style.min_size.width == free
+            && style.min_size.height == free
+            && style.max_size.width == free
+            && style.max_size.height == free
+            && style.float == taffy::Float::None
+            && style.clear == taffy::Clear::None
+            && style.gap.width == zero
+            && style.grid_row == taffy::Style::<String>::default().grid_row
+            && style.grid_column == taffy::Style::<String>::default().grid_column
+            && self.decor.background.is_none()
+            && self.decor.sides.is_none()
+            && !self.decor.heading
+            && !self.decor.main
+    }
+
+    /// A thin grey frame, for a box that lies over others and has none.
+    pub(super) fn frame(&mut self) {
+        if self.decor.sides.is_some() {
+            return;
+        }
+        let side = crate::css::BorderSide {
+            style: crate::css::BorderStyle::Solid,
+            color: Some("#808080".into()),
+            ..Default::default()
+        };
+        self.decor.sides = Some(Box::new([side.clone(), side.clone(), side.clone(), side]));
+        let cell = taffy::LengthPercentage::length(1.0);
+        self.style.border = taffy::Rect {
+            left: cell,
+            right: cell,
+            top: cell,
+            bottom: cell,
+        };
+    }
+
     pub(super) fn new(style: Style<String>, kind: Kind) -> Self {
         Self {
             style,

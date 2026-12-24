@@ -44,6 +44,7 @@ pub(super) fn render(document: Document<'_>, page: Page, width: usize) -> Result
         &builder.tree,
         root,
         &builder.pinned,
+        &builder.overlays,
         &builder.styles,
         builder.page,
     )?;

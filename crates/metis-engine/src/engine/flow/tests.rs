@@ -207,12 +207,12 @@ fn boxes_that_clear_start_below_the_whole_box_before_them() {
     );
     assert_eq!(
         rows(&html, 40),
-        ["12    title", "byline", "12    title", "byline"]
+        ["12     title", "byline", "12     title", "byline"]
     );
     let clearfix = "<style>body,p{margin:0}.row::after{content:'';display:table;clear:both}\
          .v{float:left;width:6ch}</style>\
          <div class=row><div class=v>a<br>b<br>c</div>one</div><p>two</p>";
-    assert_eq!(rows(clearfix, 40), ["a     one", "b", "c", "two"]);
+    assert_eq!(rows(clearfix, 40), ["a      one", "b", "c", "two"]);
 }
 
 #[test]

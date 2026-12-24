@@ -1,6 +1,8 @@
 //! Writes the placed boxes onto a grid of cells and fills in where everything on the page is.
-use super::super::{Background, Border, Page, Popup, TextRun, TextStyle, MAX_DOCK_ROWS, MAX_LINES};
-use super::boxes::UNSEEN;
+use super::super::{
+    Background, Border, Layer, Page, Popup, TextRun, TextStyle, MAX_DOCK_ROWS, MAX_LINES,
+};
+use super::boxes::{Overlay, UNSEEN};
 use super::inline::{Anchor, Item, Line};
 use super::tree::{Kind, Tree};
 use anyhow::{bail, Result};
@@ -130,6 +132,7 @@ impl Canvas {
 
 struct Painter<'a> {
     tree: &'a Tree,
+    root: usize,
     page: Page,
     canvas: Canvas,
     /// Rows the page needs for everything painted so far.
@@ -216,6 +219,53 @@ impl Painter<'_> {
         Ok(())
     }
 
+    /// Where a box of the page is, in cells.
+    fn place(&self, index: usize, target: usize, x: usize, y: usize) -> Option<(usize, usize)> {
+        let node = &self.tree.nodes[index];
+        let x = x + node.layout.location.x.max(0.0) as usize;
+        let y = y + node.layout.location.y.max(0.0) as usize;
+        if index == target {
+            return Some((x, y));
+        }
+        node.children
+            .iter()
+            .find_map(|&child| self.place(child, target, x, y))
+    }
+
+    /// Draws a menu over what was painted where it was opened.
+    fn overlay(&mut self, overlay: &Overlay, page_width: usize) -> Result<()> {
+        let Some(&panel) = self.tree.nodes[overlay.root].children.first() else {
+            return Ok(());
+        };
+        let layout = self.tree.nodes[panel].layout;
+        let (width, height) = (
+            layout.size.width.max(0.0) as usize,
+            layout.size.height.max(0.0) as usize,
+        );
+        let (x, line) = self
+            .place(self.root, overlay.anchor, 0, 0)
+            .unwrap_or_default();
+        let most = page_width.saturating_sub(width);
+        let column = if overlay.right { most } else { x.min(most) };
+        if width == 0 || height == 0 || self.page.layers.len() >= 64 {
+            return Ok(());
+        }
+        self.reach(line + height)?;
+        self.page.layers.push(Layer {
+            line,
+            column,
+            width,
+            height,
+            backgrounds: self.page.backgrounds.len(),
+            borders: self.page.borders.len(),
+            images: self.page.images.len(),
+        });
+        for row in line..line + height {
+            self.canvas.write(row, column, &" ".repeat(width), 0)?;
+        }
+        self.paint(overlay.root, column, line, &[])
+    }
+
     fn line(&mut self, items: &[Item], line: &Line, x: usize, row: usize) -> Result<()> {
         self.reach(row + line.height)?;
         for fragment in &line.fragments {
@@ -292,11 +342,13 @@ pub(super) fn paint(
     tree: &Tree,
     root: usize,
     pinned: &[usize],
+    overlays: &[Overlay],
     styles: &[TextStyle],
     page: Page,
 ) -> Result<Page> {
     let mut painter = Painter {
         tree,
+        root,
         page,
         canvas: Canvas::default(),
         rows: 0,
@@ -305,6 +357,10 @@ pub(super) fn paint(
         dock: None,
     };
     painter.paint(root, 0, 0, pinned)?;
+    let width = tree.nodes[root].layout.size.width.max(0.0) as usize;
+    for overlay in overlays {
+        painter.overlay(overlay, width)?;
+    }
     let Painter {
         mut page,
         canvas,

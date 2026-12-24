@@ -1,5 +1,6 @@
 //! A run of text, markers and pictures, broken into the lines of its box.
 use super::super::fragment::picture_cells;
+use super::super::postprocess::KEPT_ROW;
 use super::super::{break_pieces, has_break_point, Pictures, WORD_FLOOR};
 use super::tree::{Kind, Tree};
 use crate::css::{Length, PictureSize, WhiteSpace};
@@ -293,6 +294,10 @@ impl Breaker<'_, '_> {
                 self.newline();
             }
             let row = row.strip_suffix('\r').unwrap_or(row);
+            // An empty row between others is part of the text, not spacing to be closed up.
+            if row.is_empty() && index > 0 {
+                self.write(&KEPT_ROW.to_string(), style);
+            }
             let mut word = String::new();
             for grapheme in row.graphemes(true) {
                 if matches!(grapheme, " " | "\t") {
@@ -338,7 +343,7 @@ fn picture_size(
     width: usize,
 ) -> Option<(usize, usize)> {
     let style = crate::css::Style {
-        picture: picture.size.clone(),
+        picture: picture.size,
         max_width: picture.max_width,
         ..Default::default()
     };
@@ -485,7 +490,7 @@ pub(super) fn layout(
             for _ in 0..512 {
                 let slot = context.find_content_slot(y, 1.0, Clear::None, None);
                 let (left, room) = (slot.x.max(0.0) as usize, slot.width.max(0.0) as usize);
-                if room >= width.min(8) {
+                if room >= (width / 3).clamp(8, 16).min(width) {
                     return (left, left + room);
                 }
                 y += 1.0;

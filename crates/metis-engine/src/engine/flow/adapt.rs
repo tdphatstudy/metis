@@ -77,7 +77,7 @@ fn separate(tree: &mut Tree, index: usize) -> bool {
     let touching = node.children.windows(2).any(|pair| {
         let [left, right] = [&tree.nodes[pair[0]], &tree.nodes[pair[1]]];
         let plain = |node: &super::tree::Node| {
-            node.decor.chars > 0
+            node.decor.action
                 && node.decor.sides.is_none()
                 && node.decor.background.is_none()
                 && node.style.padding.left == taffy::LengthPercentage::length(0.0)

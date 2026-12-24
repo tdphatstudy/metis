@@ -25,6 +25,12 @@ pub(super) const UNSEEN: u16 = u16::MAX;
 /// Boxes after which a repeated link no longer counts as the one just before.
 const NEAR: usize = 6;
 const MAX_COLUMNS: usize = 64;
+/// Boxes inside boxes. Placing them recurses, so deeper ones only break the line.
+const MAX_NESTING: usize = 48;
+/// Menus and tooltips that may lie over a page at once, and how tall one may be before it is
+/// simply a part of the page.
+const MAX_OVERLAYS: usize = 8;
+const MAX_OVERLAY_ROWS: f32 = 40.0;
 const MAX_ROWS: usize = 4096;
 
 pub(super) struct Source<'a> {
@@ -45,6 +51,7 @@ struct Flow {
     align: u8,
     longest: usize,
     chars: usize,
+    action: bool,
     /// A flex or grid container: every element child is a box of its own.
     items: bool,
     areas: Vec<Vec<String>>,
@@ -67,6 +74,8 @@ pub(super) struct Builder<'a> {
     pub(super) styles: Vec<TextStyle>,
     source: Source<'a>,
     visited: usize,
+    nesting: usize,
+    width: usize,
     /// Text and pictures emitted so far.
     seen: usize,
     labels: Option<crate::forms::Labels>,
@@ -81,6 +90,17 @@ pub(super) struct Builder<'a> {
     pub(super) pinned: Vec<usize>,
     window: Option<usize>,
     has_main: bool,
+    /// Inside a fixed layer that covers the page, or after an empty one (its backdrop).
+    covering: bool,
+    backdrop: bool,
+    pub(super) overlays: Vec<Overlay>,
+}
+
+/// A menu opened over the page: where its place in the page is, and what to draw there.
+pub(super) struct Overlay {
+    pub(super) anchor: usize,
+    pub(super) root: usize,
+    pub(super) right: bool,
 }
 
 /// Whether anything of this run would be seen or can be acted on.
@@ -93,6 +113,22 @@ fn shows(run: &[Item]) -> bool {
         Item::Space => false,
         _ => true,
     })
+}
+
+/// Cells of text waiting in a run since its last forced break.
+fn run_cells(run: &[Item]) -> usize {
+    run.iter()
+        .rev()
+        .take_while(|item| !matches!(item, Item::Break))
+        .map(|item| match item {
+            Item::Text { text, .. } | Item::Marker { text, .. } => {
+                UnicodeWidthStr::width(text.trim())
+            }
+            Item::Space => 1,
+            Item::Picture(_) => 8,
+            _ => 0,
+        })
+        .sum()
 }
 
 /// Padding keeps two buttons apart on a screen. In running text it does not separate words.
@@ -160,6 +196,8 @@ impl<'a> Builder<'a> {
             styles: vec![TextStyle::default()],
             source,
             visited: 0,
+            nesting: 0,
+            width: 0,
             seen: 0,
             labels: None,
             pending: Vec::new(),
@@ -170,11 +208,15 @@ impl<'a> Builder<'a> {
             pinned: Vec::new(),
             window: None,
             has_main: false,
+            covering: false,
+            backdrop: false,
+            overlays: Vec::new(),
         }
     }
 
     /// Builds every box and returns the root, `width` cells wide.
     pub(super) fn build(&mut self, root: NodeRef<'_, Node>, width: usize) -> Result<usize> {
+        self.width = width;
         let mut flow = Flow::default();
         let style = Style::default();
         for child in root.children() {
@@ -229,6 +271,7 @@ impl<'a> Builder<'a> {
         let mut node = Box_::new(style, Kind::Inline(Box::new(inline)));
         node.decor.longest = flow.longest;
         node.decor.chars = flow.chars;
+        node.decor.action = flow.action;
         let node = self.add(node)?;
         flow.children.push(node);
         Ok(())
@@ -281,7 +324,18 @@ impl<'a> Builder<'a> {
                 }
                 words || !matches!(space, WhiteSpace::Normal | WhiteSpace::PreserveLines)
             }
-            Item::Picture(_) => true,
+            Item::Picture(picture)
+                if self.source.pictures.is_some() || !picture.label.trim().is_empty() =>
+            {
+                if self.source.pictures.is_none() {
+                    for word in picture.label.split_whitespace() {
+                        let width = UnicodeWidthStr::width(word);
+                        flow.longest = flow.longest.max(width.min(12));
+                        flow.chars += width + 1;
+                    }
+                }
+                true
+            }
             _ => false,
         };
         if content {
@@ -421,6 +475,7 @@ impl<'a> Builder<'a> {
                 return Ok(());
             }
         }
+        flow.action |= matches!(tag, "a" | "button");
         let css = self.own_style(element, parent);
         if tag == "html" {
             self.page.canvas = self.canvas(&css);
@@ -464,6 +519,20 @@ impl<'a> Builder<'a> {
         if css.contents {
             return self.children(element, &css, flow, depth);
         }
+        let covers = css.fixed
+            && css.has_top
+            && css.has_bottom
+            && css.has_left
+            && css.has_right
+            && !css.invisible;
+        // A chat box in a corner leaves the page usable; only what blocks it is a window.
+        let corner = css.has_bottom && !css.has_top;
+        let modal = self.covering
+            || covers
+            || tag == "dialog"
+            || el.attr("aria-modal") == Some("true")
+            || self.backdrop && css.fixed && !corner;
+        self.backdrop |= covers && crate::html_tree::text(element).trim().is_empty();
         let floated = css.float_side != 0 && !css.positioned_outside_flow;
         let block = flow.items
             || floated
@@ -481,11 +550,24 @@ impl<'a> Builder<'a> {
             }
             return Ok(());
         }
-        self.close_run(flow)?;
+        // A float met after a few words starts on their row, so its box goes in front of them.
+        let beside = floated && run_cells(&flow.run) + 20 < self.width;
+        if !beside {
+            self.close_run(flow)?;
+        }
+        if self.nesting >= MAX_NESTING {
+            self.content(element, &css, flow, depth)?;
+            return self.close_run(flow);
+        }
         let mut inner = Flow::new(&css);
+        let covering = self.covering;
+        self.covering |= covers;
+        self.nesting += 1;
         self.content(element, &css, &mut inner, depth)?;
+        self.nesting -= 1;
+        self.covering = covering;
         self.close_run(&mut inner)?;
-        self.finish_box(element, &css, inner, flow)
+        self.finish_box(element, &css, modal, inner, flow)
     }
 
     fn canvas(&self, css: &Style) -> TextStyle {
@@ -525,6 +607,9 @@ impl<'a> Builder<'a> {
             if seen == self.seen {
                 let label = safe_text(&painted_label(label, *element));
                 if !label.trim().is_empty() {
+                    if let Some(Item::Marker { space_after, .. }) = self.pending.last_mut() {
+                        *space_after = true;
+                    }
                     self.say(flow, &label, css);
                 }
                 // A number with nothing to name it must not move on to unrelated text.
@@ -568,6 +653,7 @@ impl<'a> Builder<'a> {
         &mut self,
         element: ElementRef<'_>,
         css: &Style,
+        modal: bool,
         inner: Flow,
         flow: &mut Flow,
     ) -> Result<()> {
@@ -589,8 +675,12 @@ impl<'a> Builder<'a> {
         let mut node = Box_::new(taffy_style, kind);
         node.decor.longest = inner.longest;
         node.decor.chars = inner.chars;
+        node.decor.action = inner.action || matches!(element.value().name(), "a" | "button");
+        flow.action |= node.decor.action;
         // A box narrower than its longest word would run into its neighbour.
-        if (css.width.is_some() || css.max_width.is_some())
+        if (css.width.is_some()
+            || css.max_width.is_some()
+            || matches!(tag, "img" | "video") && self.source.pictures.is_none())
             && css.min_width.is_none()
             && inner.longest > 0
         {
@@ -657,6 +747,17 @@ impl<'a> Builder<'a> {
         {
             node.style.display = taffy::Display::FlowRoot;
         }
+        if matches!(tag, "ul" | "ol")
+            && !css.no_marker
+            && css.padding[3] == 0
+            && css.margin[3] == 0
+            && element
+                .ancestors()
+                .filter_map(ElementRef::wrap)
+                .any(|parent| parent.value().name() == "li")
+        {
+            node.style.padding.left = taffy::LengthPercentage::length(2.0);
+        }
         if css.column_count > 1 && node.style.display == taffy::Display::Block {
             self.newspaper(&mut node, css.column_count.into())?;
         }
@@ -671,19 +772,31 @@ impl<'a> Builder<'a> {
         {
             return Ok(());
         }
+        let text = || !crate::html_tree::text(element).trim().is_empty();
         let window = self.source.live
+            && modal
+            && !css.invisible
             && dialog(element)
             && el.attr("aria-hidden") != Some("true")
-            && (css.fixed
-                || css.positioned_outside_flow
-                || tag == "dialog"
-                || el.attr("aria-modal") == Some("true"))
-            && !crate::html_tree::text(element).trim().is_empty();
+            && text();
         if window {
             node.decor.popup = true;
             node.style.max_size.width = taffy::LengthPercentageAuto::length(72.0);
             node.style.margin.left = taffy::LengthPercentageAuto::auto();
             node.style.margin.right = taffy::LengthPercentageAuto::auto();
+            node.frame();
+        } else if self.pops_over(element, css) && self.overlays.len() < MAX_OVERLAYS && text() {
+            node.frame();
+            if self.overlay(node, css, flow)? {
+                return Ok(());
+            }
+            return Ok(());
+        }
+        // A plain box around one box changes nothing and costs a level.
+        // (An item of a row or grid is placed by its own box.)
+        if !window && !flow.items && node.is_wrapper() {
+            flow.children.push(node.children[0]);
+            return Ok(());
         }
         let node = self.add(node)?;
         if window {
@@ -709,6 +822,63 @@ impl<'a> Builder<'a> {
             flow.children.push(node);
         }
         Ok(())
+    }
+
+    /// A menu, tooltip or small dialog that a page opened over its content.
+    fn pops_over(&self, element: ElementRef<'_>, css: &Style) -> bool {
+        let popped = element.value().attr("data-metis-popover").is_some();
+        self.source.live
+            && css.positioned_outside_flow
+            && (!css.fixed || popped)
+            && !css.invisible
+            && (popped
+                || matches!(
+                    element.value().attr("role"),
+                    Some("menu" | "listbox" | "tooltip" | "dialog")
+                )
+                || css.z_index >= 10
+                    && css.has_top
+                    && !css.has_bottom
+                    && element
+                        .descendants()
+                        .filter_map(ElementRef::wrap)
+                        .filter(|e| matches!(e.value().name(), "a" | "button"))
+                        .nth(1)
+                        .is_some())
+    }
+
+    /// Takes the box out of the page: its place is marked, and it is painted there last. One
+    /// too tall to be a menu is put back into the page instead.
+    fn overlay(&mut self, mut node: Box_, css: &Style, flow: &mut Flow) -> Result<bool> {
+        node.style.float = taffy::Float::Left;
+        node.style.margin = taffy::Rect::zero();
+        let panel = self.add(node)?;
+        let holder = taffy::Style {
+            display: taffy::Display::FlowRoot,
+            ..Default::default()
+        };
+        let mut root = Box_::new(holder, Kind::Block);
+        root.children.push(panel);
+        let root = self.add(root)?;
+        let width = self.width.saturating_sub(4).clamp(8, 60);
+        self.tree.compute(root, width);
+        if self.tree.nodes[panel].layout.size.height > MAX_OVERLAY_ROWS {
+            self.tree.nodes[panel].style.float = taffy::Float::None;
+            flow.children.push(panel);
+            return Ok(false);
+        }
+        let marker = taffy::Style {
+            display: taffy::Display::Block,
+            ..Default::default()
+        };
+        let anchor = self.add(Box_::new(marker, Kind::Block))?;
+        flow.children.push(anchor);
+        self.overlays.push(Overlay {
+            anchor,
+            root,
+            right: css.has_right && !css.has_left,
+        });
+        Ok(true)
     }
 
     /// Roughly the rows a box takes: enough to share content between columns.
@@ -1069,7 +1239,7 @@ impl<'a> Builder<'a> {
             flow,
             Item::Picture(std::boxed::Box::new(Picture {
                 source,
-                size: css.picture.clone(),
+                size: css.picture,
                 max_width: css.max_width,
                 label,
                 style,
@@ -1152,7 +1322,7 @@ impl<'a> Builder<'a> {
             css,
             "",
         );
-        let mut size = css.picture.clone();
+        let mut size = css.picture;
         size.ratio.get_or_insert(16.0 / 9.0);
         if size.width.flatten().is_none() && size.height.flatten().is_none() {
             size.width = Some(Some(Length::Cells(32)));
@@ -1438,8 +1608,10 @@ impl<'a> Builder<'a> {
         );
         for (row, column, wide, high, style, inner) in cells {
             let mut cell_style = style.clone();
-            // The grid gives the width; a cell's own is a wish.
-            cell_style.width = None;
+            // The grid gives the width; only a narrow cell (a number, an icon) asks for its own.
+            cell_style.width = style
+                .width
+                .filter(|width| matches!(width, Length::Cells(1..=8)));
             cell_style.max_width = None;
             cell_style.min_width = None;
             cell_style.margin = [0; 4];

@@ -215,6 +215,9 @@ pub(super) fn element(css: &Style, areas: &[Vec<String>], calc: &mut Calc) -> ta
     }
     if let Some(width) = css.max_width {
         style.max_size.width = calc.limit(width);
+    } else if matches!(css.width, Some(Length::Cells(cells)) if cells > 8) {
+        // A terminal cannot be scrolled sideways: nothing is wider than what holds it.
+        style.max_size.width = LengthPercentageAuto::percent(1.0);
     }
     // A one line row sized in pixels is already that row in a terminal.
     let one_line = css.flex
@@ -263,6 +266,11 @@ pub(super) fn element(css: &Style, areas: &[Vec<String>], calc: &mut Calc) -> ta
             .take(64)
             .flat_map(|source| track(source, calc))
             .collect();
+        if css.grid_flow_column && css.grid_rows > 0 {
+            style.grid_template_rows = (0..css.grid_rows.min(64))
+                .map(|_| taffy::GridTemplateComponent::Single(taffy::prelude::auto()))
+                .collect();
+        }
         style.justify_content = distribution(css.justify);
         style.align_items = alignment(css.align_items);
         style.grid_auto_flow = match (css.grid_flow_column, css.grid_dense) {
@@ -289,6 +297,15 @@ pub(super) fn element(css: &Style, areas: &[Vec<String>], calc: &mut Calc) -> ta
             style.grid_row = placement(css.grid_row_start, css.grid_row_end, css.grid_row_span);
             style.grid_column = placement(css.grid_start, css.grid_end, css.grid_span);
         }
+    }
+    // Text never touches the float it flows around.
+    let touching = match style.float {
+        Float::Left => Some(&mut style.margin.right),
+        Float::Right => Some(&mut style.margin.left),
+        Float::None => None,
+    };
+    if let Some(margin) = touching.filter(|m| **m == LengthPercentageAuto::length(0.0)) {
+        *margin = LengthPercentageAuto::length(1.0);
     }
     style
 }
