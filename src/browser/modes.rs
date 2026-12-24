@@ -357,6 +357,8 @@ impl<'a> App<'a> {
                                     source: t.url.clone(),
                                     method: form.method_for(button).to_owned(),
                                     fields: form.params(button),
+                                    upload_field: form.upload_field(),
+                                    file: None,
                                 };
                                 let button = button.and_then(|button| button.node_id);
                                 let node = form.node_id;

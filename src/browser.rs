@@ -21,6 +21,7 @@ mod tab;
 mod tests;
 mod theme;
 mod updates;
+mod upload;
 mod view;
 mod viewport;
 use crate::{
@@ -113,6 +114,7 @@ enum Mode {
     Rename,
     ImportBookmarks,
     SignIn,
+    Upload,
 }
 /// An explicit link action bypasses the page's click listeners.
 #[derive(Clone, Copy, PartialEq)]

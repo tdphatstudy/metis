@@ -1,5 +1,6 @@
 //! Network broker: workers never receive sockets or cookie/database access.
 mod document;
+pub(crate) mod upload;
 pub use document::{Document, Load};
 pub(crate) mod auth;
 #[cfg(test)]
@@ -104,6 +105,8 @@ impl<R: Read> Read for Body<R> {
 
 #[derive(Clone)]
 pub struct Submission {
+    pub upload_field: Option<String>,
+    pub file: Option<upload::File>,
     pub source: String,
     pub method: String,
     pub fields: Vec<(String, String)>,

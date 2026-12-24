@@ -63,6 +63,7 @@ jobs:
           python3 tests/site_data.py
           python3 tests/everyday.py
           python3 tests/continuity.py
+          python3 tests/uploads.py
           python3 tests/player.py
           python3 tests/css_import.py
           python3 tests/modules.py

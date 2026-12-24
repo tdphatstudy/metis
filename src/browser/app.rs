@@ -135,6 +135,7 @@ pub(super) struct App<'a> {
     pub(super) field: TextField,
     pub(super) status: String,
     pub(super) intent: Intent,
+    pub(super) upload: Option<upload::Prompt>,
     pub(super) sign_in: Option<sign_in::SignIn>,
     pub(super) downloads: Downloads,
     pub(super) config: Config,
@@ -215,6 +216,7 @@ impl<'a> App<'a> {
                 ..Intent::default()
             },
             sign_in: None,
+            upload: None,
             downloads: Downloads {
                 handle,
                 selected: 0,
@@ -485,6 +487,7 @@ impl<'a> App<'a> {
         stage!(self.downloads_keys(&k));
         stage!(self.history_keys(terminal, &k));
         stage!(self.control_keys(terminal, &k));
+        stage!(self.upload_keys(&k));
         stage!(self.sign_in_keys(&k));
         stage!(self.form_keys(terminal, &k));
         stage!(self.settings_keys(&k));

@@ -286,6 +286,7 @@ mod tests {
             action: "/save".into(),
             method: "POST".into(),
             supported: true,
+            multipart: false,
             novalidate: false,
             fields: field_ids
                 .iter()

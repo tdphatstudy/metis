@@ -399,6 +399,7 @@ impl<'a> App<'a> {
             }
             Mode::Form => t.editor.draw(f, area, &t.page.forms),
             Mode::Settings | Mode::SettingValue => self.draw_settings(f, area, paint),
+            Mode::Upload => self.draw_upload(f, area),
             Mode::SignIn => self.draw_sign_in(f, area, paint),
             Mode::Palette => self.draw_palette(f, area),
             _ => {}
@@ -586,6 +587,7 @@ impl<'a> App<'a> {
             Mode::SignIn if self.sign_in.as_ref().is_some_and(|form| form.confirming) => {
                 "Enter resends form | Esc cancels"
             }
+            Mode::Upload => "Enter reviews | Ctrl+U clear | Esc cancels",
             Mode::SignIn => "Tab next field | Enter signs in | Esc cancels",
             Mode::Settings => "Up/Down selects | Enter edits | Esc returns",
             Mode::SettingValue => "Enter saves | Ctrl+U clear | Esc cancels",

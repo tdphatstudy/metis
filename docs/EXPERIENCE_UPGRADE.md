@@ -8,7 +8,7 @@ The previous alpha's narrow acceptance tests did not establish the browsing expe
 |---|---|
 | 1. Tabs and session state | Three small same-origin tabs retain independent script state. A fourth evicts the least recently used paused document. Exercise memory pressure and per-write event ordering. |
 | 2. Script-driven navigation | Reproduce the missing content after YouTube Enter with a local fixture. Require the watch element and successful Back through normal activation. Keep direct navigation results separate. |
-| 3. Forms and site APIs | Exercise real sign-in on a controlled site, multipart file selection with explicit consent, IndexedDB transactions and WebSocket disconnects. Preserve broker policy and sandbox isolation. |
+| 3. Forms and site APIs | Single-file multipart consent passes against a loopback site. Exercise hosted sign-in, IndexedDB transactions and WebSocket disconnects. Preserve broker policy and sandbox isolation. |
 | 4. Terminal reading and input | Verify mixed-direction text, IME input, narrow layouts, long history and keyboard-only navigation over SSH and the serial console. |
 | 5. Files and media | Verify interruption and recovery of downloads and previews on a packaged build. Track streaming and external player handoff separately. |
 | 6. Live browsing | Repeat search, reading, find, Back, GitHub navigation and interactive apps. Record network challenges and missing content separately from successes. |

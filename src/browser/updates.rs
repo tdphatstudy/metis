@@ -3,6 +3,9 @@ use super::*;
 
 impl<'a> App<'a> {
     pub(super) fn housekeeping(&mut self) -> Result<Flow> {
+        if self.mode != Mode::Upload {
+            self.upload = None;
+        }
         if self.mode != Mode::SignIn {
             self.sign_in = None;
         }
@@ -183,7 +186,9 @@ impl<'a> App<'a> {
                                         submission.method = form.method_for(button).to_owned();
                                         let url =
                                             resolve_form(&t.url, &page, form.action_for(button));
-                                        blocked_submit = !form.supported || url.is_err();
+                                        blocked_submit = !form.supported
+                                            || url.is_err()
+                                            || submission.upload_field != form.upload_field();
                                         if let Ok(url) = url {
                                             *target = url.to_string();
                                         }
@@ -528,6 +533,9 @@ impl<'a> App<'a> {
                 }
                 After::Navigate(url, source) => {
                     self.intent.pending = Some(PendingNavigation::link(url, source));
+                }
+                After::Submit(url, submission, _) if submission.upload_field.is_some() => {
+                    self.start_upload(url, submission);
                 }
                 After::Submit(url, submission, _) => {
                     self.intent.pending = Some(PendingNavigation::submit(url, submission));

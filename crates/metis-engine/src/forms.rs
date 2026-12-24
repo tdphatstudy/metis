@@ -6,6 +6,7 @@ pub struct Form {
     pub action: String,
     pub method: String,
     pub supported: bool,
+    pub multipart: bool,
     pub fields: Vec<Field>,
     /// The page turned off the browser's own checks.
     pub novalidate: bool,
@@ -48,6 +49,16 @@ impl Field {
     }
 }
 impl Form {
+    pub fn upload_field(&self) -> Option<String> {
+        self.multipart
+            .then(|| {
+                self.fields
+                    .iter()
+                    .find(|f| f.kind == "file" && !f.disabled && !f.name.is_empty())
+                    .map(|f| f.name.clone())
+            })
+            .flatten()
+    }
     /// What submitting with `button` sends. The other buttons of the form are left out.
     pub fn params(&self, button: Option<&Field>) -> Vec<(String, String)> {
         let mut params = Vec::new();
@@ -130,6 +141,7 @@ impl Form {
             f.required
                 && !f.disabled
                 && !f.readonly
+                && !(self.multipart && f.kind == "file")
                 && f.kind != "hidden"
                 && if f.kind == "radio" {
                     if f.name.is_empty() {
@@ -408,7 +420,7 @@ pub fn parse(element: ElementRef<'_>) -> Form {
 }
 pub(crate) fn parse_with(element: ElementRef<'_>, labels: &Labels) -> Form {
     let clean = |s: &str| crate::engine::safe_text(s);
-    let fields = element
+    let fields: Vec<Field> = element
         .select(&Selector::parse("input,textarea,select,button").expect("static selector"))
         .filter(|node| crate::html_tree::active(*node))
         .take(256)
@@ -419,11 +431,24 @@ pub(crate) fn parse_with(element: ElementRef<'_>, labels: &Labels) -> Form {
         .attr("method")
         .unwrap_or("get")
         .to_ascii_uppercase();
-    let supported = matches!(method.as_str(), "GET" | "POST")
-        && element
-            .value()
-            .attr("enctype")
-            .is_none_or(|v| v.eq_ignore_ascii_case("application/x-www-form-urlencoded"));
+    let multipart = element
+        .value()
+        .attr("enctype")
+        .is_some_and(|v| v.eq_ignore_ascii_case("multipart/form-data"));
+    let supported = if multipart {
+        method == "POST"
+            && fields
+                .iter()
+                .filter(|f| f.kind == "file" && !f.disabled && !f.name.is_empty())
+                .count()
+                == 1
+    } else {
+        matches!(method.as_str(), "GET" | "POST")
+            && element
+                .value()
+                .attr("enctype")
+                .is_none_or(|v| v.eq_ignore_ascii_case("application/x-www-form-urlencoded"))
+    };
     Form {
         node_id: element
             .value()
@@ -432,6 +457,7 @@ pub(crate) fn parse_with(element: ElementRef<'_>, labels: &Labels) -> Form {
         action: clean(element.value().attr("action").unwrap_or("")),
         method,
         supported,
+        multipart,
         fields,
         novalidate: element.value().attr("novalidate").is_some(),
     }

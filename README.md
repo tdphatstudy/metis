@@ -146,6 +146,7 @@ The usual `http_proxy`, `https_proxy`, `all_proxy` and `no_proxy` variables are 
 - Per-profile TOML settings and TUI editor for homepage, search, theme, ASCII borders and JavaScript. Config lives in `$XDG_CONFIG_HOME/metis/profiles/NAME/config.toml` (or `~/.config/metis/profiles/NAME/config.toml`).
 - Bubblewrap namespaces with no host home directory or network visible to the renderer. Rendering refuses to proceed if sandbox launch fails.
 - Profile-separated SQLite history/bookmarks/cookies and process locks. Persistent cookies survive restart; session cookies stay in memory. Cookie policy enforces public suffix rejection, Secure prefixes and schemeful SameSite context.
+- Development builds support one file in a same-origin multipart POST. Submit the form with `f`, type an absolute path, press Enter to review the destination and size, then `y` to send or Esc to cancel. The maximum file size is 4 MiB.
 - Same-origin URL-encoded GET/POST forms via a TUI editor: text/password inputs, hidden tokens, checkboxes/radio and single selects. Enter a form link or press `f`; fields marked `*` are required, and each submit button has its own row. Password values are masked.
 
 ## Web platform and limits

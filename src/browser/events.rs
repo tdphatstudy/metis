@@ -39,6 +39,10 @@ impl<'a> App<'a> {
             if let Some(control) = &mut self.tabs.list[self.tabs.active].control {
                 control.paste(text);
             }
+        } else if self.mode == Mode::Upload {
+            if let Some(prompt) = &mut self.upload {
+                prompt.paste(text);
+            }
         } else if self.mode == Mode::SignIn {
             if let Some(form) = &mut self.sign_in {
                 form.paste(text);

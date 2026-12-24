@@ -106,13 +106,19 @@ impl Broker {
         {
             jar.context(initiator, true, false);
         }
+        let mut content_type = "application/x-www-form-urlencoded".to_owned();
         let (method, body) = match &submission {
+            Some(form) if form.upload_field.is_some() || form.file.is_some() => {
+                let (mime, bytes) = super::upload::encode(form, &url)?;
+                content_type = mime;
+                (reqwest::Method::POST, Some(bytes))
+            }
             Some(form) => {
                 let encoded = url::form_urlencoded::Serializer::new(String::new())
                     .extend_pairs(&form.fields)
                     .finish();
                 if form.method == "POST" {
-                    (reqwest::Method::POST, Some(encoded))
+                    (reqwest::Method::POST, Some(encoded.into_bytes()))
                 } else {
                     url.set_query(Some(&encoded));
                     (reqwest::Method::GET, None)
@@ -133,11 +139,8 @@ impl Broker {
                     exchange.header(reqwest::header::ORIGIN, &origin.ascii_serialization())?;
             }
             exchange = exchange
-                .header(
-                    reqwest::header::CONTENT_TYPE,
-                    "application/x-www-form-urlencoded",
-                )?
-                .body(body.into_bytes());
+                .header(reqwest::header::CONTENT_TYPE, &content_type)?
+                .body(body);
         }
         let exchange = exchange.follow(move |next| {
             if http_url(next).is_err()
