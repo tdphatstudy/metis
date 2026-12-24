@@ -69,7 +69,7 @@ class Session:
                 self.screen_bytes += chunk
 
     def wait_loaded(self, address, timeout=30):
-        self.wait_until(lambda: address in self.screen_lines()[2] and "Ctrl+L address" in self.screen_lines()[1] and "Loading…" not in self.screen_lines()[29], timeout, "loaded " + address)
+        self.wait_until(lambda: address in self.screen_lines()[1] and "Ctrl+L address" in self.screen_lines()[1] and "Loading…" not in self.screen_lines()[29], timeout, "loaded " + address)
 
     def clipboard(self, timeout=10):
         """The text of the OSC 52 copy made since the last send().

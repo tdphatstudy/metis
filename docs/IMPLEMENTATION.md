@@ -76,6 +76,10 @@ The following checks cover development builds. The alpha requirements above reta
 
 ### 2026-12-24
 
+- Usability fixes on the development build: wrapped load errors, bookmark removal, a command list, reopening closed tabs, Markdown saving, `--dump`, main-content jump, own keys, system certificate roots, a four-row chrome and no redraw while idle. `tests/commands.py` checks these through a PTY, including silence over an idle second; `tests/session.py` and a unit test check the kept earlier session. On an x86_64 WSL2 host the release build used 27 ms of CPU over ten idle seconds on the home screen. System certificate roots have no automated test.
+- Release checks on the uncommitted development tree passed: four pinned distros, the 1024 MiB serial-console VM (peak 34,420 KiB, one live worker), transports, host validation with the live GitHub check, dependency audit and package checks. Reports: [development checks](validation/dev-2026-12-24/README.md).
+- GitHub's linked stylesheets total about 2.6 MB, more than the 2 MB Standard budget, so its menus stay open there. A page whose stylesheets were cut now opens at its `main` landmark; `tests/commands.py` checks this and a control page that fits. Expanded mode renders the repository with its menus closed.
+- `p` hands a video page to mpv. One headless mpv run with yt-dlp played a public YouTube video for three seconds; this does not certify the handoff for other videos or networks.
 - `tests/session.py` sends SIGTERM in the picker and SIGTERM, SIGHUP and SIGINT in the browser. Each run leaves the alternate screen, mouse and paste modes, restores echo and exits with 128 plus the signal number. It also kills Metis with three tabs open and restores them with F9, checking that only the tab in front makes a request, and that an unfinished download asks before quitting. `tests/player.py` checks SIGTERM while mpv holds the terminal. The restored terminal after a panic was checked by hand once with a temporary panic; no automated test covers it.
 - Engine tests cover menu labels whose checkbox is hidden by an attribute, inline style or stylesheet, and labels with other words.
 
@@ -96,7 +100,7 @@ The following checks cover development builds. The alpha requirements above reta
 
 ### 2026-12-19
 
-- The release evidence binds to the alpha binary. Current source has no new release artifacts and no distro, console VM or transport evidence.
+- The release evidence in `docs/validation/` binds to the alpha binary. The 2026-12-24 checks ran on an uncommitted tree; their reports are in `docs/validation/dev-2026-12-24/` and must be regenerated from a committed tree before a release.
 - Google search results remain blocked; see [Google search](#google-search) below.
 - In Expanded mode, `tests/live_pages.py youtube-watch` opened a numbered search result with `O`, reached its watch URL, found the video element and returned to results after closing the tab. Pressing Enter instead lets the site's script handle the click. It changed the address to the watch URL, but the video was still missing after 55 seconds. Native playback and general browsing remain open. See [EXPERIENCE_UPGRADE.md](EXPERIENCE_UPGRADE.md).
 - `tests/navigation.py` verifies a retained JavaScript document through same-origin History pushes and replacements, Back and Forward via both the keyboard and script, event order and relative link resolution. The local server sees no document fetch during those transitions. Tests independently cover origin, credential, CSP and traversal rejections. A site reading `location` in the same call stack still sees the previous address until broker confirmation.

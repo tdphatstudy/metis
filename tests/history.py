@@ -76,9 +76,9 @@ try:
             session.send(b'\t'); session.wait_until(lambda: '> [2]' in selected(session), label='Tab selects second')
             session.send(b'\x1b[Z'); session.wait_until(lambda: '> [1]' in selected(session), label='BackTab selects first')
             session.send(b'\x1b[6~'); session.wait_until(lambda: '> [1]' not in selected(session), label='page down selection')
-            filter_history(session, 'tiếng việt 日本語', 'History — 1 sites')
-            session.wait_for('TIẾNG VIỆT 日本語'); session.wait_for('UTC · 2 visits')
-            filter_history(session, '/alpha', 'Alpha archive'); session.wait_for('History — 1 sites')
+            filter_history(session, 'tiếng việt 日本語', 'History — 1 site')
+            session.wait_for('TIẾNG VIỆT 日本語'); session.wait_for('· 2 visits')
+            filter_history(session, '/alpha', 'Alpha archive'); session.wait_for('History — 1 site')
             session.send(b'\x1b[3~'); session.wait_for('Removed 2 history visits')
             session.wait_for('No history matches this filter.')
             assert count(database, '/alpha') == 0
@@ -102,8 +102,8 @@ try:
             session.send(b'\x1b[1;3C'); session.wait_loaded(base + '/beta'); session.wait_for('/beta body')
             assert count(database, '/alpha') == 1 and count(database, '/beta') == 1
             open_history(session); filter_history(session, '/alpha', 'Alpha archive')
-            session.send(b'\x1b[3~'); session.wait_for('Removed 1 history visits')
-            filter_history(session, 'Ancient', 'Ancient searchable'); session.wait_for('History — 1 sites')
+            session.send(b'\x1b[3~'); session.wait_for('Removed 1 history visit')
+            filter_history(session, 'Ancient', 'Ancient searchable'); session.wait_for('History — 1 site')
             session.send(b'\r'); session.wait_loaded(base + '/archive'); session.wait_for('/archive body')
             assert server.requests[-1] == '/archive' and count(database, '/archive') == 2
             open_history(session); filter_history(session, 'Ancient', 'Ancient searchable')
@@ -112,8 +112,8 @@ try:
             with sqlite3.connect(database) as db:
                 db.execute('INSERT INTO history VALUES(?,?)', (base + '/refresh', 1_793_000_000))
                 db.execute('INSERT INTO page_metadata VALUES(?,?)', (base + '/refresh', 'Ancient refresh'))
-            session.send(b'\x1b[15~'); session.wait_for('Ancient refresh'); session.wait_for('History — 1 sites')
-            session.send(b'\x1b[3~'); session.wait_for('Removed 1 history visits')
+            session.send(b'\x1b[15~'); session.wait_for('Ancient refresh'); session.wait_for('History — 1 site')
+            session.send(b'\x1b[3~'); session.wait_for('Removed 1 history visit')
             assert count(database, '/refresh') == 0
             # Empty-result input, SQL-looking strings and grapheme deletion stay in the overlay.
             filter_history(session, "' OR 1=1 --", 'No history matches this filter.')
@@ -137,7 +137,7 @@ try:
                 isolated.send((base + '/beta\r').encode()); isolated.wait_loaded(base + '/beta'); isolated.wait_for('/beta body')
                 other_database = pathlib.Path(data, 'metis/other/browser.sqlite')
                 open_history(isolated); filter_history(isolated, '/beta', 'TIẾNG VIỆT 日本語')
-                isolated.send(b'\x1b[3~'); isolated.wait_for('Removed 1 history visits')
+                isolated.send(b'\x1b[3~'); isolated.wait_for('Removed 1 history visit')
                 assert count(other_database, '/beta') == 0 and count(database, '/beta') == 1
                 isolated.send(b'\x03'); assert isolated.process.wait(timeout=5) == 0
             finally:

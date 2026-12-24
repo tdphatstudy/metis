@@ -29,6 +29,9 @@ pub struct Settings {
     /// Report mouse clicks and wheel to the browser. Shift selects text while on.
     pub mouse: bool,
     pub limits: crate::limits::Limits,
+    /// Own keys for reading mode: the typed character on the left acts as the one on the right.
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub keys: std::collections::BTreeMap<String, String>,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -42,12 +45,17 @@ impl Default for Settings {
             javascript: true,
             mouse: true,
             limits: Default::default(),
+            keys: Default::default(),
         }
     }
 }
 impl Settings {
     pub fn validate(&self) -> Result<()> {
         self.limits.validate()?;
+        let single = |s: &String| s.chars().count() == 1 && !s.chars().any(char::is_control);
+        if self.keys.len() > 64 || !self.keys.iter().all(|(a, b)| single(a) && single(b)) {
+            bail!("[keys] maps single characters to single characters");
+        }
         crate::suggestions::endpoint(&self.suggestion_url)?;
         if !self.homepage.is_empty() {
             crate::normalize_address(&self.homepage).context("Invalid homepage")?;
@@ -61,6 +69,13 @@ impl Settings {
             bail!("Setting exceeds length limit");
         }
         Ok(())
+    }
+    /// The key the profile wants `typed` to act as.
+    pub fn remapped(&self, typed: char) -> Option<char> {
+        self.keys
+            .get(typed.encode_utf8(&mut [0; 4]) as &str)?
+            .chars()
+            .next()
     }
     pub fn destination(&self, input: &str) -> Result<String> {
         let input = input.trim();

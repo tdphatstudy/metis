@@ -5,6 +5,7 @@ mod chrome;
 mod config;
 mod cookies;
 mod downloads;
+mod dump;
 mod forms;
 mod input;
 mod media_view;
@@ -39,6 +40,12 @@ struct Args {
     /// Capacity preset for this session: standard or expanded
     #[arg(long, value_name = "MODE")]
     resource_mode: Option<limits::ResourceMode>,
+    /// Print the page at URL as text with its link list, then exit; uses a throwaway profile
+    #[arg(long, requires = "url", conflicts_with = "profile")]
+    dump: bool,
+    /// Line width for --dump
+    #[arg(long, default_value_t = 80, requires = "dump", value_parser = clap::value_parser!(u16).range(20..=240))]
+    width: u16,
     #[arg(long, hide = true, default_value = "standard")]
     worker_resource_mode: limits::ResourceMode,
     #[arg(long, hide = true)]
@@ -157,6 +164,10 @@ fn main() -> Result<()> {
             }
         }
         return Ok(());
+    }
+    if args.dump {
+        let address = args.url.as_deref().unwrap_or_default();
+        return dump::run(address, args.width.into(), args.resource_mode);
     }
     signals::install()?;
     terminal::install_panic_hook();

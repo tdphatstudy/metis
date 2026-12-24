@@ -109,7 +109,7 @@ with tempfile.TemporaryDirectory(prefix='metis-player-') as data:
         assert not alive(last)
         # Closing Metis leaves the video the user is watching.
         s.send(('\x0c' + base + '/keep\r').encode()); s.wait_loaded(base + '/keep')
-        s.send(b'bB'); s.wait_for('Bookmarks — 1 sites')
+        s.send(b'bB'); s.wait_for('Bookmarks — 1 site')
         s.send(b'p'); s.wait_for('This page has no address to play')
         assert len(launches()) == 5
         s.send(b'P'); s.wait_until(lambda: len(launches()) == 6, label='play selected bookmark')

@@ -1,0 +1,6 @@
+{
+  "timestamp_utc": "2026-12-23T20:24:03.187155+00:00",
+  "lockfile_sha256": "b9e2cde4f682970bce3ca5a2cc8fb2ea61dafcba5f77af24beaf8f0065382300",
+  "advisory_commit": "6c06395c4661f1b5e775137d274fe4a5b7bab578",
+  "audit_command": "cargo-audit audit --json --db .validation-cache/advisory-db"
+}

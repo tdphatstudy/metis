@@ -17,64 +17,139 @@ pub(super) struct Ctx<'v> {
     pub(super) viewport: &'v Viewport,
 }
 
-pub(super) struct App<'a> {
-    pub(super) capacity_label: &'static str,
-    pub(super) active_id: u64,
-    pub(super) reopen: Option<String>,
+/// The media opened from a page's image or video list.
+#[derive(Default)]
+pub(super) struct Preview {
+    pub(super) video: Option<crate::video::Playback>,
+    pub(super) video_url: String,
+    /// Replies to an abandoned preview carry an older token.
+    pub(super) token: u64,
+    pub(super) frame: Option<metis_engine::media::Frame>,
+    pub(super) loading: bool,
+}
+
+/// What is offered under the address being typed.
+pub(super) struct Suggest {
+    pub(super) remote: crate::suggestions::Suggestions,
+    pub(super) generation: u64,
+    /// When the typed text is sent to the provider.
+    pub(super) due: Option<std::time::Instant>,
+    pub(super) context: (String, bool, bool),
+    pub(super) query: String,
+    pub(super) items: Vec<(String, String)>,
+    pub(super) selected: Option<usize>,
+}
+impl Suggest {
+    fn new() -> Self {
+        Self {
+            remote: crate::suggestions::Suggestions::new(),
+            generation: 0,
+            due: None,
+            context: Default::default(),
+            query: String::new(),
+            items: Vec::new(),
+            selected: None,
+        }
+    }
+}
+
+/// The open tabs and the ones recently closed.
+pub(super) struct TabSet {
+    pub(super) list: Vec<Tab>,
+    pub(super) active: usize,
+    pub(super) next_id: u64,
+    /// The tab replies are applied to as the foreground one.
+    pub(super) focused_id: u64,
+    /// Addresses of closed tabs, the latest last.
+    pub(super) closed: Vec<String>,
+}
+
+/// The one line being typed: an address, a search, a setting, a command.
+#[derive(Default)]
+pub(super) struct TextField {
+    pub(super) text: String,
+    /// Bytes of the address after the caret, so that typing leaves it where it is.
+    pub(super) caret: usize,
+    /// The box holds the page's own address, all selected: the next character replaces it,
+    /// Backspace clears it, Right or End keeps it for editing.
+    pub(super) selected: bool,
+}
+
+pub(super) struct Downloads {
+    pub(super) handle: crate::downloads::Handle,
+    pub(super) selected: usize,
+    /// The mode the downloads view returns to.
+    pub(super) back: Mode,
     /// The last key asked to quit while downloads were running; the same request again quits.
     pub(super) confirm_quit: bool,
     pub(super) quit_armed: bool,
-    pub(super) session: session::Session,
-    pub(super) depth: crate::terminal::Depth,
-    pub(super) config_path: std::path::PathBuf,
+    _manager: crate::downloads::Manager,
+}
+
+/// The profile's settings and what this session made of them.
+pub(super) struct Config {
+    pub(super) path: std::path::PathBuf,
     pub(super) settings: crate::config::Settings,
-    pub(super) effective_limits: crate::limits::Limits,
-    pub(super) setting_index: usize,
-    pub(super) cookies: std::sync::Arc<crate::cookies::Jar>,
+    pub(super) limits: crate::limits::Limits,
+    pub(super) capacity_label: &'static str,
+    /// The selected row of the settings view.
+    pub(super) row: usize,
     pub(super) confirm_clear_cookies: bool,
-    pub(super) downloads: crate::downloads::Handle,
-    pub(super) tx: std::sync::Arc<std::sync::mpsc::SyncSender<super::Request>>,
-    pub(super) responses: mpsc::Receiver<super::Response>,
-    pub(super) tabs: Vec<Tab>,
-    pub(super) active: usize,
-    pub(super) next_id: u64,
-    pub(super) mode: Mode,
-    pub(super) input: String,
-    pub(super) address_selected: bool,
-    pub(super) caret: usize,
-    pub(super) status: String,
-    pub(super) pending: Option<PendingNavigation>,
-    pub(super) control: Option<control::Control>,
-    pub(super) editor: crate::forms::Editor,
-    pub(super) activation: Option<usize>,
-    pub(super) open_new: Option<usize>,
-    pub(super) last_tick: std::time::Instant,
-    pub(super) download_selected: usize,
-    pub(super) downloads_return: Mode,
-    pub(super) image_selected: usize,
-    pub(super) video_selected: usize,
-    pub(super) player: crate::player::Player,
-    pub(super) preview_video: Option<crate::video::Playback>,
-    pub(super) preview_video_url: String,
-    pub(super) preview_token: u64,
-    pub(super) preview_frame: Option<metis_engine::media::Frame>,
-    pub(super) preview_loading: bool,
+}
+
+/// Selection and scroll state of the views that cover the page.
+pub(super) struct Panels {
     pub(super) diagnostic_scroll: u16,
     pub(super) help_scroll: u16,
     pub(super) history: HistoryView,
-    pub(super) history_return: Mode,
-    pub(super) remote_suggestions: crate::suggestions::Suggestions,
-    pub(super) remote_generation: u64,
-    pub(super) remote_due: Option<std::time::Instant>,
-    pub(super) remote_context: (String, bool, bool),
-    pub(super) suggestion_query: String,
-    pub(super) suggestions: Vec<(String, String)>,
-    pub(super) suggestion_selected: Option<usize>,
+    pub(super) history_back: Mode,
+    pub(super) image_selected: usize,
+    pub(super) video_selected: usize,
+    pub(super) palette_selected: usize,
+}
+
+/// What a key or a reply asked for, carried out before the next frame.
+#[derive(Default)]
+pub(super) struct Intent {
+    pub(super) pending: Option<PendingNavigation>,
+    pub(super) activation: Option<usize>,
+    /// A link to open in a tab of its own, without running the page's click handlers.
+    pub(super) open_new: Option<usize>,
+    /// The page to restart in Expanded mode with.
+    pub(super) reopen: Option<String>,
+}
+
+/// The way to the broker thread and what it shares with the TUI.
+pub(super) struct Net {
+    pub(super) tx: std::sync::Arc<std::sync::mpsc::SyncSender<super::Request>>,
+    pub(super) responses: mpsc::Receiver<super::Response>,
+    pub(super) cookies: std::sync::Arc<crate::cookies::Jar>,
+    /// Counts replies applied to any tab.
+    pub(super) page_changes: u64,
+}
+
+pub(super) struct App<'a> {
+    pub(super) tabs: TabSet,
+    pub(super) mode: Mode,
+    pub(super) field: TextField,
+    pub(super) status: String,
+    pub(super) intent: Intent,
+    pub(super) control: Option<control::Control>,
+    pub(super) editor: crate::forms::Editor,
+    pub(super) downloads: Downloads,
+    pub(super) config: Config,
+    pub(super) panels: Panels,
+    pub(super) preview: Preview,
+    pub(super) suggest: Suggest,
+    pub(super) player: crate::player::Player,
+    pub(super) net: Net,
+    pub(super) session: session::Session,
+    pub(super) depth: crate::terminal::Depth,
+    pub(super) last_tick: std::time::Instant,
     pub(super) animation_clock: std::time::Instant,
     pub(super) last_size: Option<(u16, u16)>,
     pub(super) db: &'a Connection,
     pub(super) profile: &'a str,
-    pub(super) _download_manager: crate::downloads::Manager,
 }
 
 impl<'a> App<'a> {
@@ -84,133 +159,92 @@ impl<'a> App<'a> {
         initial: Option<String>,
         resource_mode: Option<crate::limits::ResourceMode>,
     ) -> Result<Self> {
-        let reopen = None::<String>;
         db.execute_batch(
-            "CREATE TABLE IF NOT EXISTS page_metadata(url TEXT PRIMARY KEY,title TEXT NOT NULL)",
+            "CREATE TABLE IF NOT EXISTS page_metadata(url TEXT PRIMARY KEY,title TEXT NOT NULL);
+             CREATE TABLE IF NOT EXISTS bookmark_names(url TEXT PRIMARY KEY,name TEXT NOT NULL)",
         )?;
-        let depth = crate::terminal::Depth::detect();
         let config_path = crate::config::path(profile)?;
         let settings = crate::config::load(&config_path)?;
         crate::terminal::set_mouse(settings.mouse);
-        let mut effective_limits = resource_mode
+        let mut limits = resource_mode
             .map(crate::limits::Limits::for_mode)
             .unwrap_or_else(|| settings.limits.clone());
-        effective_limits.max_tabs = settings.limits.max_tabs;
-        effective_limits.validate()?;
-        let capacity_label = if effective_limits.mode == crate::limits::ResourceMode::Expanded {
+        limits.max_tabs = settings.limits.max_tabs;
+        limits.validate()?;
+        let capacity_label = if limits.mode == crate::limits::ResourceMode::Expanded {
             "Expanded | "
         } else {
             ""
         };
-        let setting_index = 0usize;
-        let broker =
-            crate::network::Broker::new(&crate::root()?.join(profile), effective_limits.clone())?;
+        let broker = crate::network::Broker::new(&crate::root()?.join(profile), limits.clone())?;
         let cookies = broker.cookies();
-        let confirm_clear_cookies = false;
-        let download_manager =
+        let manager =
             crate::downloads::Manager::new(&crate::root()?.join(profile), cookies.clone())?;
-        let downloads = download_manager.handle.clone();
-        let (tx, responses) = loader::start(broker, downloads.clone())?;
-        let tabs = vec![Tab::home(1, profile)];
-        let active = 0usize;
-        let next_id = 2;
-        let mode = Mode::Address;
-        let input = String::new();
-        // The address box was filled with the page's own address and is all selected: the next
-        // character replaces it, Backspace clears it, Right or End keeps it for editing.
-        let address_selected = false;
-        // Bytes of the address after the caret, so that typing leaves it where it is.
-        let caret = 0usize;
+        let handle = manager.handle.clone();
+        let (tx, responses) = loader::start(broker, handle.clone())?;
         let session = session::Session::open(db)?;
         let status = session.offer();
         let pending = initial
             .or_else(|| (!settings.homepage.is_empty()).then(|| settings.homepage.clone()))
             .map(PendingNavigation::address);
-        let editor = crate::forms::Editor::default();
-        let activation: Option<usize> = None;
-        // A link the reader asked to open in a tab of its own, without running the page's click handlers.
-        let open_new: Option<usize> = None;
-        let last_tick = std::time::Instant::now();
-        let download_selected = 0usize;
-        let downloads_return = Mode::Browse;
-        let image_selected = 0usize;
-        let video_selected = 0usize;
-        let player = crate::player::Player::default();
-        let preview_video = None::<crate::video::Playback>;
-        let preview_video_url = String::new();
-        let preview_token = 0u64;
-        let preview_frame = None::<metis_engine::media::Frame>;
-        let preview_loading = false;
-        let diagnostic_scroll = 0u16;
-        let help_scroll = 0u16;
-        let history = HistoryView::default();
-        let history_return = Mode::Browse;
-        let remote_suggestions = crate::suggestions::Suggestions::new();
-        let remote_generation = 0;
-        let remote_due = None::<std::time::Instant>;
-        let remote_context = (String::new(), false, false);
-        let suggestion_query = String::new();
-        let suggestions = Vec::<(String, String)>::new();
-        let suggestion_selected = None::<usize>;
-        let animation_clock = std::time::Instant::now();
-        let last_size = crossterm::terminal::size().ok();
         Ok(Self {
-            capacity_label,
-            active_id: 0,
-            reopen,
-            confirm_quit: false,
-            quit_armed: false,
-            session,
-            depth,
-            config_path,
-            settings,
-            effective_limits,
-            setting_index,
-            cookies,
-            confirm_clear_cookies,
-            downloads,
-            tx,
-            responses,
-            tabs,
-            active,
-            next_id,
-            mode,
-            input,
-            address_selected,
-            caret,
+            tabs: TabSet {
+                list: vec![Tab::home(1, profile)],
+                active: 0,
+                next_id: 2,
+                focused_id: 0,
+                closed: Vec::new(),
+            },
+            mode: Mode::Address,
+            field: TextField::default(),
             status,
-            pending,
-            editor,
+            intent: Intent {
+                pending,
+                ..Intent::default()
+            },
             control: None,
-            activation,
-            open_new,
-            last_tick,
-            download_selected,
-            downloads_return,
-            image_selected,
-            video_selected,
-            player,
-            preview_video,
-            preview_video_url,
-            preview_token,
-            preview_frame,
-            preview_loading,
-            diagnostic_scroll,
-            help_scroll,
-            history,
-            history_return,
-            remote_suggestions,
-            remote_generation,
-            remote_due,
-            remote_context,
-            suggestion_query,
-            suggestions,
-            suggestion_selected,
-            animation_clock,
-            last_size,
+            editor: Default::default(),
+            downloads: Downloads {
+                handle,
+                selected: 0,
+                back: Mode::Browse,
+                confirm_quit: false,
+                quit_armed: false,
+                _manager: manager,
+            },
+            config: Config {
+                path: config_path,
+                settings,
+                limits,
+                capacity_label,
+                row: 0,
+                confirm_clear_cookies: false,
+            },
+            panels: Panels {
+                diagnostic_scroll: 0,
+                help_scroll: 0,
+                history: HistoryView::default(),
+                history_back: Mode::Browse,
+                image_selected: 0,
+                video_selected: 0,
+                palette_selected: 0,
+            },
+            preview: Preview::default(),
+            suggest: Suggest::new(),
+            player: Default::default(),
+            net: Net {
+                tx,
+                responses,
+                cookies,
+                page_changes: 0,
+            },
+            session,
+            depth: crate::terminal::Depth::detect(),
+            last_tick: std::time::Instant::now(),
+            animation_clock: std::time::Instant::now(),
+            last_size: crossterm::terminal::size().ok(),
             db,
             profile,
-            _download_manager: download_manager,
         })
     }
 
@@ -227,6 +261,8 @@ impl<'a> App<'a> {
                 }
             };
         }
+        // An idle browser must cost no CPU: a frame is drawn only when something may differ.
+        let mut frame = None;
         loop {
             if let Some(signal) = crate::signals::received() {
                 self.save_session();
@@ -236,13 +272,19 @@ impl<'a> App<'a> {
             phase!(self.drain_responses(terminal));
             phase!(self.advance(terminal));
             phase!(self.update_suggestions());
-            let (page_area, viewport) = self.draw(terminal)?;
+            let shown = self.fingerprint();
+            if frame.as_ref().is_none_or(|(_, old)| *old != shown) {
+                frame = Some((self.draw(terminal)?, shown));
+            }
             let Some(event) = self.next_event()? else {
+                continue;
+            };
+            let Some(((page_area, viewport), _)) = frame.take() else {
                 continue;
             };
             phase!(self.handle_event(terminal, event, page_area, &viewport));
         }
-        Ok(match self.reopen.take() {
+        Ok(match self.intent.reopen.take() {
             Some(url) => {
                 // The new process opens this page itself.
                 // At worst it also offers it with F9.
@@ -253,12 +295,46 @@ impl<'a> App<'a> {
         })
     }
 
+    /// What can change the screen without a key, mouse or resize event (which always redraw).
+    fn fingerprint(&self) -> impl PartialEq {
+        let t = &self.tabs.list[self.tabs.active];
+        let downloads = self.downloads.handle.snapshot();
+        // Spinners and playing video need a new frame on every tick.
+        let animating = self.preview.loading
+            || self.tabs.list.iter().any(|tab| tab.loading.is_some())
+            || t.video.is_some()
+            || self.preview.video.is_some()
+            || downloads.iter().any(|job| job.active());
+        (
+            animating.then(|| self.animation_clock.elapsed().as_millis() / 50),
+            self.net.page_changes,
+            (self.mode, self.tabs.active, t.id, t.generation),
+            self.status.clone(),
+            self.downloads.confirm_quit,
+            (
+                self.suggest.items.clone(),
+                // A finished or failed download must replace its last progress frame.
+                downloads
+                    .into_iter()
+                    .map(|job| (job.id, job.state))
+                    .collect::<Vec<_>>(),
+            ),
+        )
+    }
+
     /// Quit, or ask first when that would throw away unfinished downloads.
     pub(super) fn request_quit(&mut self) -> Flow {
-        if self.quit_armed || !self.downloads.snapshot().iter().any(|job| job.active()) {
+        if self.downloads.quit_armed
+            || !self
+                .downloads
+                .handle
+                .snapshot()
+                .iter()
+                .any(|job| job.active())
+        {
             return Flow::Quit;
         }
-        self.confirm_quit = true;
+        self.downloads.confirm_quit = true;
         Flow::Next
     }
 
@@ -266,7 +342,7 @@ impl<'a> App<'a> {
     fn next_event(&mut self) -> Result<Option<Event>> {
         // A resize is normally an `Event::Resize`, but a sandbox or multiplexer may not forward
         // SIGWINCH; an idle tick therefore also compares the terminal size with the last one seen.
-        Ok(Some(if event::poll(Duration::from_millis(50))? {
+        Ok(Some(if event::poll(self.patience())? {
             event::read()?
         } else {
             match crossterm::terminal::size() {
@@ -276,6 +352,37 @@ impl<'a> App<'a> {
                 _ => return Ok(None),
             }
         }))
+    }
+
+    /// How long to wait for input. Replies, timers and animations are looked at between
+    /// waits, so only a browser with none of those pending may sleep longer.
+    fn patience(&self) -> Duration {
+        let suggesting = self.mode == Mode::Address && self.config.settings.search_suggestions;
+        let busy = suggesting
+            || self.intent.pending.is_some()
+            || self.intent.activation.is_some()
+            || self.intent.open_new.is_some()
+            || self.suggest.due.is_some()
+            || self.preview.loading
+            || self.preview.video.is_some()
+            || self.tabs.list[self.tabs.active].page.has_timers
+            || self
+                .tabs
+                .list
+                .iter()
+                .any(|tab| tab.busy || tab.loading.is_some() || tab.video.is_some())
+            || self
+                .tabs
+                .list
+                .iter()
+                .any(|tab| tab.reflow.is_some() || tab.deferred.is_some())
+            || self
+                .downloads
+                .handle
+                .snapshot()
+                .iter()
+                .any(|job| job.active());
+        Duration::from_millis(if busy { 30 } else { 250 })
     }
 
     fn handle_event<B: Backend<Error = std::io::Error>>(
@@ -303,7 +410,29 @@ impl<'a> App<'a> {
         if key.kind == KeyEventKind::Release {
             return Ok(Flow::Next);
         }
-        self.quit_armed = std::mem::take(&mut self.confirm_quit);
+        let mut key = key;
+        // The profile's own keys, where letters are commands rather than text.
+        if let KeyCode::Char(c) = key.code {
+            if self.mode == Mode::Browse
+                && !key
+                    .modifiers
+                    .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+            {
+                if let Some(to) = self.config.settings.remapped(c) {
+                    key.code = KeyCode::Char(to);
+                }
+            }
+        }
+        self.dispatch_key(terminal, key, viewport)
+    }
+
+    pub(super) fn dispatch_key<B: Backend<Error = std::io::Error>>(
+        &mut self,
+        terminal: &mut Terminal<B>,
+        key: crossterm::event::KeyEvent,
+        viewport: &Viewport,
+    ) -> Result<Flow> {
+        self.downloads.quit_armed = std::mem::take(&mut self.downloads.confirm_quit);
         let k = Ctx {
             key,
             ctrl: key.modifiers.contains(KeyModifiers::CONTROL),
@@ -320,6 +449,7 @@ impl<'a> App<'a> {
             };
         }
         stage!(self.global_keys(terminal, &k));
+        stage!(self.palette_keys(terminal, &k));
         stage!(self.image_view_keys(terminal, &k));
         stage!(self.images_keys(terminal, &k));
         stage!(self.videos_keys(terminal, &k));
@@ -340,8 +470,8 @@ impl<'a> App<'a> {
         code: KeyCode,
     ) -> (bool, crate::terminal::Depth, crate::player::Place) {
         // `t` always plays here; the other keys prefer a window when there is a desktop.
-        let ascii = self.settings.ascii_borders || crate::chrome::ascii();
-        let page_depth = if self.settings.theme == crate::config::Theme::Monochrome {
+        let ascii = self.config.settings.ascii_borders || crate::chrome::ascii();
+        let page_depth = if self.config.settings.theme == crate::config::Theme::Monochrome {
             crate::terminal::Depth::Mono
         } else {
             self.depth

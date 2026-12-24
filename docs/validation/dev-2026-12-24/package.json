@@ -1,0 +1,10 @@
+{
+  "timestamp_utc": "2026-12-23T20:24:08.237338+00:00",
+  "binary_sha256": "bb46f8e33b256ce767855ded75a8e4e20ee54c178d8435085e5459195b7d674c",
+  "source_fingerprint_sha256": "b9025b1947d9130edb071cedebe71701691d018f570f2d84fb5d585666b1a7bf",
+  "checksums": true,
+  "safe_archive_contents": true,
+  "dependency_notices": true,
+  "extracted_tui": true,
+  "source_workspace_build": true
+}

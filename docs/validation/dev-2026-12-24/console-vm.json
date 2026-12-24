@@ -1,0 +1,14 @@
+{
+  "kernel": "6.1.0-54-cloud-amd64",
+  "ram_mib": 1024,
+  "binary_sha256": "bb46f8e33b256ce767855ded75a8e4e20ee54c178d8435085e5459195b7d674c",
+  "timestamp_utc": "2026-12-23T20:25:05.368785+00:00",
+  "console": "ttyS0",
+  "acceleration": "TCG",
+  "tabs": 5,
+  "navigation_rounds": 25,
+  "guest_memtotal_kib": 996360,
+  "peak_total_browser_rss_kib": 34420,
+  "max_live_workers": 1,
+  "exit_status": 0
+}

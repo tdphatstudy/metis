@@ -200,6 +200,7 @@ pub(super) fn drop_rows(page: &mut Page, keep: &[bool]) {
         *row = at(*row);
     }
     page.headings.dedup();
+    page.main = page.main.map(at).filter(|&row| row < total);
     for link in &mut page.links {
         link.line = at(link.line);
     }

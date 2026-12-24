@@ -1,0 +1,127 @@
+{
+  "timestamp_utc": "2026-12-23T20:20:23.952584+00:00",
+  "binary_sha256": "bb46f8e33b256ce767855ded75a8e4e20ee54c178d8435085e5459195b7d674c",
+  "source_fingerprint_sha256": "b9025b1947d9130edb071cedebe71701691d018f570f2d84fb5d585666b1a7bf",
+  "tests": [
+    {
+      "test": "startup.py",
+      "output": "PASS: first launch, creation, reopen, profile lock, second profile, clean exit\nPASS: responsive 38x12/24x8 picker/create/home, long-name tail, invalid-name recovery, profile-list paging, ASCII/NO_COLOR and restored terminal mode"
+    },
+    {
+      "test": "browsing.py",
+      "output": "PASS: domain navigation, link, code, back/forward, bookmarks, tabs, settings, sandboxed JavaScript, hostile script fallback, external resources, HTTP/Navigator identity, navigation timing and redirect isolation, brokered XHR and CSP, responsive computed font size, fragment-built multilingual cards/moves/listeners/invalid cycles, CSP, redirects, cookie persistence/isolation, POST form, live click/input/submit/preventDefault/timers/resize, close"
+    },
+    {
+      "test": "security_browser.py",
+      "output": "PASS: CSP nonce/hash/eval/meta/forms, SRI, plain MIME, terminal escape, limits and recovery"
+    },
+    {
+      "test": "terminals.py",
+      "output": "PASS: TERM=linux NO_COLOR=False, depth=16\nPASS: TERM=vt100 NO_COLOR=False, depth=0\nPASS: TERM=xterm-256color NO_COLOR=False, depth=256\nPASS: TERM=tmux-256color NO_COLOR=False, depth=256\nPASS: TERM=xterm-direct NO_COLOR=False, depth=24\nPASS: TERM=xterm-direct NO_COLOR=True, depth=0"
+    },
+    {
+      "test": "limits.py",
+      "output": "PASS: TOML tab/page/resource/worker/JS budgets, persistence and failure recovery"
+    },
+    {
+      "test": "resources.py",
+      "output": "PASS: 1.21 MB scripts, script fetch priority/execution order, aggregate/tightened budgets, charset expansion, failed SRI/partial reads, unknown-length bounds, diagnostics and recovery"
+    },
+    {
+      "test": "script_http.py",
+      "output": "PASS: parallel, slow, stale, redirected and ordered script requests, connection reuse and a script-opened popup"
+    },
+    {
+      "test": "modules.py",
+      "output": "PASS: lazy module graph, scoped import maps, CORS, CSP, bare specifiers and the per-document module cap through the real broker"
+    },
+    {
+      "test": "css_import.py",
+      "output": "PASS: nested and conditional @import apply; 404, wrong MIME and cross-origin imports are ignored"
+    },
+    {
+      "test": "player.py",
+      "output": "PASS: mpv gets only web addresses on a key press, without cookies, output or a shared process group; without a desktop it plays in this terminal"
+    },
+    {
+      "test": "navigation.py",
+      "output": "PASS: Location metadata, assign/replace/reload/automatic navigation, request-time base/CSP, fragments/events/VM/back stack, scheme/credential rejection, cookies, loops, attachments and recovery"
+    },
+    {
+      "test": "resize_input.py",
+      "output": "PASS: 100 simultaneous resize/input batches, fresh navigation, VM state and request counts"
+    },
+    {
+      "test": "notices.py",
+      "output": "PASS: native notices, document vs resource HTTP errors, budget diagnostics, standard rejection with restart guidance and expanded script execution"
+    },
+    {
+      "test": "capacity.py",
+      "output": "{\n  \"large_script_bytes\": 10800000,\n  \"expanded_page_bytes\": 4000000,\n  \"expanded_resource_bytes\": 24000000,\n  \"modes\": [\n    {\n      \"mode\": \"standard\",\n      \"peak_total_rss_kib\": 31529,\n      \"max_live_workers\": 1\n    },\n    {\n      \"mode\": \"expanded\",\n      \"peak_total_rss_kib\": 139057,\n      \"max_live_workers\": 1\n    }\n  ]\n}\nPASS: standard rejection, expanded 2.7 MB HTML and 10.8 MB escaped script execution, aggregate/unknown-length/decoded/truncated/SRI/timeout limits, saved presets/session isolation and recovery"
+    },
+    {
+      "test": "events.py",
+      "output": "PASS: capture/target/bubble, imported/adopted DOM and typed text, real window/trusted input, listener/timer failure recovery, passive/default navigation, handler return false, once and F8 diagnostics"
+    },
+    {
+      "test": "modern_web.py",
+      "output": "PASS: standalone controls, controlled inputs, cancellation, masked editing, heading navigation, text copy and reader reflow"
+    },
+    {
+      "test": "borders.py",
+      "output": "PASS: xterm-direct NO_COLOR=False: border colors/glyphs, padding/columns, live JS/resize, CSP/transparency/Unicode overflow, limits and recovery\nPASS: vt100 NO_COLOR=False: border colors/glyphs, padding/columns, live JS/resize, CSP/transparency/Unicode overflow, limits and recovery\nPASS: xterm-direct NO_COLOR=True: border colors/glyphs, padding/columns, live JS/resize, CSP/transparency/Unicode overflow, limits and recovery\nPASS: linux NO_COLOR=False: border colors/glyphs, padding/columns, live JS/resize, CSP/transparency/Unicode overflow, limits and recovery"
+    },
+    {
+      "test": "experience.py",
+      "output": "PASS: brand, loading stages and elapsed time, CSS canvas/grid/media resize, live JS, legacy charset, CJK, title suggestions and history"
+    },
+    {
+      "test": "ux.py",
+      "output": "PASS: disclosure actions, home and bookmark navigation, horizontal limits, scroll position, paging above a stacked dock, empty gaps and pinned clicks, link focus, search on short and long pages, wheel, click, tabs, help, window title, address copy, open in new tab, editable address with a caret, load failures, scroll restore, Expanded reopen and mouse setting"
+    },
+    {
+      "test": "history.py",
+      "output": "PASS: native history filter/selection, Unicode/grapheme input, grouping/counts/dates, matches older than 200, normal navigation, persistent URL deletion, VM/back-forward/bookmark retention and profile isolation"
+    },
+    {
+      "test": "cookies.py",
+      "output": "PASS: cookie site quotas, oversized jars, failed-save warning, confirmed clearing and restart"
+    },
+    {
+      "test": "downloads.py",
+      "output": "PASS: attachment/POST/HTML-download handling, VM retention, preventDefault, cookie context, refused Expanded restart during transfer, responsive cancel, Unicode names, no overwrite/symlink/traversal, streamed size/quota bounds, low RSS, truncation and restart recovery"
+    },
+    {
+      "test": "images.py",
+      "output": "PASS: xterm-direct NO_COLOR=False: sandbox image codecs, character raster, inline gallery, VM preservation, CSP, limits and recovery\nPASS: vt100 NO_COLOR=False: sandbox image codecs, character raster, inline gallery, VM preservation, CSP, limits and recovery\nPASS: xterm-direct NO_COLOR=True: sandbox image codecs, character raster, inline gallery, VM preservation, CSP, limits and recovery\nPASS: linux NO_COLOR=False: sandbox image codecs, character raster, inline gallery, VM preservation, CSP, limits and recovery"
+    },
+    {
+      "test": "videos.py",
+      "output": "PASS: xterm-direct NO_COLOR=False: moving video raster, pause/seek/restart, resize, embedded codecs/VM, failure recovery; peak RSS 78536 KiB\nPASS: vt100 NO_COLOR=False: moving video raster, pause/seek/restart, resize, embedded codecs/VM, failure recovery; peak RSS 70552 KiB\nPASS: xterm-direct NO_COLOR=True: moving video raster, pause/seek/restart, resize, embedded codecs/VM, failure recovery; peak RSS 77712 KiB\nPASS: linux NO_COLOR=False: moving video raster, pause/seek/restart, resize, embedded codecs/VM, failure recovery; peak RSS 75036 KiB\nPASS: media CSP/meta/redirects, byte/manifest bounds, download, broker cookies, missing runtime and fail-closed sandbox"
+    },
+    {
+      "test": "suggestions.py",
+      "output": "PASS: default opt-out, settings/persistence, debounce, Unicode/selection/search, stale isolation, no cookies, MIME/query/byte/redirect/deadline failures and recovery"
+    },
+    {
+      "test": "unicode_input.py",
+      "output": "PASS: profile paste, Unicode grapheme backspace, multiline paste normalization, no pasted command execution, form submission and wide edit tail"
+    },
+    {
+      "test": "guarded_dns.py",
+      "output": "PASS: the real broker refused private DNS answers for a public-name document and loaded the same resources for a local document"
+    },
+    {
+      "test": "fuzz_worker.py",
+      "output": "PASS: 300 seeded malformed HTML/CSS documents, 300 selector inputs in the sandboxed VM, limits, recovery and truncated framing"
+    },
+    {
+      "test": "memory.py",
+      "output": "{\n  \"fixture_pages\": 5,\n  \"navigation_rounds\": 25,\n  \"startup_rss_kib\": 13240,\n  \"five_tabs_rss_kib\": 39444,\n  \"end_rss_kib\": 40404,\n  \"peak_total_rss_kib\": 40404,\n  \"max_live_workers\": 1,\n  \"limit_kib\": 256000\n}"
+    },
+    {
+      "test": "github_smoke.py",
+      "output": "PASS: live GitHub repository -> src directory -> main.rs -> find function"
+    }
+  ]
+}

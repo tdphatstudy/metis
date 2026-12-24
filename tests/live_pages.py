@@ -25,7 +25,7 @@ def youtube_watch(session, shortcut):
     session.send(number.encode() + shortcut)
     session.wait_loaded('www.youtube.com/watch?v=', timeout=90)
     session.wait_until(lambda: re.search(r'https://www\.youtube\.com/watch\?v=[\w-]+',
-                                          session.screen_lines()[2])
+                                          session.screen_lines()[1])
                        and '[video]' in '\n'.join(session.screen_lines()[4:28]),
                        60, 'watch URL and video element')
     if shortcut == b'O':
@@ -108,9 +108,9 @@ def check(name):
             session.wait_for('Welcome to Metis')
             session.send((url + '\r').encode())
             if name == 'google':
-                session.wait_until(lambda: '/sorry/' in session.screen_lines()[2]
+                session.wait_until(lambda: '/sorry/' in session.screen_lines()[1]
                                    or google_result(session.screen_lines()[4:28]), 60, 'search result')
-                if '/sorry/' in session.screen_lines()[2]:
+                if '/sorry/' in session.screen_lines()[1]:
                     raise AssertionError('Google redirected to a traffic challenge')
             else:
                 session.wait_loaded(url, timeout=45)

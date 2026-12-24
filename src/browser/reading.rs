@@ -84,6 +84,60 @@ impl Tab {
     }
 }
 
+impl Tab {
+    /// Write the page text and its link list to a new Markdown file in `directory`.
+    pub(super) fn save_markdown(
+        &self,
+        directory: &std::path::Path,
+    ) -> anyhow::Result<std::path::PathBuf> {
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        let stem: String = self
+            .page
+            .title
+            .chars()
+            .map(|c| if c.is_alphanumeric() { c } else { '-' })
+            .collect::<String>()
+            .split('-')
+            .filter(|part| !part.is_empty())
+            .collect::<Vec<_>>()
+            .join("-")
+            .chars()
+            .take(60)
+            .collect();
+        let stem = if stem.is_empty() { "page" } else { &stem };
+        std::fs::create_dir_all(directory)?;
+        for n in 0..1000 {
+            let name = match n {
+                0 => format!("{stem}.md"),
+                n => format!("{stem}-{n}.md"),
+            };
+            let path = directory.join(name);
+            // Never overwrite: an existing file picks the next number.
+            let mut file = match std::fs::OpenOptions::new()
+                .create_new(true)
+                .write(true)
+                .mode(0o600)
+                .open(&path)
+            {
+                Ok(file) => file,
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(e.into()),
+            };
+            writeln!(file, "# {}\n", crate::clean(&self.page.title))?;
+            writeln!(file, "<{}>\n", self.url)?;
+            writeln!(file, "```text\n{}\n```\n", crate::clean(&self.page.text()))?;
+            for (index, link) in self.page.links.iter().enumerate() {
+                if let (None, Ok(url)) = (link.form, self.link_url(&link.target)) {
+                    writeln!(file, "- [{}] <{url}>", index + 1)?;
+                }
+            }
+            return Ok(path);
+        }
+        anyhow::bail!("Too many files with this name")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

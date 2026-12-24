@@ -178,7 +178,7 @@ def saved_profile_mode(base):
         session=Session(data)
         try:
             session.wait_for('saved');session.send(b'\r');session.wait_for('Welcome to Metis')
-            session.wait_for('Expanded |')
+            session.wait_for('· Expanded ›')
             session.send(('\x0c'+base+'/large\r').encode());session.wait_for('Expanded large script executed')
             session.send(b's');session.wait_for('Resource preset: expanded')
             session.send(b'\x1b[B'*7+b'\r');session.wait_for('Resource preset saved; reopen this profile to apply')
@@ -232,7 +232,7 @@ def main():
                         # under one timeout. The loop timing assertions stay independent.
                         def ready():
                             lines = session.screen_lines()
-                            return (address in lines[2] and 'Ctrl+L address' in lines[1]
+                            return (address in lines[1] and 'Ctrl+L address' in lines[1]
                                     and 'Loading…' not in lines[29]
                                     and expected in session.screen_text())
 

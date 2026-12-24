@@ -1,31 +1,47 @@
+use super::draw;
 use super::*;
 
 impl<'a> App<'a> {
     pub(super) fn housekeeping(&mut self) -> Result<Flow> {
-        self.video_selected = self
-            .video_selected
-            .min(self.tabs[self.active].page.videos.len().saturating_sub(1));
+        self.panels.video_selected = self.panels.video_selected.min(
+            self.tabs.list[self.tabs.active]
+                .page
+                .videos
+                .len()
+                .saturating_sub(1),
+        );
         if let Some(message) = self.player.failure() {
             self.status = message;
         }
         if self.mode != Mode::VideoView {
-            self.preview_video = None;
+            self.preview.video = None;
         }
-        if self.preview_loading && !matches!(self.mode, Mode::VideoView | Mode::ImageView) {
-            self.preview_token = self.preview_token.wrapping_add(1);
-            self.preview_loading = false;
+        if self.preview.loading && !matches!(self.mode, Mode::VideoView | Mode::ImageView) {
+            self.preview.token = self.preview.token.wrapping_add(1);
+            self.preview.loading = false;
         }
-        self.image_selected = self
-            .image_selected
-            .min(self.tabs[self.active].page.images.len().saturating_sub(1));
-        self.active_id = self.tabs[self.active].id;
+        self.panels.image_selected = self.panels.image_selected.min(
+            self.tabs.list[self.tabs.active]
+                .page
+                .images
+                .len()
+                .saturating_sub(1),
+        );
+        self.tabs.focused_id = self.tabs.list[self.tabs.active].id;
         self.save_session();
         // The downloads that were in the way may have finished meanwhile.
-        if self.confirm_quit && !self.downloads.snapshot().iter().any(|job| job.active()) {
-            self.confirm_quit = false;
+        if self.downloads.confirm_quit
+            && !self
+                .downloads
+                .handle
+                .snapshot()
+                .iter()
+                .any(|job| job.active())
+        {
+            self.downloads.confirm_quit = false;
         }
-        for (index, tab) in self.tabs.iter_mut().enumerate() {
-            if index != self.active || self.mode != Mode::Browse {
+        for (index, tab) in self.tabs.list.iter_mut().enumerate() {
+            if index != self.tabs.active || self.mode != Mode::Browse {
                 if let Some(video) = &mut tab.video {
                     video.pause();
                 }
@@ -38,16 +54,18 @@ impl<'a> App<'a> {
         &mut self,
         terminal: &mut Terminal<B>,
     ) -> Result<Flow> {
-        while let Ok(r) = self.responses.try_recv() {
+        while let Ok(r) = self.net.responses.try_recv() {
+            self.net.page_changes = self.net.page_changes.wrapping_add(1);
             if r.video.is_some()
-                && r.preview.is_none_or(|token| token == self.preview_token)
+                && r.preview.is_none_or(|token| token == self.preview.token)
                 && self
                     .tabs
+                    .list
                     .iter()
                     .any(|tab| tab.id == r.id && tab.generation == r.generation)
             {
                 // At most one decoded clip is retained across tabs.
-                for tab in &mut self.tabs {
+                for tab in &mut self.tabs.list {
                     if tab.id != r.id && tab.video.take().is_some() {
                         tab.content_width = None;
                         tab.page.lines = vec![
@@ -59,17 +77,18 @@ impl<'a> App<'a> {
             }
             // Request accounting spans navigation generations. A stale reply must
             // still release its slot, while its page/state remains ignored.
-            if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == r.id) {
+            if let Some(tab) = self.tabs.list.iter_mut().find(|tab| tab.id == r.id) {
                 tab.outstanding = tab.outstanding.saturating_sub(1);
                 tab.busy = tab.outstanding > 0;
             }
             if let Some(t) = self
                 .tabs
+                .list
                 .iter_mut()
                 .find(|t| t.id == r.id && t.generation == r.generation)
             {
                 // The editor may also be underneath the Downloads or History overlay.
-                if t.id == self.active_id {
+                if t.id == self.tabs.focused_id {
                     if r.navigation
                         || r.result
                             .as_ref()
@@ -95,14 +114,14 @@ impl<'a> App<'a> {
                         }
                         let returned_frame = reply.frame.take();
                         if let Some(token) = r.preview {
-                            if token == self.preview_token && t.id == self.active_id {
-                                self.preview_loading = false;
+                            if token == self.preview.token && t.id == self.tabs.focused_id {
+                                self.preview.loading = false;
                                 if let Some(clip) = r.video {
-                                    self.preview_video = Some(crate::video::Playback::new(clip));
+                                    self.preview.video = Some(crate::video::Playback::new(clip));
                                     self.mode = Mode::VideoView;
                                     self.status = "Video ready · Esc returns".into();
                                 } else if let Some(frame) = returned_frame {
-                                    self.preview_frame = Some(frame);
+                                    self.preview.frame = Some(frame);
                                     self.mode = Mode::ImageView;
                                     self.status = "Image ready · Esc returns".into();
                                 }
@@ -123,15 +142,15 @@ impl<'a> App<'a> {
                             }
                             t.loading = None;
                             t.rollback_navigation();
-                            if t.id == self.active_id {
+                            if t.id == self.tabs.focused_id {
                                 self.status = format!("Download #{id} queued · F7 downloads");
-                                self.downloads_return = if t.url.is_empty() {
+                                self.downloads.back = if t.url.is_empty() {
                                     Mode::Address
                                 } else {
                                     Mode::Browse
                                 };
                                 self.mode = Mode::Downloads;
-                                self.download_selected = 0;
+                                self.downloads.selected = 0;
                             }
                             continue;
                         }
@@ -184,7 +203,7 @@ impl<'a> App<'a> {
                                 || self.status.starts_with("Loading")
                                 || self.status.starts_with("Loaded")
                                 || self.status.starts_with("HTTP ");
-                            if t.id == self.active_id
+                            if t.id == self.tabs.focused_id
                                 && !blocked_submit
                                 && (r.navigation || load_status)
                             {
@@ -202,7 +221,7 @@ impl<'a> App<'a> {
                                         .into()
                                 } else if page.warnings.is_empty() {
                                     "Loaded".into()
-                                } else if self.effective_limits.mode
+                                } else if self.config.limits.mode
                                     == crate::limits::ResourceMode::Standard
                                     && view::needs_more_resources(&page.warnings)
                                 {
@@ -219,7 +238,15 @@ impl<'a> App<'a> {
                             }
                             if r.navigation {
                                 self.db.execute("INSERT INTO page_metadata VALUES(?1,?2) ON CONFLICT(url) DO UPDATE SET title=excluded.title", params![if page.url.is_empty(){&t.url}else{&page.url}, page.title])?;
+                                let skipped = tab::unstyled_main(&page);
                                 t.accept(r.generation, Ok(page));
+                                if skipped.is_some_and(|row| row == t.scroll as usize)
+                                    && t.id == self.tabs.focused_id
+                                    && load_status
+                                {
+                                    self.status = "Styles cut to fit: showing main content · Up for menus · E Expanded"
+                                        .into();
+                                }
                                 t.image = returned_frame;
                                 t.video = r.video.map(crate::video::Playback::new);
                                 self.db.execute(
@@ -237,7 +264,7 @@ impl<'a> App<'a> {
                                 if t.page.reader != page.reader {
                                     t.change_reading_view(page.reader);
                                     // An explicit toggle replaces this with its own status.
-                                    if t.id == self.active_id {
+                                    if t.id == self.tabs.focused_id {
                                         self.status = if page.reader {
                                             "Reader mode · R for full page"
                                         } else {
@@ -255,7 +282,7 @@ impl<'a> App<'a> {
                                     // Keep the field below its form entry on screen too.
                                     t.scroll = Viewport::new(
                                         &t.page,
-                                        terminal.size()?.height.saturating_sub(6),
+                                        terminal.size()?.height.saturating_sub(draw::CHROME_ROWS),
                                         t.scroll,
                                     )
                                     .focus_scroll(line, FOCUS_CONTEXT);
@@ -268,9 +295,9 @@ impl<'a> App<'a> {
                     }
                     Err(error) => {
                         if let Some(token) = r.preview {
-                            if token == self.preview_token && t.id == self.active_id {
-                                self.preview_loading = false;
-                                self.preview_frame = None;
+                            if token == self.preview.token && t.id == self.tabs.focused_id {
+                                self.preview.loading = false;
+                                self.preview.frame = None;
                                 self.status = format!(
                                     "{} preview failed: {error}",
                                     if r.video_preview { "Video" } else { "Image" }
@@ -288,7 +315,7 @@ impl<'a> App<'a> {
                         if r.navigation {
                             t.accept(r.generation, Err(error.clone()));
                         }
-                        if t.id == self.active_id {
+                        if t.id == self.tabs.focused_id {
                             self.status = match view::explain(&error) {
                                 Some(plain) if r.navigation => {
                                     format!("Unable to load page: {plain}")
@@ -307,8 +334,8 @@ impl<'a> App<'a> {
         &mut self,
         terminal: &mut Terminal<B>,
     ) -> Result<Flow> {
-        if let Some(index) = self.open_new.take() {
-            let t = &self.tabs[self.active];
+        if let Some(index) = self.intent.open_new.take() {
+            let t = &self.tabs.list[self.tabs.active];
             match t.page.links.get(index) {
                 Some(link)
                     if link.form.is_none()
@@ -322,20 +349,20 @@ impl<'a> App<'a> {
                         .and_then(|target| crate::normalize_address(target.as_str()).ok());
                     match target {
                         None => self.status = "This link cannot be opened in a tab.".into(),
-                        Some(_) if self.tabs.len() == self.effective_limits.max_tabs => {
+                        Some(_) if self.tabs.list.len() == self.config.limits.max_tabs => {
                             self.status = format!(
                                 "Maximum {} tabs for this profile.",
-                                self.effective_limits.max_tabs
+                                self.config.limits.max_tabs
                             );
                         }
                         Some(target) => {
                             let source = t.url.clone();
-                            let new_tab = Tab::home(self.next_id, self.profile);
-                            if activate_tab(&self.tx, &new_tab, None, &mut self.status) {
-                                self.tabs.push(new_tab);
-                                self.next_id += 1;
-                                self.active = self.tabs.len() - 1;
-                                self.pending = Some(PendingNavigation::link(target, source));
+                            let new_tab = Tab::home(self.tabs.next_id, self.profile);
+                            if activate_tab(&self.net.tx, &new_tab, None, &mut self.status) {
+                                self.tabs.list.push(new_tab);
+                                self.tabs.next_id += 1;
+                                self.tabs.active = self.tabs.list.len() - 1;
+                                self.intent.pending = Some(PendingNavigation::link(target, source));
                             }
                         }
                     }
@@ -344,8 +371,8 @@ impl<'a> App<'a> {
                 None => self.status = "Link number is not on this page".into(),
             }
         }
-        if let Some(index) = self.activation.take() {
-            let t = &mut self.tabs[self.active];
+        if let Some(index) = self.intent.activation.take() {
+            let t = &mut self.tabs.list[self.tabs.active];
             if let Some(link) = t.page.links.get(index) {
                 t.link = index;
                 if let Some((id, field)) = link.node_id.filter(|_| link.click_only).and_then(|id| {
@@ -358,7 +385,7 @@ impl<'a> App<'a> {
                     let edit = control::Control::new(id, field);
                     if matches!(field.kind.as_str(), "checkbox" | "radio") {
                         if !send_command(
-                            &self.tx,
+                            &self.net.tx,
                             t,
                             edit.command(terminal.size()?.width as usize),
                             None,
@@ -399,7 +426,7 @@ impl<'a> App<'a> {
                         };
                         let width = terminal.size()?.width as usize;
                         if !send_command(
-                            &self.tx,
+                            &self.net.tx,
                             t,
                             crate::protocol::Command::Event {
                                 target: node_id,
@@ -424,17 +451,17 @@ impl<'a> App<'a> {
                             link.download.clone().unwrap_or_default(),
                         ));
                     } else if !link.click_only {
-                        self.pending = Some(PendingNavigation::link(target, t.url.clone()));
+                        self.intent.pending = Some(PendingNavigation::link(target, t.url.clone()));
                     }
                 }
             } else {
                 self.status = "Link number is not on this page".into();
             }
         }
-        if let Some(after) = self.tabs[self.active].deferred.take() {
+        if let Some(after) = self.tabs.list[self.tabs.active].deferred.take() {
             match after {
                 After::Reader(requested) => {
-                    self.status = if self.tabs[self.active].page.reader {
+                    self.status = if self.tabs.list[self.tabs.active].page.reader {
                         "Reader mode · R for full page"
                     } else if requested {
                         "No visible main or single article found."
@@ -444,42 +471,49 @@ impl<'a> App<'a> {
                     .into();
                 }
                 After::Download(url, source, hint) => {
-                    let page = &self.tabs[self.active].page;
-                    if !crate::csp::Policy::new(&self.tabs[self.active].url, &page.policies)
-                        .download()
+                    let page = &self.tabs.list[self.tabs.active].page;
+                    if !crate::csp::Policy::new(
+                        &self.tabs.list[self.tabs.active].url,
+                        &page.policies,
+                    )
+                    .download()
                     {
                         self.status = "Downloads blocked by page sandbox policy".into();
                         return Ok(Flow::Next);
                     }
-                    match self.downloads.named(&url, Some(&source), Some(&hint)) {
+                    match self
+                        .downloads
+                        .handle
+                        .named(&url, Some(&source), Some(&hint))
+                    {
                         Ok(id) => {
                             self.status = format!("Download #{id} queued");
-                            self.downloads_return = Mode::Browse;
+                            self.downloads.back = Mode::Browse;
                             self.mode = Mode::Downloads;
-                            self.download_selected = 0;
+                            self.downloads.selected = 0;
                         }
                         Err(error) => self.status = format!("Cannot start download: {error:#}"),
                     }
                 }
                 After::Navigate(url, source) => {
-                    self.pending = Some(PendingNavigation::link(url, source));
+                    self.intent.pending = Some(PendingNavigation::link(url, source));
                 }
                 After::Submit(url, submission, _) => {
-                    self.pending = Some(PendingNavigation::submit(url, submission));
+                    self.intent.pending = Some(PendingNavigation::submit(url, submission));
                 }
             }
         }
-        let shown = &mut self.tabs[self.active];
-        if std::mem::take(&mut shown.asleep) && self.pending.is_none() {
-            self.pending = Some(PendingNavigation::history(
+        let shown = &mut self.tabs.list[self.tabs.active];
+        if std::mem::take(&mut shown.asleep) && self.intent.pending.is_none() {
+            self.intent.pending = Some(PendingNavigation::history(
                 shown.url.clone(),
                 shown.position,
             ));
         }
-        if let Some(pending) = self.pending.take() {
-            match pending.destination(&self.settings) {
+        if let Some(pending) = self.intent.pending.take() {
+            match pending.destination(&self.config.settings) {
                 Ok(url) => {
-                    let t = &mut self.tabs[self.active];
+                    let t = &mut self.tabs.list[self.tabs.active];
                     let initiator = pending
                         .submission
                         .as_ref()
@@ -494,15 +528,19 @@ impl<'a> App<'a> {
                                 std::cmp::Ordering::Greater if index == t.position + 1 => Some(1),
                                 _ => None,
                             });
-                    match self.tx.try_send(Request {
+                    match self.net.tx.try_send(Request {
                         task: Task::Load(progress.clone(), traversal),
                         after: None,
                         id: t.id,
                         generation: t.generation + 1,
                         url: url.clone(),
                         width: terminal.size()?.width as usize,
-                        height: terminal.size()?.height.saturating_sub(7) as usize,
-                        javascript: self.settings.javascript,
+                        height: terminal
+                            .size()?
+                            .height
+                            .saturating_sub(draw::CHROME_ROWS + 1)
+                            as usize,
+                        javascript: self.config.settings.javascript,
                         reader: t.wants_reader(&url, pending.history_index),
                         initiator,
                         submission: pending.submission,
@@ -521,19 +559,19 @@ impl<'a> App<'a> {
                 Err(e) => self.status = e.to_string(),
             }
         }
-        if !self.tabs[self.active].busy
-            && self.tabs[self.active].loading.is_none()
-            && !self.tabs[self.active].dirty_fields.is_empty()
+        if !self.tabs.list[self.tabs.active].busy
+            && self.tabs.list[self.tabs.active].loading.is_none()
+            && !self.tabs.list[self.tabs.active].dirty_fields.is_empty()
         {
-            let fields = self.tabs[self.active]
+            let fields = self.tabs.list[self.tabs.active]
                 .dirty_fields
                 .values()
                 .cloned()
                 .collect();
             let width = terminal.size()?.width as usize;
             send_command(
-                &self.tx,
-                &mut self.tabs[self.active],
+                &self.net.tx,
+                &mut self.tabs.list[self.tabs.active],
                 crate::protocol::Command::Fields {
                     fields,
                     submit: None,
@@ -542,17 +580,26 @@ impl<'a> App<'a> {
                 None,
             );
         }
-        if let Some(width) = self.tabs[self.active].reflow {
-            if !self.tabs[self.active].busy && self.tabs[self.active].loading.is_none() {
-                self.tabs[self.active].reflow = None;
-                if self.tabs[self.active].video.is_some() || self.mode == Mode::VideoView {
+        if let Some(width) = self.tabs.list[self.tabs.active].reflow {
+            if !self.tabs.list[self.tabs.active].busy
+                && self.tabs.list[self.tabs.active].loading.is_none()
+            {
+                self.tabs.list[self.tabs.active].reflow = None;
+                if self.tabs.list[self.tabs.active].video.is_some() || self.mode == Mode::VideoView
+                {
                     // The native raster scales validated samples to the new viewport.
-                } else if self.tabs[self.active].image.is_some() || self.mode == Mode::ImageView {
-                    let token = (self.mode == Mode::ImageView).then_some(self.preview_token);
-                    let rows = terminal.size()?.height.saturating_sub(7) as usize;
+                } else if self.tabs.list[self.tabs.active].image.is_some()
+                    || self.mode == Mode::ImageView
+                {
+                    let token = (self.mode == Mode::ImageView).then_some(self.preview.token);
+                    let rows = terminal
+                        .size()?
+                        .height
+                        .saturating_sub(draw::CHROME_ROWS + 1)
+                        as usize;
                     request_media(
-                        &self.tx,
-                        &mut self.tabs[self.active],
+                        &self.net.tx,
+                        &mut self.tabs.list[self.tabs.active],
                         Task::ResizeImage { preview: token },
                         String::new(),
                         width,
@@ -560,11 +607,13 @@ impl<'a> App<'a> {
                     );
                 } else {
                     send_command(
-                        &self.tx,
-                        &mut self.tabs[self.active],
+                        &self.net.tx,
+                        &mut self.tabs.list[self.tabs.active],
                         crate::protocol::Command::Resize {
                             width,
-                            rows: Some(terminal.size()?.height.saturating_sub(6) as usize),
+                            rows: Some(
+                                terminal.size()?.height.saturating_sub(draw::CHROME_ROWS) as usize
+                            ),
                         },
                         None,
                     );
@@ -572,12 +621,12 @@ impl<'a> App<'a> {
             }
         }
         if self.last_tick.elapsed() >= Duration::from_millis(100)
-            && self.tabs[self.active].page.has_timers
+            && self.tabs.list[self.tabs.active].page.has_timers
         {
             let width = terminal.size()?.width as usize;
             send_command(
-                &self.tx,
-                &mut self.tabs[self.active],
+                &self.net.tx,
+                &mut self.tabs.list[self.tabs.active],
                 crate::protocol::Command::Tick { width },
                 None,
             );
@@ -588,56 +637,63 @@ impl<'a> App<'a> {
 
     pub(super) fn update_suggestions(&mut self) -> Result<Flow> {
         let context = (
-            self.settings.suggestion_url.clone(),
-            self.settings.search_suggestions,
+            self.config.settings.suggestion_url.clone(),
+            self.config.settings.search_suggestions,
             self.mode == Mode::Address,
         );
         if self.mode != Mode::Address {
-            self.address_selected = false;
-            self.caret = 0;
+            self.field.selected = false;
+            self.field.caret = 0;
         }
         // A prefilled address was not typed, so it is not looked up and is never sent anywhere.
-        let typed = if self.address_selected {
+        let typed = if self.field.selected {
             ""
         } else {
-            self.input.as_str()
+            self.field.text.as_str()
         };
-        if typed != self.suggestion_query || context != self.remote_context {
-            self.suggestion_query = typed.to_string();
-            self.remote_context = context;
-            self.remote_generation = self.remote_suggestions.invalidate();
-            self.remote_due = (self.mode == Mode::Address
-                && self.settings.search_suggestions
+        if typed != self.suggest.query || context != self.suggest.context {
+            self.suggest.query = typed.to_string();
+            self.suggest.context = context;
+            self.suggest.generation = self.suggest.remote.invalidate();
+            self.suggest.due = (self.mode == Mode::Address
+                && self.config.settings.search_suggestions
                 && crate::suggestions::query(typed).is_some())
             .then(|| std::time::Instant::now() + Duration::from_millis(250));
-            self.suggestions = address_suggestions(self.db, typed)?;
-            self.suggestion_selected = None;
+            self.suggest.items = address_suggestions(self.db, typed)?;
+            self.suggest.selected = None;
         }
         if self
-            .remote_due
+            .suggest
+            .due
             .is_some_and(|due| std::time::Instant::now() >= due)
         {
             if let Some(query) = crate::suggestions::query(typed) {
-                if self.remote_suggestions.request(crate::suggestions::Job {
-                    generation: self.remote_generation,
-                    endpoint: self.settings.suggestion_url.clone(),
+                if self.suggest.remote.request(crate::suggestions::Job {
+                    generation: self.suggest.generation,
+                    endpoint: self.config.settings.suggestion_url.clone(),
                     query,
                 }) {
-                    self.remote_due = None;
+                    self.suggest.due = None;
                 }
             }
         }
-        while let Some(reply) = self.remote_suggestions.poll() {
-            if reply.generation == self.remote_generation
+        while let Some(reply) = self.suggest.remote.poll() {
+            if reply.generation == self.suggest.generation
                 && self.mode == Mode::Address
-                && self.settings.search_suggestions
+                && self.config.settings.search_suggestions
             {
                 for phrase in &reply.phrases {
-                    if self.suggestions.len() >= 12 {
+                    if self.suggest.items.len() >= 12 {
                         break;
                     }
-                    if !self.suggestions.iter().any(|(_, target)| target == phrase) {
-                        self.suggestions
+                    if !self
+                        .suggest
+                        .items
+                        .iter()
+                        .any(|(_, target)| target == phrase)
+                    {
+                        self.suggest
+                            .items
                             .push((format!("Search suggestion · {phrase}"), phrase.clone()));
                     }
                 }

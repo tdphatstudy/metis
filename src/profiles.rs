@@ -168,11 +168,21 @@ fn render_picker(
         1
     };
     let action_height = if creating || area.width < 60 { 4 } else { 3 };
+    let message_height = if message.is_empty() { 1 } else { 2 };
+    // The list is as tall as its entries, so the actions sit right under it.
+    let list_height = u16::try_from(names.len() + 3)
+        .unwrap_or(u16::MAX)
+        .min(
+            area.height
+                .saturating_sub(brand_height + action_height + message_height),
+        )
+        .max(3);
     let rows = Layout::vertical([
         Constraint::Length(brand_height),
-        Constraint::Min(3),
+        Constraint::Length(list_height),
         Constraint::Length(action_height),
-        Constraint::Length(if message.is_empty() { 1 } else { 2 }),
+        Constraint::Length(message_height),
+        Constraint::Min(0),
     ])
     .split(area);
     if brand_height == 1 {

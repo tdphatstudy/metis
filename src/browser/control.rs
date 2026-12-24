@@ -154,12 +154,12 @@ impl App<'_> {
             self.mode = Mode::Browse;
             return Ok(Flow::Next);
         }
-        let tab = &mut self.tabs[self.active];
+        let tab = &mut self.tabs.list[self.tabs.active];
         if let Some(edit) = self.control.as_mut() {
             if let Some(field) = tab.page.controls.iter().find(|field| edit.matches(field)) {
                 if k.key.code == KeyCode::Enter {
                     if send_command(
-                        &self.tx,
+                        &self.net.tx,
                         tab,
                         edit.command(terminal.size()?.width as usize),
                         None,

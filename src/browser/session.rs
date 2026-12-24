@@ -15,28 +15,21 @@ pub(super) struct Session {
     /// What this session stored last. A start without any page stores nothing, so opening
     /// Metis and leaving again keeps the earlier tabs.
     saved: Tabs,
+    /// The tabs of an earlier session, kept when a newer one replaced them.
+    older: Tabs,
+    /// The reader asked for the last session. Tabs that did not fit yet stay stored.
+    asked: bool,
 }
 
 impl Session {
     pub(super) fn open(db: &Connection) -> Result<Self> {
         db.execute_batch("CREATE TABLE IF NOT EXISTS session_tabs(position INTEGER PRIMARY KEY,url TEXT NOT NULL,active INTEGER NOT NULL)")?;
-        let mut statement =
-            db.prepare("SELECT url,active FROM session_tabs ORDER BY position LIMIT 64")?;
-        let mut previous = Tabs::default();
-        for row in
-            statement.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, bool>(1)?)))?
-        {
-            let (url, active) = row?;
-            if let Ok(url) = crate::normalize_address(&url) {
-                if active {
-                    previous.active = previous.urls.len();
-                }
-                previous.urls.push(url);
-            }
-        }
+        db.execute_batch("CREATE TABLE IF NOT EXISTS session_older(position INTEGER PRIMARY KEY,url TEXT NOT NULL,active INTEGER NOT NULL)")?;
         Ok(Self {
-            previous,
+            previous: read(db, "session_tabs")?,
+            older: read(db, "session_older")?,
             saved: Tabs::default(),
+            asked: false,
         })
     }
     /// The status line of a new session, empty when there is nothing to restore.
@@ -47,23 +40,64 @@ impl Session {
             count => format!("F9 restores the {count} tabs of the last session"),
         }
     }
+    /// What to store for the open tabs: they come first, then any still waiting for room.
+    fn with_waiting(&self, mut open: Tabs) -> Tabs {
+        if self.asked {
+            open.urls.extend_from_slice(&self.previous.urls);
+        }
+        open
+    }
+    /// Store nothing for the open tabs; tabs still waiting for room stay stored.
     pub(super) fn forget(&mut self, db: &Connection) -> Result<()> {
-        self.store(db, Tabs::default())
+        let waiting = self.with_waiting(Tabs::default());
+        self.store(db, waiting)
     }
     fn store(&mut self, db: &Connection, tabs: Tabs) -> Result<()> {
         // Recorded first: a write that fails is reported once, not on every frame.
+        let first = self.saved == Tabs::default();
         self.saved = tabs;
         let transaction = db.unchecked_transaction()?;
-        transaction.execute("DELETE FROM session_tabs", [])?;
-        for (position, url) in self.saved.urls.iter().enumerate() {
-            transaction.execute(
-                "INSERT INTO session_tabs VALUES(?1,?2,?3)",
-                params![position as i64, url, position == self.saved.active],
-            )?;
+        // A few pages visited without restoring must not cost the last session. A single
+        // earlier tab only replaces the kept one when there is nothing else to keep.
+        if first
+            && !self.asked
+            && !self.previous.urls.is_empty()
+            && (self.previous.urls.len() > 1 || self.older.urls.is_empty())
+        {
+            write(&transaction, "session_older", &self.previous)?;
         }
+        write(&transaction, "session_tabs", &self.saved)?;
         transaction.commit()?;
         Ok(())
     }
+}
+
+fn read(db: &Connection, table: &str) -> Result<Tabs> {
+    let mut statement = db.prepare(&format!(
+        "SELECT url,active FROM {table} ORDER BY position LIMIT 64"
+    ))?;
+    let mut tabs = Tabs::default();
+    for row in statement.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, bool>(1)?)))? {
+        let (url, active) = row?;
+        if let Ok(url) = crate::normalize_address(&url) {
+            if active {
+                tabs.active = tabs.urls.len();
+            }
+            tabs.urls.push(url);
+        }
+    }
+    Ok(tabs)
+}
+
+fn write(db: &Connection, table: &str, tabs: &Tabs) -> Result<()> {
+    db.execute(&format!("DELETE FROM {table}"), [])?;
+    for (position, url) in tabs.urls.iter().enumerate() {
+        db.execute(
+            &format!("INSERT INTO {table} VALUES(?1,?2,?3)"),
+            params![position as i64, url, position == tabs.active],
+        )?;
+    }
+    Ok(())
 }
 
 /// The open tabs. A tab showing Home or Bookmarks counts as the page underneath it.
@@ -87,7 +121,9 @@ fn open_tabs(tabs: &[Tab], active: usize) -> Tabs {
 
 impl App<'_> {
     pub(super) fn save_session(&mut self) {
-        let open = open_tabs(&self.tabs, self.active);
+        let open = self
+            .session
+            .with_waiting(open_tabs(&self.tabs.list, self.tabs.active));
         if open != self.session.saved {
             if let Err(error) = self.session.store(self.db, open) {
                 self.status = format!("Open tabs were not saved: {error:#}");
@@ -98,17 +134,25 @@ impl App<'_> {
     /// Bring back the last session beside the tabs that are already open. Only the tab in
     /// front loads now; the others load when they are first shown.
     pub(super) fn restore_session(&mut self) {
+        // A second F9, with the last session already back, brings the one before it.
+        if self.session.asked && self.session.previous.urls.is_empty() {
+            self.session.previous = std::mem::take(&mut self.session.older);
+            if let Err(error) = self.db.execute("DELETE FROM session_older", []) {
+                self.status = format!("Open tabs were not saved: {error}");
+            }
+        }
+        self.session.asked = true;
         let mut previous = std::mem::take(&mut self.session.previous);
         if previous.urls.is_empty() {
             self.status = "No earlier tabs to restore".into();
             return;
         }
-        let current = &self.tabs[self.active];
+        let current = &self.tabs.list[self.tabs.active];
         let blank = current.url.is_empty()
             && current.history.is_empty()
             && current.loading.is_none()
-            && self.pending.is_none();
-        let room = self.effective_limits.max_tabs - self.tabs.len() + usize::from(blank);
+            && self.intent.pending.is_none();
+        let room = self.config.limits.max_tabs - self.tabs.list.len() + usize::from(blank);
         if room == 0 {
             self.session.previous = previous;
             self.status = "Close a tab first, then press F9 again".into();
@@ -117,7 +161,7 @@ impl App<'_> {
         let total = previous.urls.len();
         let rest = previous.urls.split_off(room.min(total));
         let front = previous.active.min(previous.urls.len() - 1);
-        let mut target = self.active;
+        let mut target = self.tabs.active;
         for (index, url) in previous.urls.iter().enumerate() {
             let mut tab = Tab {
                 history: vec![url.clone()],
@@ -127,30 +171,38 @@ impl App<'_> {
                 ..Tab::default()
             };
             let place = if index == 0 && blank {
-                tab.id = self.tabs[self.active].id;
-                tab.generation = self.tabs[self.active].generation;
-                self.tabs[self.active] = tab;
-                self.active
+                tab.id = self.tabs.list[self.tabs.active].id;
+                tab.generation = self.tabs.list[self.tabs.active].generation;
+                self.tabs.list[self.tabs.active] = tab;
+                self.tabs.active
             } else {
-                tab.id = self.next_id;
-                self.next_id += 1;
-                self.tabs.push(tab);
-                self.tabs.len() - 1
+                tab.id = self.tabs.next_id;
+                self.tabs.next_id += 1;
+                self.tabs.list.push(tab);
+                self.tabs.list.len() - 1
             };
             if index == front {
                 target = place;
             }
         }
         self.status = if rest.is_empty() {
-            format!("Restored tabs: {total}")
+            match self.session.older.urls.len() {
+                0 => format!("Restored tabs: {total}"),
+                n => format!("Restored tabs: {total} · F9 again restores {n} from before"),
+            }
         } else {
             format!("Restored {room} of {total} tabs. Close some, then F9 restores the rest")
         };
         self.session.previous.urls = rest;
-        if target == self.active
-            || activate_tab(&self.tx, &self.tabs[target], None, &mut self.status)
+        if target == self.tabs.active
+            || activate_tab(
+                &self.net.tx,
+                &self.tabs.list[target],
+                None,
+                &mut self.status,
+            )
         {
-            self.active = target;
+            self.tabs.active = target;
         }
         self.mode = Mode::Browse;
     }
@@ -190,6 +242,24 @@ mod tests {
         assert!(second.offer().contains("2 tabs"));
         second.forget(&db).unwrap();
         assert_eq!(Session::open(&db).unwrap().offer(), "");
+    }
+
+    #[test]
+    fn a_short_visit_does_not_cost_the_earlier_tabs() {
+        let db = Connection::open_in_memory().unwrap();
+        let mut first = Session::open(&db).unwrap();
+        let two = [tab("https://a.invalid/"), tab("https://b.invalid/")];
+        first.store(&db, open_tabs(&two, 0)).unwrap();
+        for visit in ["https://c.invalid/", "https://d.invalid/"] {
+            let mut short = Session::open(&db).unwrap();
+            short.store(&db, open_tabs(&[tab(visit)], 0)).unwrap();
+        }
+        let last = Session::open(&db).unwrap();
+        assert_eq!(last.previous.urls, ["https://d.invalid/"]);
+        assert_eq!(
+            last.older.urls,
+            ["https://a.invalid/", "https://b.invalid/"]
+        );
     }
 
     #[test]

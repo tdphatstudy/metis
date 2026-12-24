@@ -39,7 +39,11 @@ The optional expanded preset is selected in the broker before launching a worker
 
 There is one document worker slot. Switching away pauses the clock of an idle worker. A paused worker refuses document commands until resumed. Returning to the same tab before another document needs the slot preserves its VM, including same-document history. The broker discards the worker on a pause or resume failure, a pending script transfer at suspension, eviction or tab close. Other tabs keep bounded source/resource snapshots and UI state. Rebuilding their VM loses script state. The browser never runs background scripts in paused tabs.
 
-The addresses of the open tabs are kept in the profile database as they change (`browser/session.rs`), so they survive a crash or a killed terminal. A new session opens Home as usual and only offers them; F9 brings them back and loads the one in front.
+The addresses of the open tabs are kept in the profile database as they change (`browser/session.rs`), so they survive a crash or a killed terminal. A new session opens Home as usual and only offers them; F9 brings them back and loads the one in front. Tabs that do not fit beside the open ones stay stored after the open ones until there is room. A session that browses without restoring keeps the earlier one in a second table, which a second F9 brings back.
+
+A frame is drawn after input and when the state it depends on changes (`App::fingerprint`); state that changes on its own must be part of it. With no transfer, timer, animation or download pending, the loop wakes four times a second.
+
+`browser/draw.rs` draws the frame, `browser/theme.rs` holds the chrome styles and `browser/palette.rs` the command list. `dump.rs` is the headless `--dump` path through the same broker.
 
 `signals.rs` records SIGTERM, SIGHUP and SIGINT for the event loops, which then leave through the ordinary path and give the terminal back. A second signal ends the process at once. A panic on the main thread restores the terminal before its message is printed.
 

@@ -1,0 +1,18 @@
+{
+  "version": "0.1.0-alpha.1",
+  "target": "x86_64-unknown-linux-gnu",
+  "binary_sha256": "bb46f8e33b256ce767855ded75a8e4e20ee54c178d8435085e5459195b7d674c",
+  "source_fingerprint_sha256": "b9025b1947d9130edb071cedebe71701691d018f570f2d84fb5d585666b1a7bf",
+  "lockfile_sha256": "b9e2cde4f682970bce3ca5a2cc8fb2ea61dafcba5f77af24beaf8f0065382300",
+  "rustc": "rustc 1.100.0 (0ef1bc386 2026-11-09)\nbinary: rustc\ncommit-hash: 0ef1bc386059596dada8fb65b50425aab2ea637a\ncommit-date: 2026-11-09\nhost: x86_64-unknown-linux-gnu\nrelease: 1.100.0\nLLVM version: 23.1.5",
+  "build_userspace": {
+    "reference": "library/debian:bookworm-slim",
+    "index_digest": "sha256:734a72b3d6142a71993b4bc580ca01d8ca687f77a2c422d96a961d3376b179bc",
+    "manifest_digest": "sha256:c67e92c8099ba22853ab4cfda7cfb494d253d6012ca82dee98ba8976772af018",
+    "layers": [
+      "sha256:dd051e1b8c92ff101fa3071ab97ea4924885942f15644e01c3dc095764e863e3"
+    ]
+  },
+  "max_glibc_symbol": "2.35",
+  "runtime_baseline": "glibc >= 2.36; Bubblewrap; Linux user namespaces and seccomp"
+}

@@ -2189,3 +2189,40 @@ fn a_picture_column_gives_its_unused_width_to_squeezed_text() {
         "{form}"
     );
 }
+
+#[test]
+fn main_content_row_is_recorded_only_for_a_visible_landmark() {
+    let page = render(b"<nav><p>Menu</p></nav><main><h1>Title</h1></main>", 80).unwrap();
+    assert_eq!(page.lines[page.main.unwrap()].trim(), "Title");
+    for html in [
+        "<p>No landmark</p>",
+        "<main style='display:none'><p>Hidden</p></main><p>Shown</p>",
+        "<p>Shown</p><main></main>",
+    ] {
+        assert_eq!(render(html.as_bytes(), 80).unwrap().main, None, "{html}");
+    }
+}
+
+#[test]
+fn a_description_does_not_run_down_an_icon_column() {
+    let page = render(
+        b"<table><tr><td style='width:40px'><img src=i.png alt='File:Question book new'></td>\
+         <td>Sources are needed for this article</td></tr></table>",
+        80,
+    )
+    .unwrap();
+    assert!(page.text().contains('▪'), "{}", page.text());
+    assert!(!page.text().contains("File"), "{}", page.text());
+}
+
+#[test]
+fn an_unnamed_image_link_does_not_spell_its_address_down_a_column() {
+    let page = render(
+        b"<table><tr><td><div style='width:52px'><a href='/wiki/File:Question_book-new.svg'>\
+          <img src=i.png alt=''></a></div></td><td>Sources are needed for this article, \
+          please help by adding them to reliable published work.</td></tr></table>",
+        80,
+    )
+    .unwrap();
+    assert!(!page.text().contains("Que"), "{}", page.text());
+}

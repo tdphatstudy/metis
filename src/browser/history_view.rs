@@ -18,7 +18,7 @@ impl HistoryView {
     pub(super) fn refresh(&mut self, db: &Connection) -> Result<()> {
         let query = self.filter.to_lowercase();
         let mut statement = db.prepare(
-            "SELECT h.url,COALESCE(m.title,''),datetime(MAX(h.visited),'unixepoch'),COUNT(*) \
+            "SELECT h.url,COALESCE(m.title,''),datetime(MAX(h.visited),'unixepoch','localtime'),COUNT(*) \
              FROM history h LEFT JOIN page_metadata m ON m.url=h.url \
              GROUP BY h.url ORDER BY MAX(h.visited) DESC,MAX(h.rowid) DESC,h.url",
         )?;
@@ -68,7 +68,8 @@ impl HistoryView {
         transaction.commit()?;
         self.refresh(db)?;
         self.notice = format!(
-            "Removed {removed} history visits for {} · Bookmarks are kept",
+            "Removed {} for {} · Bookmarks are kept",
+            plural(removed, "history visit"),
             clean(&url)
         );
         Ok(())
@@ -78,7 +79,7 @@ impl HistoryView {
     }
     pub(super) fn lines(&self, height: usize, width: usize) -> Vec<Line<'static>> {
         let mut lines = vec![
-            Line::from(format!("History — {} sites", self.rows.len())),
+            Line::from(format!("History — {}", plural(self.rows.len(), "site"))),
             Line::from(format!(
                 "Filter: {}",
                 crate::input::tail(&self.filter, width.saturating_sub(9))
@@ -111,8 +112,9 @@ impl HistoryView {
             ));
             lines.push(Line::raw(format!("    {}", clean(&entry.url))));
             lines.push(Line::raw(format!(
-                "    {} UTC · {} visits",
-                entry.date, entry.visits
+                "    {} · {}",
+                entry.date,
+                plural(entry.visits as usize, "visit")
             )));
         }
         if self.rows.is_empty() {

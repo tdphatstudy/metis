@@ -174,6 +174,38 @@ impl Layout {
         )
     }
     /// Widens a narrow explicit block width so no word (or image alt text) is chopped.
+    /// An icon's column is too narrow for its description, which would run down the screen a
+    /// few letters at a time. A browser shows the icon there, not the text.
+    pub(super) fn squeezed(&self, label: &str) -> bool {
+        let room = self.width.saturating_sub(self.left);
+        room <= 8
+            && label.chars().count() > room * 2
+            && label
+                .split_whitespace()
+                .any(|word| UnicodeWidthStr::width(word) > room)
+    }
+    /// The name of an action that painted no text, after its number.
+    #[inline(never)]
+    pub(super) fn action_text(&mut self, label: &str) -> Result<()> {
+        self.normal(" ")?;
+        self.normal(if self.squeezed(label) { "▪" } else { label })
+    }
+    /// The row a first `main` landmark may start at, when this element is one.
+    #[inline(never)]
+    pub(super) fn main_start(&self, element: &scraper::node::Element) -> Option<usize> {
+        let main = element.name() == "main"
+            || element
+                .attr("role")
+                .is_some_and(|role| role.trim().eq_ignore_ascii_case("main"));
+        (main && self.page.main.is_none()).then_some(self.page.lines.len())
+    }
+    /// Record the first row with text the landmark painted, once its subtree is laid out.
+    #[inline(never)]
+    pub(super) fn close_main(&mut self, start: usize) {
+        let text = (start..self.page.lines.len()).find(|&i| !self.page.lines[i].trim().is_empty());
+        let pending = (!self.line.trim().is_empty()).then_some(self.page.lines.len());
+        self.page.main = text.or(pending);
+    }
     /// The text an image paints. Kept out of `walk` so deep documents do not pay for it in stack
     /// per level.
     #[inline(never)]
@@ -189,6 +221,9 @@ impl Layout {
                 .texts
                 .contains(&label.split_whitespace().collect::<Vec<_>>().join(" "));
         if repeats_link {
+            return "▪".into();
+        }
+        if self.squeezed(label) {
             return "▪".into();
         }
         // A long description (photo captions, accessibility prose) would fill the screen; the

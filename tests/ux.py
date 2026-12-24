@@ -180,13 +180,13 @@ def main():
 
             # A click follows the link under the pointer. "Paragraph 0 with a " is 19 cells,
             # so the marker starts at 1-based column 20; line 1 is the first paragraph.
-            session.send(mouse(0, 22, 6) + mouse(0, 22, 6, press=False))
+            session.send(mouse(0, 22, 4) + mouse(0, 22, 4, press=False))
             session.wait_for('Target page 0 opened')
             session.send(b'\x1b[1;3D')
             session.wait_for('Hello Metis')
 
             # A click on the address box starts editing instead of following anything.
-            session.send(mouse(0, 5, 3) + mouse(0, 5, 3, press=False))
+            session.send(mouse(0, 5, 2) + mouse(0, 5, 2, press=False))
             session.wait_for('Address — Enter opens')
             session.send(b'\x1b')
             # A lone Esc and the next escape sequence must not arrive in one read.
@@ -209,7 +209,7 @@ def main():
             # Ctrl+L shows this page's address, selected: typing replaces it, Right keeps it for editing.
             session.send(b'\x0c')
             session.wait_for('Address — Enter opens')
-            assert url in session.screen_lines()[2], session.screen_lines()[2]
+            assert url in session.screen_lines()[1], session.screen_lines()[1]
             assert b'\x1b[7m' in session.output, 'the selected address is drawn in reverse video'
             session.send(b'\x1b[C')
             session.send(b'p3\r')
@@ -219,18 +219,18 @@ def main():
             session.send(b'\x0c')
             session.wait_for('Address — Enter opens')
             session.send(b'\x7f')
-            session.wait_until(lambda: url not in session.screen_lines()[2], 10, 'backspace clears the selected address')
+            session.wait_until(lambda: url not in session.screen_lines()[1], 10, 'backspace clears the selected address')
             session.send(b'\x1b')
             session.wait_until(lambda: 'Address — Enter opens' not in session.screen_text(), 10, 'address closed')
             session.send(b'o')
             session.wait_for('Address — Enter opens')
-            assert url in session.screen_lines()[2], 'o also shows the address'
+            assert url in session.screen_lines()[1], 'o also shows the address'
             session.send(b'\x1b')
             session.wait_until(lambda: 'Address — Enter opens' not in session.screen_text(), 10, 'address closed again')
 
             # The caret edits inside the address: Left/Right, Home/End, Delete and Backspace.
             def address():
-                return session.screen_lines()[2].strip(' │')
+                return session.screen_lines()[1].split('› ', 1)[-1].split('Address — Enter opens')[0].strip()
             session.send(b'\x0c')
             session.wait_for('Address — Enter opens')
             session.send(b'xyz')
@@ -352,7 +352,7 @@ def main():
             session.send(('\x0c' + url + 'short\r').encode())
             session.wait_until(lambda: 'Ask here' in session.screen_lines()[27], label='short dock')
             assert not session.screen_lines()[8].strip()
-            session.send(mouse(0, 105, 9) + mouse(0, 105, 9, False))
+            session.send(mouse(0, 105, 7) + mouse(0, 105, 7, False))
             session.send(b'/Needle\r')
             session.wait_for('Found: Needle (1 of 3)')
             for key, ordinal in [(b'n', 2), (b'n', 3), (b'n', 1), (b'N', 3), (b'N', 2)]:
@@ -362,20 +362,20 @@ def main():
             session.send(mouse(0, 105, 28) + mouse(0, 105, 28, False))
             session.wait_for('Target page 8 opened')
 
-            # Three pinned lines leave 21 rows to read. Page keys overlap by one.
+            # Three pinned lines leave 23 rows to read. Page keys overlap by one.
             session.send(('\x0c' + url + 'stack\r').encode())
-            session.wait_until(lambda: 'Section 20' in session.screen_lines()[24], label='stacked dock')
-            for key, top in [(b' ', 20), (b'\x1b[6~', 40), (b'\x1b[5~', 20),
-                             (b'\x04', 30), (b'\x15', 20), (b'G', 59)]:
+            session.wait_until(lambda: 'Section 22' in session.screen_lines()[24], label='stacked dock')
+            for key, top in [(b' ', 22), (b'\x1b[6~', 44), (b'\x1b[5~', 22),
+                             (b'\x04', 33), (b'\x15', 22), (b'G', 57)]:
                 session.send(key)
-                session.wait_until(lambda: session.screen_lines()[4].strip() == f'Section {top}',
+                session.wait_until(lambda: session.screen_lines()[2].strip() == f'Section {top}',
                                    label=f'page starts at {top}')
                 assert 'Chat 2' in session.screen_lines()[27]
             session.send(b'/Section 7\r')
             session.wait_for('Found: Section 7 (2 of 11)')
             session.send(b'n')
             session.wait_for('Found: Section 7 (3 of 11)')
-            assert 'Section 59' in session.screen_lines()[4]
+            assert 'Section 59' in session.screen_text()
 
             # Disclosures are numbered actions. They can be cancelled by the page.
             session.send(('\x0c' + url + 'details\r').encode())
@@ -398,7 +398,7 @@ def main():
             session.wait_for('START')
             session.send(b'\x1b[C' * 3 + b'b')
             session.wait_for('Bookmark saved')
-            assert session.screen_lines()[4] == 'ART' + 'x' * 104 + 'END'
+            assert session.screen_lines()[2] == 'ART' + 'x' * 104 + 'END'
             session.send(b'GH')
             session.wait_for('Welcome to Metis')
             assert url not in address()
@@ -407,13 +407,13 @@ def main():
             session.send(b'\x1b[1;3D')
             session.wait_for('Code row 49')
             session.send(b'\x1b[CB')
-            session.wait_for('Bookmarks — 1 sites')
+            session.wait_for('Bookmarks — 1 site')
             assert url not in address()
             session.send(b'O')
             session.wait_for('START')
             assert '> 2:' in session.screen_lines()[0]
             session.send(b'\x17')
-            session.wait_for('Bookmarks — 1 sites')
+            session.wait_for('Bookmarks — 1 site')
             session.send(b'\r')
             session.wait_for('START')
 
@@ -437,7 +437,7 @@ def main():
             session.wait_for('big script pending')
             session.send(b'E')
             session.wait_for('big script ran', timeout=30)
-            session.wait_for('Expanded |')
+            session.wait_for('· Expanded ›')
             session.send(b'E')
             session.wait_for('Already in Expanded mode')
 

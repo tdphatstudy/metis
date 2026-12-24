@@ -43,7 +43,7 @@ try:
             s.send(b'\x1b[B\x1b[B\t');s.wait_for('rust guide');s.send(b'\r');s.wait_for('Search received: rust guide')
             # The prefilled address is not something the reader typed: it is not looked up or sent.
             before=len(server.requests);s.send(b'\x0c');s.wait_for('Address');time.sleep(.7);assert len(server.requests)==before,'prefilled address was sent to the provider'
-            assert '/search?q=rust' in s.screen_lines()[2],s.screen_lines()[2]
+            assert '/search?q=rust' in s.screen_lines()[1],s.screen_lines()[1]
             s.send(b'\x0cslow');s.wait_until(lambda:any(q=='slow'for _,q,_ in server.requests),label='slow request started')
             s.send(b'\x0cfast');s.wait_for('Search suggestion · fast guide');assert 'slow guide'not in s.screen_text()
             s.send(b'\x0cTi\xe1\xba\xbfng Vi\xe1\xbb\x87t');s.wait_for('Search suggestion · Tiếng Việt guide')

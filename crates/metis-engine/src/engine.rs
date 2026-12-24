@@ -590,6 +590,7 @@ impl Layout {
         let mut action_label = None;
         let mut terminal_icon_action = false;
         let mut heading = None;
+        let mut main_start = None;
         match node.value() {
             Node::Text(t) => {
                 self.set_paint(inherited);
@@ -651,6 +652,7 @@ impl Layout {
                 {
                     return Ok(());
                 }
+                main_start = self.main_start(el);
                 block = is_block_tag(tag);
                 block |=
                     matches!(tag, "td" | "th") && style.borders.iter().any(|side| side.cells() > 0);
@@ -837,8 +839,7 @@ impl Layout {
             let label = safe_text(&painted_label(label, node));
             if !label.trim().is_empty() {
                 self.set_paint(&style);
-                self.normal(" ")?;
-                self.normal(&label)?;
+                self.action_text(&label)?;
             }
         }
         if matches!(node.value(), Node::Element(_)) {
@@ -854,6 +855,9 @@ impl Layout {
             } else if !self.line.trim().is_empty() {
                 self.page.headings.push(self.page.lines.len());
             }
+        }
+        if let Some(start) = main_start {
+            self.close_main(start);
         }
         if block {
             // A block that joined a link marker but printed nothing (an empty image wrapper)

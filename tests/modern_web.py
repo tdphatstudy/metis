@@ -126,9 +126,9 @@ def test_inputs(session, url, requests):
     session.send((url + '\r').encode())
     session.wait_for('[1][New task]')
     session.wait_for('[2][To do')
-    session.wait_for('1100 x 384 false')
-    for rows, label, dimensions in [(23, 'Short viewport', '1100 x 272 true'),
-                                    (30, 'Full viewport', '1100 x 384 false')]:
+    session.wait_for('1100 x 416 false')
+    for rows, label, dimensions in [(21, 'Short viewport', '1100 x 272 true'),
+                                    (30, 'Full viewport', '1100 x 416 false')]:
         fcntl.ioctl(session.master, termios.TIOCSWINSZ, struct.pack('HHHH',rows,110,0,0))
         os.kill(session.process.pid, signal.SIGWINCH)
         session.wait_for(dimensions)

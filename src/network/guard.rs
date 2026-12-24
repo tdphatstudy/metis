@@ -12,8 +12,45 @@ pub(super) struct PublicOnly;
 impl reqwest::dns::Resolve for PublicOnly {
     fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
         let host = name.as_str().to_string();
-        Box::pin(Lookup::start(move || public_addresses(&host)))
+        Box::pin(Lookup::start(move || {
+            if is_proxy_host(&host) {
+                // The reader configured this machine to carry their requests. It is usually
+                // on their own network; the page asked for something else.
+                return Ok((host.as_str(), 0).to_socket_addrs()?.collect());
+            }
+            public_addresses(&host)
+        }))
     }
+}
+
+/// The host names of the proxies the environment names, as the HTTP client reads them.
+fn proxy_hosts(variable: impl Fn(&str) -> Option<String>) -> Vec<String> {
+    [
+        "http_proxy",
+        "HTTP_PROXY",
+        "https_proxy",
+        "HTTPS_PROXY",
+        "all_proxy",
+        "ALL_PROXY",
+    ]
+    .iter()
+    .filter_map(|name| variable(name))
+    .filter_map(|value| {
+        let value = value.trim();
+        let address = if value.contains("://") {
+            value.to_owned()
+        } else {
+            format!("http://{value}")
+        };
+        let url = url::Url::parse(&address).ok()?;
+        url.host_str().map(|host| host.to_ascii_lowercase())
+    })
+    .collect()
+}
+
+fn is_proxy_host(host: &str) -> bool {
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    proxy_hosts(|name| std::env::var(name).ok()).contains(&host)
 }
 
 /// The addresses of `host` that are not private; an error when it only has private ones.
@@ -78,6 +115,10 @@ impl Future for Lookup {
 }
 
 pub(crate) fn is_private_host(url: &url::Url) -> bool {
+    // A page may not name the reader's proxy as something to fetch from.
+    if url.host_str().is_some_and(is_proxy_host) {
+        return true;
+    }
     match url.host() {
         Some(url::Host::Domain(name)) => {
             let name = name.trim_end_matches('.').to_ascii_lowercase();
@@ -143,6 +184,17 @@ mod tests {
         block_on(Lookup::start(move || public_addresses(host)))
             .map(|addresses| addresses.collect())
             .map_err(|error| error.to_string())
+    }
+
+    #[test]
+    fn proxy_hosts_come_from_the_usual_variables() {
+        let hosts = proxy_hosts(|name| match name {
+            "http_proxy" => Some("http://user:secret@Proxy.Corp:3128/".into()),
+            "HTTPS_PROXY" => Some("localhost:8080".into()),
+            "ALL_PROXY" => Some("  ".into()),
+            _ => None,
+        });
+        assert_eq!(hosts, ["proxy.corp", "localhost"]);
     }
 
     #[test]

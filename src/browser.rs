@@ -8,12 +8,14 @@ mod loader;
 mod media;
 mod modes;
 mod paint;
+mod palette;
 mod reading;
 mod search;
 mod session;
 mod tab;
 #[cfg(test)]
 mod tests;
+mod theme;
 mod updates;
 mod view;
 mod viewport;
@@ -82,7 +84,7 @@ fn empty_page_notice(page: &Page) -> String {
     } else {
         ""
     };
-    format!("No visible page content.{reason}{capacity_hint}\nThis page may require web APIs that Metis does not support yet.\nF8 shows page/script diagnostics · r reloads · Ctrl+L opens another address.")
+    format!("No visible page content.{reason}{capacity_hint}\nThis page may require web APIs that Metis does not support yet.\nIf it is a video page, p plays it in mpv.\nF8 shows page/script diagnostics · r reloads · Ctrl+L opens another address.")
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -103,6 +105,8 @@ enum Mode {
     ImageView,
     Videos,
     VideoView,
+    Palette,
+    Rename,
 }
 enum Task {
     Load(loader::Progress, Option<i8>),
@@ -253,7 +257,7 @@ fn switch_tab(
             &mut tabs[next],
             crate::protocol::Command::Resize {
                 width: size.width as usize,
-                rows: Some(size.height.saturating_sub(6) as usize),
+                rows: Some(size.height.saturating_sub(draw::CHROME_ROWS) as usize),
             },
             None,
         );
@@ -344,20 +348,14 @@ fn play<B: Backend<Error = std::io::Error>>(
 /// Rows shown after the control a page moved the focus to.
 const FOCUS_CONTEXT: usize = 6;
 
-fn rect_line(area: ratatui::layout::Rect) -> ratatui::layout::Rect {
-    ratatui::layout::Rect {
-        height: area.height.min(1),
-        ..area
-    }
-}
 fn bookmarks(db: &Connection) -> Result<Page> {
-    let mut statement = db.prepare("SELECT b.url,COALESCE(m.title,'') FROM bookmarks b LEFT JOIN page_metadata m ON m.url=b.url ORDER BY b.url LIMIT 200")?;
+    let mut statement = db.prepare("SELECT b.url,COALESCE(n.name,m.title,'') FROM bookmarks b LEFT JOIN bookmark_names n ON n.url=b.url LEFT JOIN page_metadata m ON m.url=b.url ORDER BY b.url LIMIT 200")?;
     let rows = statement
         .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
         .collect::<std::result::Result<Vec<_>, _>>()?;
     let mut page = message(&format!(
-        "Bookmarks — {} sites\nTab selects · Enter opens · / finds · Ctrl+L returns to address bar\n",
-        rows.len()
+        "Bookmarks — {}\nTab selects · Enter opens · e renames · x removes · / finds\n",
+        plural(rows.len(), "site")
     ));
     page.title = "Bookmarks".into();
     for (url, title) in rows {
@@ -378,6 +376,10 @@ fn bookmarks(db: &Connection) -> Result<Page> {
         page.lines.push(String::new());
     }
     Ok(page)
+}
+
+fn plural(count: usize, noun: &str) -> String {
+    format!("{count} {noun}{}", if count == 1 { "" } else { "s" })
 }
 
 /// Start editing the address: the tab's own address, selected, or an empty box on a blank tab.

@@ -70,7 +70,7 @@ pub fn home(profile: &str) -> Page {
         };
         format!("{welcome}\n{prompt}\n{mark}\nCtrl+L Address    F4 History\nF2 Settings      F7 Downloads\nCtrl+T New tab   F6 Next tab\nCtrl+W Close tab\nTab Select      Enter Follow\nAlt+Left/Right Back/forward\ni Images        v Videos\nd / D Save link / page\n/ Find   B Bookmarks   ? Help")
     } else {
-        format!("{mark}\n\n{welcome}\n\nType a website or search query,\nthen press Enter.\n\nCtrl+L Address / search\nF4 History       F2 Settings\nCtrl+T New tab   Ctrl+W Close   F6 Next\nTab Select link  Enter Follow link\nAlt+Left / Right Back / forward\nF7 Downloads     d / D Save link / page\ni / v Image / video preview\n/ Find   B Bookmarks   ? Help")
+        format!("{mark}\n\n{welcome}\n\nType a website or search query,\nthen press Enter.\n\nCtrl+L Address / search   : Commands\nF4 History       F2 Settings\nCtrl+T New tab   Ctrl+W Close   F6 Next\nTab Select link  Enter Follow link\nAlt+Left / Right Back / forward\nF7 Downloads     d / D Save link / page\ni / v Image / video preview\n/ Find   B Bookmarks   ? Help")
     };
     let lines: Vec<String> = text.lines().map(str::to_owned).collect();
     let logo_start = if compact { 2 } else { 0 };

@@ -57,7 +57,7 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def body(session, width=110):
-    return [line[:width] for line in session.screen_lines()[4:28]]
+    return [line[:width] for line in session.screen_lines()[2:28]]
 
 
 def resize(session, width):

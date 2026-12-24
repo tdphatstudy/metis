@@ -7,8 +7,8 @@ impl<'a> App<'a> {
         k: &Ctx,
     ) -> Result<Flow> {
         let (_, _, place) = self.video_context(k.key.code);
-        let tab_count = self.tabs.len();
-        let t = &mut self.tabs[self.active];
+        let tab_count = self.tabs.list.len();
+        let t = &mut self.tabs.list[self.tabs.active];
         // The address already belongs to the new navigation. Never invoke
         // actions, submit fields or resolve links from the old document under it.
         let browser_key = matches!(
@@ -41,7 +41,7 @@ impl<'a> App<'a> {
         }
         match k.key.code {
             KeyCode::Char('v') => {
-                self.video_selected = 0;
+                self.panels.video_selected = 0;
                 self.mode = Mode::Videos;
             }
             KeyCode::Char('p' | 't') if !k.ctrl => {
@@ -60,7 +60,7 @@ impl<'a> App<'a> {
                 };
             }
             KeyCode::Char('i') => {
-                self.image_selected = 0;
+                self.panels.image_selected = 0;
                 self.mode = Mode::Images;
             }
             KeyCode::Char('d' | 'D') if !k.ctrl => {
@@ -77,13 +77,14 @@ impl<'a> App<'a> {
                 }
                 match self
                     .downloads
+                    .handle
                     .start(target, (!t.url.is_empty()).then_some(t.url.as_str()))
                 {
                     Ok(id) => {
                         self.status = format!("Download #{id} queued");
-                        self.downloads_return = Mode::Browse;
+                        self.downloads.back = Mode::Browse;
                         self.mode = Mode::Downloads;
-                        self.download_selected = 0;
+                        self.downloads.selected = 0;
                     }
                     Err(error) => self.status = format!("Cannot start download: {error:#}"),
                 }
@@ -98,12 +99,12 @@ impl<'a> App<'a> {
             }
             KeyCode::Char('s') | KeyCode::F(2) => {
                 self.mode = Mode::Settings;
-                self.setting_index = 0;
+                self.config.row = 0;
                 self.status.clear();
             }
             KeyCode::Char('q') => return Ok(self.request_quit()),
             KeyCode::Char('E') if !k.ctrl => {
-                if self.effective_limits.mode == crate::limits::ResourceMode::Expanded {
+                if self.config.limits.mode == crate::limits::ResourceMode::Expanded {
                     self.status = "Already in Expanded mode.".into();
                 } else if tab_count > 1 {
                     self.status =
@@ -111,21 +112,21 @@ impl<'a> App<'a> {
                             .into();
                 } else if t.url.is_empty() {
                     self.status = "Open a page first.".into();
-                } else if !self.downloads.begin_restart() {
+                } else if !self.downloads.handle.begin_restart() {
                     self.status =
                         "Finish or cancel downloads in F7 before restarting in Expanded mode."
                             .into();
                 } else {
-                    self.reopen = Some(t.url.clone());
+                    self.intent.reopen = Some(t.url.clone());
                     return Ok(Flow::Quit);
                 }
             }
             KeyCode::Char('o') => {
                 self.mode = Mode::Address;
                 open_address(
-                    &mut self.input,
-                    &mut self.address_selected,
-                    &mut self.caret,
+                    &mut self.field.text,
+                    &mut self.field.selected,
+                    &mut self.field.caret,
                     t,
                 );
             }
@@ -139,7 +140,7 @@ impl<'a> App<'a> {
                     t.position.checked_sub(1)
                 };
                 if let Some(index) = next.filter(|&i| i < t.history.len()) {
-                    self.pending =
+                    self.intent.pending =
                         Some(PendingNavigation::history(t.history[index].clone(), index));
                 }
             }
@@ -151,15 +152,16 @@ impl<'a> App<'a> {
                     width: terminal.size()?.width as usize,
                     enabled,
                 };
-                self.status = if send_command(&self.tx, t, command, Some(After::Reader(enabled))) {
-                    "Changing reading view…"
-                } else {
-                    "Page busy. Try reader mode again after loading."
-                }
-                .into();
+                self.status =
+                    if send_command(&self.net.tx, t, command, Some(After::Reader(enabled))) {
+                        "Changing reading view…"
+                    } else {
+                        "Page busy. Try reader mode again after loading."
+                    }
+                    .into();
             }
             KeyCode::Char('r') if !t.url.is_empty() => {
-                self.pending = Some(PendingNavigation::history(t.url.clone(), t.position));
+                self.intent.pending = Some(PendingNavigation::history(t.url.clone(), t.position));
             }
             KeyCode::Down | KeyCode::Char('j') => t.scroll = t.scroll.saturating_add(1),
             KeyCode::Up | KeyCode::Char('k') => t.scroll = t.scroll.saturating_sub(1),
@@ -193,19 +195,19 @@ impl<'a> App<'a> {
                 };
                 t.scroll = k.viewport.focus_scroll(t.page.links[t.link].line, 0);
             }
-            KeyCode::Enter if !t.page.links.is_empty() => self.activation = Some(t.link),
-            KeyCode::Char('O') if !t.page.links.is_empty() => self.open_new = Some(t.link),
+            KeyCode::Enter if !t.page.links.is_empty() => self.intent.activation = Some(t.link),
+            KeyCode::Char('O') if !t.page.links.is_empty() => self.intent.open_new = Some(t.link),
             KeyCode::Char(c) if c.is_ascii_digit() && c != '0' => {
                 self.mode = Mode::Hints;
-                self.input = c.to_string();
+                self.field.text = c.to_string();
             }
             KeyCode::Char('l') => {
                 self.mode = Mode::Hints;
-                self.input.clear();
+                self.field.text.clear();
             }
             KeyCode::Char('/') => {
                 self.mode = Mode::Find;
-                self.input.clear();
+                self.field.text.clear();
             }
             KeyCode::Char('n') => t.find(*k.viewport, Step::Next, &mut self.status),
             KeyCode::Char('N') => t.find(*k.viewport, Step::Previous, &mut self.status),
@@ -221,20 +223,67 @@ impl<'a> App<'a> {
                 crate::terminal::copy(&t.url);
                 self.status = "Address copied to the clipboard.".into();
             }
+            KeyCode::Char('b') if !t.url.is_empty() && t.failed => {
+                self.status = "This page did not load, so it was not bookmarked.".into();
+            }
             KeyCode::Char('b') if !t.url.is_empty() => {
                 self.db
                     .execute("INSERT OR IGNORE INTO bookmarks VALUES(?1)", params![t.url])?;
                 self.status = "Bookmark saved.".into();
             }
+            KeyCode::Char('x') | KeyCode::Delete
+                if t.url.is_empty() && t.page.title == "Bookmarks" =>
+            {
+                if let Some(link) = t.page.links.get(t.link) {
+                    let target = link.target.clone();
+                    self.db
+                        .execute("DELETE FROM bookmarks WHERE url=?1", params![target])?;
+                    self.db
+                        .execute("DELETE FROM bookmark_names WHERE url=?1", params![target])?;
+                    let selected = t.link;
+                    t.set_page(bookmarks(self.db)?);
+                    t.link = selected.min(t.page.links.len().saturating_sub(1));
+                    self.status = format!("Bookmark removed: {}", clean(&target));
+                }
+            }
+            KeyCode::Char('e') if t.url.is_empty() && t.page.title == "Bookmarks" => {
+                if t.page.links.get(t.link).is_some() {
+                    self.mode = Mode::Rename;
+                    self.field.text.clear();
+                }
+            }
+            KeyCode::Char(':') => self.open_palette(),
+            KeyCode::Char('m') => match t.page.main {
+                Some(row) => {
+                    t.scroll = row.min(u16::MAX as usize) as u16;
+                    // Tab continues from the content, not from the menus above it.
+                    if let Some(index) = t.page.links.iter().position(|link| link.line >= row) {
+                        t.link = index;
+                    }
+                    self.status = "Main content".into();
+                }
+                None => self.status = "This page does not mark its main content.".into(),
+            },
+            KeyCode::Char('S') => {
+                self.status = if t.url.is_empty() || t.failed || t.loading.is_some() {
+                    "Open a page first.".into()
+                } else {
+                    match t.save_markdown(self.downloads.handle.directory()) {
+                        Ok(path) => format!("Saved {}", path.display()),
+                        Err(error) => format!("Page was not saved: {error:#}"),
+                    }
+                };
+            }
+            KeyCode::Char('u') if !k.ctrl => self.reopen_tab(),
             KeyCode::Char('h') => {
-                self.history_return = Mode::Browse;
-                self.history = HistoryView::default();
-                self.history.refresh(self.db)?;
+                self.panels.history_back = Mode::Browse;
+                self.panels.history = HistoryView::default();
+                self.panels.history.refresh(self.db)?;
                 self.mode = Mode::History;
             }
             KeyCode::Char('?') => {
                 self.mode = Mode::Help;
-                self.help_scroll = 0;
+                self.panels.help_scroll = 0;
             }
             KeyCode::Char('H' | 'B') => {
                 let page = if k.key.code == KeyCode::Char('H') {
@@ -242,7 +291,7 @@ impl<'a> App<'a> {
                 } else {
                     bookmarks(self.db)?
                 };
-                if activate_tab(&self.tx, t, Some(t.id), &mut self.status) {
+                if activate_tab(&self.net.tx, t, Some(t.id), &mut self.status) {
                     t.show_builtin(page);
                     self.status.clear();
                 }
@@ -250,5 +299,29 @@ impl<'a> App<'a> {
             _ => {}
         }
         Ok(Flow::Proceed)
+    }
+
+    /// Open the most recently closed tab's page in a new tab.
+    fn reopen_tab(&mut self) {
+        if self.tabs.list.len() >= self.config.limits.max_tabs {
+            self.status = format!(
+                "Maximum {} tabs for this profile.",
+                self.config.limits.max_tabs
+            );
+            return;
+        }
+        let Some(address) = self.tabs.closed.last().cloned() else {
+            self.status = "No closed tab to reopen.".into();
+            return;
+        };
+        let tab = Tab::home(self.tabs.next_id, self.profile);
+        if !activate_tab(&self.net.tx, &tab, None, &mut self.status) {
+            return;
+        }
+        self.tabs.closed.pop();
+        self.tabs.list.push(tab);
+        self.tabs.next_id += 1;
+        self.tabs.active = self.tabs.list.len() - 1;
+        self.intent.pending = Some(PendingNavigation::address(address));
     }
 }

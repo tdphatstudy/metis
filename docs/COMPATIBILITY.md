@@ -8,6 +8,12 @@ The x86_64 release is built against Debian 12's glibc baseline. Runtime requires
 
 Linux console/VT modes use ASCII borders and limited colors; modern terminals can use 256 colors or true color. `NO_COLOR` suppresses color. With 16 or 256 colors, page colors map to the nearest palette entry by perceived distance, and text keeps a contrast of at least 3:1 against its background when the palette allows it. Unicode text wraps by grapheme width; preformatted code remains horizontally scrollable. TERM capability tests do not by themselves prove a physical console, SSH or tmux session; the release ledger records those checks separately.
 
+## Browser views
+
+The chrome takes four rows: tabs, the address row and two rows of hints and status. `m` scrolls to the first visible `main` element or `role=main`; a page without one says so. An image or unnamed link in a column of eight cells or fewer, whose description would be chopped into pieces, paints as `▪`. `S` writes the rendered text and absolute link targets to a new Markdown file in the profile's downloads folder and never overwrites one. `--dump URL` prints the same text and links without the TUI.
+
+If a stylesheet was refused by a byte limit and the page has a visible `main` landmark, a newly opened page starts there. Addresses with a fragment and history restores keep their own position.
+
 ## HTML and layout
 
 With an active runtime, the first direct `<summary>` of a `<details>` is a numbered action. Enter and a mouse click send a cancelable click to that summary. If allowed, the action toggles `open`. Closed sections omit the body from layout, including its numbered links, media previews and fixed bars. A missing summary or unavailable runtime leaves in-flow text readable. Metis does not generate a default summary or implement exclusive groups via `name`.

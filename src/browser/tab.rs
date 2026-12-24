@@ -21,6 +21,8 @@ pub(super) struct Tab {
     pub(super) loading: Option<loader::Progress>,
     /// Restored from the last session and loaded when first shown.
     pub(super) asleep: bool,
+    /// The page is Metis's notice that the address could not be loaded.
+    pub(super) failed: bool,
     pub(super) busy: bool,
     pub(super) outstanding: usize,
     pub(super) reflow: Option<usize>,
@@ -227,6 +229,12 @@ impl Tab {
             if page.reader {
                 self.full_view = place.full_view;
             }
+        } else if let Ok(page) = &result {
+            // An address that names a place on the page keeps the reader's own choice.
+            let anchored = page.url.contains('#') || self.url.contains('#');
+            if let Some(row) = unstyled_main(page).filter(|_| !anchored) {
+                self.scroll = row.min(u16::MAX as usize) as u16;
+            }
         }
         if let Ok(page) = &result {
             if !page.url.is_empty() {
@@ -236,10 +244,22 @@ impl Tab {
                 }
             }
         }
+        self.failed = result.is_err();
         self.set_page(result.unwrap_or_else(|e| message(&view::load_failure(&e))));
         true
     }
 }
+/// Where to start reading a page whose stylesheets did not all fit: without them the menus a
+/// site keeps closed are spread out above the content, so start at the main landmark instead.
+pub(super) fn unstyled_main(page: &Page) -> Option<usize> {
+    let styles_cut = page
+        .warnings
+        .iter()
+        .any(|warning| warning.contains("(stylesheet)") && warning.contains("byte limit"));
+    page.main
+        .filter(|&row| styles_cut && row > 0 && row < page.lines.len())
+}
+
 pub(super) fn message(text: &str) -> Page {
     Page {
         version: 1,

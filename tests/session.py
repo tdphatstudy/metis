@@ -159,6 +159,38 @@ try:
             session.send(b'\x03'); assert session.wait_exit() == 0
         finally:
             session.close()
+        # Tabs that did not fit beside the open ones are kept, through another loss.
+        earlier = [(base + f'/{name}', int(name == 'x')) for name in ('x', 'y', 'z')]
+        with sqlite3.connect(database) as db:
+            db.execute('DELETE FROM session_tabs')
+            db.executemany('INSERT INTO session_tabs VALUES(?,?,?)',
+                           [(position, *tab) for position, tab in enumerate(earlier)])
+        session = opened('F9 restores the 3 tabs of the last session')
+        try:
+            visit(session, base, '/a')
+            for name in ('/b', '/c'):
+                session.send(b'\x14'); session.wait_for('Metis home')
+                visit(session, base, name)
+            session.send(F9); session.wait_for('Body of x')
+            tabs = [(base + f'/{name}', int(name == 'x')) for name in ('a', 'b', 'c', 'x', 'y', 'z')]
+            session.wait_until(lambda: stored() == tabs, label='waiting tab stored')
+            session.process.kill(); session.process.wait(timeout=5)
+        finally:
+            session.close()
+
+        session = opened('F9 restores the 6 tabs of the last session')
+        try:
+            session.send(F9); session.wait_for('Body of x')
+            session.send(F9); session.wait_for('Close a tab first')
+            session.send(b'\x17'); session.wait_until(lambda: len(stored()) == 5, label='tab closed')
+            session.send(F9)
+            session.wait_until(lambda: base + '/z' in [url for url, _ in stored()][:5], label='last tab restored')
+            session.wait_loaded(base + '/z'); session.wait_for('Body of z')
+            # With the last session back, F9 offers the one a short visit had replaced.
+            session.send(F9); session.wait_for('Close a tab first')
+            session.send(b'\x03'); assert session.wait_exit() == 0
+        finally:
+            session.close()
     print('PASS: signals restore the terminal in the picker and browser, tabs survive a kill and load only when shown, unfinished downloads ask before quitting')
 finally:
     server.finish.set()

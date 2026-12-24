@@ -27,7 +27,7 @@ try:
             s.send(('\x0c'+base+'/\r').encode());s.wait_for('Unicode form');s.send(b'f');s.wait_for('Query:');s.send(b'\r');s.wait_for('Type value')
             paste(s,'日本語 e\u0301👨‍👩‍👧‍👦');s.wait_for('日本語');s.send(b'\x7f'*2);s.send('Tiếng Việt'.encode());s.send(b'\r');s.wait_for('Up/Down selects');s.send(b'\x1b[B\r');s.wait_for('Received: 日本語 Tiếng Việt')
             # Keep the edit tail and cursor visible, without splitting wide graphemes.
-            s.send(b'\x0c');paste(s,'x'*150+'日本語');s.wait_until(lambda:s.screen_lines()[2].rstrip(' │').endswith('日本語'),label='long address edit tail')
+            s.send(b'\x0c');paste(s,'x'*150+'日本語');s.wait_until(lambda:s.screen_lines()[1].split('Address — Enter opens')[0].rstrip().endswith('日本語'),label='long address edit tail')
             s.send(b'\x1b');s.wait_until(lambda:'Address — Enter opens'not in s.screen_text(),label='address closed');s.send(b'q');assert s.process.wait(timeout=5)==0
         finally:s.close()
     print('PASS: profile paste, Unicode grapheme backspace, multiline paste normalization, no pasted command execution, form submission and wide edit tail')

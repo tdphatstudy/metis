@@ -331,24 +331,22 @@ Reading                                 R            reader / full page
   PgUp             a page up              Ctrl+D/U     half a page
   g / Home         top                    G / End      bottom
   Left/Right       scroll sideways        / n N        find, next, previous
-  [ / ]            prev / next heading    Y            copy page text
+  [ / ]            prev / next heading    m            main content
 Links
-  Tab / Shift+Tab  next / previous link   Enter        follow the link
+  Tab / Shift+Tab  next / previous link   Enter        follow link, edit input
   1-9, l           open a link by number  Mouse click  follow the link
-  O or number + O  open in a new tab      Enter        edit or toggle inputs
-  d / D            save link / page       p / t        play in mpv / here
+  O or number + O  open in a new tab      p / t        play in mpv / here
 Pages and tabs                          F9           restore last session
-  Ctrl+L or o      address or search      r            reload
-  Alt+Left/Right   back / forward         H            home
+  Ctrl+L or o      address or search      r / H        reload / home
+  Alt+Left/Right   back / forward         u            reopen closed tab
   Ctrl+T / Ctrl+W  new / close tab        F6 / Shift+F6  next / previous tab
-Tools
-  b / B            add / list bookmarks   h or F4      history
+Tools                                   : or Ctrl+P  command list
+  b / B / e / x    add, list, rename, remove          h or F4      history
   F7               downloads              i / v        images / videos
-  f                forms                  F8           page diagnostics
-  s or F2          settings               q or Ctrl+C  quit
-  y                copy the address       E            reopen in Expanded
-Mouse: wheel scrolls, a click follows a link or picks a tab. Hold Shift to
-select text, or turn the mouse off in Settings.";
+  d / D / S        save link, page, .md   y / Y        copy address / text
+  f / F8           forms / diagnostics    s or F2      settings
+  E                reopen in Expanded     q or Ctrl+C  quit
+Mouse: wheel scrolls, click follows. Hold Shift to select text.";
 
 #[cfg(test)]
 mod tests {
@@ -670,6 +668,8 @@ mod tests {
             "Shift",
             "R ",
             "F9 ",
+            "Ctrl+P",
+            "main content",
         ] {
             assert!(HELP.contains(key), "{key}");
         }

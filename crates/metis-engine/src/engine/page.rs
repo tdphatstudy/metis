@@ -9,6 +9,9 @@ pub struct Page {
     /// Sorted, unique rendered rows with a visible HTML or ARIA heading.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub headings: Vec<usize>,
+    /// Row where the first visible `main` landmark starts, to jump past menus.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub main: Option<usize>,
     /// This page is a reflow of a visible main or article landmark.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub reader: bool,
@@ -139,6 +142,9 @@ impl Page {
     }
     /// A worker is untrusted even when its JSON is syntactically valid.
     pub fn validate(&self) -> Result<()> {
+        if self.main.is_some_and(|row| row >= self.lines.len()) {
+            bail!("Invalid main content row");
+        }
         if self.dock.is_some_and(|start| start >= self.lines.len()) {
             bail!("Invalid dock row");
         }
