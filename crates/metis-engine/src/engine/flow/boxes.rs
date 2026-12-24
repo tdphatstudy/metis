@@ -573,7 +573,25 @@ impl<'a> Builder<'a> {
                 .skip(1)
                 .take(64)
                 .filter_map(ElementRef::wrap)
-                .any(|inner| is_block_tag(inner.value().name()));
+                // Lists are not counted: a row of tags is one built of items made inline.
+                .any(|inner| {
+                    matches!(
+                        inner.value().name(),
+                        "div"
+                            | "p"
+                            | "h1"
+                            | "h2"
+                            | "h3"
+                            | "h4"
+                            | "h5"
+                            | "h6"
+                            | "table"
+                            | "section"
+                            | "article"
+                            | "figure"
+                            | "blockquote"
+                    )
+                });
         let block = atomic
             || flow.items
             || floated
