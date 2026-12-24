@@ -65,7 +65,7 @@ pub(crate) const BINDINGS: &[Binding] = &[
     key!("Tab/Sh+Tab", "next / previous link"),
     key!("Enter/click", "follow link, edit"),
     key!("1-9, l", "open link by number"),
-    key!("O", "open link in new tab"),
+    key!("L / O", "direct link / new tab", "Open link directly  (L)", Char('L'), NONE),
     // Keep and share
     key!("b / B", "add / list bookmarks", "Add bookmark  (b)", Char('b'), NONE),
     key!("", "", "Bookmarks  (B)", Char('B'), NONE),

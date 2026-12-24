@@ -114,8 +114,7 @@ pub(super) struct Panels {
 pub(super) struct Intent {
     pub(super) pending: Option<PendingNavigation>,
     pub(super) activation: Option<usize>,
-    /// A link to open in a tab of its own, without running the page's click handlers.
-    pub(super) open_new: Option<usize>,
+    pub(super) direct_link: Option<(usize, LinkTab)>,
     /// The page to restart in Expanded mode with.
     pub(super) reopen: Option<String>,
 }
@@ -375,7 +374,7 @@ impl<'a> App<'a> {
         let busy = suggesting
             || self.intent.pending.is_some()
             || self.intent.activation.is_some()
-            || self.intent.open_new.is_some()
+            || self.intent.direct_link.is_some()
             || self.suggest.due.is_some()
             || self.preview.loading
             || self.preview.video.is_some()

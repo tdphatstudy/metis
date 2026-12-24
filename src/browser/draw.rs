@@ -577,7 +577,7 @@ impl<'a> App<'a> {
             Mode::Browse => "? help | : commands | Tab links | / find | m main",
             Mode::Address => "Enter opens | Up/Down suggestions | Ctrl+U clear | Esc cancel",
             Mode::Find => "Enter searches | Ctrl+U clear | Esc cancels",
-            Mode::Hints => "Enter opens | O new tab | Esc cancels",
+            Mode::Hints => "Enter opens | L direct | O new tab | Esc cancels",
             Mode::History => {
                 "Type to filter · Up/Down select · Enter opens · Delete removes URL visits"
             }

@@ -355,7 +355,7 @@ impl<'a> App<'a> {
         &mut self,
         terminal: &mut Terminal<B>,
     ) -> Result<Flow> {
-        if let Some(index) = self.intent.open_new.take() {
+        if let Some((index, tab)) = self.intent.direct_link.take() {
             let t = &self.tabs.list[self.tabs.active];
             match t.page.links.get(index) {
                 Some(link)
@@ -367,9 +367,14 @@ impl<'a> App<'a> {
                     let target = t
                         .link_url(&link.target)
                         .ok()
-                        .and_then(|target| crate::normalize_address(target.as_str()).ok());
+                        .filter(|target| crate::network::http_url(target).is_ok())
+                        .map(String::from);
                     match target {
                         None => self.status = "This link cannot be opened in a tab.".into(),
+                        Some(target) if tab == LinkTab::Current => {
+                            self.intent.pending =
+                                Some(PendingNavigation::link(target, t.url.clone()));
+                        }
                         Some(_) if self.tabs.list.len() == self.config.limits.max_tabs => {
                             self.status = format!(
                                 "Maximum {} tabs for this profile.",
@@ -387,6 +392,9 @@ impl<'a> App<'a> {
                             }
                         }
                     }
+                }
+                Some(_) if tab == LinkTab::Current => {
+                    self.status = "Only plain links open directly.".into()
                 }
                 Some(_) => self.status = "Only plain links open in a new tab.".into(),
                 None => self.status = "Link number is not on this page".into(),

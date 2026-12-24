@@ -19,11 +19,13 @@ The chrome takes four rows: tabs, the address row and two rows of hints and stat
 
 If a stylesheet was refused by a byte limit and the page has a visible `main` landmark, a newly opened page starts there. Addresses with a fragment and history restores keep their own position.
 
+Enter runs the selected element's ordinary action. For a plain HTTP(S) link, `L` follows the target in this tab and `O` opens a new tab. Both also accept a number first, skip click handlers and reject form controls, download links, empty targets and embedded credentials. Direct navigation uses the ordinary broker policies. It never runs automatically when a site is slow.
+
 ## HTML and layout
 
 With an active runtime, the first direct `<summary>` of a `<details>` is a numbered action. Enter and a mouse click send a cancelable click to that summary. If allowed, the action toggles `open`. Closed sections omit the body from layout, including its numbered links, media previews and fixed bars. A missing summary or unavailable runtime leaves in-flow text readable. Metis does not generate a default summary or implement exclusive groups via `name`.
 
-Home and Bookmarks have no page URL. Alt+Left reloads the last visited web page at its saved row. Bookmarks are absolute links and can be opened with Enter or `O`. A fixed top bar takes up terminal rows and offsets the corresponding top padding on the body. Active linked stylesheets participate in the same positioning pass as inline styles.
+Home and Bookmarks have no page URL. Alt+Left reloads the last visited web page at its saved row. Bookmarks are absolute links and can be opened with Enter, `L` or `O`. A fixed top bar takes up terminal rows and offsets the corresponding top padding on the body. Active linked stylesheets participate in the same positioning pass as inline styles.
 
 Supported: headings, paragraphs, lists, links, code/pre, block/inline flow, image alt text, basic tables, and forms. Simple tables align and wrap columns; rowspan/colspan and more than 16 columns fall back to document flow. The original v0.1 reading contract requires image alt text. The development TUI also offers a separate sandboxed image preview.
 

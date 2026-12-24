@@ -114,6 +114,12 @@ enum Mode {
     ImportBookmarks,
     SignIn,
 }
+/// An explicit link action bypasses the page's click listeners.
+#[derive(Clone, Copy, PartialEq)]
+enum LinkTab {
+    Current,
+    New,
+}
 enum Task {
     Load(loader::Progress, Option<i8>),
     PreviewImage { token: u64 },

@@ -9,6 +9,8 @@ cargo clippy --workspace --locked --all-targets -- -D warnings
 cargo build --locked
 python3 tests/startup.py
 python3 tests/browsing.py
+python3 tests/continuity.py
+python3 tests/recovery.py
 python3 tests/navigation.py
 python3 tests/resize_input.py
 python3 tests/notices.py
@@ -53,7 +55,9 @@ Video acceptance requires the optional system `ffmpeg` package. The standard Rus
 
 Use `python3 tests/live_pages.py todos --report /tmp/todomvc.json` to exercise eight live TodoMVC implementations through the TUI. The runner reports every site, including failures, then exits nonzero if any check failed. The separate Live web compatibility workflow runs this suite weekly on the default branch and supports manual dispatch. It uploads only the result names, status and elapsed time. Network availability and site changes can affect these results.
 
-Use `youtube-watch` to check opening a result in a new tab and `youtube-enter` to check the in-page action. Both require a watch address and a visible video element. These checks do not verify playback. Run `google` separately and stop if the network receives a traffic challenge.
+Use `python3 tests/live_pages.py search` for the Standard profile workflow from the default search provider to the Rust article on Wikipedia, in-page find and Back. Search rankings and article text can change.
+
+Run `python3 tests/live_pages.py youtube-direct youtube-watch youtube-enter` to check the same-tab direct action, a new tab and the normal page click separately. Each requires a watch address and a visible video element. The direct case also checks Back in the same tab. These checks do not verify playback. Run `google` separately and stop if the network receives a traffic challenge.
 
 ## Worker measurements
 

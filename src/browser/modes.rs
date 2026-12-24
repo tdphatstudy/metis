@@ -472,7 +472,7 @@ impl<'a> App<'a> {
                         crate::input::backspace(&mut self.field.text);
                     }
                 }
-                KeyCode::Enter | KeyCode::Char('O') if self.mode == Mode::Hints => {
+                KeyCode::Enter | KeyCode::Char('O' | 'L') if self.mode == Mode::Hints => {
                     match self
                         .field
                         .text
@@ -481,7 +481,10 @@ impl<'a> App<'a> {
                         .and_then(|n| n.checked_sub(1))
                     {
                         Some(index) if k.key.code == KeyCode::Char('O') => {
-                            self.intent.open_new = Some(index)
+                            self.intent.direct_link = Some((index, LinkTab::New))
+                        }
+                        Some(index) if k.key.code == KeyCode::Char('L') => {
+                            self.intent.direct_link = Some((index, LinkTab::Current))
                         }
                         Some(index) => self.intent.activation = Some(index),
                         None => self.status = "Enter a valid link number".into(),

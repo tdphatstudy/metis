@@ -28,6 +28,12 @@ def youtube_watch(session, shortcut):
                                           session.screen_lines()[1])
                        and '[video]' in '\n'.join(session.screen_lines()[4:28]),
                        60, 'watch URL and video element')
+    if shortcut == b'L':
+        assert '> 1:' in session.screen_lines()[0] and '2:' not in session.screen_lines()[0]
+        session.send(b'\x1b[1;3D')
+        session.wait_loaded('www.youtube.com/results?search_query=rust', timeout=90)
+        session.wait_until(lambda: youtube_result(session.screen_lines()[4:28]), 60,
+                           'results after Back in the same tab')
     if shortcut == b'O':
         assert '> 2:' in session.screen_lines()[0]
         session.send(b'\x17')
@@ -93,12 +99,42 @@ PAGES = {
     'google': ('https://www.google.com/search?q=rust+programming+language&hl=vi', google_result),
     **{key: ('https://todomvc.com/examples/' + path, todo_input) for key, path in TODOS.items()},
     'youtube': ('https://www.youtube.com/results?search_query=rust+programming', youtube_result),
+    'youtube-direct': ('https://www.youtube.com/results?search_query=rust+programming', youtube_result),
     'youtube-watch': ('https://www.youtube.com/results?search_query=rust+programming', youtube_result),
     'youtube-enter': ('https://www.youtube.com/results?search_query=rust+programming', youtube_result),
 }
 
 
+def default_search():
+    """Search from a fresh profile in Standard mode, read a result, then go Back."""
+    with tempfile.TemporaryDirectory(prefix='metis-search-') as data:
+        session = Session(data)
+        try:
+            session.wait_for('Create profile')
+            session.send(b'search-test\r')
+            session.wait_for('Welcome to Metis')
+            session.send(b'rust programming language\r')
+            session.wait_loaded('duckduckgo.com/')
+            result = re.compile(r'\[(\d+)\]\s*Rust \(programming language\)')
+            match = result.search(session.screen_text())
+            assert match, 'Missing Wikipedia result'
+            session.send((match[1] + '\r').encode())
+            session.wait_loaded('en.wikipedia.org/wiki/Rust_(programming_language)')
+            session.send(b'/memory safety\r')
+            session.wait_for('Found: memory safety')
+            session.send(b'\x1b[1;3D')
+            session.wait_loaded('duckduckgo.com/')
+            session.wait_until(lambda: result.search(session.screen_text()), label='results after Back')
+            session.send(b'q')
+            assert session.wait_exit() == 0
+            print('PASS: search in standard mode', flush=True)
+        finally:
+            session.close()
+
+
 def check(name):
+    if name == 'search':
+        return default_search()
     url, rendered = PAGES[name]
     with tempfile.TemporaryDirectory(prefix='metis-live-') as data:
         session = Session(data, extra_args=['--resource-mode', 'expanded'])
@@ -120,8 +156,9 @@ def check(name):
                 session.send(b'/What needs to be done?\r')
                 session.wait_for('Found: What needs to be done?')
             session.wait_until(lambda: rendered(session.screen_lines()[4:28]), 60, name)
-            if name in ('youtube-watch', 'youtube-enter'):
-                youtube_watch(session, b'O' if name == 'youtube-watch' else b'\r')
+            actions = {'youtube-watch': b'O', 'youtube-direct': b'L', 'youtube-enter': b'\r'}
+            if name in actions:
+                youtube_watch(session, actions[name])
             if name in TODOS:
                 todo_task(session)
                 session.send(b'\x1b[19~')
@@ -161,7 +198,7 @@ def run(sites):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('sites', choices=[*PAGES, 'todos'], nargs='+')
+    parser.add_argument('sites', choices=[*PAGES, 'todos', 'search'], nargs='+')
     parser.add_argument('--report', type=Path, help='Write per-site results and wall times as JSON')
     args = parser.parse_args()
     results = run(args.sites)

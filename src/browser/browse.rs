@@ -275,7 +275,14 @@ impl<'a> App<'a> {
                 t.scroll = k.viewport.focus_scroll(t.page.links[t.link].line, 0);
             }
             KeyCode::Enter if !t.page.links.is_empty() => self.intent.activation = Some(t.link),
-            KeyCode::Char('O') if !t.page.links.is_empty() => self.intent.open_new = Some(t.link),
+            KeyCode::Char('O' | 'L') if !k.ctrl && !k.alt => {
+                let tab = if k.key.code == KeyCode::Char('O') {
+                    LinkTab::New
+                } else {
+                    LinkTab::Current
+                };
+                self.intent.direct_link = Some((t.link, tab));
+            }
             KeyCode::Char(c) if c.is_ascii_digit() && c != '0' => {
                 self.mode = Mode::Hints;
                 self.field.text = c.to_string();
