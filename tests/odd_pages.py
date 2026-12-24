@@ -58,7 +58,8 @@ with tempfile.TemporaryDirectory() as folder, ThreadingHTTPServer(('127.0.0.1', 
         number = blue[:blue.index('Blue')].rsplit('[', 1)[1].split(']')[0]
         session.send(number.encode() + b'\r')
         session.wait_for('Chosen blue false')
-        assert 'Pick a colour' not in session.screen_text()
+        # The terminal gets a redraw in pieces: the new text can arrive before the window is cleared.
+        session.wait_until(lambda: 'Pick a colour' not in session.screen_text(), label='dialog closed')
         # The dismissed question is reported, and the dialog form sent nothing.
         session.send(b'\x1b[19~')
         session.wait_for('answered No: Really?')
