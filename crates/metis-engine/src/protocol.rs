@@ -198,6 +198,9 @@ pub struct RenderRequest {
     pub storage: StoredData,
     #[serde(default)]
     pub limits: crate::limits::Limits,
+    /// Lay the page out as a tree of boxes (`METIS_LAYOUT=new`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub new_layout: bool,
 }
 /// Text one origin may keep in one storage area: names and values, in UTF-8 bytes. A script
 /// can hold more while its document lives, but only this much is saved.
@@ -991,6 +994,7 @@ mod tests {
             navigation_timing: None,
             storage: Default::default(),
             limits: Limits::default(),
+            new_layout: false,
         };
         assert!(request.validate().is_err());
         request.limits = Limits::expanded();
@@ -1057,6 +1061,7 @@ mod tests {
             navigation_timing: None,
             storage: Default::default(),
             limits: Default::default(),
+            new_layout: false,
         };
         request.validate().unwrap();
         request
@@ -1348,6 +1353,7 @@ mod tests {
             csp: Vec::new(),
             navigation_timing: None,
             storage: Default::default(),
+            new_layout: false,
         };
         assert!(request.validate().is_err());
         request.version = 1;

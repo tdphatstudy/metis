@@ -1,0 +1,341 @@
+//! Writes the placed boxes onto a grid of cells and fills in where everything on the page is.
+use super::super::{Background, Border, Page, Popup, TextRun, TextStyle, MAX_DOCK_ROWS, MAX_LINES};
+use super::boxes::UNSEEN;
+use super::inline::{Anchor, Item, Line};
+use super::tree::{Kind, Tree};
+use anyhow::{bail, Result};
+use unicode_segmentation::UnicodeSegmentation;
+use unicode_width::UnicodeWidthStr;
+
+struct Span {
+    column: usize,
+    width: usize,
+    text: String,
+    style: u16,
+}
+
+#[derive(Default)]
+struct Canvas(Vec<Vec<Span>>);
+
+impl Canvas {
+    /// Puts `text` at a cell; it covers whatever was painted there before.
+    fn write(&mut self, row: usize, column: usize, text: &str, style: u16) -> Result<()> {
+        let width = UnicodeWidthStr::width(text);
+        if width == 0 {
+            return Ok(());
+        }
+        if row >= MAX_LINES {
+            bail!("Page exceeds line limit");
+        }
+        if self.0.len() <= row {
+            self.0.resize_with(row + 1, Vec::new);
+        }
+        let spans = &mut self.0[row];
+        let end = column + width;
+        if spans
+            .iter()
+            .any(|s| s.column < end && column < s.column + s.width)
+        {
+            let mut kept = Vec::with_capacity(spans.len() + 2);
+            for span in spans.drain(..) {
+                if span.column >= end || column >= span.column + span.width {
+                    kept.push(span);
+                    continue;
+                }
+                // Keep the whole characters left of and right of the new text.
+                let mut at = span.column;
+                let (mut head, mut tail, mut tail_at) = (String::new(), String::new(), end);
+                for grapheme in span.text.graphemes(true) {
+                    let cells = UnicodeWidthStr::width(grapheme);
+                    if at + cells <= column {
+                        head.push_str(grapheme);
+                    } else if at >= end {
+                        if tail.is_empty() {
+                            tail_at = at;
+                        }
+                        tail.push_str(grapheme);
+                    }
+                    at += cells;
+                }
+                for (column, text) in [(span.column, head), (tail_at, tail)] {
+                    if !text.is_empty() {
+                        kept.push(Span {
+                            column,
+                            width: UnicodeWidthStr::width(text.as_str()),
+                            text,
+                            style: span.style,
+                        });
+                    }
+                }
+            }
+            *spans = kept;
+        }
+        spans.push(Span {
+            column,
+            width,
+            text: text.to_owned(),
+            style,
+        });
+        Ok(())
+    }
+
+    /// The rows as text with their styled ranges.
+    fn finish(mut self, rows: usize, styles: &[TextStyle], page: &mut Page) -> Result<()> {
+        self.0.resize_with(rows, Vec::new);
+        for (row, mut spans) in self.0.into_iter().enumerate() {
+            spans.sort_by_key(|span| span.column);
+            let (mut line, mut used) = (String::new(), 0);
+            for span in spans {
+                line.extend(std::iter::repeat_n(' ', span.column.saturating_sub(used)));
+                let start = line.len();
+                line.push_str(&span.text);
+                used = used.max(span.column) + span.width;
+                let Some(style) = styles
+                    .get(usize::from(span.style))
+                    .filter(|style| **style != TextStyle::default())
+                else {
+                    continue;
+                };
+                match page.runs.last_mut() {
+                    Some(run) if run.line == row && run.end == start && run.style == *style => {
+                        run.end = line.len();
+                    }
+                    _ => {
+                        if page.runs.len() >= 100_000 {
+                            bail!("Style complexity limit exceeded");
+                        }
+                        page.runs.push(TextRun {
+                            line: row,
+                            start,
+                            end: line.len(),
+                            style: style.clone(),
+                        });
+                    }
+                }
+            }
+            let kept = line.trim_end_matches(' ').len();
+            // Spaces that only carry a colour are part of the picture.
+            if page
+                .runs
+                .last()
+                .is_none_or(|run| run.line != row || run.end <= kept)
+            {
+                line.truncate(kept);
+            }
+            page.lines.push(line);
+        }
+        Ok(())
+    }
+}
+
+struct Painter<'a> {
+    tree: &'a Tree,
+    page: Page,
+    canvas: Canvas,
+    /// Rows the page needs for everything painted so far.
+    rows: usize,
+    headings: Vec<(usize, usize)>,
+    popup: Option<(usize, usize, usize)>,
+    dock: Option<usize>,
+}
+
+impl Painter<'_> {
+    fn reach(&mut self, row: usize) -> Result<()> {
+        if row > MAX_LINES {
+            bail!("Page exceeds line limit");
+        }
+        self.rows = self.rows.max(row);
+        Ok(())
+    }
+
+    fn paint(&mut self, index: usize, x: usize, y: usize, pinned: &[usize]) -> Result<()> {
+        let tree = self.tree;
+        let node = &tree.nodes[index];
+        let cell = |value: f32| value.round().max(0.0) as usize;
+        let x = x + cell(node.layout.location.x);
+        let y = y + cell(node.layout.location.y);
+        let (width, height) = (cell(node.layout.size.width), cell(node.layout.size.height));
+        if pinned.contains(&index) && height > 0 {
+            self.dock = Some(self.dock.map_or(y, |dock| dock.min(y)));
+        }
+        if let Some(color) = node
+            .decor
+            .background
+            .as_ref()
+            .filter(|_| width > 0 && height > 0)
+        {
+            if self.page.backgrounds.len() >= 10_000 {
+                bail!("Background complexity limit exceeded");
+            }
+            self.reach(y + height)?;
+            self.page.backgrounds.push(Background {
+                line: y,
+                column: x,
+                width,
+                height,
+                color: color.clone(),
+            });
+        }
+        if let Some(sides) = &node.decor.sides {
+            let [top, right, bottom, left] = sides.each_ref().map(|side| side.cells());
+            if height > 0 && left + right < width && top + bottom <= height {
+                if self.page.borders.len() >= 10_000 {
+                    bail!("Border complexity limit exceeded");
+                }
+                self.reach(y + height)?;
+                let mut sides = (**sides).clone();
+                for side in &mut sides {
+                    side.width = side.cells();
+                }
+                self.page.borders.push(Border {
+                    line: y,
+                    column: x,
+                    width,
+                    height,
+                    sides,
+                });
+            }
+        }
+        if node.decor.main {
+            self.page.main = Some(y);
+        }
+        if node.decor.heading {
+            self.headings.push((y, y + height.max(1)));
+        }
+        if node.decor.popup && width > 0 && height > 0 {
+            self.popup = Some((y, x, width));
+        }
+        if let Kind::Inline(inline) = &node.kind {
+            for line in &inline.lines {
+                self.line(&inline.items, line, x, y + line.y)?;
+            }
+        }
+        for &child in &node.children {
+            self.paint(child, x, y, pinned)?;
+        }
+        Ok(())
+    }
+
+    fn line(&mut self, items: &[Item], line: &Line, x: usize, row: usize) -> Result<()> {
+        self.reach(row + line.height)?;
+        for fragment in &line.fragments {
+            if fragment.style != UNSEEN {
+                self.canvas
+                    .write(row, x + fragment.column, &fragment.text, fragment.style)?;
+            }
+        }
+        for &link in &line.links {
+            if let Some(link) = self.page.links.get_mut(link) {
+                link.line = row;
+            }
+        }
+        for &anchor in &line.anchors {
+            match anchor {
+                Anchor::Image(index) => {
+                    if let Some(image) = self.page.images.get_mut(index) {
+                        image.line = row;
+                    }
+                }
+                Anchor::Video(index) => {
+                    if let Some(video) = self.page.videos.get_mut(index) {
+                        video.line = row;
+                    }
+                }
+            }
+        }
+        for &(item, column, width, height) in &line.boxes {
+            let Some(Item::Picture(picture)) = items.get(item) else {
+                continue;
+            };
+            let (column, width, height) = (x + column, width.min(240), height.min(64));
+            self.reach(row + height)?;
+            let player = !picture.videos.is_empty();
+            for index in picture.videos.clone() {
+                if let Some(video) = self.page.videos.get_mut(index) {
+                    (video.line, video.column) = (row, column);
+                    (video.width, video.height) = (width, height);
+                }
+            }
+            if let Some(image) = picture
+                .image
+                .and_then(|index| self.page.images.get_mut(index))
+            {
+                (image.line, image.column, image.width) = (row, column, width);
+                // The controls of a player have its last row.
+                image.height = if player {
+                    height.saturating_sub(1).max(1)
+                } else {
+                    height
+                };
+            }
+            if picture.style != UNSEEN {
+                let mut label = String::new();
+                for grapheme in picture.label.graphemes(true) {
+                    if UnicodeWidthStr::width(label.as_str()) + UnicodeWidthStr::width(grapheme)
+                        > width
+                    {
+                        break;
+                    }
+                    if !grapheme.chars().any(char::is_control) {
+                        label.push_str(grapheme);
+                    }
+                }
+                self.canvas.write(row, column, &label, picture.style)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Paints the tree under `root` into `page`.
+pub(super) fn paint(
+    tree: &Tree,
+    root: usize,
+    pinned: &[usize],
+    styles: &[TextStyle],
+    page: Page,
+) -> Result<Page> {
+    let mut painter = Painter {
+        tree,
+        page,
+        canvas: Canvas::default(),
+        rows: 0,
+        headings: Vec::new(),
+        popup: None,
+        dock: None,
+    };
+    painter.paint(root, 0, 0, pinned)?;
+    let Painter {
+        mut page,
+        canvas,
+        mut rows,
+        headings,
+        popup,
+        dock,
+        ..
+    } = painter;
+    // A link or a picture needs a row to stand on.
+    if !page.links.is_empty() || !page.images.is_empty() || !page.videos.is_empty() {
+        rows = rows.max(1);
+    }
+    canvas.finish(rows, styles, &mut page)?;
+    for (from, to) in headings {
+        let found =
+            (from..to.min(page.lines.len())).find(|&row| !page.lines[row].trim().is_empty());
+        page.headings.extend(found);
+    }
+    page.headings.sort_unstable();
+    page.headings.dedup();
+    page.main = page.main.filter(|&row| row < page.lines.len());
+    page.dock = dock.filter(|&start| start < rows && rows - start <= MAX_DOCK_ROWS);
+    let end = page.dock.unwrap_or(rows);
+    page.popup = popup
+        .filter(|&(line, ..)| line < end)
+        .map(|(line, column, width)| Popup {
+            line,
+            height: end - line,
+            column,
+            width: width.clamp(1, 240),
+        });
+    Ok(page)
+}

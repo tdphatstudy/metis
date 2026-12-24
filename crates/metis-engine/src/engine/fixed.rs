@@ -149,13 +149,13 @@ impl Layout {
         Ok(())
     }
 }
-fn dialog(element: ElementRef<'_>) -> bool {
+pub(super) fn dialog(element: ElementRef<'_>) -> bool {
     let el = element.value();
     el.name() == "dialog"
         || el.attr("aria-modal") == Some("true")
         || matches!(el.attr("role"), Some("dialog" | "alertdialog"))
 }
-fn holds_dialog(element: ElementRef<'_>) -> bool {
+pub(super) fn holds_dialog(element: ElementRef<'_>) -> bool {
     element
         .descendants()
         .take(400)

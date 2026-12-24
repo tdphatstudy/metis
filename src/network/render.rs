@@ -111,6 +111,7 @@ impl Broker {
             csp: headers.clone(),
             navigation_timing: None,
             storage: Default::default(),
+            new_layout: new_layout(),
         };
         // Only a successful navigation may replace a live document. Discovery
         // stays in the same sandbox when it holds a compatible paused tab.
@@ -454,6 +455,11 @@ fn render_preview(
 
 /// Script bytes from which a script failure says more about the budget than about the page.
 const LARGE_SITE: usize = 256 * 1024;
+
+/// The box layout, while it is not yet the default.
+pub(crate) fn new_layout() -> bool {
+    std::env::var("METIS_LAYOUT").is_ok_and(|value| value == "new")
+}
 
 /// The page lost a script or stylesheet to the byte budget.
 fn outgrown(warnings: &[String]) -> bool {

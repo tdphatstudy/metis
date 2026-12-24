@@ -1,0 +1,1371 @@
+//! The DOM and its styles turned into boxes. Numbered actions, forms, pictures and players are
+//! listed here in document order; where they stand is filled in when the boxes are painted.
+use super::super::fixed::{dialog, holds_dialog};
+use super::super::fragment::{picture_source, unmeasured};
+use super::super::generated::{generated_content, item_number};
+use super::super::links::{self, is_icon_twin, repeats_link};
+use super::super::{
+    action_label_for, image_label, is_block_tag, menu_toggle_name, painted_label, safe_text,
+    scopes, select_text, skips_layout, toggle_named_by, Image, Link, Page, Pictures, TextStyle,
+    Video, MAX_NODES, WORD_FLOOR,
+};
+use super::inline::{Anchor, Inline, Item, Picture};
+use super::style;
+use super::tree::{Kind, Node as Box_, Tree};
+use crate::css::{Align, Length, Style, WhiteSpace};
+use anyhow::{bail, Result};
+use ego_tree::NodeRef;
+use scraper::{node::Node, ElementRef};
+use std::rc::Rc;
+use unicode_width::UnicodeWidthStr;
+
+/// Paint style of text that keeps its cells and shows nothing (`visibility: hidden`).
+pub(super) const UNSEEN: u16 = u16::MAX;
+/// Boxes after which a repeated link no longer counts as the one just before.
+const NEAR: usize = 6;
+const MAX_COLUMNS: usize = 64;
+const MAX_ROWS: usize = 4096;
+
+pub(super) struct Source<'a> {
+    pub(super) sheet: &'a scopes::Sheets,
+    pub(super) policy: &'a crate::csp::Policy,
+    pub(super) links: &'a links::Index,
+    pub(super) pictures: Option<Rc<Pictures>>,
+    /// Scripts run on the page: its buttons and disclosures can be used.
+    pub(super) live: bool,
+}
+
+/// The content of one box while its children are walked.
+#[derive(Default)]
+struct Flow {
+    children: Vec<usize>,
+    /// Inline content not yet closed into a box.
+    run: Vec<Item>,
+    align: u8,
+    longest: usize,
+    chars: usize,
+    /// A flex or grid container: every element child is a box of its own.
+    items: bool,
+    areas: Vec<Vec<String>>,
+}
+
+impl Flow {
+    fn new(css: &Style) -> Self {
+        Self {
+            align: css.text_align,
+            items: css.flex || css.flex_column || css.grid,
+            areas: css.grid_areas.clone(),
+            ..Self::default()
+        }
+    }
+}
+
+pub(super) struct Builder<'a> {
+    pub(super) page: Page,
+    pub(super) tree: Tree,
+    pub(super) styles: Vec<TextStyle>,
+    source: Source<'a>,
+    visited: usize,
+    /// Text and pictures emitted so far.
+    seen: usize,
+    labels: Option<crate::forms::Labels>,
+    /// Markers waiting for the content they belong to.
+    pending: Vec<Item>,
+    /// How many boxes there were when each link was listed.
+    linked_at: Vec<usize>,
+    last_item: Option<(ego_tree::NodeId, i32)>,
+    /// Boxes a browser pins to the viewport, and the window in front of the page.
+    top: Vec<usize>,
+    banners: Vec<usize>,
+    pub(super) pinned: Vec<usize>,
+    window: Option<usize>,
+    has_main: bool,
+}
+
+/// Whether anything of this run would be seen or can be acted on.
+fn shows(run: &[Item]) -> bool {
+    run.iter().any(|item| match item {
+        Item::Text { text, space, .. } => match space {
+            WhiteSpace::Normal | WhiteSpace::PreserveLines => !text.trim().is_empty(),
+            _ => !text.is_empty(),
+        },
+        Item::Space => false,
+        _ => true,
+    })
+}
+
+/// Padding keeps two buttons apart on a screen. In running text it does not separate words.
+fn action_padding(element: ElementRef<'_>, css: &Style, side: usize) -> bool {
+    match element.value().name() {
+        "button" => true,
+        "a" => css.padding[side] > 0,
+        _ => false,
+    }
+}
+
+/// The sides of a box that has any, with colours the page can carry: the border's own, or the
+/// text's. One that cannot be read is left to the terminal.
+fn frame(
+    mut sides: [crate::css::BorderSide; 4],
+    css: &Style,
+) -> Option<std::boxed::Box<[crate::css::BorderSide; 4]>> {
+    let usable = |color: &String| {
+        color.len() <= 64 && (color == "transparent" || crate::colors::rgb(color).is_some())
+    };
+    sides.iter().any(|side| side.cells() > 0).then(|| {
+        for side in &mut sides {
+            side.color = side
+                .color
+                .take()
+                .or_else(|| css.color.clone())
+                .filter(usable);
+        }
+        std::boxed::Box::new(sides)
+    })
+}
+
+fn clean(text: &str, limit: usize) -> String {
+    safe_text(text)
+        .replace(['\n', '\t'], " ")
+        .chars()
+        .take(limit)
+        .collect()
+}
+
+impl<'a> Builder<'a> {
+    pub(super) fn new(page: Page, source: Source<'a>) -> Self {
+        Self {
+            page,
+            tree: Tree::default(),
+            styles: vec![TextStyle::default()],
+            source,
+            visited: 0,
+            seen: 0,
+            labels: None,
+            pending: Vec::new(),
+            linked_at: Vec::new(),
+            last_item: None,
+            top: Vec::new(),
+            banners: Vec::new(),
+            pinned: Vec::new(),
+            window: None,
+            has_main: false,
+        }
+    }
+
+    /// Builds every box and returns the root, `width` cells wide.
+    pub(super) fn build(&mut self, root: NodeRef<'_, Node>, width: usize) -> Result<usize> {
+        let mut flow = Flow::default();
+        let style = Style::default();
+        for child in root.children() {
+            self.walk(child, &style, &mut flow, 1)?;
+        }
+        flow.run.append(&mut self.pending);
+        self.close_run(&mut flow)?;
+        let mut children = std::mem::take(&mut self.top);
+        children.append(&mut flow.children);
+        children.append(&mut self.banners);
+        children.extend(self.window);
+        children.extend_from_slice(&self.pinned);
+        let mut root = Box_::new(
+            taffy::Style {
+                display: taffy::Display::Block,
+                size: taffy::Size {
+                    width: taffy::Dimension::length(width as f32),
+                    height: taffy::Dimension::auto(),
+                },
+                ..Default::default()
+            },
+            Kind::Block,
+        );
+        root.children = children;
+        self.add(root)
+    }
+
+    fn add(&mut self, node: Box_) -> Result<usize> {
+        if self.tree.nodes.len() >= MAX_NODES {
+            bail!("Page layout is too complex");
+        }
+        self.tree.nodes.push(node);
+        Ok(self.tree.nodes.len() - 1)
+    }
+
+    /// Puts the open inline content into a box of its own.
+    fn close_run(&mut self, flow: &mut Flow) -> Result<()> {
+        if !shows(&flow.run) {
+            flow.run.clear();
+            return Ok(());
+        }
+        let inline = Inline {
+            items: std::mem::take(&mut flow.run),
+            align: flow.align,
+            lines: Vec::new(),
+            pictures: self.source.pictures.clone(),
+        };
+        let style = taffy::Style {
+            display: taffy::Display::Block,
+            ..Default::default()
+        };
+        let mut node = Box_::new(style, Kind::Inline(Box::new(inline)));
+        node.decor.longest = flow.longest;
+        node.decor.chars = flow.chars;
+        let node = self.add(node)?;
+        flow.children.push(node);
+        Ok(())
+    }
+
+    fn paint(&mut self, css: &Style) -> u16 {
+        if css.invisible {
+            return UNSEEN;
+        }
+        let style = TextStyle {
+            color: css.color.clone(),
+            background: css.background.clone(),
+            bold: css.bold,
+            italic: css.italic,
+            underline: css.underline,
+            strike: css.strike,
+        };
+        match self.styles.iter().position(|known| *known == style) {
+            Some(index) => index as u16,
+            None if self.styles.len() < 4096 => {
+                self.styles.push(style);
+                (self.styles.len() - 1) as u16
+            }
+            None => 0,
+        }
+    }
+
+    fn emit(&mut self, flow: &mut Flow, item: Item) {
+        // The numbers waiting in front take the first word with them.
+        let lead: usize = self
+            .pending
+            .iter()
+            .map(|marker| match marker {
+                Item::Marker {
+                    text, space_after, ..
+                } => UnicodeWidthStr::width(text.as_str()) + usize::from(*space_after),
+                _ => 0,
+            })
+            .sum();
+        let content = match &item {
+            Item::Text { text, space, .. } => {
+                let words = !text.trim().is_empty();
+                if words {
+                    for (index, word) in text.split_whitespace().enumerate() {
+                        let width = UnicodeWidthStr::width(word);
+                        let unit = width + if index == 0 { lead } else { 0 };
+                        flow.longest = flow.longest.max(unit.min(WORD_FLOOR));
+                        flow.chars += width + 1;
+                    }
+                }
+                words || !matches!(space, WhiteSpace::Normal | WhiteSpace::PreserveLines)
+            }
+            Item::Picture(_) => true,
+            _ => false,
+        };
+        if content {
+            self.seen += 1;
+            flow.run.append(&mut self.pending);
+        }
+        flow.run.push(item);
+    }
+
+    fn say(&mut self, flow: &mut Flow, text: &str, css: &Style) {
+        let style = self.paint(css);
+        self.emit(
+            flow,
+            Item::Text {
+                text: text.to_owned(),
+                style,
+                space: WhiteSpace::Normal,
+            },
+        );
+    }
+
+    /// Lists a link and returns its number.
+    fn link(&mut self, mut link: Link) -> usize {
+        link.line = 0;
+        self.page.links.push(link);
+        self.linked_at.push(self.tree.nodes.len());
+        self.page.links.len()
+    }
+
+    /// Lists a link whose number stands before what follows.
+    fn numbered(&mut self, link: Link, css: &Style, mark: &str) {
+        let number = self.link(link);
+        let style = self.paint(css);
+        self.pending.push(Item::Marker {
+            text: format!("[{number}]{mark}"),
+            style,
+            link: Some(number - 1),
+            space_after: false,
+        });
+    }
+
+    fn walk(
+        &mut self,
+        node: NodeRef<'_, Node>,
+        parent: &Style,
+        flow: &mut Flow,
+        depth: usize,
+    ) -> Result<()> {
+        self.visited += 1;
+        if depth > 256 || self.visited > MAX_NODES {
+            bail!("DOM complexity limit exceeded");
+        }
+        match node.value() {
+            Node::Text(text) => {
+                let text = parent.transform.apply(text);
+                if flow.items && text.trim().is_empty() {
+                    return Ok(());
+                }
+                let style = self.paint(parent);
+                self.emit(
+                    flow,
+                    Item::Text {
+                        text: text.into_owned(),
+                        style,
+                        space: parent.white_space,
+                    },
+                );
+                Ok(())
+            }
+            Node::Element(_) => {
+                let element = ElementRef::wrap(node).expect("element node");
+                self.element(element, parent, flow, depth)
+            }
+            _ => Ok(()),
+        }
+    }
+
+    fn own_style(&self, element: ElementRef<'_>, parent: &Style) -> std::boxed::Box<Style> {
+        std::boxed::Box::new(self.source.sheet.style_allowed(
+            element,
+            parent,
+            self.source.policy.inline(
+                element.value().attr("style").unwrap_or(""),
+                false,
+                true,
+                None,
+            ),
+        ))
+    }
+
+    /// The summary that stands for a closed disclosure of a page that runs scripts.
+    fn closed_summary<'n>(&self, element: ElementRef<'n>) -> Option<ElementRef<'n>> {
+        let el = element.value();
+        if !self.source.live || el.name() != "details" || el.attr("open").is_some() {
+            return None;
+        }
+        element
+            .children()
+            .filter_map(ElementRef::wrap)
+            .find(|child| child.value().name() == "summary")
+            .filter(|summary| summary.value().attr("data-metis-node-id").is_some())
+    }
+
+    /// Whether this summary opens (`false`) or closes (`true`) its disclosure.
+    fn summary_open(&self, element: ElementRef<'_>) -> Option<bool> {
+        if !self.source.live || element.value().name() != "summary" {
+            return None;
+        }
+        let parent = ElementRef::wrap(element.parent()?)?;
+        let first = parent.value().name() == "details"
+            && !element
+                .prev_siblings()
+                .filter_map(ElementRef::wrap)
+                .any(|s| s.value().name() == "summary");
+        first.then(|| parent.value().attr("open").is_some())
+    }
+
+    fn element(
+        &mut self,
+        element: ElementRef<'_>,
+        parent: &Style,
+        flow: &mut Flow,
+        depth: usize,
+    ) -> Result<()> {
+        let el = element.value();
+        let tag = el.name();
+        if tag == "iframe" {
+            return self.frame(element, parent, flow);
+        }
+        if skips_layout(element) {
+            return Ok(());
+        }
+        // A label that only repeats the name its menu toggle already shows.
+        if let Some(toggle) = toggle_named_by(element) {
+            let style = self.own_style(toggle, parent);
+            if !style.hidden && !style.invisible {
+                return Ok(());
+            }
+        }
+        let css = self.own_style(element, parent);
+        if tag == "html" {
+            self.page.canvas = self.canvas(&css);
+        } else if tag == "body" {
+            // The root's background paints the canvas; the body only supplies one when the
+            // root has none (CSS 2.1 §14.2).
+            let root = self.page.canvas.background.clone();
+            self.page.canvas = self.canvas(&css);
+            if root.is_some() {
+                self.page.canvas.background = root;
+            }
+        }
+        if css.hidden {
+            return Ok(());
+        }
+        let closed = element
+            .parent()
+            .and_then(ElementRef::wrap)
+            .is_some_and(|p| p.value().name() == "details" && p.value().attr("open").is_none());
+        if css.positioned_outside_flow && tag != "summary" && closed {
+            return Ok(());
+        }
+        if tag == "br" {
+            flow.run.push(Item::Break);
+            return Ok(());
+        }
+        if css.contents {
+            return self.children(element, &css, flow, depth);
+        }
+        let floated = css.float_side != 0 && !css.positioned_outside_flow;
+        let block = flow.items
+            || floated
+            || css.fixed
+            || tag == "table"
+            || matches!(tag, "td" | "th") && css.borders.iter().any(|side| side.cells() > 0)
+            || css.block.unwrap_or_else(|| is_block_tag(tag)) && !css.inline_box;
+        if !block {
+            if css.margin[3] > 0 || action_padding(element, &css, 3) {
+                flow.run.push(Item::Space);
+            }
+            self.content(element, &css, flow, depth)?;
+            if css.margin[1] > 0 || action_padding(element, &css, 1) {
+                flow.run.push(Item::Space);
+            }
+            return Ok(());
+        }
+        self.close_run(flow)?;
+        let mut inner = Flow::new(&css);
+        self.content(element, &css, &mut inner, depth)?;
+        self.close_run(&mut inner)?;
+        self.finish_box(element, &css, inner, flow)
+    }
+
+    fn canvas(&self, css: &Style) -> TextStyle {
+        if css.invisible {
+            return TextStyle::default();
+        }
+        TextStyle {
+            color: css.color.clone(),
+            background: css.background.clone(),
+            bold: css.bold,
+            italic: css.italic,
+            underline: css.underline,
+            strike: css.strike,
+        }
+    }
+
+    /// What an element shows: its own marks, generated text and children.
+    fn content(
+        &mut self,
+        element: ElementRef<'_>,
+        css: &Style,
+        flow: &mut Flow,
+        depth: usize,
+    ) -> Result<()> {
+        let label = self.marks(element, css, flow)?;
+        let seen = self.seen;
+        self.generated(element, css, flow, false)?;
+        match element.value().name() {
+            "sup" if self.exponent(element, css, flow) => {}
+            "progress" | "meter" if self.bar(element, css, flow) => {}
+            "table" => self.table(element, css, flow, depth)?,
+            "select" => {}
+            _ => self.children(element, css, flow, depth)?,
+        }
+        self.generated(element, css, flow, true)?;
+        if let Some(label) = label {
+            if seen == self.seen {
+                let label = safe_text(&painted_label(label, *element));
+                if !label.trim().is_empty() {
+                    self.say(flow, &label, css);
+                }
+                // A number with nothing to name it must not move on to unrelated text.
+                flow.run.append(&mut self.pending);
+            }
+        }
+        Ok(())
+    }
+
+    fn children(
+        &mut self,
+        element: ElementRef<'_>,
+        css: &Style,
+        flow: &mut Flow,
+        depth: usize,
+    ) -> Result<()> {
+        if let Some(summary) = self.closed_summary(element) {
+            return self.walk(*summary, css, flow, depth + 1);
+        }
+        if flow.items && css.order == 0 {
+            let mut ordered: Vec<_> = element.children().collect();
+            let order = |node: &NodeRef<'_, Node>| {
+                ElementRef::wrap(*node).map_or(0, |child| self.own_style(child, css).order)
+            };
+            if ordered.iter().any(|child| order(child) != 0) {
+                ordered.sort_by_cached_key(order);
+            }
+            for child in ordered {
+                self.walk(child, css, flow, depth + 1)?;
+            }
+            return Ok(());
+        }
+        for child in element.children() {
+            self.walk(child, css, flow, depth + 1)?;
+        }
+        Ok(())
+    }
+
+    /// Closes a block element's content into its box and puts the box in its parent.
+    fn finish_box(
+        &mut self,
+        element: ElementRef<'_>,
+        css: &Style,
+        inner: Flow,
+        flow: &mut Flow,
+    ) -> Result<()> {
+        let el = element.value();
+        let tag = el.name();
+        let mut taffy_style = style::element(css, &flow.areas, &mut self.tree.calc);
+        if tag == "hr" && css.borders.iter().all(|side| side.cells() == 0) {
+            taffy_style.border.top = taffy::LengthPercentage::length(1.0);
+        }
+        // A grid without tracks, or a table inside it, lays out its own children.
+        if tag == "table" {
+            taffy_style.display = taffy::Display::Block;
+        }
+        let kind = match taffy_style.display {
+            taffy::Display::Flex => Kind::Flex,
+            taffy::Display::Grid => Kind::Grid,
+            _ => Kind::Block,
+        };
+        let mut node = Box_::new(taffy_style, kind);
+        node.decor.longest = inner.longest;
+        node.decor.chars = inner.chars;
+        // A box narrower than its longest word would run into its neighbour.
+        if (css.width.is_some() || css.max_width.is_some())
+            && css.min_width.is_none()
+            && inner.longest > 0
+        {
+            node.style.min_size.width = taffy::LengthPercentageAuto::length(inner.longest as f32);
+            if let Some(Length::Cells(n)) = css.max_width {
+                node.style.max_size.width =
+                    taffy::LengthPercentageAuto::length(n.max(inner.longest) as f32);
+            }
+        }
+        if !css.invisible {
+            node.decor.background = css
+                .background
+                .as_deref()
+                .and_then(crate::colors::rgb)
+                .map(|(r, g, b)| format!("#{r:02x}{g:02x}{b:02x}"));
+            let mut sides = css.borders.clone();
+            if tag == "hr" && sides.iter().all(|side| side.cells() == 0) {
+                sides[0] = crate::css::BorderSide {
+                    style: crate::css::BorderStyle::Solid,
+                    color: Some("#808080".into()),
+                    ..Default::default()
+                };
+            }
+            node.decor.sides = frame(sides, css);
+        }
+        node.decor.heading = (matches!(tag, "h1" | "h2" | "h3" | "h4" | "h5" | "h6")
+            || el
+                .attr("role")
+                .is_some_and(|role| role.eq_ignore_ascii_case("heading")))
+            && !matches!(el.attr("role"), Some("presentation" | "none"))
+            && el.attr("aria-hidden") != Some("true");
+        if !self.has_main
+            && !css.invisible
+            && (tag == "main"
+                || el
+                    .attr("role")
+                    .is_some_and(|role| role.eq_ignore_ascii_case("main")))
+        {
+            self.has_main = true;
+            node.decor.main = true;
+        }
+        node.children = inner.children;
+        // `::after { clear: both }` is how a box is told to hold its floats.
+        if node.style.display == taffy::Display::Block
+            && self
+                .source
+                .sheet
+                .generated(element, css, true)
+                .is_some_and(|after| after.clear != 0)
+        {
+            let clearing = taffy::Style {
+                display: taffy::Display::Block,
+                clear: taffy::Clear::Both,
+                ..Default::default()
+            };
+            node.children
+                .push(self.add(Box_::new(clearing, Kind::Block))?);
+        }
+        // taffy places a cleared box too high when floats leave a box nested inside it, so such
+        // a box holds its own floats.
+        if node.style.display == taffy::Display::Block
+            && css.clear != 0
+            && self.floats_in(&node.children)
+        {
+            node.style.display = taffy::Display::FlowRoot;
+        }
+        flow.longest = flow.longest.max(inner.longest);
+        flow.chars += inner.chars;
+        // An empty box with nothing to draw takes no room.
+        if node.children.is_empty()
+            && css.height.is_none()
+            && node.decor.sides.is_none()
+            && node.decor.background.is_none()
+            && css.width.is_none()
+        {
+            return Ok(());
+        }
+        let window = self.source.live
+            && dialog(element)
+            && el.attr("aria-hidden") != Some("true")
+            && (css.fixed
+                || css.positioned_outside_flow
+                || tag == "dialog"
+                || el.attr("aria-modal") == Some("true"))
+            && !crate::html_tree::text(element).trim().is_empty();
+        if window {
+            node.decor.popup = true;
+            node.style.max_size.width = taffy::LengthPercentageAuto::length(72.0);
+            node.style.margin.left = taffy::LengthPercentageAuto::auto();
+            node.style.margin.right = taffy::LengthPercentageAuto::auto();
+        }
+        let node = self.add(node)?;
+        if window {
+            // The last one lies on top; an earlier one stays where the page has it.
+            if let Some(earlier) = self.window.replace(node) {
+                self.tree.nodes[earlier].decor.popup = false;
+                flow.children.push(earlier);
+            }
+        } else if crate::css::Sheet::pins_to_top(css)
+            && self.top.len() < 4
+            && !holds_dialog(element)
+        {
+            self.top.push(node);
+        } else if css.fixed && css.has_bottom && !css.has_top {
+            // A short control at the right edge stays at the bottom of the screen; the rest,
+            // such as cookie banners, is simply the end of the page.
+            if css.has_right && !css.has_left && crate::css::is_launcher(element) {
+                self.pinned.push(node);
+            } else {
+                self.banners.push(node);
+            }
+        } else {
+            flow.children.push(node);
+        }
+        Ok(())
+    }
+
+    fn floats_in(&self, children: &[usize]) -> bool {
+        children.iter().any(|&child| {
+            let child = &self.tree.nodes[child];
+            child.style.float != taffy::Float::None
+                || child.style.display == taffy::Display::Block && self.floats_in(&child.children)
+        })
+    }
+
+    fn generated(
+        &mut self,
+        element: ElementRef<'_>,
+        css: &Style,
+        flow: &mut Flow,
+        after: bool,
+    ) -> Result<()> {
+        let Some((text, own)) = generated_content(self.source.sheet, element, css, after) else {
+            return Ok(());
+        };
+        let block = own.block == Some(true);
+        if block {
+            self.close_run(flow)?;
+        }
+        if own.margin[3] + own.padding[3] > 0 {
+            flow.run.push(Item::Space);
+        }
+        let text = own.transform.apply(&text).into_owned();
+        self.say(flow, &text, &own);
+        if own.margin[1] + own.padding[1] > 0 {
+            flow.run.push(Item::Space);
+        }
+        if block {
+            self.close_run(flow)?;
+        }
+        Ok(())
+    }
+
+    /// The numbers, controls and media an element brings. Returns the name to show for an action
+    /// whose content turns out to be empty.
+    fn marks<'n>(
+        &mut self,
+        element: ElementRef<'n>,
+        css: &Style,
+        flow: &mut Flow,
+    ) -> Result<Option<&'n str>> {
+        let el = element.value();
+        let tag = el.name();
+        let node_id = || el.attr("data-metis-node-id").and_then(|id| id.parse().ok());
+        let plain = |target: &str| Link {
+            target: target.into(),
+            line: 0,
+            form: None,
+            node_id: None,
+            click_only: false,
+            download: None,
+            video: None,
+        };
+        if tag == "form" && !css.invisible && self.page.forms.len() < 64 {
+            let labels = self
+                .labels
+                .get_or_insert_with(|| crate::forms::Labels::new(element));
+            let mut form = crate::forms::parse_with(element, labels);
+            let base = if form.action.is_empty() {
+                self.page.url.as_str()
+            } else {
+                self.page.base_url.as_str()
+            };
+            form.supported &= url::Url::parse(base)
+                .and_then(|u| u.join(&form.action))
+                .is_ok_and(|u| self.source.policy.form(&u));
+            let index = self.page.forms.len();
+            self.page.forms.push(form);
+            let number = self.link(Link {
+                form: Some(index),
+                ..plain(&format!("Form {}", index + 1))
+            });
+            let style = self.paint(css);
+            flow.run.push(Item::Marker {
+                text: format!("[{number}: open form]"),
+                style,
+                link: Some(number - 1),
+                space_after: false,
+            });
+            flow.run.push(Item::Break);
+        }
+        if tag == "li" && !css.no_marker && !css.flex && !css.grid && css.block != Some(false) {
+            let number = match css.list_style {
+                crate::css::ListStyle::Bullet => 0,
+                _ => item_number(element, &mut self.last_item),
+            };
+            let style = self.paint(css);
+            self.pending.push(Item::Marker {
+                text: css.list_style.marker(number),
+                style,
+                link: None,
+                space_after: true,
+            });
+        }
+        if tag == "video" {
+            self.video(element, css, flow);
+        }
+        if tag == "img" {
+            self.image(element, css, flow);
+        }
+        if self.source.live
+            && !css.invisible
+            && el.attr("inert").is_none()
+            && matches!(tag, "input" | "textarea" | "select")
+            && self.page.controls.len() < 128
+            && el.attr("data-metis-node-id").is_some()
+            && el.attr("form").is_none()
+            && !(tag == "select" && el.attr("multiple").is_some())
+            && !element
+                .ancestors()
+                .filter_map(ElementRef::wrap)
+                .any(|parent| {
+                    matches!(parent.value().name(), "form" | "datalist")
+                        || parent.attr("inert").is_some()
+                })
+        {
+            let labels = self
+                .labels
+                .get_or_insert_with(|| crate::forms::Labels::new(element));
+            let field = crate::forms::parse_field(element, labels);
+            if field.standalone() && field.admissible() {
+                let hint = (tag == "textarea" && field.value.is_empty()).then(|| {
+                    el.attr("placeholder")
+                        .or_else(|| el.attr("aria-label"))
+                        .or_else(|| el.attr("name"))
+                        .unwrap_or("textarea")
+                });
+                self.numbered(
+                    Link {
+                        node_id: field.node_id,
+                        click_only: true,
+                        ..plain(&format!("Edit {}", field.kind))
+                    },
+                    css,
+                    "",
+                );
+                flow.run.append(&mut self.pending);
+                if let Some(hint) = hint {
+                    self.say(flow, &format!("[{}]", clean(hint, 160)), css);
+                }
+                self.page.controls.push(field);
+            }
+        }
+        if matches!(tag, "input" | "select") {
+            self.control(element, css, flow);
+        }
+        let disclosure = self.summary_open(element);
+        if !css.invisible
+            && (disclosure.is_some() || tag == "button" && el.attr("disabled").is_none())
+        {
+            if let Some(id) = node_id() {
+                let (target, mark) = match disclosure {
+                    Some(true) => ("Collapse details", "- "),
+                    Some(false) => ("Expand details", "+ "),
+                    None => ("Button", ""),
+                };
+                self.numbered(
+                    Link {
+                        node_id: Some(id),
+                        click_only: true,
+                        ..plain(target)
+                    },
+                    css,
+                    mark,
+                );
+                return Ok(action_label_for(element).or(disclosure.map(|_| "Details")));
+            }
+        }
+        if tag == "a" && !css.invisible && !self.is_repeat(element) {
+            if let Some(target) = el.attr("href").filter(|s| s.len() <= 8192) {
+                let link = Link {
+                    target: safe_text(target).replace(['\n', '\t'], ""),
+                    node_id: node_id(),
+                    download: el.attr("download").map(|name| clean(name, 160)),
+                    ..plain("")
+                };
+                self.numbered(link, css, "");
+                // An empty label marks "fall back to the address" when nothing else names it.
+                return Ok(action_label_for(element).or_else(|| {
+                    (!css.positioned_outside_flow && el.attr("aria-hidden") != Some("true"))
+                        .then_some("")
+                }));
+            }
+        }
+        Ok(None)
+    }
+
+    /// A link that needs no number of its own: it repeats the one just before, or is the icon
+    /// beside a text link to the same place.
+    fn is_repeat(&self, element: ElementRef<'_>) -> bool {
+        let repeats = self.page.links.last().is_some_and(|previous| {
+            let at = self.linked_at.last().copied().unwrap_or(0);
+            self.tree.nodes.len() - at <= NEAR
+                && repeats_link(self.source.links, previous, *element)
+        });
+        repeats || is_icon_twin(self.source.links, *element)
+    }
+
+    fn control(&mut self, element: ElementRef<'_>, css: &Style, flow: &mut Flow) {
+        let el = element.value();
+        if el.name() == "select" {
+            return self.say(flow, &format!("[{} ▾]", select_text(element)), css);
+        }
+        let kind = el.attr("type").unwrap_or("text").to_ascii_lowercase();
+        if kind == "hidden" {
+            return;
+        }
+        if let Some(name) = menu_toggle_name(element) {
+            // Unchecked is the resting state; an open menu still shows its mark.
+            let mark = if el.attr("checked").is_some() {
+                "[x]"
+            } else {
+                ""
+            };
+            return self.say(flow, &format!("{mark}{}", clean(name, 160)), css);
+        }
+        let value = el.attr("value").unwrap_or("");
+        let display = match kind.as_str() {
+            "password" => "••••••••",
+            "checkbox" | "radio" => {
+                if el.attr("checked").is_some() {
+                    "x"
+                } else {
+                    " "
+                }
+            }
+            "submit" | "button" | "reset" => {
+                if value.is_empty() {
+                    "Submit"
+                } else {
+                    value
+                }
+            }
+            _ => {
+                if value.is_empty() {
+                    el.attr("placeholder")
+                        .or_else(|| el.attr("aria-label"))
+                        .unwrap_or("____________")
+                } else {
+                    value
+                }
+            }
+        };
+        // Its brackets and value are one unit.
+        let style = self.paint(css);
+        self.emit(
+            flow,
+            Item::Text {
+                text: format!("[{}]", clean(display, 240)),
+                style,
+                space: WhiteSpace::PreserveWrap,
+            },
+        );
+    }
+
+    fn image(&mut self, element: ElementRef<'_>, css: &Style, flow: &mut Flow) {
+        let el = element.value();
+        let label = image_label(el, css).to_owned();
+        let style = self.paint(css);
+        let source =
+            picture_source(element).filter(|_| !css.invisible && self.page.images.len() < 128);
+        let Some(source) = source else {
+            return self.say(flow, &label, css);
+        };
+        let source = safe_text(&source).replace(['\n', '\t'], "");
+        let ask = self
+            .source
+            .pictures
+            .as_deref()
+            .is_some_and(|known| unmeasured(known, &source, css));
+        let index = self.page.images.len();
+        self.page.images.push(Image {
+            target: source.clone(),
+            ask,
+            label: clean(el.attr("alt").unwrap_or("Image"), 512),
+            line: 0,
+            column: 0,
+            width: 0,
+            height: 0,
+        });
+        self.emit(
+            flow,
+            Item::Picture(std::boxed::Box::new(Picture {
+                source,
+                size: css.picture.clone(),
+                max_width: css.max_width,
+                label,
+                style,
+                image: Some(index),
+                videos: 0..0,
+            })),
+        );
+    }
+
+    /// A player: its title, and where pictures can be drawn a box with a number to start it.
+    fn video(&mut self, element: ElementRef<'_>, css: &Style, flow: &mut Flow) {
+        let el = element.value();
+        let sources: Vec<&str> = match el.attr("src") {
+            Some(source) => vec![source],
+            None => element
+                .children()
+                .filter_map(ElementRef::wrap)
+                .filter(|child| {
+                    child.value().name() == "source"
+                        && self.source.sheet.matches_media(child.value().attr("media"))
+                        && child.value().attr("type").is_none_or(|hint| {
+                            let mime = hint.split(';').next().unwrap_or("").trim();
+                            mime.is_empty()
+                                || mime
+                                    .get(..6)
+                                    .is_some_and(|prefix| prefix.eq_ignore_ascii_case("video/"))
+                                || mime.eq_ignore_ascii_case("application/ogg")
+                        })
+                })
+                .filter_map(|child| child.value().attr("src"))
+                .filter(|source| source.len() <= 8192 && !source.trim().is_empty())
+                .take(4)
+                .collect(),
+        };
+        let title = el.attr("title").filter(|text| !text.trim().is_empty());
+        let label = clean(
+            el.attr("title")
+                .or_else(|| el.attr("aria-label"))
+                .unwrap_or("Video"),
+            512,
+        );
+        let sources: Vec<String> = sources
+            .into_iter()
+            .filter(|source| !source.trim().is_empty() && source.len() <= 8192)
+            .take(if css.invisible {
+                0
+            } else {
+                32usize.saturating_sub(self.page.videos.len())
+            })
+            .map(|source| safe_text(source).replace(['\n', '\t'], ""))
+            .collect();
+        let first = self.page.videos.len();
+        for target in &sources {
+            self.page.videos.push(Video {
+                target: target.clone(),
+                label: label.clone(),
+                line: 0,
+                column: 0,
+                width: 0,
+                height: 0,
+            });
+        }
+        let videos = first..self.page.videos.len();
+        let text = title.unwrap_or("[video]").to_owned();
+        if self.source.pictures.is_none() || sources.is_empty() {
+            flow.run
+                .extend(videos.map(|i| Item::Anchor(Anchor::Video(i))));
+            return self.say(flow, &text, css);
+        }
+        self.numbered(
+            Link {
+                target: "Play video".into(),
+                line: 0,
+                form: None,
+                node_id: None,
+                click_only: true,
+                download: None,
+                video: Some(first),
+            },
+            css,
+            "",
+        );
+        let mut size = css.picture.clone();
+        size.ratio.get_or_insert(16.0 / 9.0);
+        if size.width.flatten().is_none() && size.height.flatten().is_none() {
+            size.width = Some(Some(Length::Cells(32)));
+        }
+        let poster = el
+            .attr("poster")
+            .filter(|poster| !poster.trim().is_empty() && poster.len() <= 131_072)
+            .map(|poster| safe_text(poster).replace(['\n', '\t'], ""));
+        let image = poster
+            .filter(|_| self.page.images.len() < 128)
+            .map(|target| {
+                self.page.images.push(Image {
+                    target,
+                    ask: false,
+                    label: label.clone(),
+                    line: 0,
+                    column: 0,
+                    width: 0,
+                    height: 0,
+                });
+                self.page.images.len() - 1
+            });
+        let style = self.paint(css);
+        self.emit(
+            flow,
+            Item::Picture(std::boxed::Box::new(Picture {
+                // The player keeps its own proportions whatever the poster has.
+                source: String::new(),
+                size,
+                max_width: css.max_width,
+                label: format!("▶ {}", title.unwrap_or("Video")),
+                style,
+                image,
+                videos,
+            })),
+        );
+    }
+
+    /// `10<sup>5</sup>` must not read as 105. Notes and ordinals stay as they are.
+    fn exponent(&mut self, element: ElementRef<'_>, css: &Style, flow: &mut Flow) -> bool {
+        let text = crate::html_tree::text(element);
+        let text = text.trim();
+        let follows = matches!(
+            flow.run.last(),
+            Some(Item::Text { text, .. })
+                if text.ends_with(|c: char| c.is_alphanumeric() || matches!(c, ')' | ']'))
+        );
+        if !follows
+            || text.is_empty()
+            || text.chars().count() > 4
+            || !text.contains(|c: char| c.is_ascii_digit())
+            || !text
+                .chars()
+                .all(|c| c.is_ascii_digit() || matches!(c, '+' | '-' | '−'))
+            || element.descendants().any(|node| {
+                node.value()
+                    .as_element()
+                    .is_some_and(|el| matches!(el.name(), "a" | "button"))
+            })
+        {
+            return false;
+        }
+        // These three are in every console font.
+        let small: Option<String> = text
+            .chars()
+            .map(|c| match c {
+                '1' => Some('¹'),
+                '2' => Some('²'),
+                '3' => Some('³'),
+                _ => None,
+            })
+            .collect();
+        self.say(flow, &small.unwrap_or_else(|| format!("^{text}")), css);
+        true
+    }
+
+    /// `<progress>` and `<meter>`; their own text is for browsers without them.
+    fn bar(&mut self, element: ElementRef<'_>, css: &Style, flow: &mut Flow) -> bool {
+        let number = |name: &str| {
+            let value = element.value().attr(name)?.trim().parse::<f64>().ok()?;
+            value.is_finite().then_some(value)
+        };
+        let Some(value) = number("value") else {
+            return false;
+        };
+        let low = if element.value().name() == "meter" {
+            number("min").unwrap_or(0.0)
+        } else {
+            0.0
+        };
+        let high = number("max").unwrap_or(1.0);
+        if css.invisible || high <= low {
+            return false;
+        }
+        let share = ((value - low) / (high - low)).clamp(0.0, 1.0);
+        let full = (share * 10.0).round() as usize;
+        let text = format!(
+            "[{}{}] {:.0}%",
+            "#".repeat(full),
+            "-".repeat(10 - full),
+            share * 100.0
+        );
+        self.say(flow, &text, css);
+        true
+    }
+
+    /// A frame's own document is not loaded into the page. It becomes a link that opens the
+    /// document as a page of its own; one written into the page (`srcdoc`) shows its text.
+    fn frame(&mut self, element: ElementRef<'_>, parent: &Style, flow: &mut Flow) -> Result<()> {
+        let el = element.value();
+        let css = self.own_style(element, parent);
+        // Pages use hidden and one-pixel frames for messaging and measurement.
+        let tiny = |name: &str| {
+            el.attr(name)
+                .and_then(|size| size.trim().trim_end_matches("px").parse::<u32>().ok())
+                .is_some_and(|size| size < 10)
+        };
+        if css.hidden
+            || css.invisible
+            || css.positioned_outside_flow
+            || css.height == Some(0)
+            || tiny("width")
+            || tiny("height")
+            || el.attr("aria-hidden") == Some("true")
+        {
+            return Ok(());
+        }
+        if el.attr("srcdoc").is_some() {
+            return Ok(());
+        }
+        let Some(target) = el
+            .attr("src")
+            .filter(|source| !source.trim().is_empty() && source.len() <= 8192)
+            .and_then(|source| url::Url::parse(&self.page.base_url).ok()?.join(source).ok())
+            .filter(|url| {
+                matches!(url.scheme(), "http" | "https")
+                    && url.as_str().len() <= 8192
+                    && self.source.policy.frame(url)
+            })
+        else {
+            return Ok(());
+        };
+        let name = [el.attr("title"), el.attr("aria-label")]
+            .into_iter()
+            .flatten()
+            .map(|text| {
+                safe_text(text)
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            })
+            .find(|text| !text.is_empty())
+            .map(|text| text.chars().take(80).collect::<String>() + " · ")
+            .unwrap_or_default();
+        self.close_run(flow)?;
+        self.numbered(
+            Link {
+                target: target.to_string(),
+                line: 0,
+                form: None,
+                node_id: None,
+                click_only: false,
+                download: None,
+                video: None,
+            },
+            &css,
+            "",
+        );
+        let host = safe_text(target.host_str().unwrap_or_default());
+        self.say(flow, &format!("Open frame: {name}{host}"), &css);
+        self.close_run(flow)
+    }
+
+    /// The rows and cells of a table as a grid, so that columns line up.
+    fn table(
+        &mut self,
+        table: ElementRef<'_>,
+        css: &Style,
+        flow: &mut Flow,
+        depth: usize,
+    ) -> Result<()> {
+        let mut rows: Vec<(ElementRef<'_>, std::boxed::Box<Style>)> = Vec::new();
+        let mut parts: Vec<_> = table.children().filter_map(ElementRef::wrap).collect();
+        // A footer comes last wherever the markup has it.
+        parts.sort_by_key(|part| match part.value().name() {
+            "caption" => 0,
+            "thead" => 1,
+            "tfoot" => 3,
+            _ => 2,
+        });
+        for part in parts {
+            match part.value().name() {
+                "tr" => {
+                    let style = self.own_style(part, css);
+                    rows.push((part, style));
+                }
+                "thead" | "tbody" | "tfoot" => {
+                    let group = self.own_style(part, css);
+                    if !group.hidden {
+                        for row in part.children().filter_map(ElementRef::wrap) {
+                            if row.value().name() == "tr" {
+                                let style = self.own_style(row, &group);
+                                rows.push((row, style));
+                            }
+                        }
+                    }
+                }
+                "colgroup" | "col" => {}
+                _ => self.walk(*part, css, flow, depth + 1)?,
+            }
+        }
+        self.close_run(flow)?;
+        rows.retain(|(_, style)| !style.hidden);
+        rows.truncate(MAX_ROWS);
+        // Rows each column is still taken for by a cell from above.
+        let mut taken: Vec<usize> = Vec::new();
+        let mut cells = Vec::new();
+        let mut columns = 0;
+        for (index, (row, row_style)) in rows.iter().enumerate() {
+            let mut column = 0;
+            for cell in row.children().filter_map(ElementRef::wrap) {
+                if !matches!(cell.value().name(), "td" | "th") {
+                    continue;
+                }
+                let mut style = self.own_style(cell, row_style);
+                if style.hidden {
+                    continue;
+                }
+                while taken.get(column).is_some_and(|&rows| rows > 0) {
+                    column += 1;
+                }
+                let span = |name: &str, most: usize| {
+                    cell.value()
+                        .attr(name)
+                        .and_then(|n| n.trim().parse::<usize>().ok())
+                        .unwrap_or(1)
+                        .clamp(1, most)
+                };
+                let wide = span("colspan", MAX_COLUMNS);
+                let high = span("rowspan", 200);
+                if column + wide > MAX_COLUMNS {
+                    break;
+                }
+                taken.resize(taken.len().max(column + wide), 0);
+                taken[column..column + wide].fill(high);
+                if style.background.is_none() {
+                    style.background.clone_from(&row_style.background);
+                }
+                let mut inner = Flow::new(&style);
+                self.content(cell, &style, &mut inner, depth + 1)?;
+                self.close_run(&mut inner)?;
+                cells.push((index, column, wide, high, style, inner));
+                column += wide;
+                columns = columns.max(column);
+            }
+            taken
+                .iter_mut()
+                .for_each(|rows| *rows = rows.saturating_sub(1));
+        }
+        if cells.is_empty() {
+            return Ok(());
+        }
+        let mut grid = Box_::new(
+            taffy::Style {
+                display: taffy::Display::Grid,
+                grid_template_columns: (0..columns)
+                    .map(|_| taffy::GridTemplateComponent::Single(taffy::prelude::auto()))
+                    .collect(),
+                gap: taffy::Size {
+                    width: taffy::LengthPercentage::length(1.0),
+                    height: taffy::LengthPercentage::length(0.0),
+                },
+                // A table is as wide as its content unless it says otherwise.
+                justify_content: if css.width.is_some() {
+                    taffy::AlignContent::STRETCH
+                } else {
+                    taffy::AlignContent::START
+                },
+                align_items: taffy::AlignItems::STRETCH,
+                ..Default::default()
+            },
+            Kind::Grid,
+        );
+        for (row, column, wide, high, style, inner) in cells {
+            let mut cell_style = style.clone();
+            // The grid gives the width; a cell's own is a wish.
+            cell_style.width = None;
+            cell_style.max_width = None;
+            cell_style.min_width = None;
+            cell_style.margin = [0; 4];
+            cell_style.fixed = false;
+            cell_style.align_items = Align::Stretch;
+            let mut node_style = style::element(&cell_style, &[], &mut self.tree.calc);
+            node_style.display = taffy::Display::Block;
+            node_style.grid_row = taffy::Line {
+                start: taffy::prelude::line((row + 1) as i16),
+                end: taffy::prelude::span(high as u16),
+            };
+            node_style.grid_column = taffy::Line {
+                start: taffy::prelude::line((column + 1) as i16),
+                end: taffy::prelude::span(wide as u16),
+            };
+            let mut node = Box_::new(node_style, Kind::Block);
+            node.decor.longest = inner.longest;
+            node.decor.chars = inner.chars;
+            if !style.invisible {
+                node.decor.background = style
+                    .background
+                    .as_deref()
+                    .and_then(crate::colors::rgb)
+                    .map(|(r, g, b)| format!("#{r:02x}{g:02x}{b:02x}"));
+                node.decor.sides = frame(style.borders.clone(), &style);
+            }
+            node.children = inner.children;
+            flow.longest = flow.longest.max(inner.longest);
+            flow.chars += inner.chars;
+            let node = self.add(node)?;
+            grid.children.push(node);
+        }
+        let grid = self.add(grid)?;
+        flow.children.push(grid);
+        Ok(())
+    }
+}

@@ -70,6 +70,7 @@ impl Job {
                 navigation_timing: None,
                 storage: Default::default(),
                 limits: Limits::expanded(),
+                new_layout: std::env::var("METIS_LAYOUT").is_ok_and(|v| v == "new"),
             },
         }
     }
@@ -253,8 +254,10 @@ fn execute(job: Job) -> Result<Report> {
             } else {
                 engine::ParsedDocument::parse
             };
+            let mut parsed = parse(doc.html.as_bytes(), MODE)?;
+            parsed.new_layout = doc.new_layout;
             let page = engine::render_parsed(
-                &parse(doc.html.as_bytes(), MODE)?,
+                &parsed,
                 Viewport::new(doc.width, doc.rows),
                 css_import::Sources {
                     raw: &doc.resources,
@@ -372,7 +375,8 @@ fn run_document(
     let dom = session.snapshot()?;
     drop(session);
     let start = Instant::now();
-    let parsed = engine::ParsedDocument::parse_snapshot(&dom, MODE)?;
+    let mut parsed = engine::ParsedDocument::parse_snapshot(&dom, MODE)?;
+    parsed.new_layout = doc.new_layout;
     let page = engine::render_parsed(
         &parsed,
         viewport,

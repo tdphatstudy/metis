@@ -18,6 +18,8 @@ rquickjs = { version = "0.15", features = ["loader"] }
 sha2 = "0.10"
 base64 = "0.22"
 unicode-segmentation = "1"
+# Block, flex, grid and float layout over the engine's own box tree; no parsing or painting.
+taffy = { version = "0.17.0", default-features = false, features = ["std", "flexbox", "grid", "block_layout", "float_layout", "calc", "content_size"] }
 cssparser = "0.38"
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "ico"] }
 resvg = { version = "0.51.0", default-features = false }

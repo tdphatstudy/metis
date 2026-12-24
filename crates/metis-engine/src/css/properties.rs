@@ -20,6 +20,7 @@ pub(super) fn apply_declarations(
                 }
                 match display.as_str() {
                     "none" => style.hidden = true,
+                    "contents" => style.contents = true,
                     "block" | "block flow" | "flow-root" | "block flow-root" | "list-item" => {
                         style.block = Some(true);
                         style.contains_floats |= display.contains("flow-root");

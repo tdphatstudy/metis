@@ -398,6 +398,7 @@ impl Sheet {
             // The direction only reorders the children of a flex container.
             style.column_reverse = column_reverse && flex_display;
             style.flex = false;
+            style.flex_column = flex_display;
         }
         Self::finish_style(element, style, collapsed || visually_hidden_duplicate)
     }

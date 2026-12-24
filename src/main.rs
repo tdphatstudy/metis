@@ -118,6 +118,7 @@ fn render(html: Vec<u8>, width: usize) -> Result<engine::Page> {
         csp: Vec::new(),
         navigation_timing: None,
         storage: Default::default(),
+        new_layout: false,
     })
 }
 fn render_request(request: &protocol::RenderRequest) -> Result<engine::Page> {

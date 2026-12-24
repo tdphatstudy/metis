@@ -26,6 +26,7 @@ fn cached(url: &str) -> Cached {
             navigation_timing: None,
             storage: Default::default(),
             limits: Default::default(),
+            new_layout: false,
         },
         url: url.into(),
         warnings: vec![],

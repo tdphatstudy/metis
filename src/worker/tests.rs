@@ -41,6 +41,7 @@ fn serialized_document_cannot_raise_trusted_worker_capacity() {
         navigation_timing: None,
         storage: Default::default(),
         limits: Limits::expanded(),
+        new_layout: false,
     };
     let serialized = serde_json::to_vec(&request).unwrap();
     let request: RenderRequest = serde_json::from_slice(&serialized).unwrap();
@@ -69,6 +70,7 @@ fn failed_script_initialization_reports_bounded_cause_and_keeps_original_html() 
             javascript_timeout_ms: 10,
             ..Default::default()
         },
+        new_layout: false,
     };
     let mut document = Document::new(request).unwrap();
     assert!(document.vm.is_none());
@@ -102,6 +104,7 @@ fn idle_timer_and_message_queues_publish_their_final_pending_state_without_dom_c
             script_sources: Default::default(),
             style_imports: Default::default(),
             resources: Default::default(),base_url:"https://fixture.invalid/".into(),navigation_timing:None,storage:Default::default(),csp:vec![],limits:Default::default(),
+            new_layout: false,
         };
         let mut document=Document::new(request).unwrap();
         let first=document.page(80,false).unwrap().unwrap();
@@ -130,6 +133,7 @@ fn reflow_document(html: &str, javascript: bool) -> Document {
         storage: Default::default(),
         csp: vec![],
         limits: Default::default(),
+        new_layout: false,
     })
     .unwrap()
 }
@@ -471,6 +475,7 @@ fn heavy_changing_pages_are_throttled_but_light_ones_are_not() {
         storage: Default::default(),
         csp: vec![],
         limits: Default::default(),
+        new_layout: false,
     };
     let mut document = Document::new(request).unwrap();
     assert!(document.page(80, false).unwrap().unwrap().has_timers);

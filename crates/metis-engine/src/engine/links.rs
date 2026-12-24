@@ -1,5 +1,5 @@
 //! Link numbering and repeated labels in terminal layout.
-use super::{action_label_for, safe_text, ElementRef, Html, Layout, Node, NodeRef};
+use super::{action_label_for, safe_text, ElementRef, Html, Layout, Link, Node, NodeRef};
 use std::collections::HashSet;
 
 #[derive(Default)]
@@ -86,59 +86,68 @@ impl Layout {
     /// only add noise and lengthen Tab navigation. Script-driven anchors ("#") are never merged.
     #[inline(never)]
     pub(super) fn repeats_previous_link(&self, node: NodeRef<'_, Node>) -> bool {
-        let Some(previous) = self.page.links.last() else {
-            return false;
-        };
-        let href = ElementRef::wrap(node)
-            .and_then(|e| e.value().attr("href"))
-            .unwrap_or_default();
-        !previous.click_only
-            && previous.form.is_none()
-            && previous.download.is_none()
-            && navigates(href)
-            && !self.link_index.interactive.contains(href)
-            && previous.target == safe_text(href).replace(['\n', '\t'], "")
-            && self.page.lines.len().saturating_sub(previous.line) <= 4
-            && ElementRef::wrap(node).is_some_and(|e| {
-                e.value().attr("download").is_none()
-                    && action_label_for(e).is_none()
-                    && !has_named_child(e)
-            })
-            && !in_link_list(node, href)
-    }
-    /// An unnamed icon link (a site logo beside a result) whose text link to the same address is
-    /// close by in the document. The text link is the one worth numbering.
-    #[inline(never)]
-    pub(super) fn icon_twin(&self, node: NodeRef<'_, Node>) -> bool {
-        let Some(element) = ElementRef::wrap(node) else {
-            return false;
-        };
-        let href = element.value().attr("href").unwrap_or_default();
-        if !navigates(href)
-            || self.link_index.interactive.contains(href)
-            || action_label_for(element).is_some()
-            || !crate::html_tree::text(element).trim().is_empty()
-            || has_named_child(element)
-        {
-            return false;
-        }
-        let near = |parent: &NodeRef<'_, Node>| {
-            parent
-                .value()
-                .as_element()
-                .is_some_and(|e| !matches!(e.name(), "body" | "html"))
-        };
-        node.ancestors().take(2).take_while(near).any(|parent| {
-            parent
-                .descendants()
-                .take(64)
-                .filter_map(ElementRef::wrap)
-                .any(|e| {
-                    e.value().name() == "a"
-                        && e.id() != node.id()
-                        && e.value().attr("href") == Some(href)
-                        && !crate::html_tree::text(e).trim().is_empty()
-                })
+        self.page.links.last().is_some_and(|previous| {
+            self.page.lines.len().saturating_sub(previous.line) <= 4
+                && repeats_link(&self.link_index, previous, node)
         })
     }
+    #[inline(never)]
+    pub(super) fn icon_twin(&self, node: NodeRef<'_, Node>) -> bool {
+        is_icon_twin(&self.link_index, node)
+    }
+}
+
+/// Whether `node` leads where `previous`, a link shortly before it, already does, and has nothing
+/// that would make it a link of its own.
+pub(super) fn repeats_link(index: &Index, previous: &Link, node: NodeRef<'_, Node>) -> bool {
+    let href = ElementRef::wrap(node)
+        .and_then(|e| e.value().attr("href"))
+        .unwrap_or_default();
+    !previous.click_only
+        && previous.form.is_none()
+        && previous.download.is_none()
+        && navigates(href)
+        && !index.interactive.contains(href)
+        && previous.target == safe_text(href).replace(['\n', '\t'], "")
+        && ElementRef::wrap(node).is_some_and(|e| {
+            e.value().attr("download").is_none()
+                && action_label_for(e).is_none()
+                && !has_named_child(e)
+        })
+        && !in_link_list(node, href)
+}
+
+/// An unnamed icon link (a site logo beside a result) whose text link to the same address is
+/// close by in the document. The text link is the one worth numbering.
+pub(super) fn is_icon_twin(index: &Index, node: NodeRef<'_, Node>) -> bool {
+    let Some(element) = ElementRef::wrap(node) else {
+        return false;
+    };
+    let href = element.value().attr("href").unwrap_or_default();
+    if !navigates(href)
+        || index.interactive.contains(href)
+        || action_label_for(element).is_some()
+        || !crate::html_tree::text(element).trim().is_empty()
+        || has_named_child(element)
+    {
+        return false;
+    }
+    let near = |parent: &NodeRef<'_, Node>| {
+        parent
+            .value()
+            .as_element()
+            .is_some_and(|e| !matches!(e.name(), "body" | "html"))
+    };
+    node.ancestors().take(2).take_while(near).any(|parent| {
+        parent
+            .descendants()
+            .take(64)
+            .filter_map(ElementRef::wrap)
+            .any(|e| {
+                e.value().name() == "a"
+                    && e.id() != node.id()
+                    && e.value().attr("href") == Some(href)
+                    && !crate::html_tree::text(e).trim().is_empty()
+            })
+    })
 }

@@ -5,6 +5,85 @@ use super::*;
 /// Longest text one pseudo-element adds.
 const MAX_GENERATED: usize = 200;
 
+/// The number of a list item; `last` remembers the one numbered before.
+pub(super) fn item_number(item: ElementRef<'_>, last: &mut Option<(ego_tree::NodeId, i32)>) -> i32 {
+    let value = |el: ElementRef<'_>, name: &str| {
+        el.value()
+            .attr(name)
+            .and_then(|text| text.trim().parse::<i32>().ok())
+    };
+    let list = item.parent().and_then(ElementRef::wrap);
+    let reversed = list.is_some_and(|list| list.value().attr("reversed").is_some());
+    let step = if reversed { -1 } else { 1 };
+    let items = |list: ElementRef<'_>| {
+        list.children()
+            .filter_map(ElementRef::wrap)
+            .filter(|el| el.value().name() == "li")
+            .count() as i32
+    };
+    let mut steps = 0i32;
+    let mut current = item;
+    let number = loop {
+        if let Some(number) = value(current, "value") {
+            break number;
+        }
+        // Items are mostly laid out in order, so the one before is known.
+        if let Some((_, number)) = last.filter(|(id, _)| *id == current.id()) {
+            break number;
+        }
+        let Some(previous) = current
+            .prev_siblings()
+            .filter_map(ElementRef::wrap)
+            .find(|el| el.value().name() == "li")
+        else {
+            break list.map_or(1, |list| {
+                value(list, "start").unwrap_or(if reversed { items(list) } else { 1 })
+            });
+        };
+        current = previous;
+        steps += 1;
+    };
+    let number = number.saturating_add(steps.saturating_mul(step));
+    *last = Some((item.id(), number));
+    number
+}
+
+/// What `::before` or `::after` adds to an element, with its style.
+pub(super) fn generated_content(
+    sheet: &scopes::Sheets,
+    element: ElementRef<'_>,
+    style: &crate::css::Style,
+    after: bool,
+) -> Option<(String, crate::css::Style)> {
+    if style.hidden
+        || style.flex
+        || style.grid
+        || matches!(
+            element.value().name(),
+            "html" | "body" | "img" | "video" | "input" | "select" | "textarea" | "br" | "hr"
+        )
+    {
+        return None;
+    }
+    let style = sheet.generated(element, style, after)?;
+    // Out of the flow these are badges, tooltips and overlays placed by the pixel.
+    if style.hidden || style.invisible || style.positioned_outside_flow || style.height == Some(0) {
+        return None;
+    }
+    let text = crate::css::content_text(style.content.as_deref()?, element)?;
+    // Icon fonts keep their pictures in the private use areas.
+    let private = |c: char| matches!(c, '\u{e000}'..='\u{f8ff}' | '\u{f0000}'..='\u{10ffff}');
+    if text.contains(private) {
+        return None;
+    }
+    let text: String = safe_text(&text).chars().take(MAX_GENERATED).collect();
+    // A mark alone in an empty element is a drawing: a caret, a close button, a star.
+    if !text.contains(char::is_alphanumeric) && crate::html_tree::text(element).trim().is_empty() {
+        return None;
+    }
+    (!text.is_empty()).then_some((text, style))
+}
+
 impl Layout {
     #[inline(never)]
     pub(super) fn paint_text(
@@ -54,7 +133,7 @@ impl Layout {
     ) -> Result<()> {
         let number = match style.list_style {
             crate::css::ListStyle::Bullet => 0,
-            _ => self.item_number(item),
+            _ => item_number(item, &mut self.last_item),
         };
         let marker = style.list_style.marker(number);
         self.normal(&marker)?;
@@ -74,47 +153,6 @@ impl Layout {
         }
         Ok(())
     }
-    fn item_number(&mut self, item: ElementRef<'_>) -> i32 {
-        let value = |el: ElementRef<'_>, name: &str| {
-            el.value()
-                .attr(name)
-                .and_then(|text| text.trim().parse::<i32>().ok())
-        };
-        let list = item.parent().and_then(ElementRef::wrap);
-        let reversed = list.is_some_and(|list| list.value().attr("reversed").is_some());
-        let step = if reversed { -1 } else { 1 };
-        let items = |list: ElementRef<'_>| {
-            list.children()
-                .filter_map(ElementRef::wrap)
-                .filter(|el| el.value().name() == "li")
-                .count() as i32
-        };
-        let mut steps = 0i32;
-        let mut current = item;
-        let number = loop {
-            if let Some(number) = value(current, "value") {
-                break number;
-            }
-            // Items are mostly laid out in order, so the one before is known.
-            if let Some((_, number)) = self.last_item.filter(|(id, _)| *id == current.id()) {
-                break number;
-            }
-            let Some(previous) = current
-                .prev_siblings()
-                .filter_map(ElementRef::wrap)
-                .find(|el| el.value().name() == "li")
-            else {
-                break list.map_or(1, |list| {
-                    value(list, "start").unwrap_or(if reversed { items(list) } else { 1 })
-                });
-            };
-            current = previous;
-            steps += 1;
-        };
-        let number = number.saturating_add(steps.saturating_mul(step));
-        self.last_item = Some((item.id(), number));
-        number
-    }
     /// The text of `::before` or `::after` with its style, if it says something here.
     pub(super) fn generated(
         &self,
@@ -122,40 +160,10 @@ impl Layout {
         style: &crate::css::Style,
         after: bool,
     ) -> Option<(String, crate::css::Style)> {
-        if self.page.reader
-            || style.hidden
-            || style.flex
-            || style.grid
-            || matches!(
-                element.value().name(),
-                "html" | "body" | "img" | "video" | "input" | "select" | "textarea" | "br" | "hr"
-            )
-        {
+        if self.page.reader {
             return None;
         }
-        let style = self.sheet.generated(element, style, after)?;
-        // Out of the flow these are badges, tooltips and overlays placed by the pixel.
-        if style.hidden
-            || style.invisible
-            || style.positioned_outside_flow
-            || style.height == Some(0)
-        {
-            return None;
-        }
-        let text = crate::css::content_text(style.content.as_deref()?, element)?;
-        // Icon fonts keep their pictures in the private use areas.
-        let private = |c: char| matches!(c, '\u{e000}'..='\u{f8ff}' | '\u{f0000}'..='\u{10ffff}');
-        if text.contains(private) {
-            return None;
-        }
-        let text: String = safe_text(&text).chars().take(MAX_GENERATED).collect();
-        // A mark alone in an empty element is a drawing: a caret, a close button, a star.
-        if !text.contains(char::is_alphanumeric)
-            && crate::html_tree::text(element).trim().is_empty()
-        {
-            return None;
-        }
-        (!text.is_empty()).then_some((text, style))
+        generated_content(&self.sheet, element, style, after)
     }
     #[inline(never)]
     pub(super) fn paint_generated(

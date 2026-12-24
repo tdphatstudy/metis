@@ -71,6 +71,8 @@ pub struct ParsedDocument {
     pub(super) live: bool,
     /// Something in it may be a dialog.
     pub(super) dialog: bool,
+    /// Lay it out as a tree of boxes.
+    pub new_layout: bool,
     /// See `Layout::pictures`.
     pub pictures: Option<std::rc::Rc<Pictures>>,
     pub(super) bytes: usize,
@@ -106,6 +108,7 @@ impl ParsedDocument {
             document,
             has_scopes: false,
             live: false,
+            new_layout: false,
             pictures: None,
             dialog: text.contains("dialog"),
             // Limit both markup size and expansion from many small elements.
@@ -365,7 +368,19 @@ pub fn render_parsed_view(
 ) -> Result<Page> {
     let width = viewport.columns;
     let document = &parsed.document;
-    let survey = survey(parsed, viewport, sources, document_url, headers)?;
+    let mut survey = survey(parsed, viewport, sources, document_url, headers)?;
+    // The reading view still comes from the first layout.
+    if parsed.new_layout && !reader {
+        let tree = flow::Document {
+            html: document,
+            sheet: &survey.sheet,
+            policy: &survey.policy,
+            links: &parsed.link_index,
+            pictures: parsed.pictures.clone(),
+            live: parsed.live,
+        };
+        return flow::render(tree, std::mem::take(&mut survey.page), width);
+    }
     let mut layout = Layout {
         page: survey.page,
         line: String::new(),

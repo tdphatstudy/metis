@@ -620,6 +620,7 @@ impl Document {
             parsed.detach_runtime();
         }
         parsed.pictures.clone_from(&self.pictures);
+        parsed.new_layout = self.request.new_layout;
         let mut page = engine::render_parsed_view(
             &parsed,
             metis_engine::Viewport::new(width, self.request.rows),

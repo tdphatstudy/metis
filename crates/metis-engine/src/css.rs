@@ -65,6 +65,10 @@ pub struct Style {
     /// `grid-area: name` of a grid item.
     pub grid_area: Option<String>,
     pub flex: bool,
+    /// A flex container whose direction is a column; `flex` is then false.
+    pub flex_column: bool,
+    /// `display: contents`: no box of its own, the children take its place.
+    pub contents: bool,
     pub flex_grow: f32,
     /// `None` is the CSS initial value of 1.
     pub flex_shrink: Option<f32>,

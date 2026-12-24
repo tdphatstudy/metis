@@ -1,0 +1,216 @@
+use super::super::{render_parsed, Page, ParsedDocument, Pictures};
+
+fn lay(html: &str, width: usize) -> Page {
+    lay_with(html, width, None)
+}
+
+fn lay_with(html: &str, width: usize, pictures: Option<Pictures>) -> Page {
+    let mut parsed =
+        ParsedDocument::parse(html.as_bytes(), crate::limits::ResourceMode::Standard).unwrap();
+    parsed.new_layout = true;
+    parsed.pictures = pictures.map(std::rc::Rc::new);
+    let none = Default::default();
+    let sources = crate::css_import::Sources {
+        raw: &none,
+        expanded: &none,
+    };
+    let page = render_parsed(&parsed, width, sources, "https://metis.invalid/", &[]).unwrap();
+    page.validate().unwrap();
+    page
+}
+
+fn rows(html: &str, width: usize) -> Vec<String> {
+    lay(html, width).lines
+}
+
+#[test]
+fn blocks_stack_and_inline_text_flows_between_them() {
+    assert_eq!(
+        rows(
+            "<style>body{margin:0}</style><div>one <b>two</b><div>three</div>four</div>",
+            40
+        ),
+        ["one two", "three", "four"]
+    );
+    assert_eq!(
+        rows("<body><span>Sign in</span> <span>Sign up</span>", 40),
+        ["Sign in Sign up"]
+    );
+}
+
+#[test]
+fn flex_rows_and_grids_put_boxes_side_by_side() {
+    assert_eq!(
+        rows(
+            "<style>body{margin:0}.r{display:flex;justify-content:space-between}</style>\
+              <div class=r><span>Home</span><span>About</span></div>",
+            20
+        ),
+        ["Home           About"]
+    );
+    assert_eq!(
+        rows("<style>body{margin:0}.g{display:grid;grid-template-columns:10ch 1fr;column-gap:2ch}</style>\
+              <div class=g><div>Name</div><div>Metis</div><div>Kind</div><div>browser</div></div>", 40),
+        ["Name        Metis", "Kind        browser"]
+    );
+}
+
+#[test]
+fn a_named_grid_area_places_its_item() {
+    let page = rows(
+        "<style>body{margin:0}.g{display:grid;grid-template-columns:8ch 8ch;\
+         grid-template-areas:'side main'}.m{grid-area:main}.s{grid-area:side}</style>\
+         <div class=g><div class=m>Main</div><div class=s>Side</div></div>",
+        40,
+    );
+    assert_eq!(page, ["Side    Main"]);
+}
+
+#[test]
+fn a_float_keeps_its_side_and_the_text_wraps_beside_it() {
+    let page = rows(
+        "<style>body{margin:0}.f{float:right;width:6ch}</style>\
+         <div class=f>Box</div><p style='margin:0'>one two three four five six</p>",
+        20,
+    );
+    assert_eq!(page[0], "one two three Box");
+    assert!(page[1].starts_with("four"), "{page:?}");
+}
+
+#[test]
+fn links_are_numbered_in_order_and_stand_where_their_text_does() {
+    let page = lay(
+        "<body><ul><li><a href=/a>Alpha</a></li><li><a href=/b><div>Beta</div></a></li></ul>\
+         <p><a href=/c><img src=/c.png></a></p>",
+        40,
+    );
+    let text = page.text();
+    assert!(text.contains("• [1]Alpha"), "{text}");
+    assert!(text.contains("[2]Beta"), "{text}");
+    for (index, link) in page.links.iter().enumerate() {
+        assert!(
+            page.lines[link.line].contains(&format!("[{}]", index + 1)),
+            "{index}: {text}"
+        );
+    }
+    assert_eq!(page.links.len(), 3, "{text}");
+}
+
+#[test]
+fn a_table_lines_its_columns_up() {
+    let page = rows(
+        "<style>body{margin:0}</style><table><tr><th>Item</th><th>Price</th></tr>\
+         <tr><td>Apple</td><td>1</td></tr><tr><td colspan=2>Total of all</td></tr></table>",
+        40,
+    );
+    assert_eq!(page.len(), 3, "{page:?}");
+    // The spanning cell widens the columns; they still line up.
+    assert_eq!(page[0].find("Price"), page[1].find('1'), "{page:?}");
+    assert!(page[0].starts_with("Item") && page[1].starts_with("Apple"));
+    assert_eq!(page[2], "Total of all");
+}
+
+#[test]
+fn a_row_too_narrow_to_read_wraps_instead() {
+    let prose = "The quick brown fox jumps over the lazy dog again and again. ".repeat(3);
+    let html = format!(
+        "<style>body{{margin:0}}.r{{display:flex}}.a{{width:90%}}</style>\
+         <div class=r><div class=a>{prose}</div><div class=b>{prose}</div></div>"
+    );
+    let page = rows(&html, 40);
+    assert!(
+        page.iter().filter(|line| line.len() > 20).count() > 4,
+        "{page:#?}"
+    );
+}
+
+#[test]
+fn a_picture_keeps_its_cells_and_is_listed_there() {
+    let pictures = [("/logo.png".to_owned(), (100, 100))].into_iter().collect();
+    let page = lay_with(
+        "<style>body{margin:0}.r{display:flex;column-gap:1ch}</style>\
+         <div class=r><img src=/logo.png alt=Logo><span>Company</span></div>",
+        40,
+        Some(pictures),
+    );
+    let image = &page.images[0];
+    assert_eq!((image.line, image.column), (0, 0));
+    assert!(image.width >= 5 && image.height >= 3, "{image:?}");
+    assert!(
+        page.lines[0].starts_with("Logo") && page.lines[0].contains("Company"),
+        "{:?}",
+        page.lines
+    );
+}
+
+#[test]
+fn backgrounds_borders_headings_and_main_are_reported() {
+    let page = lay(
+        "<style>body{margin:0}.c{background:#ff0000;border:1px solid #000}</style>\
+         <nav>Menu</nav><main><h1>Title</h1><div class=c>Card</div></main>",
+        30,
+    );
+    assert_eq!(page.backgrounds.len(), 1);
+    assert_eq!(page.borders.len(), 1);
+    let main = page.main.unwrap();
+    assert_eq!(page.headings.len(), 1);
+    assert_eq!(page.lines[page.headings[0]].trim(), "Title");
+    assert!(main <= page.headings[0] && main > 0);
+}
+
+#[test]
+fn deep_and_huge_documents_are_refused_or_bounded() {
+    let deep = format!("<body>{}x", "<div>".repeat(400));
+    let parsed = {
+        let mut parsed =
+            ParsedDocument::parse(deep.as_bytes(), crate::limits::ResourceMode::Standard).unwrap();
+        parsed.new_layout = true;
+        parsed
+    };
+    let none = Default::default();
+    let sources = crate::css_import::Sources {
+        raw: &none,
+        expanded: &none,
+    };
+    let error = render_parsed(&parsed, 80, sources, "https://metis.invalid/", &[]).unwrap_err();
+    assert!(error.to_string().contains("complexity"), "{error}");
+    // A negative or enormous value in a style must not move text off the page.
+    let page = lay(
+        "<div style='margin-left:999999px;width:calc(100% - 999999px)'>still here</div>",
+        30,
+    );
+    assert!(page.text().contains("still"), "{:?}", page.lines);
+}
+
+#[test]
+fn a_colour_that_cannot_be_read_does_not_break_the_page() {
+    let page = lay(
+        "<style>div{border:1px solid color-mix(in lab, light-dark(#000, #fff) 10%, #abc)}</style>\
+         <div>framed</div>",
+        30,
+    );
+    assert_eq!(page.borders.len(), 1);
+    let color = page.borders[0].sides[0].color.as_deref();
+    assert!(
+        color.is_none_or(|c| crate::colors::rgb(c).is_some()),
+        "{color:?}"
+    );
+}
+
+#[test]
+fn boxes_that_clear_start_below_the_whole_box_before_them() {
+    // A list of entries, each with a floated vote column beside two rows of text.
+    let entry = "<li><div class=v>12</div><div><p>title</p><p>byline</p></div></li>";
+    let html = format!(
+        "<style>body,ul,p{{margin:0;padding:0}}ul{{list-style:none}}li{{clear:both}}\
+         .v{{float:left;width:6ch}}</style><ul>{entry}{entry}</ul>"
+    );
+    assert_eq!(
+        rows(&html, 40),
+        ["12    title", "byline", "12    title", "byline"]
+    );
+    let clearfix = "<style>body,p{margin:0}.row::after{content:'';display:table;clear:both}\
+         .v{float:left;width:6ch}</style>\
+         <div class=row><div class=v>a<br>b<br>c</div>one</div><p>two</p>";
+    assert_eq!(rows(clearfix, 40), ["a     one", "b", "c", "two"]);
+}

@@ -22,6 +22,7 @@ fn cached() -> Cached {
             navigation_timing: None,
             storage: Default::default(),
             limits: Default::default(),
+            new_layout: false,
         },
         url: "https://document.invalid/dir/page?old=1#start".into(),
         warnings: vec![],

@@ -781,70 +781,19 @@ impl Layout {
         style: &crate::css::Style,
         room: Option<usize>,
     ) -> Option<(usize, usize)> {
-        const MOST_ROWS: f32 = 20.0;
-        /// Sides from this many tenths of pixels on get rows enough to be recognised.
-        const SMALL: f32 = 2.4;
-        let natural = match self.pictures.as_ref()?.get(source) {
-            Some((0, _) | (_, 0)) => return None,
-            Some(&(w, h)) => Some((w as f32 / 10.0, h as f32 / 10.0)),
-            None => None,
-        };
-        let size = &style.picture;
-        let resolve = |length: crate::css::Length| match length {
-            crate::css::Length::Cells(n) => Some(n as f32),
-            other => room.map(|room| other.resolve(room) as f32),
-        };
-        let wide = size.width.flatten().and_then(resolve).filter(|n| *n > 0.0);
-        let high = size.height.flatten().and_then(|length| match length {
-            crate::css::Length::Cells(n) if n > 0 => Some(n as f32),
-            _ => None,
-        });
-        // The file itself knows best once it is here; until then what the page declares.
-        let ratio = natural.map(|(w, h)| w / h).or(size.ratio);
-        let (mut width, mut height) = match (wide, high, ratio, natural) {
-            (Some(w), Some(h), Some(r), _) => (w.min(h * r), h.min(w / r)),
-            (Some(w), Some(h), None, _) => (w, h),
-            (Some(w), None, Some(r), _) => (w, w / r),
-            (None, Some(h), Some(r), _) => (h * r, h),
-            (None, None, _, Some(natural)) => natural,
-            _ => return None,
-        };
-        let room = room.unwrap_or(self.page_width) as f32;
-        let limit = |value: Option<f32>, now: f32| value.map_or(1.0, |max| (max / now).min(1.0));
-        let scale = limit(
-            style.max_width.and_then(resolve).filter(|n| *n > 0.0),
-            width,
+        picture_cells(
+            self.pictures.as_deref()?,
+            source,
+            style,
+            room,
+            self.page_width,
         )
-        .min(limit(
-            size.max_height.and_then(resolve).filter(|n| *n > 0.0),
-            height,
-        ));
-        (width, height) = (width * scale, height * scale);
-        if height < SMALL || width < 2.0 {
-            return None;
-        }
-        // A cell is twice as tall as it is wide.
-        let mut rows = height / 2.0;
-        if rows < 3.0 {
-            (width, rows) = (width * 3.0 / rows, 3.0);
-        }
-        let shrink = (room / width).min(MOST_ROWS / rows).min(1.0);
-        let (columns, rows) = (width * shrink, rows * shrink);
-        (columns >= 2.0 && room >= 2.0)
-            .then(|| (columns.round() as usize, (rows.round() as usize).max(1)))
     }
     /// Whether only the file can tell how large a picture is.
     pub(super) fn unmeasured(&self, source: &str, style: &crate::css::Style) -> bool {
-        // A share of a box says nothing about the other side.
-        let given = |side: Option<Option<crate::css::Length>>| {
-            matches!(side.flatten(), Some(crate::css::Length::Cells(_)))
-        };
-        let (wide, high) = (given(style.picture.width), given(style.picture.height));
         self.pictures
-            .as_ref()
-            .is_some_and(|known| !known.contains_key(source))
-            && !(wide && high)
-            && !((wide || high) && style.picture.ratio.is_some())
+            .as_deref()
+            .is_some_and(|known| unmeasured(known, source, style))
     }
     /// Reserve the cells of a picture. Its description stands there until it is drawn.
     #[inline(never)]
@@ -972,6 +921,80 @@ impl Layout {
         self.picture_box(&source, style, Some(room))
             .map(|(columns, _)| columns)
     }
+}
+
+/// The columns and rows of a picture, from what the page declares and the file says. `room` is
+/// the width of the line it stands in, `page` the terminal's.
+pub(super) fn picture_cells(
+    pictures: &Pictures,
+    source: &str,
+    style: &crate::css::Style,
+    room: Option<usize>,
+    page: usize,
+) -> Option<(usize, usize)> {
+    const MOST_ROWS: f32 = 20.0;
+    /// Sides from this many tenths of pixels on get rows enough to be recognised.
+    const SMALL: f32 = 2.4;
+    let natural = match pictures.get(source) {
+        Some((0, _) | (_, 0)) => return None,
+        Some(&(w, h)) => Some((w as f32 / 10.0, h as f32 / 10.0)),
+        None => None,
+    };
+    let size = &style.picture;
+    let resolve = |length: crate::css::Length| match length {
+        crate::css::Length::Cells(n) => Some(n as f32),
+        other => room.map(|room| other.resolve(room) as f32),
+    };
+    let wide = size.width.flatten().and_then(resolve).filter(|n| *n > 0.0);
+    let high = size.height.flatten().and_then(|length| match length {
+        crate::css::Length::Cells(n) if n > 0 => Some(n as f32),
+        _ => None,
+    });
+    // The file itself knows best once it is here; until then what the page declares.
+    let ratio = natural.map(|(w, h)| w / h).or(size.ratio);
+    let (mut width, mut height) = match (wide, high, ratio, natural) {
+        (Some(w), Some(h), Some(r), _) => (w.min(h * r), h.min(w / r)),
+        (Some(w), Some(h), None, _) => (w, h),
+        (Some(w), None, Some(r), _) => (w, w / r),
+        (None, Some(h), Some(r), _) => (h * r, h),
+        (None, None, _, Some(natural)) => natural,
+        _ => return None,
+    };
+    let room = room.unwrap_or(page) as f32;
+    let limit = |value: Option<f32>, now: f32| value.map_or(1.0, |max| (max / now).min(1.0));
+    let scale = limit(
+        style.max_width.and_then(resolve).filter(|n| *n > 0.0),
+        width,
+    )
+    .min(limit(
+        size.max_height.and_then(resolve).filter(|n| *n > 0.0),
+        height,
+    ));
+    (width, height) = (width * scale, height * scale);
+    if height < SMALL || width < 2.0 {
+        return None;
+    }
+    // A cell is twice as tall as it is wide.
+    let mut rows = height / 2.0;
+    if rows < 3.0 {
+        (width, rows) = (width * 3.0 / rows, 3.0);
+    }
+    let shrink = (room / width).min(MOST_ROWS / rows).min(1.0);
+    let (columns, rows) = (width * shrink, rows * shrink);
+    (columns >= 2.0 && room >= 2.0)
+        .then(|| (columns.round() as usize, (rows.round() as usize).max(1)))
+}
+
+/// Nothing says how large the picture is: the box waits for the file.
+pub(super) fn unmeasured(known: &Pictures, source: &str, style: &crate::css::Style) -> bool {
+    // A share of a box says nothing about the other side.
+    let given = |side: Option<Option<crate::css::Length>>| {
+        matches!(side.flatten(), Some(crate::css::Length::Cells(_)))
+    };
+    let (wide, high) = (given(style.picture.width), given(style.picture.height));
+    !known.contains_key(source)
+        && !(wide && high)
+        && !((wide || high) && style.picture.ratio.is_some())
 }
 
 /// The address of an image: its own, or the one a lazy loader will put there later.
