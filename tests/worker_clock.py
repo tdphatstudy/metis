@@ -96,6 +96,8 @@ with spawn() as worker:
             assert receive(worker)['error'], changes.keys()
         send(worker, 10, dict(command='restore_parked', keep_current=False, local={'x': 'a' * 262145}))
         assert receive(worker)['error'], 'accepted oversized storage snapshot'
+        send(worker, 10, dict(command='restore_parked', slot=1, keep_current=False, local={}))
+        assert receive(worker)['error'], 'restored nonexistent slot'
         send(worker, 11, dict(command='restore_parked', keep_current=False, local={}))
         assert not receive(worker)['error']
         send(worker, 12, dict(command='resize', width=100))

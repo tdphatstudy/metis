@@ -6,7 +6,7 @@ The previous alpha's narrow acceptance tests did not establish the browsing expe
 
 | Stage | Next acceptance check |
 |---|---|
-| 1. Tabs and session state | Two small same-origin tabs refresh localStorage and receive coalesced storage events on resume. Exercise three independent documents, eviction, memory pressure and per-write event ordering before extending retention. |
+| 1. Tabs and session state | Three small same-origin tabs retain independent script state. A fourth evicts the least recently used paused document. Exercise memory pressure and per-write event ordering. |
 | 2. Script-driven navigation | Reproduce the missing content after YouTube Enter with a local fixture. Require the watch element and successful Back through normal activation. Keep direct navigation results separate. |
 | 3. Forms and site APIs | Exercise real sign-in on a controlled site, multipart file selection with explicit consent, IndexedDB transactions and WebSocket disconnects. Preserve broker policy and sandbox isolation. |
 | 4. Terminal reading and input | Verify mixed-direction text, IME input, narrow layouts, long history and keyboard-only navigation over SSH and the serial console. |

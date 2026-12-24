@@ -621,6 +621,8 @@ fn validate_worker_request(
 }
 /// Keep the sandbox's existing lifetime CPU and address-space limits. Large sites,
 /// opaque origins and reduced worker budgets always get a fresh process.
+pub(crate) const PAUSED_LIMIT: usize = 2;
+
 fn can_park(request: &RenderRequest) -> bool {
     request.limits.mode == crate::limits::ResourceMode::Standard
         && request.limits.worker_memory_mb >= crate::limits::Limits::default().worker_memory_mb
@@ -657,7 +659,7 @@ pub fn run(memory_mb: usize, mode: crate::limits::ResourceMode) -> Result<()> {
     let mut input = BufReader::new(io::stdin().lock());
     let mut output = io::stdout().lock();
     let mut document: Option<Document> = None;
-    let mut parked: Option<Document> = None;
+    let mut parked: Vec<Document> = Vec::new();
     while let Some(frame) = protocol::frame(&mut input, protocol::request_limit(mode))? {
         let envelope: Envelope = serde_json::from_slice(&frame)?;
         // The envelope owns its decoded strings. Release the potentially
@@ -672,7 +674,7 @@ pub fn run(memory_mb: usize, mode: crate::limits::ResourceMode) -> Result<()> {
             Command::SetSuspended { .. }
                 | Command::Park
                 | Command::RestoreParked { .. }
-                | Command::ForgetParked
+                | Command::ForgetParked { .. }
         );
         let result = (|| -> Result<(Option<Page>, bool)> {
             if !clock_update && document.as_ref().is_some_and(|doc| doc.paused_at.is_some()) {
@@ -691,10 +693,14 @@ pub fn run(memory_mb: usize, mode: crate::limits::ResourceMode) -> Result<()> {
                     if doc.paused_at.is_none() || !can_park(&doc.request) {
                         bail!("Document cannot be parked");
                     }
-                    parked = document.take();
+                    if parked.len() == PAUSED_LIMIT {
+                        parked.remove(0);
+                    }
+                    parked.push(document.take().context("No document")?);
                     Ok((None, false))
                 }
                 Command::RestoreParked {
+                    slot,
                     keep_current,
                     source,
                     cleared,
@@ -703,13 +709,15 @@ pub fn run(memory_mb: usize, mode: crate::limits::ResourceMode) -> Result<()> {
                     if !crate::protocol::storable(&local) {
                         bail!("Invalid local storage snapshot");
                     }
-                    let mut restored = parked.take().context("No parked document")?;
+                    if slot >= parked.len() || (keep_current && document.is_none()) {
+                        bail!("Invalid document slot");
+                    }
+                    let mut restored = parked.remove(slot);
                     let now = Instant::now();
                     if keep_current {
-                        parked = document.take();
-                        if let Some(doc) = &mut parked {
-                            doc.set_suspended(true, now);
-                        }
+                        let mut doc = document.take().context("No document")?;
+                        doc.set_suspended(true, now);
+                        parked.push(doc);
                     }
                     if let Some(vm) = &restored.vm {
                         vm.refresh_local(&local, source.as_deref(), cleared)?;
@@ -718,13 +726,16 @@ pub fn run(memory_mb: usize, mode: crate::limits::ResourceMode) -> Result<()> {
                     document = Some(restored);
                     Ok((None, false))
                 }
-                Command::ForgetParked => {
-                    parked = None;
+                Command::ForgetParked { slot } => {
+                    if slot >= parked.len() {
+                        bail!("Invalid document slot");
+                    }
+                    parked.remove(slot);
                     Ok((None, false))
                 }
                 Command::Discover { request } => {
                     validate_worker_request(&request, mode, memory_mb)?;
-                    let other = parked.as_ref().context("No parked document")?;
+                    let other = parked.last().context("No parked document")?;
                     if document.is_some()
                         || request.javascript
                         || !request.storage.is_empty()
@@ -737,7 +748,7 @@ pub fn run(memory_mb: usize, mode: crate::limits::ResourceMode) -> Result<()> {
                 }
                 Command::Prepare { limits } => {
                     if document.is_some()
-                        || parked.is_some()
+                        || !parked.is_empty()
                         || limits.mode != mode
                         || limits.worker_memory_mb > memory_mb
                     {
@@ -784,8 +795,8 @@ pub fn run(memory_mb: usize, mode: crate::limits::ResourceMode) -> Result<()> {
                     validate_worker_request(&request, mode, memory_mb)?;
                     let width = request.width;
                     if parked
-                        .as_ref()
-                        .is_some_and(|other| !can_pair(&other.request, &request))
+                        .iter()
+                        .any(|other| !can_pair(&other.request, &request))
                     {
                         bail!("Incompatible parked document");
                     }
@@ -1002,7 +1013,7 @@ fn operation_label(command: &Command) -> &'static str {
         Command::SetSuspended { .. }
         | Command::Park
         | Command::RestoreParked { .. }
-        | Command::ForgetParked => "document clock",
+        | Command::ForgetParked { .. } => "document clock",
         Command::Discover { .. } => "document discovery",
         Command::CommitLocation { .. } => "location commit",
         Command::Image { .. } => "image",

@@ -178,6 +178,36 @@ class Continuity(unittest.TestCase):
         s.wait_for('change 2 value second null')
         self.assertEqual(self.server.gets, ['/shared-a', '/shared-b'])
 
+    def test_three_realms_and_eviction(self):
+        s = self.open('/a')
+        for name in 'abc':
+            if name != 'a':
+                s.send(b'\x14')
+                s.wait_for('Welcome to Metis')
+                s.send((self.base + '/' + name + '\r').encode())
+            s.wait_for(f'/{name} started 1 clicks 0')
+            s.send(b'\r')
+            s.wait_for(f'/{name} started 1 clicks 1')
+        for name in 'bac':
+            s.send(b'\x1b' + str('abc'.index(name) + 1).encode())
+            s.wait_loaded(self.base + '/' + name)
+            s.send(b'\r')
+            s.wait_for(f'/{name} started 1 clicks 2')
+        # B was least recently used. Only its realm should need a restart.
+        s.send(b'\x14')
+        s.wait_for('Welcome to Metis')
+        s.send((self.base + '/d\r').encode())
+        s.wait_for('/d started 1 clicks 0')
+        s.send(b'\x1b1')
+        s.wait_loaded(self.base + '/a')
+        s.send(b'\r')
+        s.wait_for('/a started 1 clicks 3')
+        s.send(b'\x1b2')
+        s.wait_loaded(self.base + '/b')
+        s.send(b'\r')
+        s.wait_for('/b started 2 clicks 1')
+        self.assertEqual(self.server.gets, ['/a', '/b', '/c', '/d'])
+
     def test_two_drafts(self):
         s = self.open('/edit')
         s.wait_for('Write here')

@@ -168,9 +168,11 @@ impl Broker {
         match saved {
             Ok(true) => {
                 if !changes.local.is_empty() {
-                    let cleared = changes.local.cleared
-                        || self.storage_writer.as_ref().is_some_and(|(_, c)| *c);
-                    self.storage_writer = Some((address.to_owned(), cleared));
+                    for tab in &mut self.parked {
+                        let cleared =
+                            changes.local.cleared || tab.writer.as_ref().is_some_and(|(_, c)| *c);
+                        tab.writer = Some((address.to_owned(), cleared));
+                    }
                 }
                 Vec::new()
             }

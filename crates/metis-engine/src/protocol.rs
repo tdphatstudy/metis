@@ -608,17 +608,21 @@ pub enum Command<R = Box<RenderRequest>, S = String> {
     SetSuspended {
         suspended: bool,
     },
-    /// Move the paused document into the worker's single spare slot.
+    /// Move the paused document into the worker's bounded list of suspended documents.
     Park,
     /// Resume the spare document and optionally pause the current one in its place.
     RestoreParked {
+        #[serde(default)]
+        slot: usize,
         keep_current: bool,
         source: Option<String>,
         #[serde(default)]
         cleared: bool,
         local: BTreeMap<String, String>,
     },
-    ForgetParked,
+    ForgetParked {
+        slot: usize,
+    },
     /// Static discovery while the spare slot is occupied. No active document is installed.
     Discover {
         request: R,

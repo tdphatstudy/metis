@@ -148,13 +148,21 @@ fn append_document_policies(known: &mut Vec<String>, additional: &[String]) -> R
     Ok(())
 }
 type CachedImage = (Arc<Vec<u8>>, String);
+struct PausedTab {
+    key: (u64, u64),
+    writer: Option<(String, bool)>,
+}
+impl PausedTab {
+    fn new(key: (u64, u64)) -> Self {
+        Self { key, writer: None }
+    }
+}
 pub struct Broker {
     cookies: Arc<crate::cookies::Jar>,
     db: Connection,
     active: Option<((u64, u64), crate::worker::Worker)>,
-    /// The other paused document inside the active worker, never a second process.
-    storage_writer: Option<(String, bool)>,
-    parked: Option<(u64, u64)>,
+    /// Same order as the suspended documents in the single active worker.
+    parked: Vec<PausedTab>,
     cache: std::collections::BTreeMap<(u64, u64), Cached>,
     key: (u64, u64),
     limits: crate::limits::Limits,
@@ -213,8 +221,7 @@ impl Broker {
             cookies: Arc::new(crate::cookies::Jar::new(store)),
             db,
             active: None,
-            storage_writer: None,
-            parked: None,
+            parked: Vec::new(),
             cache: Default::default(),
             key: (0, 0),
             limits,
@@ -261,9 +268,9 @@ impl Broker {
     /// Return the restored generation and width when storage listeners need a tick.
     pub fn resume_tab(&mut self, tab: u64) -> Option<(u64, usize)> {
         self.recovery = None;
-        let resume = self.parked.filter(|other| other.0 == tab);
-        let snapshot = resume.and_then(|other| {
-            let cached = self.cache.get(&other)?;
+        let resume = self.parked.iter().position(|other| other.key.0 == tab);
+        let snapshot = resume.and_then(|slot| {
+            let cached = self.cache.get(&self.parked[slot].key)?;
             if !crate::csp::Policy::new(&cached.url, &cached.request.csp).keeps_origin() {
                 return None;
             }
@@ -274,13 +281,14 @@ impl Broker {
             )
         });
         let (key, worker) = self.active.as_mut()?;
-        if let Some(other) = resume {
+        if let Some(slot) = resume {
+            let other = self.parked[slot].key;
             let Some(local) = snapshot else {
                 self.suspend();
                 return None;
             };
-            let (source, cleared) = self
-                .storage_writer
+            let (source, cleared) = self.parked[slot]
+                .writer
                 .take()
                 .map_or((None, false), |(url, clear)| (Some(url), clear));
             let source = source.filter(|url| {
@@ -296,6 +304,7 @@ impl Broker {
             self.transfers.abandon();
             if worker
                 .request(crate::protocol::Command::RestoreParked {
+                    slot,
                     keep_current,
                     source,
                     cleared,
@@ -305,7 +314,10 @@ impl Broker {
             {
                 self.suspend();
             } else {
-                self.parked = keep_current.then_some(*key);
+                self.parked.remove(slot);
+                if keep_current {
+                    self.parked.push(PausedTab::new(*key));
+                }
                 *key = other;
                 if notify {
                     return Some((other.1, self.cache.get(&other)?.request.width));
@@ -327,7 +339,7 @@ impl Broker {
         self.recovery = None;
         self.transfers.abandon();
         self.active = None;
-        self.parked = None;
+        self.parked.clear();
     }
     pub fn close(&mut self, id: u64) {
         self.chains.remove(&id);
@@ -336,11 +348,11 @@ impl Broker {
         self.site_data.close_tab(id);
         if self.active.as_ref().is_some_and(|(key, _)| key.0 == id) {
             self.suspend();
-        } else if self.parked.is_some_and(|key| key.0 == id) {
-            self.parked = None;
+        } else if let Some(slot) = self.parked.iter().position(|p| p.key.0 == id) {
+            self.parked.remove(slot);
             if let Some((_, worker)) = &mut self.active {
                 if worker
-                    .request(crate::protocol::Command::ForgetParked)
+                    .request(crate::protocol::Command::ForgetParked { slot })
                     .is_err()
                 {
                     self.suspend();

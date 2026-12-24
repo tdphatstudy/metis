@@ -96,6 +96,16 @@ impl Broker {
         // Only a successful navigation may replace a live document. Discovery
         // stays in the same sandbox when it holds a compatible paused tab.
         let mut paired = self.park_for(&request);
+        let mut retained = if let Some((key, _)) = &paired {
+            let mut tabs = std::mem::take(&mut self.parked);
+            if tabs.len() == crate::worker::PAUSED_LIMIT {
+                tabs.remove(0);
+            }
+            tabs.push(PausedTab::new(*key));
+            tabs
+        } else {
+            Vec::new()
+        };
         self.suspend();
         let mut page = match &mut paired {
             Some((_, worker)) => worker.discover(&request)?,
@@ -172,7 +182,7 @@ impl Broker {
             &mut warnings,
             total,
         );
-        let mut parked = paired.as_ref().map(|(key, _)| *key);
+
         let mut worker = match paired.map(|(_, worker)| worker).or_else(|| {
             prewarm
                 .and_then(|thread| thread.join().ok())
@@ -232,9 +242,13 @@ impl Broker {
         }
         // Imported CSS and script bodies, and policies found during discovery,
         // can change eligibility. Recheck before sending storage or running scripts.
-        if parked.is_some_and(|key| !crate::worker::can_pair(&self.cache[&key].request, &request)) {
+        if retained.iter().any(|tab| {
+            self.cache
+                .get(&tab.key)
+                .is_none_or(|page| !crate::worker::can_pair(&page.request, &request))
+        }) {
             drop(worker);
-            parked = None;
+            retained.clear();
             worker = crate::worker::Worker::spawn(&request.limits)?;
         }
         let mut reply = match worker.render_reply(&request) {
@@ -243,7 +257,7 @@ impl Broker {
             // One more attempt in a fresh sandbox, without scripts.
             Err(error) if worker.crashed() && request.javascript => {
                 drop(worker);
-                parked = None;
+                retained.clear();
                 request.javascript = false;
                 worker = crate::worker::Worker::spawn(&request.limits)?;
                 let Ok(reply) = worker.render_reply(&request) else {
@@ -256,8 +270,7 @@ impl Broker {
         };
         // Read again from the store when this document is rebuilt.
         request.storage = Default::default();
-        self.storage_writer = None;
-        warnings.extend(self.record_storage(final_url.as_str(), &request.csp, &reply.storage));
+
         self.navigation = reply.navigation.take();
         page = reply.page.context("Missing rendered page")?;
         // Meta policies inserted by initial scripts must also constrain broker fetches.
@@ -270,7 +283,8 @@ impl Broker {
             }
         }
         self.active = Some((self.key, worker));
-        self.parked = parked;
+        self.parked = retained;
+        warnings.extend(self.record_storage(final_url.as_str(), &request.csp, &reply.storage));
         self.documents += 1;
         self.cache.retain(|(id, _), _| *id != self.key.0);
         self.images.retain(|(id, _), _| *id != self.key.0);
