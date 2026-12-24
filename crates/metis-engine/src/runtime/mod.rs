@@ -170,6 +170,8 @@ pub struct Session {
     _runtime: rquickjs::Runtime,
     deadline: Rc<Cell<Instant>>,
     pub warnings: Vec<String>,
+    /// What the page wrote to its console, bounded and safe to print.
+    pub console: Vec<String>,
     budget: Duration,
     /// Allowance for evaluating a large script chunk, the same as the first
     /// scripts of a document get.
@@ -488,6 +490,7 @@ impl Session {
             }
         }
         strip_handlers(&mut dom, &policy);
+        let mut console = Vec::new();
         let heap_limit = limits.javascript_memory_mb * 1024 * 1024;
         // QuickJS can grow its automatic GC threshold above the heap cap.
         // Re-arm collection at task boundaries for large-document profiles.
@@ -729,7 +732,7 @@ impl Session {
             // Initial zero-delay timers may queue promise/observer jobs, but
             // port messages are separate tasks driven by subsequent ticks.
             jobs::checkpoint(&ctx, &deadline).context("Initial timer microtask deadline")?;
-            Self::drain_errors(&bridge, &mut warnings)
+            Self::drain_errors(&bridge, &mut warnings, &mut console)
                 .context("Initial event diagnostic drain failed")?;
             warnings.truncate(100);
             Ok(rquickjs::Persistent::save(&ctx, bridge))
@@ -742,6 +745,7 @@ impl Session {
             _runtime: runtime,
             deadline,
             warnings,
+            console,
             budget,
             large_script_budget,
             startup_tick_budget,
@@ -758,11 +762,28 @@ impl Session {
             serializations: Cell::new(0),
         })
     }
-    fn drain_errors(bridge: &rquickjs::Object<'_>, warnings: &mut Vec<String>) -> Result<()> {
+    fn drain_errors(
+        bridge: &rquickjs::Object<'_>,
+        warnings: &mut Vec<String>,
+        console: &mut Vec<String>,
+    ) -> Result<()> {
+        let take: rquickjs::Function = bridge.get("takeConsole")?;
+        let printed: String = take.call(())?;
+        for line in printed.split_terminator('\0') {
+            if console.len() == crate::engine::CONSOLE_LINES {
+                break;
+            }
+            console.push(
+                crate::engine::safe_text(line)
+                    .replace(['\n', '\r', '\t'], " ")
+                    .chars()
+                    .take(crate::engine::CONSOLE_WIDTH)
+                    .collect(),
+            );
+        }
         let take: rquickjs::Function = bridge.get("takeErrors")?;
-        let encoded: String = take.call(())?;
-        let details: Vec<String> = serde_json::from_str(&encoded)?;
-        for detail in details {
+        let reported: String = take.call(())?;
+        for detail in reported.split_terminator('\0').map(str::to_owned) {
             if !warnings.contains(&detail) && warnings.len() < 100 {
                 warnings.push(detail);
             }
@@ -796,6 +817,8 @@ impl Session {
 
 #[cfg(test)]
 mod character_data_tests;
+#[cfg(test)]
+mod console_tests;
 #[cfg(test)]
 mod custom_element_tests;
 #[cfg(test)]

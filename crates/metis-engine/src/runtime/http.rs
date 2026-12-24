@@ -165,7 +165,7 @@ impl Session {
                     }
                 }
                 jobs::checkpoint(&ctx, &self.deadline)?;
-                Self::drain_errors(&bridge, &mut self.warnings)
+                Self::drain_errors(&bridge, &mut self.warnings, &mut self.console)
             })?;
             Self::ensure_budget(&self.deadline)?;
         }
@@ -197,7 +197,7 @@ impl Session {
             Self::ensure_budget(&self.deadline)?;
             call?;
             jobs::checkpoint(&ctx, &self.deadline)?;
-            Self::drain_errors(&bridge, &mut self.warnings)
+            Self::drain_errors(&bridge, &mut self.warnings, &mut self.console)
         })
     }
     pub fn complete_script_http(
@@ -294,7 +294,7 @@ impl Session {
             Self::ensure_budget(&self.deadline)?;
             call?;
             jobs::checkpoint(&ctx, &self.deadline)?;
-            Self::drain_errors(&bridge, &mut self.warnings)
+            Self::drain_errors(&bridge, &mut self.warnings, &mut self.console)
         });
         if completed.is_err() && heap_pressure {
             self.heap_failure.set(true);

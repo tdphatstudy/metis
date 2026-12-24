@@ -134,7 +134,15 @@ J = "G"
 metis --dump https://example.com --width 100
 ```
 
-`--dump` prints the page text and its link list, then exits. It uses the same broker and sandbox as the browser with a throwaway profile. The page's scripts run once; content fetched by later requests is not awaited.
+`--dump` prints the page text and its link list, then exits. It uses the same broker and sandbox as the browser with a throwaway profile. A page with timers or requests still pending gets up to 5 seconds to finish.
+
+Add `--trace` to see on standard error where the time went, which downloads and requests failed, script errors and what the page wrote to its console:
+
+```sh
+metis --dump --trace https://example.com
+```
+
+Those lines contain the addresses the page asked for, query strings included, so read them before pasting them anywhere. In the browser, F8 shows the page's warnings and console.
 
 ### Certificates
 

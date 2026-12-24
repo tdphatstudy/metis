@@ -2430,3 +2430,20 @@ fn labels_of_no_size_ignore_the_box_of_their_icon() {
         .text()
         .contains("Several words in here"));
 }
+
+#[test]
+fn console_output_from_the_worker_is_checked() {
+    let page = |console: Vec<String>| Page {
+        version: 1,
+        console,
+        ..Page::default()
+    };
+    assert!(page(vec!["log: fine".into()]).validate().is_ok());
+    assert!(page(vec![String::new(); CONSOLE_LINES + 1])
+        .validate()
+        .is_err());
+    assert!(page(vec!["x".repeat(CONSOLE_WIDTH + 1)])
+        .validate()
+        .is_err());
+    assert!(page(vec!["\u{1b}[2J".into()]).validate().is_err());
+}

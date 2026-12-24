@@ -17,6 +17,12 @@ pub struct Page {
     pub reader: bool,
     pub links: Vec<Link>,
     pub warnings: Vec<String>,
+    /// What the page wrote to its console, for F8 and `--trace`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub console: Vec<String>,
+    /// Milliseconds the worker spent starting the page's scripts and laying it out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timing: Option<(u32, u32)>,
     pub runs: Vec<TextRun>,
     pub resources: Vec<Resource>,
     pub url: String,
@@ -208,6 +214,14 @@ impl Page {
     }
     /// A worker is untrusted even when its JSON is syntactically valid.
     pub fn validate(&self) -> Result<()> {
+        if self.console.len() > CONSOLE_LINES
+            || self
+                .console
+                .iter()
+                .any(|line| unsafe_text(line) || line.chars().count() > CONSOLE_WIDTH)
+        {
+            bail!("Invalid console output");
+        }
         if self.main.is_some_and(|row| row >= self.lines.len()) {
             bail!("Invalid main content row");
         }

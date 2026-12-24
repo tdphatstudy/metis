@@ -71,6 +71,14 @@ impl Broker {
             response_end_ms,
         } = *text;
         let elapsed_ms = || navigation_start.elapsed().as_millis().min(120_000) as u32;
+        crate::trace::line(|| {
+            format!(
+                "document {} {} bytes after {} ms {final_url}",
+                status.as_u16(),
+                html.len(),
+                elapsed_ms()
+            )
+        });
         let html = if is_html {
             html
         } else {
@@ -119,6 +127,7 @@ impl Broker {
             Some((_, worker)) => worker.discover(&request)?,
             None => crate::render_request(&request)?,
         };
+        crate::trace::line(|| format!("discovered {} resources", page.resources.len()));
         // Standard mode only: start the script worker now and let it compile its libraries
         // while the subresources download. The discovery worker has already exited, so at
         // most one renderer is alive. Expanded mode keeps its memory peak as it was. Any
@@ -190,6 +199,7 @@ impl Broker {
             &mut warnings,
             total,
         );
+        crate::trace::line(|| format!("resources loaded, {total} bytes"));
 
         if let Some(text) = again
             .take()
@@ -269,6 +279,7 @@ impl Broker {
             retained.clear();
             worker = crate::worker::Worker::spawn(&request.limits)?;
         }
+        crate::trace::line(|| "running scripts and layout".into());
         let mut reply = match worker.render_reply(&request) {
             Ok(reply) => reply,
             // A renderer that died on a script-heavy page still owes the reader the text.
@@ -291,6 +302,10 @@ impl Broker {
 
         self.navigation = reply.navigation.take();
         page = reply.page.context("Missing rendered page")?;
+        crate::trace::line(|| {
+            let (script, layout) = page.timing.unwrap_or_default();
+            format!("page ready: scripts started in {script} ms, layout {layout} ms")
+        });
         // Meta policies inserted by initial scripts must also constrain broker fetches.
         for policy in &page.policies {
             if !request.csp.contains(policy) {

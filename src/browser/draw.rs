@@ -516,6 +516,11 @@ impl<'a> App<'a> {
             if t.page.warnings.is_empty() {
                 lines.push("No document warnings".into());
             }
+            if !t.page.console.is_empty() {
+                lines.push(String::new());
+                lines.push("Console".into());
+                lines.extend(t.page.console.iter().cloned());
+            }
             lines.join("\n")
         };
         f.render_widget(

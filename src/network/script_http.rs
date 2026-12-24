@@ -152,6 +152,8 @@ impl Broker {
             };
             self.transfers.running += 1;
             let id = request.id;
+            let label =
+                crate::trace::enabled().then(|| format!("{} {}", request.method, request.target));
             let sender = self.transfers.sender.clone();
             let started = self.admit_script_http(request).and_then(|job| {
                 let (sender, thread) = (sender.clone(), self.transfers.threads.clone());
@@ -160,6 +162,7 @@ impl Broker {
                     .spawn(move || {
                         // Every request must be answered, or its page waits forever.
                         let mode = job.mode;
+                        let asked = Instant::now();
                         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                             job.run().and_then(|result| {
                                 result.validate_for_mode(mode)?;
@@ -167,6 +170,31 @@ impl Broker {
                             })
                         }))
                         .unwrap_or_else(|_| Err(anyhow::anyhow!("Script HTTP transfer failed")));
+                        if let Some(label) = label {
+                            crate::trace::line(|| {
+                                let took = asked.elapsed().as_millis();
+                                match &result {
+                                    Ok(answer) => {
+                                        // Binary-capable answers carry their body in Base64.
+                                        let size = answer.bytes_base64.as_ref().map_or(
+                                            answer.text.len(),
+                                            |data| {
+                                                let padding =
+                                                    data.len() - data.trim_end_matches('=').len();
+                                                (data.len() / 4 * 3).saturating_sub(padding)
+                                            },
+                                        );
+                                        format!(
+                                            "request {} {size} bytes in {took} ms {label}",
+                                            answer.status
+                                        )
+                                    }
+                                    Err(error) => {
+                                        format!("request failed in {took} ms {label}: {error:#}")
+                                    }
+                                }
+                            });
+                        }
                         let result = result.unwrap_or_else(|error| failed(id, &error));
                         let _ = sender.send((realm, result));
                         drop(thread);
@@ -174,6 +202,7 @@ impl Broker {
                     .context("Cannot start a script HTTP transfer")
             });
             if let Err(error) = started {
+                crate::trace::line(|| format!("request {id} refused: {error:#}"));
                 let _ = sender.send((realm, failed(id, &error)));
             }
         }

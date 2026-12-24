@@ -133,6 +133,14 @@ oldreddit, reddit, shopee, stackoverflow, x.
 
 ## Open evidence since the alpha
 
+`--dump --trace` (tests/trace.py, console tests in `runtime/console_tests.rs`)
+first runs on 2026-12-25, Expanded mode. Causes are leads for milestone 5, not yet
+confirmed by a reduced test:
+
+- shopee.vn: blank; the page's script bundles are refused with "Script response did not grant cross-origin embedding".
+- discord.com/login: blank; the page needs more scripts than the 32 resources a document is given, and the rest report "External script unavailable or blocked".
+- x.com: now prints 103 words.
+
 The following checks cover development builds. The alpha requirements above retain their original status.
 
 ### 2026-12-25

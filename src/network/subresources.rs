@@ -123,7 +123,18 @@ pub(super) fn download_all(
                 let (resource_index, target, cross_origin) = &jobs[index];
                 let resource = &resources[*resource_index];
                 let cross_origin = *cross_origin;
+                let asked = std::time::Instant::now();
                 let (result, consumed) = fetch_resource(env, resource, target, cross_origin);
+                crate::trace::line(|| {
+                    let kind = if resource.script { "script" } else { "style" };
+                    let took = asked.elapsed().as_millis();
+                    match &result {
+                        Ok(body) => {
+                            format!("{kind} {} bytes in {took} ms {target}", body.len())
+                        }
+                        Err(error) => format!("{kind} failed in {took} ms {target}: {error:#}"),
+                    }
+                });
                 let mut outputs = outputs.lock().expect("fetch results");
                 outputs[index] = Some((result, consumed));
                 bound_completed_downloads(&mut outputs, resource_bytes);

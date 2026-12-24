@@ -279,6 +279,11 @@ struct Document {
     request: RenderRequest,
     vm: Option<runtime::Session>,
     warnings: Vec<String>,
+    /// Console output of a realm that has since been dropped.
+    console: Vec<String>,
+    last_console: usize,
+    /// How long the page's scripts took to start.
+    script_time: Duration,
     started: Instant,
     paused_at: Option<Instant>,
     // None uses the original request HTML directly.
@@ -365,6 +370,7 @@ impl Document {
         let expanded = metis_engine::css_import::prepare(&request);
         request.style_imports = Default::default();
         let mut warnings = Vec::new();
+        let script_start = Instant::now();
         let vm = if request.javascript {
             match runtime::Session::new_document_with_sources(
                 request.html.as_bytes(),
@@ -400,11 +406,15 @@ impl Document {
             // A runtime prepared for this document is of no use to one that runs no script.
             runtime::discard_prepared();
         }
+        let script_time = script_start.elapsed();
         Ok(Self {
             request,
             expanded,
             vm,
             warnings,
+            console: Vec::new(),
+            last_console: 0,
+            script_time,
             started: Instant::now(),
             paused_at: None,
             last_html: None,
@@ -433,7 +443,10 @@ impl Document {
     /// the last fully rendered input so that resizing still works.
     fn stop_script(&mut self) -> &'static str {
         // Whatever stopped it (heap or deadline), a view it was still building never comes.
-        self.script_failed |= self.vm.take().is_some();
+        if let Some(vm) = self.vm.take() {
+            self.script_failed = true;
+            self.console = vm.console;
+        }
         self.interaction = None;
         self.keep_last_html = self
             .last_html
@@ -556,6 +569,7 @@ impl Document {
             self.script_failed |= vm.take_heap_exhaustion();
             warnings.extend(vm.warnings.clone());
         }
+        let console = self.vm.as_ref().map_or(&self.console, |vm| &vm.console);
         let pending = self
             .vm
             .as_ref()
@@ -574,6 +588,7 @@ impl Document {
             && !self.script_failed
             && unchanged
             && warnings == self.last_warnings
+            && console.len() == self.last_console
             && pending == self.last_pending
         {
             return Ok(None);
@@ -622,6 +637,11 @@ impl Document {
             && parsed.cacheable_for_static_reflow();
         self.parsed = (parsed.cacheable() || static_reflow).then_some(parsed);
         self.last_html = html;
+        let console = self.vm.as_ref().map_or(&self.console, |vm| &vm.console);
+        page.console.clone_from(console);
+        self.last_console = console.len();
+        let millis = |time: Duration| time.as_millis().min(u128::from(u32::MAX)) as u32;
+        page.timing = Some((millis(self.script_time), millis(page_started.elapsed())));
         self.last_warnings = warnings.clone();
         self.last_pending = pending;
         self.last_page_cost = page_started.elapsed();

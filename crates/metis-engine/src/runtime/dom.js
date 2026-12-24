@@ -2242,7 +2242,43 @@
   globalThis.CSSStyleDeclaration=styles.CSSStyleDeclaration;
   globalThis.CSS=styles.CSS;
   globalThis.getComputedStyle=computedStyles.getComputedStyle;
-  globalThis.console=Object.freeze({log(){},warn(){},error(){},debug(){},info(){}});
+  // Page output is kept for diagnostics. Only text, numbers and an error's own
+  // description are read; no other object runs page code to be printed.
+  const consoleKept=200,consoleWidth=500,consoleText=String;
+  let consoleLines='',consoleCount=0;
+  const consoleSlice=Function.prototype.call.bind(String.prototype.slice);
+  const consoleIsError=Function.prototype.call.bind(Object.prototype.isPrototypeOf,Error.prototype);
+  const consoleValue=value=>{
+    try{
+      const type=typeof value;
+      if(type==='string')return consoleSlice(value,0,consoleWidth);
+      if(value===null || (type!=='object' && type!=='function'))return consoleText(value);
+      if(consoleIsError(value)){
+        const name=value.name,message=value.message,stack=value.stack;
+        return (typeof name==='string'?name:'Error')+': '+(typeof message==='string'?message:'')+
+          (typeof stack==='string'?' '+consoleSlice(stack,0,300):'');
+      }
+      return type==='function'?'[function]':'[object]';
+    }catch{return '[unreadable]';}
+  };
+  const writeConsole=(level,values,first=0)=>{
+    if(consoleCount>=consoleKept)return;
+    let line=level+':';
+    if(++consoleCount===consoleKept)line='Further console output omitted';
+    else for(let i=first;i<values.length && line.length<consoleWidth;i++)line+=' '+consoleValue(values[i]);
+    consoleLines+=consoleSlice(line,0,consoleWidth)+'\u0000';
+  };
+  const quiet=()=>{};
+  globalThis.console=Object.freeze({
+    log(...values){writeConsole('log',values);},info(...values){writeConsole('info',values);},
+    warn(...values){writeConsole('warn',values);},error(...values){writeConsole('error',values);},
+    debug(...values){writeConsole('debug',values);},trace(...values){writeConsole('trace',values);},
+    dir(...values){writeConsole('log',values);},dirxml(...values){writeConsole('log',values);},
+    table(...values){writeConsole('log',values);},group(...values){writeConsole('log',values);},
+    groupCollapsed(...values){writeConsole('log',values);},
+    assert(...values){if(!values[0])writeConsole('assert',values,1);},
+    groupEnd:quiet,count:quiet,countReset:quiet,time:quiet,timeEnd:quiet,timeLog:quiet,clear:quiet,
+  });
   let id=0;const timers=new PrivateMap();
   const scheduleTimeout=(callback,delay=0,...args)=>{
     if(typeof callback!=='function')throw new TypeError('Timer callback must be a function');
@@ -2627,7 +2663,9 @@
     },
     promiseRejection:events.promiseRejection,
     emitScriptError(error,message){return events.emitError(error,message);},
-    takeErrors(){return stringify(events.takeErrors());},
+    // Joined by hand: a page's `Array.prototype.toJSON` must not break diagnostics.
+    takeErrors(){const list=events.takeErrors();let out='';for(let i=0;i<list.length;i++)out+=list[i]+'\u0000';return out;},
+    takeConsole(){const lines=consoleLines;consoleLines='';return lines;},
     pending(){return idb.pending() || storage.pending() || timers.size>0 || viewportObservers.pending() || mutations.pending() || locations.pending() || xhr.pending() || sockets.pending() || activeDynamicScripts.size>0 || !!nextDynamicScript() || pendingMedia.size>0 || !!activeMedia || sessionHistory.pending() || scheduling.pending() || messaging.pending();},
     domVersion:()=>treeVersion+styleVersion+events.clickVersion(),
     serialize:serializeSnapshot

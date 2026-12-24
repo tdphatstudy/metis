@@ -2,7 +2,63 @@
 //! Nothing is kept: cookies and caches go to a directory that is removed afterwards.
 use crate::{limits::ResourceMode, network};
 use anyhow::{bail, Result};
-use std::{io::Write, path::PathBuf};
+use std::{
+    io::Write,
+    path::PathBuf,
+    time::{Duration, Instant},
+};
+
+/// How long a page with timers or pending requests gets to show its content.
+const SETTLE: Duration = Duration::from_secs(5);
+
+/// Run the page's background work as the browser would, until it is quiet.
+fn settle(
+    broker: &mut network::Broker,
+    mut page: Box<crate::engine::Page>,
+    width: usize,
+) -> Box<crate::engine::Page> {
+    let until = Instant::now() + SETTLE;
+    let mut ticks = 0;
+    while page.has_timers && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(100));
+        match broker.command(crate::protocol::Command::Tick { width }) {
+            Ok(reply) => {
+                ticks += 1;
+                if let Some(next) = reply.page {
+                    page = Box::new(next);
+                }
+            }
+            Err(error) => {
+                crate::trace::line(|| format!("tick failed: {error:#}"));
+                break;
+            }
+        }
+    }
+    crate::trace::line(|| {
+        let state = if page.has_timers {
+            "work still pending"
+        } else {
+            "quiet"
+        };
+        format!("{ticks} background ticks; {state}")
+    });
+    page
+}
+
+/// What the page reported about itself, for `--trace`.
+fn report(page: &crate::engine::Page) {
+    if let Some((script, layout)) = page.timing {
+        crate::trace::line(|| {
+            format!("last pass: scripts started in {script} ms, layout {layout} ms")
+        });
+    }
+    for warning in &page.warnings {
+        crate::trace::line(|| format!("warning: {warning}"));
+    }
+    for line in &page.console {
+        crate::trace::line(|| format!("console {line}"));
+    }
+}
 
 /// A signal does not unwind, so it has to take the directory along itself.
 fn end_on_signal(dir: PathBuf) -> Result<()> {
@@ -33,6 +89,10 @@ pub fn run(address: &str, width: usize, mode: Option<ResourceMode>) -> Result<()
     let network::Outcome::Page(page) = outcome else {
         bail!("Only documents can be dumped");
     };
+    let page = settle(&mut broker, page, width);
+    if crate::trace::enabled() {
+        report(&page);
+    }
     if page.lines.iter().all(|line| line.trim().is_empty()) {
         bail!("The page has no readable content; it may need web features Metis does not run");
     }

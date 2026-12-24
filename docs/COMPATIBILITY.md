@@ -39,6 +39,8 @@ The `popover` attribute (`auto`, `hint`, `manual`) works with `showPopover`, `hi
 
 Scripts cannot wait for the reader. `alert`, `confirm` and `prompt` return at once as if dismissed (`undefined`, `false` and `null`), and their text appears in the page diagnostics (F8).
 
+`console` output is kept for diagnostics: F8 and `--dump --trace` show the first 199 lines, each at most 500 characters. Strings, numbers and an error's name, message and stack are printed; other objects appear as `[object]` without running their code.
+
 ## HTML and layout
 
 With an active runtime, the first direct `<summary>` of a `<details>` is a numbered action. Enter and a mouse click send a cancelable click to that summary. If allowed, the action toggles `open`. Closed sections omit the body from layout, including its numbered links, media previews and fixed bars. A missing summary or unavailable runtime leaves in-flow text readable. Metis does not generate a default summary or implement exclusive groups via `name`.

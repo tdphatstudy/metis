@@ -35,6 +35,9 @@ use unicode_width::UnicodeWidthStr;
 pub const MAX_INPUT: usize = crate::limits::ResourceMode::Standard.page_bytes_ceiling();
 pub const MAX_OUTPUT: usize = 8_000_000;
 pub const MAX_NODES: usize = 50_000;
+/// Page console output kept for diagnostics.
+pub const CONSOLE_LINES: usize = 200;
+pub const CONSOLE_WIDTH: usize = 500;
 pub const MAX_LINES: usize = 30_000;
 /// Rows at the end of a page that may be drawn pinned to the bottom of the screen.
 pub const MAX_DOCK_ROWS: usize = 8;

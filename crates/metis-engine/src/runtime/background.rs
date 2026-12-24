@@ -168,7 +168,8 @@ impl Session {
                     Self::ensure_budget(&self.deadline)
                         .context("Promise rejection event deadline")?;
                 }
-                Self::drain_errors(&bridge, &mut self.warnings).context("diagnostic collection")?;
+                Self::drain_errors(&bridge, &mut self.warnings, &mut self.console)
+                    .context("diagnostic collection")?;
                 Ok(())
             })();
             if let Err(error) = &result {

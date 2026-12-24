@@ -180,7 +180,7 @@ Tối đa 2 luồng viết code cùng lúc, mỗi luồng một git worktree. Kh
 - Ngưỡng mục tiêu là dự kiến; reviewer chốt lại sau khi có số đầu tiên.
 - *Test:* HTML giả với `chrome.json` viết tay: đúng hoàn toàn = 100; đảo hai cột thì `relation` giảm; mất một đoạn thì `recall` giảm.
 
-**[ ] 0.4 Nhìn thấy lỗi của trang**
+**[x] 0.4 Nhìn thấy lỗi của trang**
 - `runtime/dom.js:2245`: `console.log/info/warn/error/debug` ghi vào bộ đệm tối đa 200 dòng × 500 ký tự, chỉ chuyển chuỗi, số và `error.stack`; không gọi getter của trang quá 1 lần mỗi tham số. Thêm `Page.console: Vec<String>` (`#[serde(default)]`) và kiểm tra trong `Page::validate`.
 - F8 (`src/browser/draw.rs::draw_diagnostics`) hiện thêm mục "Console".
 - `metis --dump --trace URL` in ra stderr: mốc thời gian (HTML, discover, CSS, script tải, script chạy, layout, số tick), từng tài nguyên (thời gian, byte, lỗi) và console. `--dump` chờ tối đa 5 giây cho trang có timer.

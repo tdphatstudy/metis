@@ -75,7 +75,7 @@ impl Session {
             let commit: rquickjs::Function = bridge.get("commitLocation")?;
             commit.call::<_, ()>((serde_json::to_string(parts)?, serde_json::to_string(&kind)?))?;
             jobs::checkpoint(&ctx, &self.deadline)?;
-            Self::drain_errors(&bridge, &mut self.warnings)
+            Self::drain_errors(&bridge, &mut self.warnings, &mut self.console)
         })
     }
     pub fn set_field(&mut self, field: &crate::protocol::FieldUpdate) -> Result<bool> {
@@ -147,7 +147,7 @@ impl Session {
                 result.as_bool().context("Invalid input result")?
             };
             Self::ensure_budget(&self.deadline)?;
-            Self::drain_errors(&bridge, &mut self.warnings)?;
+            Self::drain_errors(&bridge, &mut self.warnings, &mut self.console)?;
             Ok(prevented)
         })
     }
@@ -180,7 +180,7 @@ impl Session {
             Self::ensure_budget(&self.deadline)?;
             if result? {
                 jobs::checkpoint(&ctx, &self.deadline)?;
-                Self::drain_errors(&bridge, &mut self.warnings)?;
+                Self::drain_errors(&bridge, &mut self.warnings, &mut self.console)?;
             }
             Ok(())
         })

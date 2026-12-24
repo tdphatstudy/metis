@@ -23,6 +23,7 @@ mod security;
 mod signals;
 mod suggestions;
 mod terminal;
+mod trace;
 mod video;
 mod worker;
 use anyhow::{bail, Context, Result};
@@ -57,6 +58,9 @@ struct Args {
     /// Print the page at URL as text with its link list, then exit; uses a throwaway profile
     #[arg(long, requires = "url", conflicts_with = "profile")]
     dump: bool,
+    /// With --dump, report timings, downloads and console output on standard error
+    #[arg(long, requires = "dump")]
+    trace: bool,
     /// Line width for --dump
     #[arg(long, default_value_t = 80, requires = "dump", value_parser = clap::value_parser!(u16).range(20..=240))]
     width: u16,
@@ -204,6 +208,9 @@ fn main() -> Result<()> {
     }
     if args.dump {
         let address = args.url.as_deref().unwrap_or_default();
+        if args.trace {
+            trace::enable();
+        }
         return dump::run(address, args.width.into(), args.resource_mode);
     }
     signals::install()?;
