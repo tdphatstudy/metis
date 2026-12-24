@@ -323,6 +323,7 @@ impl Sheet {
                                 | "i"
                         ) && crate::html_tree::text(p).trim().len() > own
                     });
+            visually_hidden_duplicate |= spoken_only(element);
         }
         // `height: 0` with clipping overflow is the collapsed-dropdown idiom: nothing
         // inside can be seen. A padding-box ratio hack has non-zero padding instead.
@@ -532,4 +533,26 @@ impl Sheet {
         }
         style
     }
+}
+
+/// Hidden text a sighted reader never misses: a jump link for keyboard users, a heading that
+/// only helps a screen reader find its place, or the spoken name of a region around it.
+fn spoken_only(element: ElementRef<'_>) -> bool {
+    let el = element.value();
+    let jump = el.name() == "a" && el.attr("href").is_some_and(|href| href.starts_with('#'));
+    let heading = matches!(el.name(), "h1" | "h2" | "h3" | "h4" | "h5" | "h6");
+    let names_region = el.attr("id").is_some_and(|id| {
+        element
+            .ancestors()
+            .filter_map(ElementRef::wrap)
+            .take(4)
+            .any(|parent| {
+                parent
+                    .value()
+                    .attr("aria-labelledby")
+                    .is_some_and(|names| names.split_whitespace().any(|name| name == id))
+                    && !matches!(parent.value().name(), "a" | "button" | "input" | "select")
+            })
+    });
+    jump || heading || names_region
 }

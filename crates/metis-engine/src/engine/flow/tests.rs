@@ -214,3 +214,14 @@ fn boxes_that_clear_start_below_the_whole_box_before_them() {
          <div class=row><div class=v>a<br>b<br>c</div>one</div><p>two</p>";
     assert_eq!(rows(clearfix, 40), ["a     one", "b", "c", "two"]);
 }
+
+#[test]
+fn newspaper_columns_stand_side_by_side_in_order() {
+    let html = "<style>body,ul,li{margin:0;padding:0}ul{list-style:none;columns:3}</style>\
+         <ul><li>one</li><li>two</li><li>three</li><li>four</li><li>five</li><li>six</li></ul>";
+    let page = rows(html, 60);
+    assert_eq!(page.len(), 2, "{page:?}");
+    let words: Vec<_> = page[0].split_whitespace().collect();
+    assert_eq!(words, ["one", "three", "five"]);
+    assert_eq!(rows(html, 10).len(), 6, "narrow screens stack them");
+}

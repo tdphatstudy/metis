@@ -796,6 +796,20 @@ fn flex_length_shorthand_grows_alt_text_stays_whole_and_hidden_duplicates_go() {
     assert_eq!(crate::css::flex_grow_for_test("300px"), Some(1.0));
 }
 #[test]
+fn text_only_a_screen_reader_needs_is_not_shown() {
+    let html = "<style>.sr{position:absolute;width:1px;height:1px;overflow:hidden}</style>\
+        <a class=sr href='#main'>Skip to content</a>\
+        <nav aria-labelledby=n><span id=n class=sr>Main Navigation</span><a href='/d'>Docs</a></nav>\
+        <h2 class=sr>Footer links</h2>\
+        <button><span class=sr>Menu</span></button><a href='/h'><span class=sr>Home</span></a>";
+    let text = render(html.as_bytes(), 80).unwrap().text();
+    for gone in ["Skip to content", "Main Navigation", "Footer links"] {
+        assert!(!text.contains(gone), "{gone}: {text}");
+    }
+    // The only name of a control stays.
+    assert!(text.contains("Home"), "{text}");
+}
+#[test]
 fn flex_buttons_keep_their_marker_on_the_label_line() {
     let html = "<style>.b{display:inline-flex;padding:4px 12px}.c{display:flex}</style>\
         <a class=b href='/a'><span class=c><span>Notifications</span></span></a> \

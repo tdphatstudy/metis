@@ -623,6 +623,9 @@ impl<'a> Builder<'a> {
         {
             node.style.display = taffy::Display::FlowRoot;
         }
+        if css.column_count > 1 && node.style.display == taffy::Display::Block {
+            self.newspaper(&mut node, css.column_count.into())?;
+        }
         flow.longest = flow.longest.max(inner.longest);
         flow.chars += inner.chars;
         // An empty box with nothing to draw takes no room.
@@ -671,6 +674,71 @@ impl<'a> Builder<'a> {
         } else {
             flow.children.push(node);
         }
+        Ok(())
+    }
+
+    /// Roughly the rows a box takes: enough to share content between columns.
+    fn weight(&self, node: usize) -> usize {
+        let node = &self.tree.nodes[node];
+        match node.kind {
+            Kind::Inline(_) => 1 + node.decor.chars / 40,
+            _ => node
+                .children
+                .iter()
+                .map(|&child| self.weight(child))
+                .sum::<usize>()
+                .max(1),
+        }
+    }
+
+    /// Shares the children of a `columns` box between that many boxes side by side, in order.
+    /// They stack again where the screen is too narrow for them.
+    fn newspaper(&mut self, node: &mut Box_, count: usize) -> Result<()> {
+        // A lone list or wrapper is what flows into the columns.
+        let mut children = node.children.clone();
+        while let &[only] = children.as_slice() {
+            let inner = &self.tree.nodes[only];
+            if inner.style.display != taffy::Display::Block || inner.children.len() < 2 {
+                break;
+            }
+            children.clone_from(&inner.children);
+        }
+        let count = count.min(children.len());
+        if count < 2 {
+            return Ok(());
+        }
+        let weights: Vec<_> = children.iter().map(|&child| self.weight(child)).collect();
+        let target = weights.iter().sum::<usize>().div_ceil(count);
+        let mut columns: Vec<Vec<usize>> = vec![Vec::new()];
+        let mut filled = 0;
+        for (&child, &weight) in children.iter().zip(&weights) {
+            if filled > 0 && filled + weight / 2 >= target && columns.len() < count {
+                columns.push(Vec::new());
+                filled = 0;
+            }
+            filled += weight;
+            if let Some(column) = columns.last_mut() {
+                column.push(child);
+            }
+        }
+        let width = node.decor.longest.clamp(1, 20) as f32;
+        node.children = Vec::new();
+        for column in columns {
+            let style = taffy::Style {
+                display: taffy::Display::Block,
+                flex_grow: 1.0,
+                flex_basis: taffy::Dimension::length(width),
+                ..Default::default()
+            };
+            let mut wrapper = Box_::new(style, Kind::Block);
+            wrapper.children = column;
+            node.children.push(self.add(wrapper)?);
+        }
+        node.style.display = taffy::Display::Flex;
+        node.style.flex_direction = taffy::FlexDirection::Row;
+        node.style.flex_wrap = taffy::FlexWrap::Wrap;
+        node.style.gap.width = taffy::LengthPercentage::length(2.0);
+        node.kind = Kind::Flex;
         Ok(())
     }
 

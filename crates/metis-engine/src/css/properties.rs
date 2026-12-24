@@ -161,6 +161,13 @@ pub(super) fn apply_declarations(
                     .any(|word| matches!(word, "hidden" | "clip" | "auto" | "scroll"));
             }
             "z-index" => style.z_index = value.trim().parse().unwrap_or(0),
+            // The count among the words of `columns`; a lone width keeps one column.
+            "columns" | "column-count" => {
+                style.column_count = value
+                    .split_whitespace()
+                    .find_map(|word| word.parse::<u8>().ok())
+                    .map_or(0, |count| count.min(6));
+            }
             "grid-template-columns" => {
                 // An unsupported value keeps the one-column default instead
                 // of erasing it, so later grid layout stays deterministic.

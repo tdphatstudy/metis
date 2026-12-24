@@ -96,6 +96,8 @@ pub struct Style {
     pub inline_box: bool,
     /// `clear`: 1 left, 2 right, 3 both.
     pub clear: u8,
+    /// Newspaper columns the content flows into (`columns`, `column-count`).
+    pub column_count: u8,
     /// `overflow` other than visible, or `flow-root`: the box is as tall as its floats.
     pub contains_floats: bool,
     /// `text-align`: 0 start, 1 centre, 2 end.
