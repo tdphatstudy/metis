@@ -186,7 +186,7 @@ Tối đa 2 luồng viết code cùng lúc, mỗi luồng một git worktree. Kh
 - `metis --dump --trace URL` in ra stderr: mốc thời gian (HTML, discover, CSS, script tải, script chạy, layout, số tick), từng tài nguyên (thời gian, byte, lỗi) và console. `--dump` chờ tối đa 5 giây cho trang có timer.
 - *Test:* trang gọi `console.error` 10.000 lần không vượt giới hạn; `toString` ném lỗi không làm hỏng trang.
 
-**[ ] 0.5 Bộ trang thật `tests/sites.toml` + `tests/live_sites.py`**
+**[x] 0.5 Bộ trang thật `tests/sites.toml` + `tests/live_sites.py`**
 - Mỗi trang ở mục 7: URL, chữ phải có, số link tối thiểu, thời gian tối đa, trạng thái mong đợi (`ok`, `login`, `blocked`). Chạy 3 trang song song, in bảng, không nằm trong CI chặn merge.
 
 **[ ] 0.6 Test chập chờn `tests/videos.py`** ("old pictures pile up in the terminal", đã trượt một lần trên Arch)

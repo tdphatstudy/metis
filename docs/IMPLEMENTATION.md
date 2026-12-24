@@ -145,6 +145,34 @@ The following checks cover development builds. The alpha requirements above reta
 
 ### 2026-12-25
 
+Live sites of [PLAN-v0.2.md](PLAN-v0.2.md) section 7: one run of `tests/live_sites.py` (task 0.5) with the debug build, Expanded, 120 columns, on x86_64 WSL2. Other builds and tests were running (load average 8 to 11 on 6 cores), so the times are upper bounds. A pass means only that the expected text and link count were in `--dump`; layout, navigation, sign-in and playback were not checked. 9 of 15 `ok` sites, 1 of 3 `login` sites and 1 of 3 `blocked` sites passed.
+
+| Site | Expect | Result | Seconds | What was seen |
+|---|---|---|---|---|
+| uctalent.io/jobs | ok | Fail | 4.7 | "No matching jobs". The server's page data lists jobs with pay |
+| vnexpress.net | ok | Pass | 2.1 | |
+| dantri.com.vn | ok | Fail | 30.5 | Renderer response deadline exceeded. Same on three other runs at load 5 to 12; not measured on an idle machine |
+| tuoitre.vn | ok | Pass | 2.6 | |
+| Wikipedia (Rust) | ok | Pass | 20.6 | |
+| MDN (`flex`) | ok | Pass | 8.2 | |
+| github.com/rust-lang/mdBook | ok | Pass | 13.6 | |
+| Hacker News | ok | Pass | 2.8 | |
+| reddit.com/r/rust | ok | Pass | 23.6 | |
+| docs.rs/serde | ok | Pass | 1.7 | |
+| YouTube search | ok | Fail | 7.4 | No readable content |
+| facebook.com/login | login | Pass | 4.5 | |
+| x.com login | login | Fail | 2.0 | No readable content; the server sends a script-only shell |
+| discord.com/login | login | Fail | 1.9 | No readable content; the server sends a script-only shell |
+| chatgpt.com | ok | Pass | 2.9 | Message box shown; sending not checked |
+| tiki.vn | ok | Fail | 2.2 | Menus and categories, no product prices |
+| thegioididong.com | ok | Fail | 28.1 | Renderer response deadline exceeded. Same on three other runs at load 5 to 12; not measured on an idle machine |
+| shopee.vn | ok | Fail | 1.0 | No readable content. A direct request got HTTP 200 and an application shell, no block page |
+| lazada.vn | blocked | Fail | 1.1 | The server sends a firewall block page; Metis shows an empty page without a reason |
+| stackoverflow.com | blocked | Fail | 0.8 | HTTP 403, `cf-mitigated: challenge`; Metis reports only "no readable content" |
+| Google search | blocked | Pass | 2.2 | The "unusual traffic" page is shown |
+
+No challenge was attempted and the browser identified itself as Metis.
+
 Development fixes following the review:
 
 - The broker keeps the final HTTP method after redirects. Automatic capacity retries can reuse an unopened GET response before page scripts run. A later script budget failure can mark a GET site for the next visit. The browser preserves the page already shown. `tests/continuity.py` checks request logs and the visible confirmation for direct POST, 307 and 303 when a script timer hits its deadline. A restored or reopened tab does not request the address of a POST result again (`tests/session.py`, `tests/continuity.py`).
