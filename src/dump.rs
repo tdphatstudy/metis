@@ -99,7 +99,7 @@ pub fn run(address: &str, width: usize, mode: Option<ResourceMode>) -> Result<()
     if crate::trace::enabled() {
         report(&page);
     }
-    if page.lines.iter().all(|line| line.trim().is_empty()) {
+    if network::diagnose::blank(&page) {
         match network::diagnose::reason(&page) {
             Some(why) => bail!("The page has no readable content: {why}"),
             None => bail!(

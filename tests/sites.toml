@@ -162,7 +162,7 @@ name = "lazada"
 url = "https://www.lazada.vn/"
 # 2026-12-25: the server answers with its "punish" firewall page ("action": "block").
 expect = "blocked"
-text = ['blocked|captcha|challenge|unusual traffic|just a moment|bị chặn|chặn bot']
+text = ['blocked|captcha|challenge|unusual traffic|just a moment|bị chặn|chặn bot|only a regular browser']
 links = 0
 seconds = 30
 
@@ -171,7 +171,7 @@ name = "stackoverflow"
 url = "https://stackoverflow.com/questions"
 # 2026-12-25: HTTP 403 with `cf-mitigated: challenge`.
 expect = "blocked"
-text = ['blocked|captcha|challenge|unusual traffic|just a moment|bị chặn|chặn bot']
+text = ['blocked|captcha|challenge|unusual traffic|just a moment|bị chặn|chặn bot|only a regular browser']
 links = 0
 seconds = 30
 
@@ -180,6 +180,6 @@ name = "google"
 url = "https://www.google.com/search?q=rust+programming+language"
 # 2026-12-25: redirected to /sorry, "unusual traffic from your computer network".
 expect = "blocked"
-text = ['blocked|captcha|challenge|unusual traffic|just a moment|bị chặn|chặn bot']
+text = ['blocked|captcha|challenge|unusual traffic|just a moment|bị chặn|chặn bot|only a regular browser']
 links = 0
 seconds = 30

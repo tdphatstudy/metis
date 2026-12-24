@@ -72,7 +72,8 @@ impl Broker {
             response_start_ms,
             response_end_ms,
         } = *text;
-        let wall = super::diagnose::challenged(status.as_u16(), mitigated, &html);
+        let wall =
+            super::diagnose::challenged(status.as_u16(), mitigated, final_url.as_str(), &html);
         let elapsed_ms = || navigation_start.elapsed().as_millis().min(120_000) as u32;
         crate::trace::line(|| {
             format!(

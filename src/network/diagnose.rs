@@ -20,17 +20,39 @@ const CHALLENGES: [&str; 6] = [
 
 /// A check meant to let only a regular browser through. It is reported, never bypassed.
 /// `mitigated` is a response header by which the service says it answered in the site's place.
-pub(crate) fn challenged(status: u16, mitigated: bool, html: &str) -> Option<String> {
+pub(crate) fn challenged(status: u16, mitigated: bool, url: &str, html: &str) -> Option<String> {
     let marked = matches!(status, 403 | 429 | 503)
         && CHALLENGES.iter().any(|mark| html.contains(mark))
         // AWS WAF answers "accepted" or "not allowed" while its script looks at the client.
         || matches!(status, 202 | 405)
             && ["awsWaf", ".awswaf.com/"].iter().any(|mark| html.contains(mark));
-    (mitigated || marked).then(|| {
+    // Alibaba's firewall sends the reader to a page of its own, and answers 200 there.
+    let walled = url.contains("/sd/punish/");
+    (mitigated || marked || walled).then(|| {
         format!(
             "{WHY}the site asks for a check that only a regular browser passes (HTTP {status}). \
              Metis does not bypass it; try another source"
         )
+    })
+}
+
+/// Whether there is nothing to read. A page that only the broker knows to be a wall counts
+/// even when it left a link number behind.
+pub(crate) fn blank(page: &Page) -> bool {
+    let walled = page.warnings.iter().any(|w| w.starts_with(WHY));
+    page.lines.iter().all(|line| {
+        let mut rest = line.trim();
+        if walled {
+            while let Some(after) = rest
+                .strip_prefix('[')
+                .and_then(|r| r.split_once(']'))
+                .filter(|(number, _)| number.bytes().all(|b| b.is_ascii_digit()))
+                .map(|(_, after)| after.trim_start())
+            {
+                rest = after;
+            }
+        }
+        rest.is_empty()
     })
 }
 
@@ -144,15 +166,29 @@ mod tests {
             ),
             (202, false, "<p>Accepted for processing</p>", false),
         ] {
-            let found = challenged(status, mitigated, html);
+            let found = challenged(status, mitigated, "https://site.test/", html);
             assert_eq!(found.is_some(), expected, "{status} {mitigated} {html}");
         }
-        let why = challenged(403, false, wall).unwrap();
+        let why = challenged(403, false, "https://site.test/", wall).unwrap();
+        let firewall = "https://cdn.test/sd/punish/waf_block.html?uuid=1";
+        assert!(challenged(200, false, firewall, "<p>blocked</p>").is_some());
         assert!(why.contains("HTTP 403") && why.contains("does not bypass"));
         assert_eq!(
             reason(&page(&[&why, "HTTP 403"])).unwrap(),
             why.strip_prefix(WHY).unwrap()
         );
+    }
+
+    #[test]
+    fn a_wall_that_leaves_only_a_link_number_is_still_blank() {
+        let mut lone = page(&["Why: the site asks for a check"]);
+        lone.lines = vec![String::new(), "      [1] ".into()];
+        assert!(blank(&lone));
+        lone.lines.push("Sign in".into());
+        assert!(!blank(&lone));
+        let mut picture = page(&[]);
+        picture.lines = vec!["[1]".into()];
+        assert!(!blank(&picture), "a numbered picture is something to see");
     }
 
     #[test]

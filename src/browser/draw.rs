@@ -343,7 +343,7 @@ impl<'a> App<'a> {
         if t.image.is_none()
             && self.mode == Mode::Browse
             && !t.url.is_empty()
-            && t.page.lines.iter().all(|line| line.trim().is_empty())
+            && crate::network::diagnose::blank(&t.page)
         {
             f.render_widget(
                 NativeNotice {
