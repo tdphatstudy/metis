@@ -49,6 +49,18 @@ def drain(s,seconds):
 def frame(s):
     match=re.search(r'Frame (\d+)/(\d+)',s.screen_text());return int(match[1])if match else 0
 
+def pictures(stream):
+    """The Kitty pictures the terminal holds after this output, and the most it held at once.
+
+    A reading can stop inside a picture, before the delete of the one it replaces, so
+    "sent" and "freed" may then differ by two. Following the deletes in order does not care.
+    """
+    held=set();most=0
+    for action,number in re.findall(rb'\x1b_Ga=(T,f=100|d,d=I),i=(\d+),',stream):
+        if action.startswith(b'T'):held.add(number);most=max(most,len(held))
+        else:held.discard(number)
+    return held,most
+
 def enter(s,base,path):
     s.send(('\x0c'+base+path+'\r').encode())
 
@@ -111,7 +123,7 @@ try:
             finally:stop.set();monitor.join(timeout=1);s.close()
             print(f'PASS: {term} NO_COLOR={no_color}: moving video raster, pause/seek/restart, resize, embedded codecs/VM, failure recovery; peak RSS {peak[0]} KiB',flush=True)
     # Real pixels: every new picture replaces the last one, and pausing sends none.
-    for kind,start,size in [('sixel',b'\x1bP0;1;0q',re.compile(rb'q"1;1;(\d+);(\d+)')),('kitty',b'\x1b_Ga=T,f=100',re.compile(rb'c=(\d+),r=(\d+)'))]:
+    for kind,start,size in [('sixel',b'\x1bP0;1;0q',re.compile(rb'q"1;1;(\d+);(\d+)#')),('kitty',b'\x1b_Ga=T,f=100',re.compile(rb'c=(\d+),r=(\d+),'))]:
         os.environ['METIS_GRAPHICS']=kind
         with tempfile.TemporaryDirectory(prefix='metis-video-pixels-')as data:
             s=boot(data);peak=0
@@ -123,8 +135,10 @@ try:
                 assert rate>=(3 if kind=='sixel'else 10),f'{kind}: {rate:.1f} pictures per second'
                 assert len(set(size.findall(s.screen_bytes)))==1 and not blocks(s.screen_text())
                 if kind=='sixel':assert b'\x1b[2J'not in s.screen_bytes[s.screen_bytes.index(start):],'the screen was wiped between pictures'
-                else:assert abs(s.screen_bytes.count(b'\x1b_Ga=d,d=I')-s.screen_bytes.count(start))<=1,'old pictures pile up in the terminal'
+                # One picture is replaced by the next: the new one goes up before the old one is freed.
+                else:held,most=pictures(s.screen_bytes);assert most==2,f'old pictures pile up in the terminal: {most} held at once'
                 s.send(b' ');s.wait_for('Paused');drain(s,.3);begin=s.screen_bytes.count(start);drain(s,.5);assert s.screen_bytes.count(start)==begin
+                if kind=='kitty':held,most=pictures(s.screen_bytes);assert(len(held),most)==(1,2),f'old pictures pile up in the terminal: {len(held)} held when paused, {most} at once, stream ends {s.screen_bytes[-80:]!r}'
                 assert peak<250*1024,peak
                 s.send(b'q');assert s.wait_exit()==0
             finally:s.close();os.environ.pop('METIS_GRAPHICS')
