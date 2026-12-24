@@ -367,3 +367,81 @@ fn tabs_of_one_colour_are_kept_apart() {
     );
     assert_eq!(page, ["HTML CSS"]);
 }
+
+/// Pages put together at random from the boxes a layout can be asked for. Whatever comes
+/// out has to be a page the broker accepts, at any width.
+#[test]
+fn random_box_trees_always_make_a_valid_page() {
+    const STYLES: &[&str] = &[
+        "",
+        "display:flex",
+        "display:flex;flex-wrap:wrap;justify-content:flex-end",
+        "display:flex;flex-direction:column-reverse",
+        "display:grid;grid-template-columns:1fr 200px min-content",
+        "display:grid;grid-auto-flow:column;grid-template-rows:1fr 1fr",
+        "float:left;width:40%",
+        "float:right;width:900px",
+        "clear:both",
+        "position:fixed;top:0",
+        "position:fixed;bottom:0;right:0",
+        "position:absolute;top:100%;z-index:20",
+        "border:1px solid red;padding:100px;margin:0 auto;max-width:30px",
+        "display:inline-block",
+        "display:none",
+        "display:contents",
+        "visibility:hidden",
+        "columns:3",
+        "white-space:pre",
+        "width:0;height:2000px;background:navy",
+    ];
+    const TAGS: &[&str] = &[
+        "div", "span", "ul", "li", "table", "tr", "td", "a", "button", "h2", "p", "dialog",
+    ];
+    const WORDS: &[&str] = &[
+        "a",
+        "Tiếng Việt",
+        "e\u{302}\u{301}",
+        "漢字漢字漢字",
+        "👨‍👩‍👧‍👦🇻🇳",
+        "supercalifragilisticexpialidocious_supercalifragilisticexpialidocious",
+        "   \n\t ",
+        "one two three four five six seven eight nine",
+    ];
+    let mut seed = 0x2545_f491_4f6c_dd1du64;
+    let mut pick = move |count: usize| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed % count as u64) as usize
+    };
+    for round in 0..1000 {
+        let mut html = String::new();
+        let mut open: Vec<&str> = Vec::new();
+        for _ in 0..pick(40) + 1 {
+            match pick(5) {
+                0 | 1 => {
+                    let tag = TAGS[pick(TAGS.len())];
+                    let style = STYLES[pick(STYLES.len())];
+                    let extra = match tag {
+                        "a" => " href=/x",
+                        "dialog" => " open",
+                        _ => "",
+                    };
+                    html.push_str(&format!("<{tag}{extra} style='{style}'>"));
+                    open.push(tag);
+                }
+                2 => {
+                    if let Some(tag) = open.pop() {
+                        html.push_str(&format!("</{tag}>"));
+                    }
+                }
+                3 => html.push_str("<img src=/p.png alt='a picture of something'><br>"),
+                _ => html.push_str(WORDS[pick(WORDS.len())]),
+            }
+        }
+        let width = [1, 2, 7, 20, 40, 80, 200][round % 7];
+        let page = lay(&html, width);
+        page.validate()
+            .unwrap_or_else(|error| panic!("{error} at width {width}: {html}"));
+    }
+}

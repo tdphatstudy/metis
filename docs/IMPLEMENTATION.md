@@ -131,6 +131,26 @@ oldreddit, reddit, shopee, stackoverflow, x.
 | hackernews | 99.8 | 100.0 | 99.9 | 99.0 | 100.0 |
 | example | 100.0 | 100.0 | 100.0 | 100.0 | 100.0 |
 
+### Box layout (`METIS_LAYOUT=new`), 2026-12-25
+
+The second layout builds a tree of boxes and places them with Taffy before anything
+is drawn. It is behind `METIS_LAYOUT=new`; the line layout stays the default until
+task 3.9 and the user's agreement.
+
+- Mean score of the same 45 captures: 87.3 (line layout 85.3). One page is more than
+  3 points under its baseline: svelte 81.9 against 88.0.
+- `METIS_LAYOUT=new cargo test -p metis-engine --locked engine::`: 161 pass, 12 fail.
+  Each of the twelve describes what the line layout does; see
+  [layout-test-review.md](layout-test-review.md).
+- A page of about 5,000 nodes: 38 ms for a whole `dump_dom` process (line layout
+  23 ms), fast profile. Under the 60 ms of task 2.8.
+- All 51 terminal tests CI runs pass with `METIS_LAYOUT=new` on this host.
+- 1,000 pages of random boxes at widths 1 to 200 all make a page the broker accepts.
+- Not done: the block cache of the line layout has no counterpart, so a change of
+  text lays the page out again. The unit tests tasks 2.2 and 2.4 ask for by name
+  (box coordinates, printed trees) are covered by behaviour tests instead. Four
+  distributions and CI have not run it.
+
 ## Open evidence since the alpha
 
 The following checks cover development builds. The alpha requirements above retain their original status.
