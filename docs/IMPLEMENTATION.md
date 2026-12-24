@@ -139,13 +139,29 @@ it counted pictures while a new one was only half read. Under load it failed 2 o
 build can miss the Sixel rate of 3 pictures per second on a loaded machine (1 of
 20 runs).
 
-`--dump --trace` (tests/trace.py, console tests in `runtime/console_tests.rs`)
-first runs on 2026-12-25, Expanded mode. Causes are leads for milestone 5, not yet
-confirmed by a reduced test:
+### Blank pages at the M0 gate (2026-12-25)
 
-- shopee.vn: blank; the page's script bundles are refused with "Script response did not grant cross-origin embedding".
-- discord.com/login: blank; the page needs more scripts than the 32 resources a document is given, and the rest report "External script unavailable or blocked".
-- x.com: now prints 103 words.
+`metis --dump --trace --resource-mode expanded --width 120`, fast build, one page
+at a time on an idle machine. Causes are what the trace shows; none is confirmed
+by a reduced test yet (that is milestone 5). No challenge was bypassed.
+
+| Page | What happens | Console and script errors | Limit or rule hit |
+|---|---|---|---|
+| shopee.vn | 200, stylesheets load, then 4 app script bundles from its CDN are refused; blank | none | "Script response did not grant cross-origin embedding": Metis requires `Cross-Origin-Resource-Policy: cross-origin` for a cross-origin script a page inserts without `crossorigin` or `integrity`. The CDN sends none and the page sends no embedder policy, which in other browsers means no such requirement |
+| discord.com/login | the first 32 scripts load, the rest do not; blank | `ReferenceError: WebAssembly is not defined` (libdiscore) | 32 resources per document (`resource_count`); 100 or more "External script unavailable or blocked" warnings. A plain request for the page shows 312 script tags with `src` |
+| x.com/i/flow/login | script, stylesheet and two API calls succeed, the page stays empty | none reported at all | none seen; cause unknown |
+| lazada.vn | redirected to the site's firewall block page; 3 words | "Script 4/5/7/8: not a function" on the block page | blocked by the site; Metis does not say so |
+| booking.com | 202 with a JavaScript challenge; its script runs and posts reports, the page never moves on | "Success: [object]", three times | site challenge; work still pending after 5 s; not investigated further |
+
+Also blank: stackoverflow.com answers 403 and Metis only says there is no readable
+content (milestone 1.3). No longer blank: the YouTube search page printed 450 to
+718 words in three runs; x.com's front page printed 103 words earlier the same
+day. dantri.com.vn (4965 words, 5 s) and thegioididong.com (3038 words, 11 s)
+load in the fast build; their task 0.5 failures with the debug build on a loaded
+machine were not repeated.
+
+Gaps in the trace itself: "not a function" does not name the function, and the
+x.com page fails without any message.
 
 The following checks cover development builds. The alpha requirements above retain their original status.
 
