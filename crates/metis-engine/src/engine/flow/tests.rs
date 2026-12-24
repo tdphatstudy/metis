@@ -162,6 +162,20 @@ fn a_linked_icon_in_a_narrow_table_cell_stays_on_one_row() {
 }
 
 #[test]
+fn an_icon_too_narrow_for_its_description_is_a_mark_instead() {
+    let text = rows(
+        "<style>body{margin:0}.r{display:grid;grid-template-columns:30px 1fr;column-gap:8px}</style>\
+         <div class=r><div><img src=/a.png alt=icon-0></div><div>Genuine goods</div></div>",
+        40,
+    );
+    assert!(
+        text[0].contains('▪') && text[0].contains("Genuine"),
+        "{text:?}"
+    );
+    assert!(!text.concat().contains("ico"), "{text:?}");
+}
+
+#[test]
 fn a_picture_keeps_its_cells_and_is_listed_there() {
     let pictures = [("/logo.png".to_owned(), (100, 100))].into_iter().collect();
     let page = lay_with(
