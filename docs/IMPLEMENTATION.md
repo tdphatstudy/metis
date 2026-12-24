@@ -133,11 +133,7 @@ oldreddit, reddit, shopee, stackoverflow, x.
 
 ## Open evidence since the alpha
 
-`tests/videos.py` "old pictures pile up" (task 0.6, 2026-12-25) was a test fault:
-it counted pictures while a new one was only half read. Under load it failed 2 of
-13 runs before the fix and 0 of 19 after it. A separate failure remains: the debug
-build can miss the Sixel rate of 3 pictures per second on a loaded machine (1 of
-20 runs).
+The following checks cover development builds. The alpha requirements above retain their original status.
 
 ### Blank pages at the M0 gate (2026-12-25)
 
@@ -163,7 +159,13 @@ machine were not repeated.
 Gaps in the trace itself: "not a function" does not name the function, and the
 x.com page fails without any message.
 
-The following checks cover development builds. The alpha requirements above retain their original status.
+### Video test (2026-12-25)
+
+`tests/videos.py` "old pictures pile up" (task 0.6, 2026-12-25) was a test fault:
+it counted pictures while a new one was only half read. Under load it failed 2 of
+13 runs before the fix and 0 of 19 after it. A separate failure remains: the debug
+build can miss the Sixel rate of 3 pictures per second on a loaded machine (1 of
+20 runs).
 
 ### 2026-12-25
 
