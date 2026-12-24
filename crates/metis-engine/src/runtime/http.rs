@@ -9,6 +9,9 @@ impl Session {
                 self.graph.collect_imports();
                 self.run_ready_waiting()?;
                 self.graph.collect_imports();
+                if std::mem::take(&mut self.graph.capped) {
+                    self.warnings.push(crate::protocol::TOO_MANY_MODULES.into());
+                }
                 Ok(self.graph.next_request())
             }
         }

@@ -79,6 +79,16 @@ pub(crate) fn reason(page: &Page) -> Option<String> {
                 .into(),
         );
     }
+    if page
+        .warnings
+        .iter()
+        .any(|w| w == metis_engine::protocol::TOO_MANY_MODULES)
+    {
+        return Some(format!(
+            "the page is built from more script modules than Metis loads ({})",
+            metis_engine::protocol::MODULE_LOADS_PER_DOCUMENT
+        ));
+    }
     if page.resources.len() >= FILES {
         return Some(format!(
             "the page is built from more script and style files than Metis loads ({FILES})"
@@ -201,6 +211,10 @@ mod tests {
             (&["HTTP 502"], "server failed"),
             (&["HTTP 418"], "rejected the request (HTTP 418)"),
             (&[SCRIPT_REFUSED], "scripts were refused"),
+            (
+                &[metis_engine::protocol::TOO_MANY_MODULES],
+                "more script modules than Metis loads (128)",
+            ),
             (&["Script 2: not a function"], "Script 2: not a function"),
         ] {
             let why = reason(&page(warnings)).unwrap();

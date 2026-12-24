@@ -425,6 +425,8 @@ pub const SCRIPT_HTTP_BATCH: usize = 16;
 /// Ids above that, up to this value, belong to module loads.
 pub const MODULE_HTTP_LAST_ID: u32 = SCRIPT_HTTP_IDS + MODULE_LOADS_PER_DOCUMENT as u32;
 pub const MODULE_LOADS_PER_DOCUMENT: usize = 128;
+/// The warning of a page that asked for more modules than that.
+pub const TOO_MANY_MODULES: &str = "Module limit reached: the page's later modules were not loaded";
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ScriptHttpRequest {

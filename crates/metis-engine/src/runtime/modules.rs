@@ -175,6 +175,8 @@ pub(super) struct Graph {
     next_id: u32,
     pub waiting: Vec<Waiting>,
     pub imports: Vec<PendingImport>,
+    /// A module was turned away for being one too many, and nothing has said so yet.
+    pub capped: bool,
 }
 
 impl Graph {
@@ -189,6 +191,7 @@ impl Graph {
             next_id: SCRIPT_HTTP_IDS + 1,
             waiting: Vec::new(),
             imports: Vec::new(),
+            capped: false,
         }
     }
 
@@ -199,6 +202,7 @@ impl Graph {
         }
         if self.requested >= MODULE_LOADS_PER_DOCUMENT || self.next_id > MODULE_HTTP_LAST_ID {
             self.shared.failed.borrow_mut().insert(address);
+            self.capped = true;
             return false;
         }
         self.requested += 1;
@@ -392,5 +396,6 @@ mod tests {
         assert_eq!(ids[0], SCRIPT_HTTP_IDS + 1);
         assert_eq!(*ids.last().unwrap(), MODULE_HTTP_LAST_ID);
         assert_eq!(graph.shared.failed.borrow().len(), 10);
+        assert!(graph.capped, "the page is told its modules were cut off");
     }
 }
