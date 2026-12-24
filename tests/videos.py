@@ -12,11 +12,12 @@ class Handler(BaseHTTPRequestHandler):
         if self.path=='/forbidden':self.server.forbidden+=1
         if self.path=='/redirect-video':
             self.send_response(302);self.send_header('Location',f'http://localhost:{self.server.server_port}/fixture.webm');self.end_headers();return
-        if self.path in ['/fixture.webm','/fixture.mp4','/slow.webm','/long.webm','/bad','/huge','/unknown-huge','/manifest']:
+        if self.path in ['/fixture.webm','/fixture.mp4','/slow.webm','/long.webm','/smooth.webm','/bad','/huge','/unknown-huge','/manifest']:
             if self.path=='/slow.webm':time.sleep(.6)
             mime='video/mp4'if self.path.endswith('.mp4')else'video/webm'
             body=MP4 if self.path.endswith('.mp4')else WEBM
             if self.path=='/long.webm':body=(ROOT/'long.webm').read_bytes()
+            if self.path=='/smooth.webm':body=(ROOT/'smooth.webm').read_bytes()
             if self.path=='/bad':body=b'not a video'
             if self.path=='/manifest':body=f'#EXTM3U\n#EXTINF:1,\nhttp://127.0.0.1:{self.server.server_port}/forbidden\n'.encode()
             self.send_response(200);self.send_header('Content-Type',mime)
@@ -66,13 +67,13 @@ try:
                 for kind in (['webm','mp4']if term=='xterm-direct'and not no_color else ['webm']):
                     enter(s,base,'/fixture.'+kind);s.wait_for('Video preview · Playing',timeout=20);s.send(b' ');s.wait_for('Paused')
                     frozen=frame(s);pixels=s.screen_lines()[6:28];drain(s,.35);assert frame(s)==frozen,'paused video advanced'
-                    s.send(b' ');s.wait_until(lambda:frame(s)>=min(frozen+2,12),label='video frame advancement')
+                    s.send(b' ');s.wait_until(lambda:frame(s)>=min(frozen+8,30),label='video frame advancement')
                     if term!='xterm-direct'or no_color:assert s.screen_lines()[6:28]!=pixels,'ASCII raster did not change with frame'
                     if term=='xterm-direct'and not no_color:assert b'38;2;'in s.output and b'48;2;'in s.output,'moving raster color updates missing'
                     else:assert b'38;2;'not in s.screen_bytes
                     if term=='vt100'or no_color:assert '▀'not in s.screen_text()
                     s.send(b' ');s.wait_until(lambda:'Paused'in s.screen_text()or'Ended'in s.screen_text(),label='pause/end')
-                    s.send(b'\x1b[C');s.wait_for('Ended');s.send(b' ');s.wait_for('Playing');s.send(b' ');s.wait_for('Paused');s.send(b'\x1b[H');s.wait_for('Frame 1/12')
+                    s.send(b'\x1b[C');s.wait_for('Ended');s.send(b' ');s.wait_for('Playing');s.send(b' ');s.wait_for('Paused');s.send(b'\x1b[H');s.wait_for('Frame 1/30')
                 # Validated samples resize in the native widget without another fetch/decode.
                 before=len(server.requests);fcntl.ioctl(s.master,termios.TIOCSWINSZ,struct.pack('HHHH',30,70,0,0));os.kill(s.process.pid,signal.SIGWINCH)
                 if term=='xterm-direct'and not no_color:s.wait_until(lambda:0<max(line.count('▀')for line in s.screen_lines())<=70,label='scaled video raster')
@@ -91,7 +92,7 @@ try:
                     for path in ['/blocked','/dynamic-policy','/sandbox']:
                         start=len(server.requests);enter(s,base,path);s.wait_loaded(base+path);s.wait_until(lambda:any(p==path for p,_ in server.requests[start:]),30,path);before=len(server.requests);s.send(b'v');s.wait_for('Videos in this page');s.send(b'\r');s.wait_for('Video preview failed: Video blocked by document policy');assert len(server.requests)==before;s.send(b'\x1b');s.wait_for('Count 0')
                     enter(s,base,'/redirect-policy');s.wait_for('Redirect video fixture');before=len(server.requests);s.send(b'v');s.wait_for('Videos in this page');s.send(b'\r');s.wait_for('Video preview failed:');assert [p for p,_ in server.requests[before:]]==['/redirect-video'];s.send(b'\x1b');s.wait_for('Redirect video fixture')
-                    enter(s,base,'/long.webm');s.wait_for('Frame 1/180',timeout=20);s.send(b' ');s.wait_for('Paused');s.send(b'\x1b[C'*6);s.wait_for('Ended');s.wait_for('30.0/30.0s')
+                    enter(s,base,'/long.webm');s.wait_for('Frame 1/450',timeout=20);s.send(b' ');s.wait_for('Paused');s.send(b'\x1b[C'*6);s.wait_for('Ended');s.wait_for('30.0/30.0s')
                     for path in ['/bad','/manifest','/huge','/unknown-huge']:
                         enter(s,base,path);s.wait_for('Unable to load page',timeout=20)
                         if 'huge'in path:s.wait_for('Video exceeds 16 MiB preview limit')
@@ -103,6 +104,25 @@ try:
                 s.send(b'\x1b[14~');s.wait_until(lambda:'History —'not in s.screen_text(),label='history overlay closed');s.send(b'q');assert s.wait_exit()==0
             finally:stop.set();monitor.join(timeout=1);s.close()
             print(f'PASS: {term} NO_COLOR={no_color}: moving video raster, pause/seek/restart, resize, embedded codecs/VM, failure recovery; peak RSS {peak[0]} KiB',flush=True)
+    # Real pixels: every new picture replaces the last one, and pausing sends none.
+    for kind,start,size in [('sixel',b'\x1bP0;1;0q',re.compile(rb'q"1;1;(\d+);(\d+)')),('kitty',b'\x1b_Ga=T,f=100',re.compile(rb'c=(\d+),r=(\d+)'))]:
+        os.environ['METIS_GRAPHICS']=kind
+        with tempfile.TemporaryDirectory(prefix='metis-video-pixels-')as data:
+            s=boot(data);peak=0
+            try:
+                enter(s,base,'/smooth.webm');s.wait_for('Video preview · Playing',timeout=20);begin=s.screen_bytes.count(start);clock=time.monotonic()
+                while time.monotonic()-clock<3:drain(s,.1);peak=max(peak,rss(s.process.pid)[0])
+                rate=(s.screen_bytes.count(start)-begin)/3
+                # Unoptimized builds encode Sixel at about half the speed of the video.
+                assert rate>=(4 if kind=='sixel'else 10),f'{kind}: {rate:.1f} pictures per second'
+                assert len(set(size.findall(s.screen_bytes)))==1 and '▀'not in s.screen_text()
+                if kind=='sixel':assert b'\x1b[2J'not in s.screen_bytes[s.screen_bytes.index(start):],'the screen was wiped between pictures'
+                else:assert abs(s.screen_bytes.count(b'\x1b_Ga=d,d=I')-s.screen_bytes.count(start))<=1,'old pictures pile up in the terminal'
+                s.send(b' ');s.wait_for('Paused');drain(s,.3);begin=s.screen_bytes.count(start);drain(s,.5);assert s.screen_bytes.count(start)==begin
+                assert peak<250*1024,peak
+                s.send(b'q');assert s.wait_exit()==0
+            finally:s.close();os.environ.pop('METIS_GRAPHICS')
+        print(f'PASS: {kind}: {rate:.1f} pictures per second in the terminal, peak RSS {peak} KiB',flush=True)
     # Optional dependency and sandbox startup failures must never execute unsandboxed.
     for variable,value,message in [('METIS_VIDEO_RUNTIME',None,'Video preview needs FFmpeg'),('PATH',None,'Cannot start sandboxed video decoder')]:
         with tempfile.TemporaryDirectory(prefix='metis-video-missing-')as empty,tempfile.TemporaryDirectory(prefix='metis-video-failure-')as data:

@@ -32,6 +32,14 @@ impl Session {
             Ok(refresh.call((ctx.json_parse(encoded)?, source, cleared, databases))?)
         })
     }
+    pub fn set_cookies(&self, cookies: &str) -> Result<()> {
+        self.reset_deadline();
+        self.context.with(|ctx| -> Result<()> {
+            let bridge = self.bridge.clone().restore(&ctx)?;
+            let set: rquickjs::Function = bridge.get("setCookies")?;
+            Ok(set.call((cookies,))?)
+        })
+    }
     /// What scripts changed in `localStorage` and `sessionStorage` since the last call.
     pub fn take_storage(&self) -> Result<crate::protocol::StorageChanges> {
         #[cfg(test)]

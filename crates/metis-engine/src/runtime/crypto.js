@@ -1,7 +1,7 @@
 // crypto.getRandomValues and crypto.randomUUID without a native binding: the
 // sandbox passes 32 bytes of operating-system entropy once, and ChaCha20 expands
-// them here. The key stays in this closure. `subtle` is absent, not imitated.
-(seed => {
+// them here. The key stays in this closure. `subtle.js` supplies crypto.subtle.
+((seed, subtleFactory) => {
   'use strict';
   const key=Uint32Array.from(seed.match(/.{8}/g),word=>parseInt(word,16));
   if(key.length!==8)throw new Error('Invalid random seed');
@@ -49,5 +49,11 @@
   Object.defineProperty(Crypto.prototype,Symbol.toStringTag,{value:'Crypto',configurable:true});
   Object.defineProperty(globalThis,'Crypto',{value:Crypto,writable:true,configurable:true});
   const crypto=new Crypto(key);
+  if(subtleFactory){
+    const {CryptoKey,SubtleCrypto,subtle,setLater}=subtleFactory(fill);
+    globalThis.__metisCryptoLater=setLater;
+    Object.defineProperty(Crypto.prototype,'subtle',{get(){if(this!==crypto)throw new TypeError('Illegal invocation');return subtle;},configurable:true,enumerable:true});
+    for(const [name,value] of [['CryptoKey',CryptoKey],['SubtleCrypto',SubtleCrypto]])Object.defineProperty(globalThis,name,{value,writable:true,configurable:true});
+  }
   Object.defineProperty(globalThis,'crypto',{get:()=>crypto,configurable:true,enumerable:true});
 })

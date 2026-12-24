@@ -171,6 +171,35 @@ impl Session {
         }
         Ok(())
     }
+    pub fn take_sockets(&self) -> Result<Vec<crate::protocol::SocketAction>> {
+        #[cfg(test)]
+        let _test_vm = isolate_test_vm();
+        self.reset_deadline();
+        self.context.with(|ctx| -> Result<_> {
+            let bridge = self.bridge.clone().restore(&ctx)?;
+            let take: rquickjs::Function = bridge.get("takeSockets")?;
+            let actions = take.call::<_, Option<String>>(());
+            if actions.is_err() {
+                ctx.catch();
+            }
+            Ok(actions?.map_or_else(|| Ok(Vec::new()), |text| serde_json::from_str(&text))?)
+        })
+    }
+    pub fn complete_sockets(&mut self, events: &[crate::protocol::SocketEvent]) -> Result<()> {
+        #[cfg(test)]
+        let _test_vm = isolate_test_vm();
+        self.reset_deadline();
+        self.rearm_collection();
+        self.context.with(|ctx| -> Result<()> {
+            let bridge = self.bridge.clone().restore(&ctx)?;
+            let deliver: rquickjs::Function = bridge.get("socketEvents")?;
+            let call = deliver.call::<_, ()>((serde_json::to_string(events)?,));
+            Self::ensure_budget(&self.deadline)?;
+            call?;
+            jobs::checkpoint(&ctx, &self.deadline)?;
+            Self::drain_errors(&bridge, &mut self.warnings)
+        })
+    }
     pub fn complete_script_http(
         &mut self,
         result: &crate::protocol::ScriptHttpResult,

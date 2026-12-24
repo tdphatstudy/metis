@@ -4,11 +4,17 @@ Experimental Rust terminal browser for Linux without a desktop. The alpha implem
 
 ## Development upgrade
 
-The current development branch improves rendering and TUI behavior, including width-based screen media queries, inherited CSS variables and padded block backgrounds. Google and YouTube compatibility is still being developed; the published alpha does not establish those capabilities. Downloads are available in the development TUI via F7 (`d` saves a link, `D` saves the page), with per-profile storage and progress/cancel. Direct raster image URLs open a character preview; `i` lists images in an HTML page for preview. PNG/JPEG/GIF/WebP/BMP/ICO decode inside the sandbox, with ASCII fallback on monochrome terminals. With the optional system `ffmpeg` package, direct video URLs open a silent character preview; `v` lists embedded videos, Space pauses/plays and Left/Right seeks. Previews cover the first 30 seconds at 6 fps, within a 16 MiB input limit. HLS/DASH/MSE/DRM and YouTube playback are not supported. Online search suggestions can be enabled in Settings; they use a configurable OpenSearch JSON endpoint, defaulting to DuckDuckGo, and send search text without profile cookies. See [the active acceptance ledger](docs/EXPERIENCE_UPGRADE.md). Run the current source with `cargo run --locked`.
+The current development branch improves rendering and TUI behavior, including width-based screen media queries, inherited CSS variables and padded block backgrounds. Google and YouTube compatibility is still being developed; the published alpha does not establish those capabilities. Downloads are available in the development TUI via F7 (`d` saves a link, `D` saves the page), with per-profile storage and progress/cancel. Direct raster image URLs open a preview, drawn with [real pixels](#sharp-pictures) where the terminal can show them and with characters elsewhere; `i` lists images in an HTML page for preview. PNG/JPEG/GIF/WebP/BMP/ICO decode inside the sandbox, with ASCII fallback on monochrome terminals. With the optional system `ffmpeg` package, direct video URLs open a silent character preview; `v` lists embedded videos, Space pauses/plays and Left/Right seeks. Previews cover the first 30 seconds at 15 fps, within a 16 MiB input limit. HLS/DASH/MSE/DRM and YouTube playback are not supported. Online search suggestions can be enabled in Settings; they use a configurable OpenSearch JSON endpoint, defaulting to DuckDuckGo, and send search text without profile cookies. See [the active acceptance ledger](docs/EXPERIENCE_UPGRADE.md). Run the current source with `cargo run --locked`.
+
+### Sharp pictures
+
+Terminals without a desktop can still show real pixels. Metis asks the terminal at startup and uses the Kitty graphics protocol (Kitty, Ghostty, WezTerm) or Sixel (Windows Terminal 1.22 or later, foot, xterm with Sixel enabled, tmux built with Sixel) for image and video previews. Other terminals, the Linux console included, get colored half blocks, and monochrome ones ASCII. ASCII borders or the Monochrome theme in Settings turn pixels off. If the terminal is misjudged, set `METIS_GRAPHICS` to `kitty`, `sixel` or `none`.
 
 ### Playing videos in mpv
 
-Metis cannot play YouTube and similar sites itself. With `mpv` installed, `p` opens the current page, or the video selected in the `v` list, in mpv; `P` opens the selected link. With a desktop, mpv opens a window. Without one, such as over SSH or on a server, the video plays in the terminal as colored Unicode half blocks, with sound if the machine has audio; `t` always plays there. Space pauses, Left/Right seek and `q` returns to Metis. Terminals without color get a rough ASCII picture. Over SSH the sound plays on the remote machine. Sites such as YouTube also need a recent `yt-dlp`. mpv connects on its own, without the profile's cookies, so videos that need a sign-in do not play.
+Video tools are optional, need no desktop, and are never installed by the running browser. `metis doctor` says which ones are missing and how to install them on this distribution. Without FFmpeg, Enter in the `v` list plays the video in mpv instead of previewing it.
+
+Metis cannot play YouTube and similar sites itself. With `mpv` installed, `p` opens the current page, or the video selected in the `v` list, in mpv; `P` opens the selected link. With a desktop, mpv opens a window. Without one, such as over SSH or on a server, the video plays in the terminal, with real pixels if both the terminal and this mpv support the same protocol and as colored Unicode half blocks otherwise, with sound if the machine has audio; `t` always plays there. Space pauses, Left/Right seek and `q` returns to Metis. Terminals without color get a rough ASCII picture. Over SSH the sound plays on the remote machine. Sites such as YouTube also need a recent `yt-dlp`. mpv connects on its own, without the profile's cookies, so videos that need a sign-in do not play.
 
 If YouTube refuses the stream (HTTP 403), prefer its HLS streams in `~/.config/mpv/mpv.conf`:
 
@@ -106,6 +112,8 @@ cargo build --release --locked
 python3 scripts/deb.py --binary target/release/metis
 ```
 
+Install it with `sudo apt install ./dist/metis_*.deb`. That also installs the recommended video tools (mpv, yt-dlp and FFmpeg); on one Ubuntu 24.04 machine they came to about 130 MB of downloads, and `--no-install-recommends` leaves them out.
+
 Build the binary on the oldest release you support (see [release instructions](docs/RELEASE.md)); the package declares glibc 2.36 or newer.
 
 ### Own keys
@@ -147,7 +155,7 @@ The usual `http_proxy`, `https_proxy`, `all_proxy` and `no_proxy` variables are 
 - Bubblewrap namespaces with no host home directory or network visible to the renderer. Rendering refuses to proceed if sandbox launch fails.
 - Profile-separated SQLite history/bookmarks/cookies and process locks. Persistent cookies survive restart; session cookies stay in memory. Cookie policy enforces public suffix rejection, Secure prefixes and schemeful SameSite context.
 - Development builds support one file in a same-origin multipart POST. Submit the form with `f`, type an absolute path, press Enter to review the destination and size, then `y` to send or Esc to cancel. The maximum file size is 4 MiB.
-- Same-origin URL-encoded GET/POST forms via a TUI editor: text/password inputs, hidden tokens, checkboxes/radio and single selects. Enter a form link or press `f`; fields marked `*` are required, and each submit button has its own row. Password values are masked.
+- URL-encoded GET/POST forms, also to another site, via a TUI editor: text/password inputs, hidden tokens, checkboxes/radio and single selects. Enter a form link or press `f`; fields marked `*` are required, and each submit button has its own row. Password values are masked.
 
 ## Web platform and limits
 

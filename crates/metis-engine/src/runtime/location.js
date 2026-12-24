@@ -66,7 +66,7 @@
   function receiver(value) {
     if (!instances.has(value)) throw new TypeError('Illegal Location invocation');
   }
-  function enqueue(kind, value) {
+  function enqueue(kind, value, form) {
     // Convert before reading <base>: conversion itself can mutate the document.
     const target = kind === 'reload' ? '' : usvString(value, true);
     let base = null;
@@ -75,13 +75,13 @@
       if (base !== null && typeof base !== 'string') throw new TypeError('Invalid navigation base candidate');
       if (base !== null) base = usvString(base, true);
     }
-    queue(kind,target,base);
+    queue(kind,target,base,form);
   }
-  function queue(kind,target,base) {
+  function queue(kind,target,base,form) {
     if (calls >= callLimit) throw new DOMException('Navigation call limit exceeded', 'QuotaExceededError');
     calls++;
     const document_url=kind==='reload' ? null : (staged ?? current).href;
-    queued = freeze({kind, target, base, document_url});
+    queued = freeze(form ? {kind, target, base, document_url, form} : {kind, target, base, document_url});
   }
 
   class Location {
@@ -147,6 +147,11 @@
     Location,
     HashChangeEvent,
     pending() { return queued !== null; },
+    // An empty action names the document itself, whatever its <base>.
+    submit(action, form) {
+      if (action === '') queue('assign', withoutFragment((staged ?? current).href), null, form);
+      else enqueue('assign', action, form);
+    },
     takeNavigation() { const request = queued; queued = null; calls = 0; return request; },
     stageHistory(value) {
       const next=parts(value);

@@ -2280,3 +2280,44 @@ fn oversized_form_state_keeps_the_page_and_blocks_only_that_form() {
         assert_eq!(other.buttons().count(), 1);
     }
 }
+
+#[test]
+fn frames_open_as_pages_and_written_ones_show_their_text() {
+    let page = render_with_policy(
+        b"<p>Before</p><iframe src='/form?a=1' title=' Order  form '>fallback</iframe>\
+          <div style='display:flex'><iframe src='https://player.example.net/v'></iframe></div>\
+          <iframe src=/pixel width=1 height=1></iframe><iframe src=/none style='display:none'></iframe>\
+          <iframe src=/hidden aria-hidden=true></iframe><iframe src='javascript:alert(1)'></iframe>\
+          <iframe src='https://blocked.example/'></iframe><iframe></iframe>\
+          <iframe srcdoc=\"<h2>Note</h2><a href=/x>Read</a><form><input></form><iframe srcdoc='deep'></iframe>\"></iframe><p>After</p>",
+        80,
+        &Default::default(),
+        "https://shop.test/cart",
+        &["frame-src 'self' https://player.example.net".into()],
+    )
+    .unwrap();
+    page.validate().unwrap();
+    let text = page.text();
+    let targets: Vec<_> = page.links.iter().map(|link| link.target.as_str()).collect();
+    assert_eq!(
+        targets,
+        ["https://shop.test/form?a=1", "https://player.example.net/v"],
+        "{text}"
+    );
+    assert!(
+        text.contains("[1]Open frame: Order form \u{b7} shop.test"),
+        "{text}"
+    );
+    assert!(text.contains("[2]Open frame: player.example.net"), "{text}");
+    assert!(text.contains("Note") && text.contains("Read") && text.contains("After"));
+    for absent in ["fallback", "deep", "[1]Read", "open form", "pixel"] {
+        assert!(!text.contains(absent), "{absent}: {text}");
+    }
+    // Writing more documents than are laid out leaves the rest of the page.
+    let many = "<iframe srcdoc='<p>inner</p>'></iframe>".repeat(9) + "<p>Rest</p>";
+    let text = render(many.as_bytes(), 80).unwrap().text();
+    assert!(
+        text.matches("inner").count() == 4 && text.contains("Rest"),
+        "{text}"
+    );
+}

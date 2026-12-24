@@ -119,7 +119,7 @@ fn crypto_random_values_are_fresh_bounded_and_checked() {
         fails('QuotaExceededError',()=>crypto.getRandomValues(new Uint8Array(65537)));
         fails('TypeMismatchError',()=>crypto.getRandomValues(new Float32Array(4)));
         fails('TypeError',()=>new Crypto());
-        check(crypto.subtle,undefined);
+        check(typeof crypto.subtle.digest,'function');
         {DONE}"#
     ));
     assert!(text.contains("verified"), "{text}");
@@ -319,7 +319,7 @@ fn navigator_reports_the_capabilities_the_worker_really_has() {
     let source = br#"<p id='result'>pending</p><script>
       const check=(actual,expected)=>{if(actual!==expected)throw new Error(JSON.stringify(actual)+' is not '+JSON.stringify(expected));};
       check(navigator.javaEnabled(),false);
-      check(navigator.cookieEnabled,false);
+      check(navigator.cookieEnabled,true);
       check(navigator.onLine,true);
       check(navigator.webdriver,false);
       check(navigator.maxTouchPoints,0);
@@ -833,4 +833,178 @@ fn page_prompts_are_dismissed_and_shown_as_notices() {
             "Page asked for text, none given: Name"
         ]
     );
+}
+
+#[test]
+fn document_cookie_shows_writes_at_once_and_reports_them() {
+    let storage = crate::protocol::StoredData {
+        cookies: "csrf=t; pair=a=b".into(),
+        ..Default::default()
+    };
+    let mut session = Session::new_document_with_sources(
+        br#"<p id=r></p><script>
+        const seen=[document.cookie];
+        const write=text=>{document.cookie=text;seen.push(document.cookie);};
+        write('theme=dark; path=/');write('csrf=u');write('pair=; expires=Thu, 01-Jan-1970 00:00:01 GMT');
+        write('hid=1; HttpOnly');write('deep=1; path=/elsewhere');write('other=1; domain=example.org');
+        write('nameless');write('bad=1\u0000');write('big='+'x'.repeat(5000));
+        const inert=new DOMParser().parseFromString('<p>','text/html');inert.cookie='q=1';seen.push('['+inert.cookie+']');
+        document.getElementById('r').textContent=seen.join('|');</script>"#,
+        DocumentSources {
+            scripts: &Default::default(),
+            styles: crate::css_import::Sources {
+                raw: &Default::default(),
+                expanded: &Default::default(),
+            },
+            storage: &storage,
+        },
+        "https://example.com/app/page",
+        &[],
+        &crate::limits::Limits::default(),
+        400,
+        None,
+    )
+    .unwrap();
+    let show = |session: &mut Session| {
+        crate::engine::render(&session.snapshot().unwrap(), 400)
+            .unwrap()
+            .text()
+    };
+    let text = show(&mut session);
+    assert!(
+        text.contains("csrf=t; pair=a=b|csrf=t; pair=a=b; theme=dark|csrf=u; pair=a=b; theme=dark|csrf=u; theme=dark|"),
+        "{text}"
+    );
+    assert!(text.trim_end().ends_with("csrf=u; theme=dark|[]"), "{text}");
+    let writes = session.take_storage().unwrap().cookies;
+    assert_eq!(
+        writes,
+        [
+            "theme=dark; path=/",
+            "csrf=u",
+            "pair=; expires=Thu, 01-Jan-1970 00:00:01 GMT",
+            "deep=1; path=/elsewhere"
+        ]
+    );
+    assert!(session.take_storage().unwrap().is_empty());
+    session.set_cookies("fresh=1").unwrap();
+    session
+        .context
+        .with(|ctx| ctx.eval::<(), _>("document.body.textContent='now '+document.cookie"))
+        .unwrap();
+    assert!(show(&mut session).contains("now fresh=1"));
+}
+
+#[test]
+fn script_form_submission_becomes_a_checked_navigation() {
+    let run = |script: &str| {
+        let html = format!(
+            "<form id=f action='https://login.example/sso' method=post><input name=a value='x'><input name=b type=hidden value='1&2'>\
+             <input type=checkbox name=c><button id=go name=how value=fast>Go</button></form>\
+             <form id=plain><input name=q value=term></form><script>const f=document.getElementById('f'),go=document.getElementById('go');{script}</script>"
+        );
+        let session = Session::new(html.as_bytes(), &Default::default()).unwrap();
+        (
+            session.take_navigation().unwrap(),
+            session.warnings.join("|"),
+        )
+    };
+    let pairs = |navigation: &Option<crate::protocol::NavigationRequest>| {
+        let form = navigation.as_ref().unwrap().form.clone().unwrap();
+        let fields: Vec<String> = form
+            .fields
+            .iter()
+            .map(|(name, value)| format!("{name}={value}"))
+            .collect();
+        format!("{} {}", form.method, fields.join(","))
+    };
+    // submit() neither asks the page nor names a button.
+    let (sent, warnings) = run("f.onsubmit=()=>{throw new Error('unexpected')};f.submit();");
+    assert_eq!(warnings, "");
+    assert_eq!(sent.as_ref().unwrap().target, "https://login.example/sso");
+    assert_eq!(pairs(&sent), "POST a=x,b=1&2");
+    let (sent, _) = run("f.onsubmit=e=>{f.elements.a.value=e.submitter.id};go.click();");
+    assert_eq!(pairs(&sent), "POST a=go,b=1&2,how=fast");
+    let (sent, _) = run("f.onsubmit=e=>e.preventDefault();f.requestSubmit(go);");
+    assert!(sent.is_none());
+    // An empty action is this document, and lone surrogates or newlines stay valid text.
+    let (sent, _) = run(
+        "const p=document.getElementById('plain');p.elements.q.value='a\\ud800\\nb';p.submit();",
+    );
+    assert_eq!(sent.as_ref().unwrap().target, "https://metis.invalid/");
+    assert!(
+        pairs(&sent).starts_with("GET q=a\u{fffd}"),
+        "{}",
+        pairs(&sent)
+    );
+    let (sent, warnings) = run("f.enctype='multipart/form-data';f.setAttribute('enctype','multipart/form-data');f.submit();");
+    assert!(
+        sent.is_none() && warnings.contains("Form not sent"),
+        "{warnings}"
+    );
+    let (sent, warnings) = run("f.elements.a.value='\u{1ea1}'.repeat(30000);f.submit();");
+    assert!(
+        sent.is_none() && warnings.contains("too much data"),
+        "{warnings}"
+    );
+    let (sent, warnings) = run("const i=document.createElement('iframe');i.name='box';i.srcdoc='x';document.body.append(i);f.target='box';f.submit();");
+    assert!(sent.is_none() && warnings.contains("frame"), "{warnings}");
+}
+
+#[test]
+fn subtle_crypto_matches_reference_values_and_stays_within_turns() {
+    // Expected values come from Python's hashlib and hmac.
+    let html = br#"<p id=r>pending</p><script>(async()=>{
+      const hex=b=>Array.from(new Uint8Array(b),x=>x.toString(16).padStart(2,'0')).join(''),text=s=>new TextEncoder().encode(s);
+      const same=(a,b)=>{if(a!==b)throw new Error(a+' is not '+b);};
+      const fails=async(name,run)=>{try{await run();}catch(e){same(e.name,name);return;}throw new Error('missing '+name);};
+      const m=text('abc'.repeat(100)),s=crypto.subtle;
+      same(hex(await s.digest('SHA-1',m)),'c95466320eaae6d19ee314ae4f135b12d45ced9a');
+      same(hex(await s.digest({name:'sha-256'},m)),'d9f5aeb06abebb3be3f38adec9a2e3b94228d52193be923eb4e24c9b56ee0930');
+      same(hex(await s.digest('SHA-384',m)),'4d37383b588f455abcd2ef85ad6bb981dab43006b9de648cbc8d617bcff4da6e123e12e85174401152952d0c5dfa3136');
+      same(hex(await s.digest('SHA-512',m)).slice(0,32),'01bb4dcc9a05e5e1dec199e763274f27');
+      const h=await s.importKey('raw',text('k'.repeat(200)),{name:'HMAC',hash:'SHA-256'},false,['sign','verify']);
+      const mac=await s.sign('HMAC',h,m);same(hex(mac),'14bd4ddb7f2e125bfb61f5fd390884297c67dedd2a63904c0aeaf990931c3b53');
+      same(await s.verify('HMAC',h,mac,m),true);same(await s.verify('HMAC',h,mac,m.slice(1)),false);
+      const p=await s.importKey('raw',text('password'),'PBKDF2',false,['deriveBits']);
+      same(hex(await s.deriveBits({name:'PBKDF2',salt:text('salt'),iterations:1000,hash:'SHA-256'},p,320)),'632c2812e46d4604102ba7618e9d6d7d2f8128f6266b4a03264d2a0460b7dcb388b3b1131f741bcb');
+      await fails('OperationError',()=>s.deriveBits({name:'PBKDF2',salt:text('salt'),iterations:1e6,hash:'SHA-256'},p,256));
+      const k=await s.generateKey({name:'AES-GCM',length:256},false,['encrypt','decrypt']),iv=crypto.getRandomValues(new Uint8Array(12));
+      const box=new Uint8Array(await s.encrypt({name:'AES-GCM',iv},k,m));same(hex(await s.decrypt({name:'AES-GCM',iv},k,box)),hex(m));
+      box[3]^=1;await fails('OperationError',()=>s.decrypt({name:'AES-GCM',iv},k,box));
+      await fails('InvalidAccessError',()=>s.exportKey('raw',k));
+      await fails('NotSupportedError',()=>s.generateKey({name:'ECDSA',namedCurve:'P-256'},true,['sign']));
+      await fails('OperationError',()=>s.digest('SHA-1',new Uint8Array(1048577)));
+      // Several times the work one script deadline allows.
+      same((await s.digest('SHA-512',new Uint8Array(262144))).byteLength,64);
+      document.getElementById('r').textContent='verified';
+    })().catch(e=>{document.getElementById('r').textContent=String(e);})</script>"#;
+    let show = |session: &Session| {
+        crate::engine::render(&session.snapshot().unwrap(), 200)
+            .unwrap()
+            .text()
+    };
+    let mut session = Session::new(html, &Default::default()).unwrap();
+    for turn in 1..2000 {
+        session.tick(turn * 10).unwrap();
+        if !show(&session).contains("pending") {
+            break;
+        }
+    }
+    assert!(
+        show(&session).contains("verified"),
+        "{} {:?}",
+        show(&session),
+        session.warnings
+    );
+    // Browsers offer it to secure pages only.
+    let session = Session::new_policy(
+        b"<p id=r></p><script>document.getElementById('r').textContent=[isSecureContext,typeof crypto.subtle,typeof CryptoKey,typeof crypto.randomUUID].join()</script>",
+        &Default::default(),
+        "http://example.com/",
+        &[],
+        &Default::default(),
+    )
+    .unwrap();
+    assert!(show(&session).contains("false,undefined,undefined,function"));
 }

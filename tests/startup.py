@@ -121,7 +121,7 @@ class Session:
             rows[y][x]=cluster;width=terminal_width(cluster);last=(y,x)
             if width==2 and x+1<110:rows[y][x+1]=''
             x+=width
-        position=0
+        position=0;saved=(x,y)
         while position<len(text):
             if text[position]!='\x1b':
                 end=text.find('\x1b',position)
@@ -135,6 +135,13 @@ class Session:
                 ends=[(bell,1)]if string<0 else[(string,2)]if bell<0 else[(bell,1)if bell<string else(string,2)]
                 if bell<0 and string<0:st['escape']=text[position:];break
                 position=ends[0][0]+ends[0][1];continue
+            if text[position+1]in'_P':
+                # A picture (Kitty graphics or Sixel) changes no character.
+                end=text.find('\x1b\\',position+2)
+                if end<0:st['escape']=text[position:];break
+                position=end+2;continue
+            if text[position+1]=='7':saved=(x,y);position+=2;continue
+            if text[position+1]=='8':x,y=saved;last=None;position+=2;continue
             if text[position+1]!='[':position+=1;continue
             match=CSI.match(text,position)
             if not match:st['escape']=text[position:];break

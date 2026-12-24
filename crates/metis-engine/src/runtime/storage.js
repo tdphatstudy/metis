@@ -4,7 +4,7 @@
   'use strict';
   const {Event,dispatch,PrivateMap,PrivateWeakMap,domString,DOMException,initial}=adapters;
   const wellFormed=String.prototype.toWellFormed,createObject=Object.create,defineProperty=Object.defineProperty,objectKeys=Object.keys;
-  const apply=Reflect.apply,arrayPush=Array.prototype.push;
+  const stringify=JSON.stringify,apply=Reflect.apply,arrayPush=Array.prototype.push;
   const STORAGE_KEY_LIMIT=1024,STORAGE_CHAR_LIMIT=1048576;
   const storageStates=PrivateWeakMap();
   class Storage {
@@ -140,11 +140,11 @@
       state.data=data;
       state.chars=chars;
     },
-    take(databases){
+    take(databases,cookies){
       const local=storageStates.get(localStorageObject),session=storageStates.get(sessionStorageObject);
-      if(databases===null && !local.cleared && !session.cleared && !local.changed.size && !session.changed.size)return null;
-      const report=createObject(null);report.databases=databases;report.local=take(localStorageObject);report.session=take(sessionStorageObject);
-      return report;
+      if(databases===null && !cookies.length && !local.cleared && !session.cleared && !local.changed.size && !session.changed.size)return null;
+      const report=createObject(null);report.databases=databases;report.cookies=cookies;report.local=take(localStorageObject);report.session=take(sessionStorageObject);
+      return stringify(report);
     },
   };
 })

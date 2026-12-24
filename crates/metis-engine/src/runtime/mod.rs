@@ -1057,8 +1057,7 @@ mod tests {
     #[test]
     fn unsupported_api_preserves_initial_page() {
         let (html, warnings) =
-            execute(b"<p>readable</p><script>new WebSocket('wss://fixture.invalid/')</script>")
-                .unwrap();
+            execute(b"<p>readable</p><script>new RTCPeerConnection()</script>").unwrap();
         assert!(!warnings.is_empty());
         assert!(crate::engine::render(&html, 80)
             .unwrap()

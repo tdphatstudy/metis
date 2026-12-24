@@ -136,7 +136,7 @@ impl Worker {
         let image_operation = matches!(&payload, Command::Image { .. });
         let script_http_allowed = matches!(
             &payload,
-            Command::Tick { .. } | Command::CompleteScriptHttp { .. }
+            Command::Tick { .. } | Command::CompleteScriptHttp { .. } | Command::Sockets { .. }
         );
         let mut recoverable = false;
         self.sequence += 1;
@@ -207,6 +207,14 @@ impl Worker {
                 || reply.script_http.iter().any(|request| !request.id_valid())
             {
                 bail!("Invalid script HTTP request ID");
+            }
+            if reply.sockets.len() > protocol::SOCKET_ACTIONS
+                || (!script_http_allowed && !reply.sockets.is_empty())
+            {
+                bail!("Unexpected WebSocket actions");
+            }
+            for action in &reply.sockets {
+                action.validate()?;
             }
             if let Some(navigation) = &reply.navigation {
                 navigation.validate()?;
@@ -279,7 +287,7 @@ struct Document {
     #[cfg(test)]
     parses: usize,
     keep_last_html: bool,
-    heap_exhausted: bool,
+    script_failed: bool,
     last_warnings: Vec<String>,
     last_pending: bool,
     /// When the last page was produced and what it cost; a page that keeps
@@ -401,7 +409,7 @@ impl Document {
             #[cfg(test)]
             parses: 0,
             keep_last_html: false,
-            heap_exhausted: false,
+            script_failed: false,
             last_warnings: Vec::new(),
             last_pending: false,
             last_page_end: None,
@@ -420,11 +428,8 @@ impl Document {
     /// Never publish a partial snapshot. Drop the failed realm and keep only
     /// the last fully rendered input so that resizing still works.
     fn stop_script(&mut self) -> &'static str {
-        self.heap_exhausted |= self
-            .vm
-            .as_ref()
-            .is_some_and(runtime::Session::take_heap_exhaustion);
-        self.vm = None;
+        // Whatever stopped it (heap or deadline), a view it was still building never comes.
+        self.script_failed |= self.vm.take().is_some();
         self.interaction = None;
         self.keep_last_html = self
             .last_html
@@ -530,7 +535,7 @@ impl Document {
         };
         let mut warnings = self.warnings.clone();
         if let Some(vm) = &self.vm {
-            self.heap_exhausted |= vm.take_heap_exhaustion();
+            self.script_failed |= vm.take_heap_exhaustion();
             warnings.extend(vm.warnings.clone());
         }
         let pending = self
@@ -548,7 +553,7 @@ impl Document {
         // polling without running another snapshot of this realm.
         if only_if_changed
             && pending
-            && !self.heap_exhausted
+            && !self.script_failed
             && unchanged
             && warnings == self.last_warnings
             && pending == self.last_pending
@@ -603,7 +608,7 @@ impl Document {
         self.last_page_cost = page_started.elapsed();
         self.last_page_end = Some(Instant::now());
         page.warnings.extend(warnings);
-        page.script_heap_exhausted = std::mem::take(&mut self.heap_exhausted);
+        page.script_failed = std::mem::take(&mut self.script_failed);
         page.has_timers = pending;
         Ok(Some(page))
     }
@@ -669,9 +674,14 @@ pub fn run(memory_mb: usize, mode: crate::limits::ResourceMode) -> Result<()> {
         let mut import_targets = Vec::new();
         let mut script_http = Vec::new();
         let operation = operation_label(&envelope.payload);
+        let background = matches!(
+            envelope.payload,
+            Command::Tick { .. } | Command::CompleteScriptHttp { .. } | Command::Sockets { .. }
+        );
         let clock_update = matches!(
             envelope.payload,
             Command::SetSuspended { .. }
+                | Command::SetCookies { .. }
                 | Command::Park
                 | Command::RestoreParked { .. }
                 | Command::ForgetParked { .. }
@@ -686,6 +696,16 @@ pub fn run(memory_mb: usize, mode: crate::limits::ResourceMode) -> Result<()> {
                         .as_mut()
                         .context("No active document")?
                         .set_suspended(suspended, Instant::now());
+                    Ok((None, false))
+                }
+                Command::SetCookies { cookies } => {
+                    if cookies.len() > crate::protocol::STORAGE_BYTES {
+                        bail!("Invalid cookie text");
+                    }
+                    let doc = document.as_ref().context("No active document")?;
+                    if let Some(vm) = &doc.vm {
+                        vm.set_cookies(&cookies)?;
+                    }
                     Ok((None, false))
                 }
                 Command::Park => {
@@ -901,6 +921,16 @@ pub fn run(memory_mb: usize, mode: crate::limits::ResourceMode) -> Result<()> {
                     }
                     Ok((page, false))
                 }
+                Command::Sockets { events, width } => {
+                    let doc = document.as_mut().context("No active document")?;
+                    script_http = doc.advance(|vm| vm.complete_sockets(&events));
+                    let mut page = doc.page(width, true)?;
+                    doc.follow_focus(&mut page)?;
+                    if doc.vm.is_none() {
+                        script_http.clear();
+                    }
+                    Ok((page, false))
+                }
                 Command::Tick { width } => {
                     let doc = document.as_mut().context("No active document")?;
                     let elapsed = doc.started.elapsed().as_millis().min(u32::MAX as u128) as u32;
@@ -960,11 +990,18 @@ pub fn run(memory_mb: usize, mode: crate::limits::ResourceMode) -> Result<()> {
             .and_then(|doc| doc.vm.as_ref())
             .and_then(|vm| vm.take_storage().ok())
             .unwrap_or_default();
+        let sockets = document
+            .as_ref()
+            .filter(|_| result.is_ok() && background)
+            .and_then(|doc| doc.vm.as_ref())
+            .and_then(|vm| vm.take_sockets().ok())
+            .unwrap_or_default();
         let reply = match result {
             Ok((page, prevented)) => Reply {
                 id: envelope.id,
                 navigation,
                 script_http,
+                sockets,
                 import_targets,
                 commits: Vec::new(),
                 storage,
@@ -977,6 +1014,7 @@ pub fn run(memory_mb: usize, mode: crate::limits::ResourceMode) -> Result<()> {
                 id: envelope.id,
                 navigation: None,
                 script_http: Vec::new(),
+                sockets: Vec::new(),
                 import_targets: Vec::new(),
                 commits: Vec::new(),
                 storage: Default::default(),
@@ -1013,6 +1051,8 @@ fn operation_label(command: &Command) -> &'static str {
         Command::Prepare { .. } => "preparation",
         Command::ScanStylesheet { .. } => "stylesheet discovery",
         Command::CompleteScriptHttp { .. } => "script resource",
+        Command::SetCookies { .. } => "cookie refresh",
+        Command::Sockets { .. } => "WebSocket",
         Command::SetSuspended { .. }
         | Command::Park
         | Command::RestoreParked { .. }

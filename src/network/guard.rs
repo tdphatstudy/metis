@@ -54,7 +54,7 @@ fn is_proxy_host(host: &str) -> bool {
 }
 
 /// The addresses of `host` that are not private; an error when it only has private ones.
-fn public_addresses(host: &str) -> Result<Vec<SocketAddr>, std::io::Error> {
+pub(super) fn public_addresses(host: &str) -> Result<Vec<SocketAddr>, std::io::Error> {
     let all: Vec<SocketAddr> = (host, 0).to_socket_addrs()?.collect();
     let kept: Vec<SocketAddr> = all
         .iter()

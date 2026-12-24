@@ -8,10 +8,12 @@ mod cookies;
 mod downloads;
 mod dump;
 mod forms;
+mod graphics;
 mod i18n;
 mod input;
 mod media_view;
 mod network;
+mod packages;
 mod page_background;
 mod player;
 mod profiles;
@@ -158,6 +160,21 @@ fn main() -> Result<()> {
             bail!("Sandbox probe returned incorrect content");
         }
         println!("sandbox probe: true");
+        // Optional, so their absence is no failure.
+        let mut missing = Vec::new();
+        for (tool, found) in [
+            ("mpv", player::installed("mpv")),
+            ("yt-dlp", player::installed("yt-dlp")),
+            ("ffmpeg", video::available().is_ok()),
+        ] {
+            println!("{tool} (optional, for videos): {found}");
+            if !found {
+                missing.push(tool);
+            }
+        }
+        if !missing.is_empty() {
+            println!("to play videos: {}", packages::install(&missing.join(" ")));
+        }
         return Ok(());
     }
     admin::load()?;

@@ -201,6 +201,12 @@ impl Policy {
                     .is_none_or(|sources| sources.iter().any(|source| self.source(source, target)))
         })
     }
+    pub fn frame(&self, target: &Url) -> bool {
+        self.policies.iter().all(|policy| {
+            Self::list(policy, &["frame-src", "child-src", "default-src"])
+                .is_none_or(|sources| sources.iter().any(|source| self.source(source, target)))
+        })
+    }
     pub fn image(&self, target: &Url) -> bool {
         self.policies.iter().all(|policy| {
             Self::sandbox(policy, "allow-same-origin")
@@ -224,6 +230,23 @@ impl Policy {
     fn source(&self, source: &str, target: &Url) -> bool {
         if target.scheme() == "data" {
             return source == "data:";
+        }
+        if let "ws" | "wss" = target.scheme() {
+            // Compare as HTTP(S). A source that names HTTP(S) itself does not cover sockets.
+            let Ok(target) = Url::parse(&format!("http{}", &target.as_str()[2..])) else {
+                return false;
+            };
+            let socket = source
+                .strip_prefix("ws")
+                .filter(|rest| [":", "s:"].iter().any(|scheme| rest.starts_with(scheme)));
+            let source = match socket {
+                Some(rest) => format!("http{rest}"),
+                None if source.starts_with("http:") || source.starts_with("https:") => {
+                    return false
+                }
+                None => source.to_owned(),
+            };
+            return self.source(&source, &target);
         }
         if !matches!(target.scheme(), "http" | "https") {
             return false;
@@ -370,6 +393,21 @@ mod tests {
         assert!(!policy(&["sandbox allow-scripts;media-src *"]).media(&local));
         assert!(!policy(&["sandbox allow-scripts;img-src *"]).image(&local));
         assert!(policy(&["sandbox allow-same-origin;media-src 'self'"]).media(&local));
+    }
+    #[test]
+    fn socket_addresses_need_a_socket_or_schemeless_source() {
+        let own = Url::parse("wss://example.com/live").unwrap();
+        let other = Url::parse("wss://chat.example.net/live").unwrap();
+        let allows = |value: &str, target: &Url| policy(&[value]).connect(target);
+        assert!(policy(&[]).connect(&other));
+        assert!(allows("connect-src 'self'", &own) && !allows("connect-src 'self'", &other));
+        assert!(allows("connect-src wss:", &other) && allows("connect-src *", &other));
+        assert!(allows("connect-src wss://chat.example.net", &other));
+        assert!(allows("connect-src wss://*.example.net/live", &other));
+        assert!(!allows("connect-src wss://chat.example.net/else", &other));
+        assert!(!allows("connect-src https:", &other));
+        assert!(!allows("connect-src https://chat.example.net", &other));
+        assert!(!allows("default-src 'none'", &own));
     }
     #[test]
     fn image_policies_require_explicit_inline_permission_and_intersect() {

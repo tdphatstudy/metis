@@ -7,6 +7,8 @@
   const selectionFactory=globalThis.__metisSelectionFactory;delete globalThis.__metisSelectionFactory;
   const installIdb=globalThis.__metisIdb;delete globalThis.__metisIdb;
   const installStorage=globalThis.__metisStorage;delete globalThis.__metisStorage;
+  const socketsFactory=globalThis.__metisSockets;delete globalThis.__metisSockets;
+  const installCookies=globalThis.__metisCookies;delete globalThis.__metisCookies;
   const storedData=JSON.parse(globalThis.__metisStoredData);delete globalThis.__metisStoredData;
   const fetchFactory=globalThis.__metisFetchFactory;delete globalThis.__metisFetchFactory;
   const styleSheetFactory=globalThis.__metisStyleSheetFactory;delete globalThis.__metisStyleSheetFactory;
@@ -100,9 +102,9 @@
     get vendorSub(){navigatorInfo(this);return '';}
     get language(){navigatorInfo(this);return languages[0];}
     get languages(){navigatorInfo(this);return languages;}
-    // Capability flags are answered for what the worker really offers: scripts get no cookie
-    // access, no plugins and no touch input, and the browser never runs Java or an automation driver.
-    get cookieEnabled(){navigatorInfo(this);return false;}
+    // Capability flags are answered for what the worker really offers: scripts reach
+    // their page's cookies, but no plugins and no touch input, and the browser never runs Java or an automation driver.
+    get cookieEnabled(){navigatorInfo(this);return true;}
     get onLine(){navigatorInfo(this);return true;}
     get webdriver(){navigatorInfo(this);return false;}
     get pdfViewerEnabled(){navigatorInfo(this);return false;}
@@ -1573,9 +1575,6 @@
     get hidden(){return documentData(this).view===null;}
     // HTML documents expose every element through one stable live collection. Pages compare values with it, so it must never be undefined.
     get all(){const state=documentData(this);return state.html?(state.all??=makeAllCollection(this)):undefined;}
-    // Cookies live in the broker and are never exposed to page script, as if every cookie were HttpOnly.
-    get cookie(){documentData(this);return '';}
-    set cookie(value){documentData(this);domString(value);}
     // Same snapshot semantics as getElementsByTagName here; pages iterate them (Array.from(document.scripts)).
     get scripts(){const state=documentData(this);return state.html?elementsByTag(this,'script'):undefined;}
     get images(){const state=documentData(this);return state.html?elementsByTag(this,'img'):undefined;}
@@ -1589,6 +1588,9 @@
     get characterSet(){documentData(this);return 'UTF-8';}
     // The broker sends no Referer to scripts' view of the world, and nothing here is a cross-site frame.
     get referrer(){documentData(this);return '';}
+    // The broker decides which cookies a script may see. A document without a window has none.
+    get cookie(){documentData(this);return this===document?cookies.get():'';}
+    set cookie(value){documentData(this);if(this===document)cookies.write(value);}
     get domain(){const state=documentData(this);return state.html && this===document?locationParts.hostname:'';}
     set domain(value){documentData(this);domString(value);}
     get compatMode(){return this.doctype?'CSS1Compat':'BackCompat';}
@@ -1734,8 +1736,7 @@
     set(value){elementName(this);orderedScripts.set(this,!value);if(value)this.setAttribute('async','');else this.removeAttribute('async');},
     enumerable:true,configurable:true,
   });
-  // element.click(): a synthetic click and its default action. Form submission
-  // needs the broker's form checks, so only the submit event is available here.
+  // element.click(): a synthetic click and its default action.
   const clickStates=new PrivateWeakMap();
   const isHTML=(node,...names)=>{const name=elementNames.get(node);return name?.namespaceURI===HTML_NS && names.includes(name.localName);};
   const inputType=node=>selectors.lower(node.attrs.type??'');
@@ -1869,6 +1870,53 @@
     }
     return true;
   }
+  const wellFormed=String.prototype.toWellFormed;
+  const formText=text=>apply(wellFormed,text,[]).replace(/\r\n|\r|\n/g,'\r\n');
+  // Hand a form to the broker, which checks its address, policy and size like any other.
+  function sendForm(form,submitter){
+    const setting=name=>(submitter && submitter.attrs['form'+name]) ?? form.attrs[name] ?? '';
+    const refuse=reason=>events.reportError(new TypeError('Form not sent: '+reason),'reportError');
+    if(rootOf(form)!==document)return;
+    const method=selectors.lower(setting('method'))==='post'?'POST':'GET';
+    if(method==='POST' && !['','application/x-www-form-urlencoded'].includes(selectors.lower(setting('enctype'))))return refuse('unsupported encoding');
+    const target=setting('target');
+    // The answer would belong in a frame, not in place of this page.
+    if(target && target[0]!=='_' && collectElements(document,node=>isHTML(node,'iframe') && node.attrs.name===target).length)return refuse('its answer goes to a frame');
+    const fields=[];let size=0;
+    try{
+      const entries=new FormData(form,submitter);
+      for(const [name,value] of entries){
+        if(typeof value!=='string')return refuse('files are unsupported');
+        const pair=[formText(domString(name)),formText(value)];
+        for(const text of pair)for(let i=0;i<text.length;i++){const code=text.charCodeAt(i);size+=code<128?1:code<2048?2:3;}
+        if(fields.length>=256 || size>65536)return refuse('too much data');
+        fields.push(pair);
+      }
+      locations.submit(setting('action').trim(),{method,fields});
+    }catch(error){refuse(error instanceof Error?error.message:'invalid data');}
+  }
+  const submitting=new PrivateWeakMap();
+  function requestSubmit(form,submitter){
+    if(submitting.get(form) || rootOf(form)!==document)return;
+    submitting.set(form,true);
+    try{
+      if(events.dispatchTrusted(form,new SubmitEvent('submit',{bubbles:true,cancelable:true,submitter})) && !closesDialog(form,submitter))sendForm(form,submitter);
+    }finally{submitting.set(form,false);}
+  }
+  for(const [name,value] of [
+    ['submit',function submit(){
+      if(!isHTML(this,'form'))throw new TypeError('Expected a form');
+      if(!closesDialog(this,null))sendForm(this,null);
+    }],
+    ['requestSubmit',function requestSubmitMethod(submitter=null){
+      if(!isHTML(this,'form'))throw new TypeError('Expected a form');
+      if(submitter!==null){
+        if(!isSubmitter(submitter))throw new TypeError('Expected a submit button');
+        if(formOf(submitter)!==this)fail('NotFoundError');
+      }
+      requestSubmit(this,submitter);
+    }],
+  ])defineProperty(htmlElements.classes.HTMLFormElement.prototype,name,{value,writable:true,enumerable:true,configurable:true});
   function activate(node,origin){
     if(isHTML(node,'a') && node.attrs.href!==undefined){
       if(node.attrs.download!==undefined)events.reportError(new TypeError('Scripted downloads are not supported; use the download key'),'reportError');
@@ -1878,7 +1926,7 @@
       if(type==='checkbox' || type==='radio'){
         for(const name of ['input','change'])events.dispatchTrusted(node,new Event(name,{bubbles:true}));
       }else if(form && isSubmitter(node)){
-        if(events.dispatchTrusted(form,new SubmitEvent('submit',{bubbles:true,cancelable:true,submitter:node})) && !closesDialog(form,node))events.reportError(new TypeError('Scripted form submission is not supported; submit the form with the keyboard'),'reportError');
+        requestSubmit(form,node);
       }
     }else if(isHTML(node,'label')){
       const id=node.attrs.for,control=id===undefined?collectElements(node,child=>isHTML(child,'input','button','select','textarea'))[0]:findId(node.getRootNode(),id);
@@ -2028,11 +2076,11 @@
   const fetchPlatform=fetchFactory(xhr.XMLHttpRequest,xhr.wasRedirected,xhr.isCors,xhr.restrictOrigin,xhr.omitCredentials,domString,DOMException,events,{
     requestURL:value=>requestURL(value),open:xhr.openCaptured,timeout:(callback,delay)=>scheduleTimeout(callback,delay),
     encodedBody:value=>queryParams.encodedBody(value),
-    blob:(bytes,type)=>new blobs.Blob([bytes],{type}),
+    blob:(bytes,type)=>new blobs.classes.Blob([bytes],{type}),
   });
   assignObject(globalThis,fetchPlatform.globals);
   const blobs=blobFactory(DOMException,events,{encodeUtf8:fetchPlatform.encodeUtf8,decodeUtf8:fetchPlatform.decodeUtf8,string:domString});
-  assignObject(globalThis,blobs);
+  assignObject(globalThis,blobs.classes);
   defineProperty(globalThis,'structuredClone',{value:function structuredClone(value,options){
     if(options?.transfer?.length)throw new DOMException('Transferable objects are unsupported','DataCloneError');
     return cloneMessage(value).value;
@@ -2048,6 +2096,11 @@
   );
   const URLInterface=urlFactory(urlCore,queryParams,domString);
   globalThis.URL=URLInterface;
+  const sockets=socketsFactory(DOMException,events,{
+    string:domString,encodeUtf8:fetchPlatform.encodeUtf8,blobBytes:value=>value!==null && typeof value==='object'?blobs.bytes(value):undefined,
+    makeBlob:bytes=>new blobs.classes.Blob([bytes]),parse:value=>{try{return new URLInterface(value,document.baseURI);}catch{return null;}},
+  });
+  globalThis.WebSocket=sockets.WebSocket;globalThis.CloseEvent=sockets.CloseEvent;
   const urlProperties=Object.getOwnPropertyDescriptors(URLInterface.prototype);
   const {locations,baseAddress,baseCandidate,layoutBase,resolveReflectedURL,readLinkPart,writeLinkPart,resolveHistory,requestURL}
     =documentURLsFactory(URLInterface,urlCore,locationFactory,DOMException,Event,locationParts,admittedBase,document,
@@ -2219,6 +2272,14 @@
       defineProperty(globalThis,name,{value:ask,writable:true,enumerable:true,configurable:true});
   }
   const idb=installIdb(events,DOMException,storedData.databases,cloneMessage);
+  // As in every browser, crypto.subtle belongs to HTTPS pages and local development ones.
+  const setCryptoLater=globalThis.__metisCryptoLater;delete globalThis.__metisCryptoLater;
+  const cryptoTimer=globalThis.setTimeout;
+  setCryptoLater(resume=>cryptoTimer(resume,0));
+  const secureContext=locations.location.protocol==='https:' || /^(localhost|.*\.localhost|127(\.[0-9]+){3}|\[::1\])$/.test(locations.location.hostname);
+  defineProperty(globalThis,'isSecureContext',{value:secureContext,enumerable:true,configurable:true});
+  if(!secureContext){delete globalThis.Crypto.prototype.subtle;delete globalThis.SubtleCrypto;delete globalThis.CryptoKey;}
+  const cookies=installCookies({initial:storedData.cookies,domString,location:locations.location,Date});
   const storage=installStorage({Event,dispatch:events.dispatchTrusted,PrivateMap,PrivateWeakMap,domString,DOMException,initial:storedData});
   globalThis.requestAnimationFrame=scheduling.requestAnimationFrame;
   globalThis.cancelAnimationFrame=scheduling.cancelAnimationFrame;
@@ -2409,7 +2470,7 @@
   let outboundScriptHttp=null;
   // What a blank frame shares with this window, taken before page scripts can replace it.
   // Each of these works the same whichever realm calls it.
-  frameGlobals=['navigator','clientInformation','Navigator','performance','console','crypto','Crypto',
+  frameGlobals=['navigator','clientInformation','Navigator','performance','console','crypto','Crypto','CryptoKey','SubtleCrypto','isSecureContext',
     'setTimeout','clearTimeout','setInterval','clearInterval','requestAnimationFrame','cancelAnimationFrame','queueMicrotask']
     .flatMap(name=>{const descriptor=Object.getOwnPropertyDescriptor(globalThis,name);return descriptor?[[name,descriptor]]:[];});
   return {
@@ -2444,7 +2505,10 @@
     refreshLocal(entries,source,cleared,databases){storage.refresh(entries,source,cleared);idb.refresh(databases);},
     runStorageTask:storage.tick,
     runDatabaseTask:idb.tick,
-    takeStorage(){const changes=storage.take(idb.take());return changes===null?null:stringify(changes);},
+    takeStorage(){return storage.take(idb.take(),cookies.take());},
+    setCookies:cookies.set,
+    takeSockets(){const actions=sockets.take();return actions?stringify(actions):null;},
+    socketEvents(text){sockets.deliver(JSON.parse(text));},
     takeNavigation(){return stringify(sessionHistory.takeNavigation() ?? locations.takeNavigation());},
     addFrameRealm(view){spareFrames[spareFrameCount++]=view;},
     commitLocation(encoded,kind){sessionHistory.commit(JSON.parse(encoded),JSON.parse(kind));},
@@ -2507,7 +2571,7 @@
     promiseRejection:events.promiseRejection,
     emitScriptError(error,message){return events.emitError(error,message);},
     takeErrors(){return stringify(events.takeErrors());},
-    pending(){return idb.pending() || storage.pending() || timers.size>0 || viewportObservers.pending() || mutations.pending() || locations.pending() || xhr.pending() || activeDynamicScripts.size>0 || !!nextDynamicScript() || pendingMedia.size>0 || !!activeMedia || sessionHistory.pending() || scheduling.pending() || messaging.pending();},
+    pending(){return idb.pending() || storage.pending() || timers.size>0 || viewportObservers.pending() || mutations.pending() || locations.pending() || xhr.pending() || sockets.pending() || activeDynamicScripts.size>0 || !!nextDynamicScript() || pendingMedia.size>0 || !!activeMedia || sessionHistory.pending() || scheduling.pending() || messaging.pending();},
     domVersion:()=>treeVersion+styleVersion+events.clickVersion(),
     serialize:serializeSnapshot
   };

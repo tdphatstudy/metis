@@ -16,6 +16,8 @@ pub(super) struct Paint {
     pub(super) depth: crate::terminal::Depth,
     ascii: bool,
     spinner: &'static str,
+    /// The picture of this frame, if the terminal can show one with real pixels.
+    picture: std::cell::RefCell<Option<(crate::graphics::Picture, Rect)>>,
 }
 
 impl<'a> App<'a> {
@@ -52,7 +54,36 @@ impl<'a> App<'a> {
             },
             ascii,
             spinner: crate::chrome::spinner(self.animation_clock.elapsed().as_millis(), ascii),
+            picture: Default::default(),
         };
+        // A Sixel picture that goes away takes the text with it, which is then drawn again.
+        while {
+            let picture = self.draw_frame(
+                terminal,
+                &paint,
+                &download_rows,
+                &mut page_area,
+                &mut viewport,
+            )?;
+            crate::graphics::show(picture)? == crate::graphics::Outcome::Redraw
+        } {
+            // As after mpv: nothing drawn so far is on the screen any more.
+            terminal.swap_buffers();
+        }
+        self.tabs.list[self.tabs.active].scroll = viewport.scroll;
+        Ok((page_area, viewport))
+    }
+
+    fn draw_frame<B: Backend<Error = std::io::Error>>(
+        &self,
+        terminal: &mut Terminal<B>,
+        paint: &Paint,
+        download_rows: &[crate::downloads::Download],
+        page_area: &mut Rect,
+        viewport: &mut Viewport,
+    ) -> Result<Option<crate::graphics::Picture>> {
+        let t = &self.tabs.list[self.tabs.active];
+        let mut picture = None;
         terminal.draw(|f| {
             f.render_widget(Block::default().style(paint.base), f.area());
             let [tabs, address, page, footer] = Layout::vertical([
@@ -62,20 +93,23 @@ impl<'a> App<'a> {
                 Constraint::Length(2),
             ])
             .areas(f.area());
-            page_area = page;
-            viewport = Viewport::new(
+            *page_area = page;
+            *viewport = Viewport::new(
                 &self.tabs.list[self.tabs.active].page,
                 page.height,
                 t.scroll,
             );
-            self.draw_tabs(f, tabs, &paint);
-            self.draw_address(f, address, &paint);
-            self.draw_page(f, page, &viewport, &paint);
-            self.draw_view(f, page, &paint, &download_rows);
-            self.draw_footer(f, footer, &viewport, &paint, &download_rows);
+            self.draw_tabs(f, tabs, paint);
+            self.draw_address(f, address, paint);
+            self.draw_page(f, page, viewport, paint);
+            self.draw_view(f, page, paint, download_rows);
+            self.draw_footer(f, footer, viewport, paint, download_rows);
+            picture = paint
+                .picture
+                .take()
+                .and_then(|(picture, area)| picture.settle(area, f.buffer_mut(), paint.base));
         })?;
-        self.tabs.list[self.tabs.active].scroll = viewport.scroll;
-        Ok((page_area, viewport))
+        Ok(picture)
     }
 
     fn draw_tabs(&self, f: &mut Frame, area: Rect, paint: &Paint) {
@@ -290,7 +324,7 @@ impl<'a> App<'a> {
             draw_media(f, area, &label, 1, frame, paint);
         }
         if let Some(video) = &t.video {
-            draw_media(f, area, &video.label(), 2, video.frame().0, paint);
+            draw_media(f, area, &video.label(), 2, &video.frame(), paint);
         }
         if t.image.is_none()
             && self.mode == Mode::Browse
@@ -362,7 +396,7 @@ impl<'a> App<'a> {
                     let text = format!("Loading video… {}\nEsc returns", paint.spinner);
                     f.render_widget(Paragraph::new(text), area);
                 } else if let Some(video) = &self.preview.video {
-                    draw_media(f, area, &video.label(), 2, video.frame().0, paint);
+                    draw_media(f, area, &video.label(), 2, &video.frame(), paint);
                 }
             }
             Mode::ImageView => {
@@ -740,6 +774,13 @@ fn draw_media(
         },
         below,
     );
+    if paint.depth != crate::terminal::Depth::Mono && !paint.ascii {
+        let picture =
+            crate::graphics::Picture::new(frame, below, f.buffer_mut(), crate::media_view::blend);
+        paint
+            .picture
+            .replace(picture.map(|picture| (picture, below)));
+    }
 }
 
 /// The list of a page's images or videos, two rows each, keeping the selected one in view.

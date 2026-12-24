@@ -1,6 +1,6 @@
 //! A foreground link may be intercepted and committed with pushState before
-//! the new view exists. If its JavaScript heap is exhausted during that
-//! transition, open the link once as an ordinary document in this history slot.
+//! the new view exists. If its JavaScript runs out of heap or is stopped at its
+//! deadline during that transition, open the link once as an ordinary document in this history slot.
 use super::*;
 use crate::protocol::{NavigationCommit, NavigationKind, Reply};
 use std::time::{Duration, Instant};
@@ -59,7 +59,7 @@ impl Route {
 
     fn current(&self, cached: &Cached) -> bool {
         // Expanded sites may spend over 20 seconds running their initial route.
-        // Time alone never authorizes a retry. A heap failure is still required.
+        // Time alone never authorizes a retry. A script failure is still required.
         let seconds = if cached.request.limits.mode == crate::limits::ResourceMode::Expanded {
             75
         } else {
@@ -92,14 +92,14 @@ impl Broker {
         let Some(cached) = self.cache.get(&self.key).filter(|page| route.current(page)) else {
             return Ok(reply);
         };
-        if !reply
-            .page
-            .as_ref()
-            .is_some_and(|page| page.script_heap_exhausted)
-        {
+        if !reply.page.as_ref().is_some_and(|page| page.script_failed) {
             self.recovery = Some(route);
             return Ok(reply);
         }
+        // The page may have worked on its own view longer than automatic navigation is given.
+        // This is the reader's own click, sent once, so it gets a new deadline but no new count.
+        let steps = self.chains.get(&self.key.0).map_or(0, |chain| chain.0);
+        self.chains.insert(self.key.0, (steps, Instant::now()));
         // Consume the activation before I/O. The ordinary navigation deadline,
         // cookie policy, CSP and worker limits still apply. No POST, media,
         // redirects or downloads can be initiated through this recovery.
@@ -124,7 +124,7 @@ impl Broker {
             current.script_realm = realm.saturating_add(1);
         }
         page.warnings.push(
-            "Reopened the selected link after the previous page exhausted its script heap".into(),
+            "Reopened the selected link after the previous page's scripts reached a limit".into(),
         );
         self.commits = reply.commits;
         self.commits.push(NavigationCommit {

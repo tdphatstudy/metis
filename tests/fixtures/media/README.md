@@ -16,4 +16,10 @@ ffmpeg -f lavfi -i testsrc2=size=96x48:rate=6 -t 2 -an -threads 1 -c:v libx264 -
 ffmpeg -f lavfi -i testsrc2=size=160x96:rate=6 -t 35 -an -threads 1 -c:v libvpx long.webm
 ```
 
-The long clip verifies the real 30-second/180-frame truncation and maximum sample bounds. Codec acceptance uses the installed FFmpeg runtime inside the separate video sandbox; FFmpeg binaries are not bundled with the source or Metis release artifact.
+The six-second `smooth.webm` has more pictures per second than a preview shows, to measure the preview's own rate:
+
+```sh
+ffmpeg -f lavfi -i testsrc2=size=480x270:rate=30:duration=6 -an -c:v libvpx -b:v 200k -fflags +bitexact smooth.webm
+```
+
+The long clip verifies the real 30-second/450-frame truncation and maximum sample bounds. Codec acceptance uses the installed FFmpeg runtime inside the separate video sandbox; FFmpeg binaries are not bundled with the source or Metis release artifact.

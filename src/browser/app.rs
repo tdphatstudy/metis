@@ -322,6 +322,10 @@ impl<'a> App<'a> {
             || downloads.iter().any(|job| job.active());
         (
             animating.then(|| self.animation_clock.elapsed().as_millis() / 50),
+            t.video
+                .as_ref()
+                .or(self.preview.video.as_ref())
+                .map(|video| video.index()),
             self.net.page_changes,
             (self.mode, self.tabs.active, t.id, t.generation),
             self.status.clone(),
@@ -397,7 +401,17 @@ impl<'a> App<'a> {
                 .snapshot()
                 .iter()
                 .any(|job| job.active());
-        Duration::from_millis(if busy { 30 } else { 250 })
+        // Shorter than the time between two pictures of a video, to show each on time.
+        let playing = |video: &Option<crate::video::Playback>| {
+            video.as_ref().is_some_and(|video| video.playing())
+        };
+        let video =
+            playing(&self.preview.video) || playing(&self.tabs.list[self.tabs.active].video);
+        Duration::from_millis(match (video, busy) {
+            (true, _) => 15,
+            (_, true) => 30,
+            _ => 250,
+        })
     }
 
     fn handle_event<B: Backend<Error = std::io::Error>>(

@@ -329,6 +329,7 @@ pub fn render_parsed_view(
         visited: 0,
         visible_glyphs: 0,
         video_labels: 0,
+        written_frames: 0,
         labels: None,
         painting: true,
         sheet: std::rc::Rc::new(sheet),

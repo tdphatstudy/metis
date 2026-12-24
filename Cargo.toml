@@ -32,6 +32,8 @@ cookie_store = "0.22"
 psl = "2"
 encoding_rs = "0.8"
 base64 = "0.22"
+# WebSocket framing over a connection the broker opens itself.
+tungstenite = { version = "0.30", features = ["rustls-tls-native-roots", "rustls-tls-webpki-roots"] }
 
 [profile.release]
 lto = "thin"

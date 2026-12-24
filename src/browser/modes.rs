@@ -101,6 +101,16 @@ impl<'a> App<'a> {
                             .saturating_sub(1),
                     )
                 }
+                // Without FFmpeg there is no preview, but the same key can still show the video.
+                KeyCode::Enter
+                    if crate::video::available().is_err() && !crate::admin::policy().no_player =>
+                {
+                    let tab = &self.tabs.list[self.tabs.active];
+                    if let Some(video) = tab.page.videos.get(self.panels.video_selected) {
+                        let target = Some(video.target.as_str());
+                        self.status = play(terminal, &mut self.player, place, tab, target)?;
+                    }
+                }
                 KeyCode::Enter => {
                     let tab = &mut self.tabs.list[self.tabs.active];
                     if let Some(image) = tab.page.videos.get(self.panels.video_selected) {

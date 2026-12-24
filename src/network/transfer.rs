@@ -45,6 +45,20 @@ pub(super) fn needs_preflight(name: &str, value: &str) -> bool {
         "accept" => {
             value.len() > 128 || value.bytes().any(|byte| b"\"():<>?@[\\]{}".contains(&byte))
         }
+        // What an HTML form could send without asking.
+        "content-type" => {
+            value.len() > 128
+                || !matches!(
+                    value
+                        .split(';')
+                        .next()
+                        .unwrap_or_default()
+                        .trim()
+                        .to_ascii_lowercase()
+                        .as_str(),
+                    "application/x-www-form-urlencoded" | "multipart/form-data" | "text/plain"
+                )
+        }
         _ => true,
     }
 }

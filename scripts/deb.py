@@ -42,7 +42,7 @@ Architecture: amd64
 Maintainer: Metis contributors <noreply@metis.invalid>
 Installed-Size: {size}
 Depends: libc6 (>= 2.36), bubblewrap
-Suggests: mpv, ffmpeg
+Recommends: mpv, yt-dlp, ffmpeg
 Section: web
 Priority: optional
 Homepage: https://github.com/tdphatstudy/metis

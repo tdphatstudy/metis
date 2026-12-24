@@ -88,5 +88,5 @@
   for(const target of [FileReader,FileReader.prototype])for(const [name,value] of [['EMPTY',0],['LOADING',1],['DONE',2]])
     Object.defineProperty(target,name,{value,enumerable:true});
   for(const Type of [Blob,File,FileReader])Object.defineProperty(Type.prototype,Symbol.toStringTag,{value:Type.name,configurable:true});
-  return {Blob,File,FileReader};
+  return {classes:{Blob,File,FileReader},bytes:blob=>contents.get(blob)};
 })

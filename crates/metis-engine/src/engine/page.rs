@@ -28,9 +28,9 @@ pub struct Page {
     pub policies: Vec<String>,
     pub base_url: String,
     pub has_timers: bool,
-    /// A worker diagnostic. This is never authority to request an address.
+    /// Scripts ran out of heap, or were stopped at a limit. This is never authority to request an address.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub script_heap_exhausted: bool,
+    pub script_failed: bool,
     #[serde(default)]
     pub canvas: TextStyle,
     #[serde(default)]

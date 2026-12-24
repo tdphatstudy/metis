@@ -1,4 +1,4 @@
-"""A clicked link is reopened once when its pushState transition runs out of JS heap."""
+"""A clicked link is reopened once when its pushState transition runs out of JS heap or time."""
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import tempfile
 import threading
@@ -13,12 +13,12 @@ function fill(){for(let size=1<<20;size>=16;size>>=1){
   for(;;)held.push({});}"""
 
 
-def source(extra):
+def source(extra, work='fill'):
     return (f"<!doctype html><title>Results</title><a id='go' href='/watch?v=1{extra}'>Open video</a>"
             f"<script>{FILL}"
             "document.getElementById('go').addEventListener('click',event=>{"
             "event.preventDefault();history.pushState(null,'','/watch?v=1');"
-            "setTimeout(fill,50);});</script>")
+            f"setTimeout({work},50);}});</script>")
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -35,6 +35,8 @@ class Handler(BaseHTTPRequestHandler):
                        };</script>''')
         elif self.path == '/results':
             page = source('')
+        elif self.path == '/spin':
+            page = source('', '()=>{for(;;);}')
         elif self.path == '/trimmed':
             page = source('&from=list')
         else:
@@ -61,7 +63,7 @@ try:
             session.wait_for('Create profile')
             session.send(b'recovery\r')
             session.wait_for('Welcome to Metis')
-            for start, target in (('/results', '/watch?v=1'), ('/trimmed', '/watch?v=1&from=list')):
+            for start, target in (('/results', '/watch?v=1'), ('/spin', '/watch?v=1'), ('/trimmed', '/watch?v=1&from=list')):
                 before = len(server.requests)
                 session.send(('\x0c' + base + start + '\r').encode())
                 session.wait_loaded(base + start)
@@ -99,7 +101,7 @@ try:
             assert session.process.wait(timeout=5) == 0
         finally:
             session.close()
-    print('PASS: bounded heap recovery, explicit direct links, rejected controls and Back')
+    print('PASS: bounded heap and deadline recovery, explicit direct links, rejected controls and Back')
 finally:
     server.shutdown()
     server.server_close()

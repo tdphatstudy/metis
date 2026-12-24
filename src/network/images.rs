@@ -7,12 +7,9 @@ impl Broker {
         columns: usize,
         rows: usize,
     ) -> Result<metis_engine::media::Frame> {
+        let (width, height) = crate::graphics::canvas(columns, rows);
         let command = crate::protocol::Command::Image {
-            request: metis_engine::media::ImageRequest::new(
-                bytes,
-                columns.clamp(1, 240) as u32,
-                rows.clamp(1, 80) as u32,
-            )?,
+            request: metis_engine::media::ImageRequest::new(bytes, width, height)?,
         };
         let reply = if self.cache.contains_key(&self.key) {
             self.command(command)?

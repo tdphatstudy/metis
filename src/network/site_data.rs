@@ -104,6 +104,7 @@ impl SiteData {
             databases: read(db, &format!("idb:{origin}"))
                 .remove("")
                 .unwrap_or_default(),
+            cookies: String::new(),
             local: read(db, &origin),
             session: self
                 .session
@@ -161,8 +162,38 @@ impl Broker {
         if !crate::csp::Policy::new(address, csp).keeps_origin() {
             return StoredData::default();
         }
-        self.site_data
-            .load(&self.db, self.cookies.generation(), self.key.0, address)
+        let mut data =
+            self.site_data
+                .load(&self.db, self.cookies.generation(), self.key.0, address);
+        data.cookies = self.cookies_for_script(address);
+        data
+    }
+    fn cookies_for_script(&self, address: &str) -> String {
+        url::Url::parse(address)
+            .map_or_else(|_| String::new(), |url| self.cookies.script_text(&url))
+    }
+    /// Tell the active document about cookies that responses, other tabs or its own
+    /// writes changed since it last heard. A document with an opaque origin has none.
+    pub(super) fn refresh_cookies(&mut self, address: &str, csp: &[String]) -> Result<()> {
+        if !crate::csp::Policy::new(address, csp).keeps_origin() {
+            return Ok(());
+        }
+        let cookies = self.cookies_for_script(address);
+        if self
+            .cookie_view
+            .as_ref()
+            .is_some_and(|(key, known)| *key == self.key && *known == cookies)
+        {
+            return Ok(());
+        }
+        let Some((_, worker)) = &mut self.active else {
+            return Ok(());
+        };
+        worker.request(crate::protocol::Command::SetCookies {
+            cookies: cookies.clone(),
+        })?;
+        self.cookie_view = Some((self.key, cookies));
+        Ok(())
     }
     /// Save what the selected document stored. A failure is reported on the page.
     pub(super) fn record_storage(
@@ -173,6 +204,20 @@ impl Broker {
     ) -> Vec<String> {
         if changes.is_empty() || !crate::csp::Policy::new(address, csp).keeps_origin() {
             return Vec::new();
+        }
+        let mut warnings = Vec::new();
+        if !changes.cookies.is_empty() {
+            if let Ok(url) = url::Url::parse(address) {
+                self.cookies.write_from_script(&url, &changes.cookies);
+            }
+            // The document shows its own guess until the next refresh.
+            self.cookie_view = None;
+            if let Err(error) = self.cookies.persist(&self.db) {
+                warnings.push(format!(
+                    "Cookies were not saved and may be lost on exit: {}",
+                    crate::clean(&error.to_string())
+                ));
+            }
         }
         let saved = self.site_data.record(
             &self.db,
@@ -190,14 +235,14 @@ impl Broker {
                         tab.writer = Some((address.to_owned(), cleared));
                     }
                 }
-                Vec::new()
             }
-            Ok(false) => vec!["Site data over the storage limit was not saved".into()],
-            Err(error) => vec![format!(
+            Ok(false) => warnings.push("Site data over the storage limit was not saved".into()),
+            Err(error) => warnings.push(format!(
                 "Site data was not saved: {}",
                 crate::clean(&error.to_string())
-            )],
+            )),
         }
+        warnings
     }
 }
 
@@ -230,6 +275,7 @@ mod tests {
     fn data_stays_with_its_origin_and_session_data_with_its_tab() {
         let (db, mut data) = (database(), SiteData::default());
         let both = StorageChanges {
+            cookies: Vec::new(),
             databases: None,
             local: set("k", "kept"),
             session: set("s", "tab"),

@@ -179,7 +179,7 @@ fn exhausted(value: bool) -> Reply {
         &[],
     )
     .unwrap();
-    page.script_heap_exhausted = value;
+    page.script_failed = value;
     Reply {
         id: 0,
         page: Some(page),
@@ -188,6 +188,7 @@ fn exhausted(value: bool) -> Reply {
         error: None,
         navigation: None,
         script_http: Vec::new(),
+        sockets: Vec::new(),
         import_targets: Vec::new(),
         commits: Vec::new(),
         storage: Default::default(),
@@ -297,4 +298,25 @@ fn refused_recovery_responses_keep_the_old_page_and_are_not_retried() {
         assert_eq!(*seen.lock().unwrap(), ["GET /watch?v=1 HTTP/1.1"], "{name}");
         std::fs::remove_dir_all(directory).unwrap();
     }
+}
+
+#[test]
+fn a_later_page_of_the_same_turn_keeps_the_script_failure() {
+    let mut page = exhausted(true).page;
+    super::super::replace_page(&mut page, None);
+    super::super::replace_page(&mut page, exhausted(false).page);
+    assert!(page.unwrap().script_failed);
+}
+
+#[test]
+fn recovery_after_a_long_route_still_sends_the_link() {
+    let (origin, seen) = server("HTTP/1.1 503 Busy\r\nContent-Length: 0\r\n\r\n");
+    let directory = profile("slow");
+    let mut broker = clicked(&origin, &directory);
+    let earlier = Instant::now().checked_sub(Duration::from_secs(40)).unwrap();
+    broker.chains.insert(broker.key.0, (3, earlier));
+    broker.recover_route(exhausted(true), None, 80, 23).unwrap();
+    assert_eq!(*seen.lock().unwrap(), ["GET /watch?v=1 HTTP/1.1"]);
+    assert_eq!(broker.chains[&broker.key.0].0, 3);
+    std::fs::remove_dir_all(directory).unwrap();
 }

@@ -78,6 +78,7 @@ impl Broker {
                 }
                 let same_document = navigation.kind.history()
                     || (navigation.kind != NavigationKind::Reload
+                        && navigation.form.is_none()
                         && Self::same_document(&cached.url, target.as_str()));
                 let next = if same_document {
                     self.commit_in_document(target.as_str(), navigation.kind, width)?
@@ -88,7 +89,13 @@ impl Broker {
                         .prepare_transfer(
                             target.as_str(),
                             Some(&cached.url),
-                            None,
+                            navigation.form.as_ref().map(|form| Submission {
+                                upload_field: None,
+                                file: None,
+                                source: cached.url.clone(),
+                                method: form.method.clone(),
+                                fields: form.fields.clone(),
+                            }),
                             true,
                             downloads_allowed,
                         )?
@@ -107,6 +114,7 @@ impl Broker {
                             error: None,
                             navigation: self.navigation.take(),
                             script_http: Vec::new(),
+                            sockets: Vec::new(),
                             import_targets: Vec::new(),
                             commits: Vec::new(),
                             storage: Default::default(),
@@ -278,6 +286,7 @@ impl Broker {
                     error: None,
                     navigation: self.navigation.take(),
                     script_http: Vec::new(),
+                    sockets: Vec::new(),
                     import_targets: Vec::new(),
                     commits: Vec::new(),
                     storage: Default::default(),

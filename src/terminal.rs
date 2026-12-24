@@ -12,7 +12,9 @@ pub fn enter() -> std::io::Result<()> {
         std::io::stdout(),
         crossterm::terminal::EnterAlternateScreen,
         crossterm::event::EnableBracketedPaste
-    )
+    )?;
+    crate::graphics::detect();
+    Ok(())
 }
 /// Give the terminal back as it was found. Only the first call after `enter` acts, so a
 /// panic message printed afterwards is not moved or cleared by the later cleanup.
@@ -20,6 +22,7 @@ pub fn restore() {
     if !ACTIVE.swap(false, Ordering::Relaxed) {
         return;
     }
+    crate::graphics::hide();
     let _ = crossterm::terminal::disable_raw_mode();
     let _ = crossterm::execute!(
         std::io::stdout(),

@@ -19,6 +19,7 @@ mod recovery;
 mod render;
 mod script_http;
 pub(crate) mod site_data;
+mod sockets;
 mod subresources;
 mod transfer;
 use crate::{engine::Page, protocol::RenderRequest};
@@ -174,6 +175,8 @@ pub struct Broker {
     commits: Vec<crate::protocol::NavigationCommit>,
     download: Option<reqwest::blocking::Response>,
     site_data: site_data::SiteData,
+    /// The document last told about its cookies, and what it was told.
+    cookie_view: Option<((u64, u64), String)>,
     logins: Arc<auth::Credentials>,
     chains: std::collections::BTreeMap<u64, (usize, std::time::Instant)>,
     resource_cache: crate::resource_cache::Cache,
@@ -234,6 +237,7 @@ impl Broker {
             download: None,
             reader_next: false,
             site_data: Default::default(),
+            cookie_view: None,
             logins: Default::default(),
             chains: Default::default(),
             resource_cache: crate::resource_cache::Cache::open(profile),
@@ -340,6 +344,7 @@ impl Broker {
     }
     fn suspend(&mut self) {
         self.recovery = None;
+        self.cookie_view = None;
         self.transfers.abandon();
         self.active = None;
         self.parked.clear();
@@ -407,8 +412,10 @@ impl Broker {
         }
         let mut reply = self.worker_command(command)?;
         self.start_script_http(std::mem::take(&mut reply.script_http));
+        self.start_sockets(std::mem::take(&mut reply.sockets));
         if tick {
             self.deliver_script_http(&mut reply, width)?;
+            self.deliver_sockets(&mut reply, width)?;
         }
         let height = self
             .cache
@@ -436,6 +443,16 @@ impl Broker {
             let started = worker.render_reply(&request)?;
             self.record_storage(&address, &csp, &started.storage);
             self.active = Some((self.key, worker));
+        }
+        if self
+            .cache
+            .get(&self.key)
+            .is_some_and(|cached| cached.request.javascript)
+        {
+            if let Err(error) = self.refresh_cookies(&address, &csp) {
+                self.suspend();
+                return Err(error);
+            }
         }
         let toggled = match &command {
             crate::protocol::Command::Reader { enabled, .. } => Some(*enabled),
@@ -497,6 +514,14 @@ impl Broker {
                 crate::clean(&error.to_string())
             ));
         }
+    }
+}
+
+/// Show the newer page of one turn. That scripts failed is reported once, so it is carried over.
+fn replace_page(page: &mut Option<Page>, newer: Option<Page>) {
+    if let Some(mut newer) = newer {
+        newer.script_failed |= page.as_ref().is_some_and(|page| page.script_failed);
+        *page = Some(newer);
     }
 }
 

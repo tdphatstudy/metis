@@ -1,6 +1,6 @@
 //! Hands an address to the user's own mpv. This happens only on a key press, never
 //! because a page asked. mpv does its own networking and gets no cookies from Metis.
-use crate::terminal::Depth;
+use crate::{graphics::Protocol, terminal::Depth};
 use anyhow::{bail, Context, Result};
 use crossterm::{
     cursor::MoveTo,
@@ -44,7 +44,7 @@ pub fn address(page: &str, base: &str, target: Option<&str>) -> Result<url::Url>
     Ok(address)
 }
 
-fn installed(name: &str) -> bool {
+pub fn installed(name: &str) -> bool {
     std::env::var_os("PATH")
         .is_some_and(|path| std::env::split_paths(&path).any(|dir| dir.join(name).is_file()))
 }
@@ -81,6 +81,41 @@ pub enum Place {
         ascii: bool,
     },
 }
+/// Whether the terminal is at the other end of an SSH connection.
+pub fn remote() -> bool {
+    ["SSH_CONNECTION", "SSH_TTY"]
+        .iter()
+        .any(|name| std::env::var_os(name).is_some())
+}
+/// Real pixels instead of characters, when both the terminal and this mpv can do it.
+fn graphics(place: Place) -> Option<(Protocol, Option<(u32, u32)>)> {
+    let Place::Terminal { depth, ascii } = place else {
+        return None;
+    };
+    let protocol = crate::graphics::protocol()?;
+    if ascii || depth == Depth::Mono {
+        return None;
+    }
+    // An mpv without this output would refuse to start.
+    let outputs = Command::new("mpv")
+        .arg("--vo=help")
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    offered(&String::from_utf8_lossy(&outputs.stdout), protocol)
+        .then(|| (protocol, crate::graphics::screen_without_pixels()))
+}
+fn output_name(protocol: Protocol) -> &'static str {
+    match protocol {
+        Protocol::Kitty => "kitty",
+        Protocol::Sixel => "sixel",
+    }
+}
+fn offered(help: &str, protocol: Protocol) -> bool {
+    help.lines()
+        .any(|line| line.split_whitespace().next() == Some(output_name(protocol)))
+}
 impl Place {
     /// A window when there is a desktop to put it on.
     pub fn choose(depth: Depth, ascii: bool) -> Self {
@@ -95,7 +130,12 @@ impl Place {
     }
 }
 
-fn command(address: &url::Url, place: Place, remote: bool) -> Command {
+fn command(
+    address: &url::Url,
+    place: Place,
+    remote: bool,
+    graphics: Option<(Protocol, Option<(u32, u32)>)>,
+) -> Command {
     let mut command = Command::new("mpv");
     // Errors are reported by exit status; text would land in the middle of the screen.
     command.stderr(Stdio::null());
@@ -111,12 +151,24 @@ fn command(address: &url::Url, place: Place, remote: bool) -> Command {
         Place::Terminal { depth, ascii } => {
             // mpv redraws every cell of every frame, so keep the rate low, more so over
             // SSH. A video's own title must not reach the terminal as control codes.
-            let rate = if remote { 10 } else { 15 };
+            let rate = match graphics {
+                _ if remote => 10,
+                Some((Protocol::Kitty, _)) => 24,
+                _ => 15,
+            };
             command.args(["--really-quiet", "--title=Metis"]);
             command.arg(format!("--vf-append=fps={rate}"));
-            // A character picture needs no more; ask sites for a small stream.
-            command.arg("--ytdl-raw-options-append=format-sort=res:360");
-            if depth == Depth::Mono {
+            // The picture is small either way; ask sites for a small stream.
+            let lines = if graphics.is_some() { 480 } else { 360 };
+            command.arg(format!("--ytdl-raw-options-append=format-sort=res:{lines}"));
+            if let Some((protocol, size)) = graphics {
+                let name = output_name(protocol);
+                command.arg(format!("--vo={name},tct"));
+                if let Some((width, height)) = size {
+                    command.arg(format!("--vo-{name}-width={width}"));
+                    command.arg(format!("--vo-{name}-height={height}"));
+                }
+            } else if depth == Depth::Mono {
                 command
                     .arg("--vo=caca")
                     .env("CACA_DRIVER", "ncurses")
@@ -169,7 +221,12 @@ fn explain(
     let early = elapsed < Duration::from_secs(60);
     Some(if early {
         match extractor {
-            Some(false) => "mpv could not play this address; sites like YouTube also need yt-dlp",
+            Some(false) => {
+                return Some(format!(
+                    "mpv could not play this address; sites like YouTube also need yt-dlp: {}",
+                    crate::packages::install("yt-dlp")
+                ))
+            }
             Some(true) => "mpv could not play this address; an outdated yt-dlp is a common cause",
             None => {
                 "mpv could not play this address; a missing or outdated yt-dlp is a common cause"
@@ -184,7 +241,10 @@ fn explain(
 fn spawn(command: &mut Command) -> Result<Child> {
     command.spawn().map_err(|error| {
         if error.kind() == std::io::ErrorKind::NotFound {
-            anyhow::anyhow!("mpv is not installed; install the mpv and yt-dlp packages")
+            anyhow::anyhow!(
+                "mpv is not installed: {}",
+                crate::packages::install("mpv yt-dlp")
+            )
         } else {
             anyhow::Error::new(error).context("Cannot start mpv")
         }
@@ -211,7 +271,7 @@ impl Player {
             }
         }
         self.stop()?;
-        let child = spawn(&mut command(address, Place::Window, false))?;
+        let child = spawn(&mut command(address, Place::Window, false, None))?;
         self.extractor.look_up();
         self.running = Some((child, address.to_string()));
         self.started = Some(Instant::now());
@@ -236,10 +296,8 @@ impl Player {
     pub fn play_here(&mut self, address: &url::Url, place: Place) -> Result<Option<String>> {
         allowed(address)?;
         self.stop()?;
-        let remote = ["SSH_CONNECTION", "SSH_TTY"]
-            .iter()
-            .any(|name| std::env::var_os(name).is_some());
-        let mut player = command(address, place, remote);
+        let mut player = command(address, place, remote(), graphics(place));
+        crate::graphics::hide();
         let mut screen = std::io::stdout();
         // mpv reads the terminal too: it must not receive this browser's mouse reports.
         let mouse = crate::terminal::mouse();
@@ -355,7 +413,7 @@ mod tests {
             terminal(Depth::TrueColor, false),
             terminal(Depth::Mono, true),
         ] {
-            let command = command(&url, place, false);
+            let command = command(&url, place, false, None);
             let arguments: Vec<_> = command.get_args().collect();
             assert_eq!(
                 arguments[arguments.len() - 2..],
@@ -365,10 +423,18 @@ mod tests {
     }
 
     #[test]
+    fn only_outputs_this_mpv_lists_are_used() {
+        let help = "Available video outputs:\n  tct    true-color terminals\n  sixel  terminal graphics using sixels\n";
+        assert!(offered(help, Protocol::Sixel));
+        assert!(!offered(help, Protocol::Kitty));
+        assert!(!offered("", Protocol::Sixel));
+    }
+
+    #[test]
     fn the_terminal_picture_matches_what_the_terminal_can_show() {
         let url = url::Url::parse("https://site.test/").unwrap();
         let arguments = |depth, ascii, remote| {
-            command(&url, Place::Terminal { depth, ascii }, remote)
+            command(&url, Place::Terminal { depth, ascii }, remote, None)
                 .get_args()
                 .map(|value| value.to_string_lossy().into_owned())
                 .collect::<Vec<_>>()
@@ -382,5 +448,22 @@ mod tests {
         assert!(arguments(Depth::Ansi16, true, true).contains("--vo-tct-algo=plain"));
         assert!(arguments(Depth::TrueColor, false, true).contains("fps=10"));
         assert!(arguments(Depth::Mono, false, false).contains("--vo=caca"));
+        let pixels = |protocol, size, remote| {
+            let place = Place::Terminal {
+                depth: Depth::Ansi256,
+                ascii: false,
+            };
+            command(&url, place, remote, Some((protocol, size)))
+                .get_args()
+                .map(|value| value.to_string_lossy().into_owned())
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        let sixel = pixels(Protocol::Sixel, Some((1100, 600)), false);
+        assert!(sixel.contains("--vo=sixel,tct --vo-sixel-width=1100 --vo-sixel-height=600"));
+        let kitty = pixels(Protocol::Kitty, None, false);
+        assert!(kitty.contains("--vo=kitty,tct") && kitty.contains("fps=24"));
+        assert!(!kitty.contains("-width"));
+        assert!(pixels(Protocol::Kitty, None, true).contains("fps=10"));
     }
 }

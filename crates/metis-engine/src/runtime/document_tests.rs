@@ -1082,19 +1082,6 @@ fn web_storage_is_per_document_memory_with_quota_and_property_access() {
 }
 
 #[test]
-fn document_cookie_is_always_empty_and_ignores_writes() {
-    verify(
-        "",
-        r#"
-      check(document.cookie==='' && typeof document.cookie.match==='function','reads as an empty string');
-      document.cookie='session=secret; path=/';
-      check(document.cookie==='' && !/session/.test(document.cookie),'writes are ignored');
-      check(document.cookie.match(/(?:^|; )pref=([^;]+)/)===null,'cookie parsing idiom');
-    "#,
-    );
-}
-
-#[test]
 fn collection_constructors_screen_and_observers_exist_for_pages_that_probe_them() {
     verify(
         r#"<p id="a">one</p><p id="b">two</p>"#,

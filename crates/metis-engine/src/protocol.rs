@@ -36,9 +36,33 @@ pub struct NavigationRequest {
     /// Same-origin address at the time of assign/replace, before any later
     /// History writes. This is untrusted resolution input, never the initiator.
     pub document_url: Option<String>,
+    /// A form a script sent. The broker applies the same policy as to one the reader sent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub form: Option<ScriptForm>,
 }
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ScriptForm {
+    pub method: String,
+    pub fields: Vec<(String, String)>,
+}
+pub const FORM_FIELDS: usize = 256;
+pub const FORM_BYTES: usize = 65_536;
 impl NavigationRequest {
     pub fn validate(&self) -> anyhow::Result<()> {
+        if self.form.as_ref().is_some_and(|form| {
+            self.kind != NavigationKind::Assign
+                || !matches!(form.method.as_str(), "GET" | "POST")
+                || form.fields.len() > FORM_FIELDS
+                || form
+                    .fields
+                    .iter()
+                    .map(|(name, value)| name.len() + value.len())
+                    .sum::<usize>()
+                    > FORM_BYTES
+        }) {
+            anyhow::bail!("Invalid script form submission");
+        }
         if let Some(address) = &self.document_url {
             if !matches!(self.kind, NavigationKind::Assign | NavigationKind::Replace)
                 || LocationParts::new(address)?.href != *address
@@ -176,6 +200,9 @@ pub struct RenderRequest {
 /// can hold more while its document lives, but only this much is saved.
 pub const STORAGE_BYTES: usize = 262_144;
 pub const STORAGE_KEYS: usize = 1024;
+/// Cookies a script may set between two replies, and the length of one.
+pub const COOKIE_WRITES: usize = 128;
+pub const COOKIE_BYTES: usize = 4096;
 
 /// `localStorage` and `sessionStorage` as a document finds them.
 #[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize)]
@@ -183,15 +210,24 @@ pub const STORAGE_KEYS: usize = 1024;
 pub struct StoredData {
     #[serde(default)]
     pub databases: String,
+    /// `document.cookie` as the broker allows it: never an HttpOnly cookie.
+    #[serde(default)]
+    pub cookies: String,
     pub local: BTreeMap<String, String>,
     pub session: BTreeMap<String, String>,
 }
 impl StoredData {
     pub fn is_empty(&self) -> bool {
-        self.databases.is_empty() && self.local.is_empty() && self.session.is_empty()
+        self.databases.is_empty()
+            && self.cookies.is_empty()
+            && self.local.is_empty()
+            && self.session.is_empty()
     }
     fn valid(&self) -> bool {
-        self.databases.len() <= STORAGE_BYTES && storable(&self.local) && storable(&self.session)
+        self.databases.len() <= STORAGE_BYTES
+            && self.cookies.len() <= STORAGE_BYTES
+            && storable(&self.local)
+            && storable(&self.session)
     }
 }
 /// Whether one area is within what the broker keeps.
@@ -242,12 +278,19 @@ impl StorageChange {
 pub struct StorageChanges {
     #[serde(default)]
     pub databases: Option<String>,
+    /// Assignments to `document.cookie`, in order. Untrusted: the broker applies the
+    /// same rules as to a response header, and more.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cookies: Vec<String>,
     pub local: StorageChange,
     pub session: StorageChange,
 }
 impl StorageChanges {
     pub fn is_empty(&self) -> bool {
-        self.databases.is_none() && self.local.is_empty() && self.session.is_empty()
+        self.databases.is_none()
+            && self.cookies.is_empty()
+            && self.local.is_empty()
+            && self.session.is_empty()
     }
 }
 
@@ -608,9 +651,17 @@ pub enum Command<R = Box<RenderRequest>, S = String> {
         result: ScriptHttpResult,
         width: usize,
     },
+    Sockets {
+        events: Vec<SocketEvent>,
+        width: usize,
+    },
     /// Pause the document clock between tab activations. No script is run.
     SetSuspended {
         suspended: bool,
+    },
+    /// What `document.cookie` reads from now on.
+    SetCookies {
+        cookies: String,
     },
     /// Move the paused document into the worker's bounded list of suspended documents.
     Park,
@@ -689,9 +740,110 @@ pub struct Envelope<R = Box<RenderRequest>, S = String> {
     pub id: u64,
     pub payload: Command<R, S>,
 }
+/// Largest WebSocket message a page may receive and send.
+pub const SOCKET_MESSAGE_IN: usize = 1_048_576;
+pub const SOCKET_MESSAGE_OUT: usize = 262_144;
+pub const SOCKET_IDS: u32 = 1024;
+pub const SOCKET_ACTIONS: usize = 64;
+/// What a page asks of its WebSockets. Untrusted: the broker decides about each address.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(tag = "action", rename_all = "lowercase", deny_unknown_fields)]
+pub enum SocketAction {
+    Open {
+        id: u32,
+        url: String,
+        protocols: Vec<String>,
+    },
+    Text {
+        id: u32,
+        data: String,
+    },
+    /// Base64.
+    Binary {
+        id: u32,
+        data: String,
+    },
+    Close {
+        id: u32,
+        code: Option<u16>,
+        reason: String,
+    },
+}
+impl SocketAction {
+    pub fn id(&self) -> u32 {
+        match self {
+            Self::Open { id, .. }
+            | Self::Text { id, .. }
+            | Self::Binary { id, .. }
+            | Self::Close { id, .. } => *id,
+        }
+    }
+    pub fn validate(&self) -> anyhow::Result<()> {
+        let token = |name: &String| {
+            (1..=256).contains(&name.len())
+                && name
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+.^_`|~-".contains(&b))
+        };
+        let valid = (1..=SOCKET_IDS).contains(&self.id())
+            && match self {
+                Self::Open { url, protocols, .. } => {
+                    url.len() <= 8192 && protocols.len() <= 32 && protocols.iter().all(token)
+                }
+                Self::Text { data, .. } => data.len() <= SOCKET_MESSAGE_OUT,
+                Self::Binary { data, .. } => data.len() <= SOCKET_MESSAGE_OUT.div_ceil(3) * 4,
+                Self::Close { code, reason, .. } => {
+                    reason.len() <= 123
+                        && code.is_none_or(|code| code == 1000 || (3000..5000).contains(&code))
+                }
+            };
+        if !valid {
+            anyhow::bail!("Invalid WebSocket action");
+        }
+        Ok(())
+    }
+}
+/// What the broker reports about a page's WebSockets.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(tag = "event", rename_all = "lowercase", deny_unknown_fields)]
+pub enum SocketEvent {
+    Open {
+        id: u32,
+        protocol: String,
+    },
+    Text {
+        id: u32,
+        data: String,
+    },
+    /// Base64.
+    Binary {
+        id: u32,
+        data: String,
+    },
+    Close {
+        id: u32,
+        code: u16,
+        reason: String,
+        clean: bool,
+        /// Why it failed, for the page diagnostics; the page itself is not told.
+        note: String,
+    },
+    /// Every connection ended while the document was paused.
+    Lost,
+}
+impl SocketEvent {
+    pub fn size(&self) -> usize {
+        match self {
+            Self::Text { data, .. } | Self::Binary { data, .. } => data.len(),
+            _ => 0,
+        }
+    }
+}
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Reply {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sockets: Vec<SocketAction>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub import_targets: Vec<String>,
     pub id: u64,

@@ -38,6 +38,7 @@ fn request(target: &str, base: Option<&str>) -> NavigationRequest {
         target: target.into(),
         base: base.map(str::to_owned),
         document_url: None,
+        form: None,
     }
 }
 #[test]
@@ -64,6 +65,7 @@ fn navigation_resolves_request_time_base_but_reload_uses_document_url() {
                 target: String::new(),
                 base: None,
                 document_url: None,
+                form: None,
             }
         )
         .unwrap()

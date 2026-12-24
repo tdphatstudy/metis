@@ -15,13 +15,54 @@ use std::{
     time::{Duration, Instant},
 };
 pub const MAX_ENCODED: usize = 16 * 1024 * 1024;
-pub const FPS: usize = 6;
+pub const FPS: usize = 15;
 const MAX_COLUMNS: usize = 160;
 const MAX_ROWS: usize = 48;
 pub const MAX_FRAMES: usize = 30 * FPS;
+/// One picture. A whole clip of the largest ones takes 62 MiB.
+const MAX_PIXELS: u32 = 48_000;
+const MAX_SIDE: u32 = 960;
 #[derive(Debug)]
 pub struct Clip {
-    pub frames: Vec<Frame>,
+    frames: Vec<Sample>,
+}
+/// A decoded picture without its alpha channel, because hundreds of them are kept.
+#[derive(Debug)]
+struct Sample {
+    width: u32,
+    height: u32,
+    rgb: Vec<u8>,
+}
+impl Sample {
+    fn new(frame: &Frame) -> Self {
+        let mut rgb = Vec::with_capacity(frame.rgba.len() / 4 * 3);
+        for (index, pixel) in frame.rgba.as_chunks::<4>().0.iter().enumerate() {
+            let index = index as u32;
+            rgb.extend(crate::media_view::blend(
+                *pixel,
+                index % frame.width,
+                index / frame.width,
+            ));
+        }
+        Self {
+            width: frame.width,
+            height: frame.height,
+            rgb,
+        }
+    }
+    fn frame(&self) -> Frame {
+        let mut rgba = Vec::with_capacity(self.rgb.len() / 3 * 4);
+        for &[r, g, b] in self.rgb.as_chunks::<3>().0 {
+            rgba.extend([r, g, b, 255]);
+        }
+        Frame {
+            original_width: self.width,
+            original_height: self.height,
+            width: self.width,
+            height: self.height,
+            rgba,
+        }
+    }
 }
 impl Clip {
     pub fn duration(&self) -> Duration {
@@ -209,6 +250,11 @@ fn filter() -> Result<File> {
         sealed(c"metis-video-policy", data)
     }
 }
+pub const MISSING: &str = "Video preview needs FFmpeg";
+/// Fails with advice when previews cannot work, before a whole video is fetched for nothing.
+pub fn available() -> Result<()> {
+    runtime().map(drop)
+}
 fn runtime() -> Result<PathBuf> {
     let root = std::env::var_os("METIS_VIDEO_RUNTIME")
         .map(PathBuf::from)
@@ -217,12 +263,19 @@ fn runtime() -> Result<PathBuf> {
         .canonicalize()
         .context("Video runtime directory unavailable")?;
     if !root.join("usr/bin/ffmpeg").is_file() {
-        bail!("Video preview needs FFmpeg; install the ffmpeg package");
+        bail!("{MISSING}: {}", crate::packages::install("ffmpeg"));
     }
     Ok(root)
 }
 fn command(input: &File, policy: &File, columns: usize, rows: usize) -> Result<Command> {
     let root = runtime()?;
+    let (width, height) = crate::graphics::video_canvas(
+        columns,
+        rows,
+        (MAX_COLUMNS as u32, (MAX_ROWS * 2) as u32),
+        MAX_PIXELS,
+    );
+    let (width, height) = (width.min(MAX_SIDE), height.min(MAX_SIDE));
     let mut command = Command::new("bwrap");
     command.args([
         "--unshare-all",
@@ -303,15 +356,12 @@ fn command(input: &File, policy: &File, columns: usize, rows: usize) -> Result<C
             "-t",
             "30",
             "-frames:v",
-            "180",
+            &MAX_FRAMES.to_string(),
             "-vf",
         ])
         .arg(format!(
             "fps={FPS},scale=w='min({},{}*dar)':h='min({},{} / dar)',setsar=1",
-            columns.clamp(1, MAX_COLUMNS),
-            rows.clamp(1, MAX_ROWS) * 2,
-            rows.clamp(1, MAX_ROWS) * 2,
-            columns.clamp(1, MAX_COLUMNS)
+            width, height, height, width
         ))
         .args([
             "-threads",
@@ -404,8 +454,9 @@ fn frame(reader: &mut impl BufRead) -> Result<Option<Frame>> {
     };
     let width = number("WIDTH")?;
     let height = number("HEIGHT")?;
-    if !(1..=MAX_COLUMNS as u32).contains(&width)
-        || !(1..=(MAX_ROWS * 2) as u32).contains(&height)
+    if !(1..=MAX_SIDE).contains(&width)
+        || !(1..=MAX_SIDE).contains(&height)
+        || width * height > MAX_PIXELS
         || number("DEPTH")? != 4
         || number("MAXVAL")? != 255
         || fields.get("TUPLTYPE").map(String::as_str) != Some("RGB_ALPHA")
@@ -432,7 +483,7 @@ fn read_clip(reader: impl Read) -> Result<Clip> {
         if frames.len() >= MAX_FRAMES {
             bail!("Video frame count limit exceeded");
         }
-        frames.push(frame);
+        frames.push(Sample::new(&frame));
     }
     if frames.is_empty() {
         bail!("Video decoder returned no frames");
@@ -610,10 +661,21 @@ impl Playback {
             self.started = Some(Instant::now());
         }
     }
-    pub fn frame(&self) -> (&Frame, usize) {
-        let index =
-            ((self.time().as_secs_f64() * FPS as f64) as usize).min(self.clip.frames.len() - 1);
-        (&self.clip.frames[index], index)
+    pub fn playing(&self) -> bool {
+        self.started.is_some() && self.time() < self.clip.duration()
+    }
+    pub fn index(&self) -> usize {
+        let index = (self.time().as_secs_f64() * FPS as f64) as usize;
+        // Every other picture is enough of a load for a remote connection.
+        let index = if self.playing() && crate::player::remote() {
+            index & !1
+        } else {
+            index
+        };
+        index.min(self.clip.frames.len() - 1)
+    }
+    pub fn frame(&self) -> Frame {
+        self.clip.frames[self.index()].frame()
     }
     pub fn label(&self) -> String {
         let state = if self.time() >= self.clip.duration() {
@@ -623,7 +685,7 @@ impl Playback {
         } else {
             "Paused"
         };
-        format!("Video preview · {state} · {:.1}/{:.1}s · Frame {}/{}\nSpace play/pause · Left/Right seek 5s · Home restart · D save · First 30s, silent",self.time().as_secs_f64(),self.clip.duration().as_secs_f64(),self.frame().1+1,self.clip.frames.len())
+        format!("Video preview · {state} · {:.1}/{:.1}s · Frame {}/{}\nSpace play/pause · Left/Right seek 5s · Home restart · D save · First 30s, silent",self.time().as_secs_f64(),self.clip.duration().as_secs_f64(),self.index()+1,self.clip.frames.len())
     }
 }
 
@@ -705,29 +767,27 @@ mod tests {
     }
     #[test]
     fn playback_pause_seek_and_restart_use_sample_timestamps() {
-        let frames = (0..12)
-            .map(|v| Frame {
-                original_width: 1,
-                original_height: 1,
+        let frames = (0..2 * FPS as u8)
+            .map(|v| Sample {
                 width: 1,
                 height: 1,
-                rgba: vec![v, 0, 0, 255],
+                rgb: vec![v, 0, 0],
             })
             .collect();
         let mut player = Playback::new(Arc::new(Clip { frames }));
         player.pause();
-        assert_eq!(player.frame().1, 0);
+        assert_eq!(player.index(), 0);
         player.seek(1.);
-        assert_eq!(player.frame().1, 6);
+        assert_eq!(player.index(), FPS);
         assert!(player.label().contains("Paused"));
         player.seek(100.);
         assert!(player.label().contains("Ended"));
         player.toggle();
-        assert_eq!(player.frame().1, 0);
+        assert_eq!(player.index(), 0);
         assert!(player.label().contains("Playing"));
         player.pause();
         player.seek(-100.);
-        assert_eq!(player.frame().1, 0);
+        assert_eq!(player.index(), 0);
     }
     #[test]
     #[ignore = "requires an installed FFmpeg runtime and Bubblewrap"]
@@ -738,7 +798,7 @@ mod tests {
         ] {
             let clip = decode(bytes, 80, 20).unwrap();
             assert!(clip.frames.len() >= 6);
-            assert_ne!(clip.frames[0].rgba, clip.frames[5].rgba);
+            assert_ne!(clip.frames[0].rgb, clip.frames[5].rgb);
             assert_eq!(clip.duration().as_secs(), 2);
         }
         let clip = decode(include_bytes!("../tests/fixtures/media/long.webm"), 240, 80).unwrap();
@@ -756,12 +816,13 @@ mod tests {
         let mut valid = header.to_vec();
         valid.extend([1, 2, 3, 255]);
         let clip = read_clip(&valid[..]).unwrap();
-        assert_eq!(clip.frames[0].rgba, [1, 2, 3, 255]);
+        assert_eq!(clip.frames[0].frame().rgba, [1, 2, 3, 255]);
         assert!(read_clip(header.as_slice()).is_err());
         for bad in [
             b"P7\nWIDTH 999999999\nENDHDR\n".as_slice(),
             b"P7\nWIDTH 1\nWIDTH 2\nENDHDR\n",
             b"P7\nHEADER no\nENDHDR\n",
+            b"P7\nWIDTH 900\nHEIGHT 900\nDEPTH 4\nMAXVAL 255\nTUPLTYPE RGB_ALPHA\nENDHDR\n",
         ] {
             assert!(read_clip(bad).is_err());
         }

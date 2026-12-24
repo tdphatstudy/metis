@@ -253,6 +253,11 @@ pub(super) fn load_failure(error: &str) -> String {
         Some(plain) => format!(
             "Unable to load page: {plain}\n\nPress r to try again or Ctrl+L to change the address.\n\nDetails: {error}"
         ),
+        None if error.contains(crate::video::MISSING)
+            || error.contains("Video exceeds 16 MiB preview limit") =>
+        {
+            format!("Unable to load page: {error}\n\nThis address is a video. Press p to play it in mpv, or t to play it in this terminal.")
+        }
         None => format!("Unable to load page: {error}"),
     }
 }

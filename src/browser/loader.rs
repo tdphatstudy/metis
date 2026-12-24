@@ -219,6 +219,7 @@ fn run(
                     id: 0,
                     navigation: None,
                     script_http: Vec::new(),
+                    sockets: Vec::new(),
                     import_targets: Vec::new(),
                     commits: broker.take_commits(),
                     storage: Default::default(),

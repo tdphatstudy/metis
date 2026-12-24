@@ -32,7 +32,7 @@ const DELIVERY_WAIT: Duration = Duration::from_millis(80);
 
 /// A document can be rebuilt (a new realm) while its old requests are still running.
 /// Their answers must not reach the new one, whose request ids start again.
-type Realm = (u64, u64);
+pub(super) type Realm = (u64, u64);
 
 pub(super) struct Transfers {
     realm: Realm,
@@ -44,6 +44,8 @@ pub(super) struct Transfers {
     threads: Arc<()>,
     sender: mpsc::Sender<(Realm, ScriptHttpResult)>,
     finished: mpsc::Receiver<(Realm, ScriptHttpResult)>,
+    /// Dropped with the transfers, except that a paused page is told when it resumes.
+    pub(super) sockets: super::sockets::Sockets,
 }
 impl Transfers {
     pub(super) fn idle(&self) -> bool {
@@ -53,8 +55,10 @@ impl Transfers {
         self.abandoned.store(true, Ordering::Release);
         // Drop queued requests and already buffered bodies. Keep counting
         // abandoned threads until the OS returns from their blocking I/O.
+        self.sockets.abandon();
         *self = Self {
             threads: self.threads.clone(),
+            sockets: std::mem::take(&mut self.sockets),
             ..Self::default()
         };
     }
@@ -70,6 +74,7 @@ impl Default for Transfers {
             threads: Arc::default(),
             sender,
             finished,
+            sockets: Default::default(),
         }
     }
 }
@@ -126,7 +131,7 @@ fn failed(id: u32, error: &anyhow::Error) -> ScriptHttpResult {
 }
 
 impl Broker {
-    fn realm(&self) -> Realm {
+    pub(super) fn realm(&self) -> Realm {
         self.cache
             .get(&self.key)
             .map_or((0, 0), |cached| (cached.document, cached.script_realm))
@@ -197,7 +202,8 @@ impl Broker {
             let completed = self
                 .worker_command(crate::protocol::Command::CompleteScriptHttp { result, width })?;
             self.start_script_http(completed.script_http);
-            reply.page = completed.page.or(reply.page.take());
+            self.start_sockets(completed.sockets);
+            super::replace_page(&mut reply.page, completed.page);
             reply.navigation = completed.navigation;
             if remaining.is_zero() {
                 break;
@@ -283,7 +289,6 @@ impl Broker {
         if !admitted
             || (cross_origin
                 && ((!request.allow_cors && !embedding)
-                    || !matches!(request.method.as_str(), "GET" | "HEAD")
                     || (document.scheme() == "https" && target.scheme() != "https")
                     || private_network_blocked(&document, &target)))
         {

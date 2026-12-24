@@ -46,6 +46,14 @@ pub struct Text {
     pub(super) response_end_ms: u32,
 }
 
+/// Whether a page may send a form, or have its answer lead, to `target`. Another site is
+/// fine; dropping from HTTPS to HTTP or entering the reader's own network is not.
+fn crosses_safely(source: &Url, target: &Url) -> bool {
+    source.origin() == target.origin()
+        || ((source.scheme() != "https" || target.scheme() == "https")
+            && !super::private_network_blocked(source, target))
+}
+
 impl Broker {
     pub(super) fn prepare_transfer(
         &self,
@@ -58,7 +66,8 @@ impl Broker {
         let mut url = url::Url::parse(address)?;
         http_url(&url)?;
         crate::admin::policy().check(&url)?;
-        let form_origin = if let Some(form) = &submission {
+        let mut form_policy = None;
+        let form_source = if let Some(form) = &submission {
             let source = url::Url::parse(&form.source)?;
             if let Some(cached) = self
                 .cache
@@ -66,13 +75,14 @@ impl Broker {
                 .find(|((id, _), c)| *id == self.key.0 && c.url == source.as_str())
                 .map(|(_, c)| c)
             {
-                if !crate::csp::Policy::new(&cached.request.base_url, &cached.request.csp)
-                    .form(&url)
-                {
+                let policy = crate::csp::Policy::new(&cached.request.base_url, &cached.request.csp);
+                if !policy.form(&url) {
                     bail!("Form action blocked by CSP");
                 }
+                form_policy = Some(policy);
             }
-            if source.origin() != url.origin()
+            if !crosses_safely(&source, &url)
+                || (form.upload_field.is_some() && source.origin() != url.origin())
                 || !matches!(form.method.as_str(), "GET" | "POST")
                 || form.fields.len() > 256
                 || form
@@ -84,7 +94,7 @@ impl Broker {
             {
                 bail!("Form submission rejected by origin or size policy");
             }
-            Some(source.origin())
+            Some(source)
         } else {
             None
         };
@@ -126,7 +136,16 @@ impl Broker {
             }
             None => (reqwest::Method::GET, None),
         };
-        let mut exchange = Exchange::new(&self.clients.site, method, url, timeout)
+        // A form a public page sends must not reach the reader's own network by a name that
+        // resolves there. Following a link or typing an address stays the reader's choice.
+        let client = match &form_source {
+            Some(source) => self.clients.for_document(source, true),
+            None => &self.clients.site,
+        };
+        let upload = submission
+            .as_ref()
+            .is_some_and(|form| form.upload_field.is_some());
+        let mut exchange = Exchange::new(client, method, url, timeout)
             .cookies(Arc::new(jar))
             .logins(self.logins.clone())
             .header(
@@ -134,19 +153,26 @@ impl Broker {
                 "text/html,application/xhtml+xml,*/*;q=0.8",
             )?;
         if let Some(body) = body {
-            if let Some(origin) = &form_origin {
-                exchange =
-                    exchange.header(reqwest::header::ORIGIN, &origin.ascii_serialization())?;
+            if let Some(source) = &form_source {
+                exchange = exchange.header(
+                    reqwest::header::ORIGIN,
+                    &source.origin().ascii_serialization(),
+                )?;
             }
             exchange = exchange
                 .header(reqwest::header::CONTENT_TYPE, &content_type)?
                 .body(body);
         }
         let exchange = exchange.follow(move |next| {
+            // Sign-in answers a form by sending the reader on to another site.
             if http_url(next).is_err()
-                || form_origin
-                    .as_ref()
-                    .is_some_and(|origin| *origin != next.origin())
+                || form_source.as_ref().is_some_and(|source| {
+                    !crosses_safely(source, next)
+                        || (upload && source.origin() != next.origin())
+                        || form_policy
+                            .as_ref()
+                            .is_some_and(|policy| !policy.form(next))
+                })
             {
                 bail!("Disallowed redirect");
             }
@@ -237,6 +263,7 @@ impl Transfer {
         if content_type.starts_with("video/")
             || content_type.split(';').next() == Some("application/ogg")
         {
+            crate::video::available()?;
             let bytes = read_video(response.error_for_status()?, cancelled)?;
             return Ok(Document::Video(bytes, final_url));
         }
@@ -275,5 +302,23 @@ impl Transfer {
             response_start_ms,
             response_end_ms,
         })))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn forms_may_cross_sites_but_not_leave_https_or_enter_the_private_network() {
+        let allowed = |source: &str, target: &str| {
+            crosses_safely(&Url::parse(source).unwrap(), &Url::parse(target).unwrap())
+        };
+        assert!(allowed("https://app.example/", "https://login.other/"));
+        assert!(allowed("http://app.example/", "https://login.other/"));
+        assert!(allowed("http://127.0.0.1:8000/", "http://localhost:9000/"));
+        assert!(!allowed("https://app.example/", "http://app.example/"));
+        assert!(!allowed("https://app.example/", "https://192.168.1.1/"));
+        assert!(!allowed("http://app.example/", "http://localhost/"));
     }
 }

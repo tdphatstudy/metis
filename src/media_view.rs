@@ -7,7 +7,7 @@ pub struct Image<'a> {
     pub depth: Depth,
     pub ascii: bool,
 }
-fn blend(pixel: [u8; 4], x: u32, y: u32) -> [u8; 3] {
+pub fn blend(pixel: [u8; 4], x: u32, y: u32) -> [u8; 3] {
     let background = if (x / 4 + y / 4).is_multiple_of(2) {
         192u32
     } else {
@@ -15,6 +15,29 @@ fn blend(pixel: [u8; 4], x: u32, y: u32) -> [u8; 3] {
     };
     let alpha = u32::from(pixel[3]);
     [0, 1, 2].map(|i| ((u32::from(pixel[i]) * alpha + background * (255 - alpha)) / 255) as u8)
+}
+/// The mean of a block of samples: a sharp picture may have many for one cell.
+fn average(frame: &Frame, columns: (u32, u32), rows: (u32, u32)) -> [u8; 4] {
+    let mut sum = [0u64; 4];
+    let mut count = 0;
+    for y in rows.0..rows.1.max(rows.0 + 1) {
+        for x in columns.0..columns.1.max(columns.0 + 1) {
+            let pixel = frame.pixel(x, y).map(u64::from);
+            for channel in 0..3 {
+                sum[channel] += pixel[channel] * pixel[3] / 255;
+            }
+            sum[3] += pixel[3];
+            count += 1;
+        }
+    }
+    let alpha = sum[3];
+    let color = |sum: u64| (sum * 255).checked_div(alpha).unwrap_or(0).min(255) as u8;
+    [
+        color(sum[0]),
+        color(sum[1]),
+        color(sum[2]),
+        (alpha / count) as u8,
+    ]
 }
 impl Widget for Image<'_> {
     fn render(self, area: Rect, buffer: &mut Buffer) {
@@ -31,9 +54,17 @@ impl Widget for Image<'_> {
             .min(u32::from(area.width));
         let height = pixels.div_ceil(2);
         let pixel = |x: u32, y: u32| {
-            self.frame.pixel(
-                x * self.frame.width / width,
-                y.min(pixels - 1) * self.frame.height / pixels,
+            let y = y.min(pixels - 1);
+            average(
+                self.frame,
+                (
+                    x * self.frame.width / width,
+                    (x + 1) * self.frame.width / width,
+                ),
+                (
+                    y * self.frame.height / pixels,
+                    (y + 1) * self.frame.height / pixels,
+                ),
             )
         };
         let left = (u32::from(area.width).saturating_sub(width) / 2) as u16;

@@ -244,6 +244,8 @@ struct Layout {
     visible_glyphs: usize,
     // Unlike the source list this counts visible players without a URL too.
     video_labels: usize,
+    /// Documents written into the page's own frames that were laid out so far.
+    written_frames: usize,
     /// Read from the document the first time a form control needs them.
     labels: Option<crate::forms::Labels>,
     painting: bool,
@@ -578,6 +580,108 @@ impl Layout {
                 && !(self.page.reader && (reader::secondary(toggle) || style.fixed))
         })
     }
+    /// A frame's own document is not loaded into the page. It becomes a link that opens the
+    /// document as a page of its own; one written into the page (`srcdoc`) shows its text.
+    #[inline(never)]
+    fn frame(&mut self, element: ElementRef<'_>, inherited: &crate::css::Style) -> Result<()> {
+        let el = element.value();
+        let style = self.element_style(element, inherited);
+        // Pages use hidden and one-pixel frames for messaging and measurement.
+        let tiny = |name: &str| {
+            el.attr(name)
+                .and_then(|size| size.trim().trim_end_matches("px").parse::<u32>().ok())
+                .is_some_and(|size| size < 10)
+        };
+        if style.hidden
+            || style.invisible
+            || style.positioned_outside_flow
+            || style.height == Some(0)
+            || tiny("width")
+            || tiny("height")
+            || el.attr("aria-hidden") == Some("true")
+            || (self.page.reader && reader::secondary(element))
+        {
+            return Ok(());
+        }
+        if let Some(html) = el.attr("srcdoc") {
+            return self.written_frame(html);
+        }
+        let Some(target) = el
+            .attr("src")
+            .filter(|source| !source.trim().is_empty() && source.len() <= 8192)
+            .and_then(|source| url::Url::parse(&self.page.base_url).ok()?.join(source).ok())
+            .filter(|url| {
+                matches!(url.scheme(), "http" | "https")
+                    && url.as_str().len() <= 8192
+                    && self.policy.frame(url)
+            })
+        else {
+            return Ok(());
+        };
+        let name = [el.attr("title"), el.attr("aria-label")]
+            .into_iter()
+            .flatten()
+            .map(|text| {
+                safe_text(text)
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            })
+            .find(|text| !text.is_empty())
+            .map(|text| text.chars().take(80).collect::<String>() + " · ")
+            .unwrap_or_default();
+        self.boundary()?;
+        self.page.links.push(Link {
+            target: target.to_string(),
+            line: self.page.lines.len(),
+            form: None,
+            node_id: None,
+            click_only: false,
+            download: None,
+        });
+        self.normal(&format!(
+            "[{}]Open frame: {name}{}",
+            self.page.links.len(),
+            safe_text(target.host_str().unwrap_or_default())
+        ))?;
+        self.boundary()
+    }
+    fn written_frame(&mut self, html: &str) -> Result<()> {
+        thread_local!(static INSIDE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
+        const BYTES: usize = 65_536;
+        const LINES: usize = 200;
+        if html.len() > BYTES || self.written_frames >= 4 || INSIDE.replace(true) {
+            return Ok(());
+        }
+        self.written_frames += 1;
+        let page = document::render_with_policy(
+            html.as_bytes(),
+            self.width,
+            &Default::default(),
+            &self.page.url,
+            &self.page.policies,
+        );
+        INSIDE.set(false);
+        // A frame that cannot be laid out must not take the page with it.
+        let Ok(mut page) = page else { return Ok(()) };
+        // Its links and forms are not wired up, so their numbers would mislead.
+        for (index, link) in page.links.iter().enumerate() {
+            if let Some(line) = page.lines.get_mut(link.line) {
+                for marker in [
+                    format!("[{}]", index + 1),
+                    format!("[{}: open form]", index + 1),
+                ] {
+                    *line = line.replacen(&marker, "", 1);
+                }
+            }
+        }
+        self.boundary()?;
+        for line in page.lines.iter().take(LINES) {
+            self.normal(line)?;
+            self.boundary()?;
+        }
+        Ok(())
+    }
     fn walk(
         &mut self,
         node: NodeRef<'_, Node>,
@@ -620,6 +724,9 @@ impl Layout {
             Node::Element(el) => {
                 let tag = el.name();
                 let element = ElementRef::wrap(node).expect("element node");
+                if tag == "iframe" {
+                    return self.frame(element, inherited);
+                }
                 if skips_layout(element) || self.repeats_menu_name(element, inherited) {
                     return Ok(());
                 }

@@ -217,6 +217,56 @@ impl Jar {
         self.started
             .is_none_or(|start| start == self.generation.load(Ordering::Acquire))
     }
+    /// `document.cookie` for the document at `url`. HttpOnly cookies stay unknown to it.
+    pub fn script_text(&self, url: &Url) -> String {
+        let Ok(store) = self.store.lock() else {
+            return String::new();
+        };
+        let mut text = String::new();
+        for cookie in store.matches(url) {
+            // A name or value from a header could otherwise forge another entry.
+            if cookie.http_only() == Some(true)
+                || cookie.name().contains([';', '='])
+                || cookie.value().contains(';')
+            {
+                continue;
+            }
+            if text.len() + cookie.name().len() + cookie.value().len() + 3
+                > crate::protocol::STORAGE_BYTES
+            {
+                break;
+            }
+            if !text.is_empty() {
+                text.push_str("; ");
+            }
+            text.push_str(cookie.name());
+            text.push('=');
+            text.push_str(cookie.value());
+        }
+        text
+    }
+    /// Apply what a script of the document at `url` assigned to `document.cookie`.
+    pub fn write_from_script(&self, url: &Url, writes: &[String]) {
+        let Ok(mut store) = self.store.lock() else {
+            return;
+        };
+        if !self.current() {
+            return;
+        }
+        remove_expired(&mut store);
+        let mut quota = Quota::measure(&store);
+        for text in writes.iter().take(crate::protocol::COOKIE_WRITES) {
+            if !text.chars().any(char::is_control) {
+                admit(&mut store, &mut quota, text, url, true);
+            }
+        }
+    }
+    /// A redirect turned this request's method into GET.
+    pub fn now_safe(&self) {
+        if let Ok(mut context) = self.context.lock() {
+            context.safe_method = true;
+        }
+    }
     pub fn context(&self, initiator: Option<&str>, navigation: bool, safe_method: bool) {
         if let Ok(mut context) = self.context.lock() {
             *context = Context {
@@ -225,6 +275,84 @@ impl Jar {
                 safe_method,
             };
         }
+    }
+}
+/// Store one `Set-Cookie` text, or ignore it. A script may neither set an HttpOnly
+/// cookie nor replace one.
+fn admit(store: &mut CookieStore, quota: &mut Quota, text: &str, url: &Url, script: bool) {
+    if text.len() > 4096 {
+        return;
+    }
+    let Ok(cookie) = cookie_store::RawCookie::parse(text) else {
+        return;
+    };
+    let secure = cookie.secure() == Some(true);
+    if secure && url.scheme() != "https" {
+        return;
+    }
+    if cookie.same_site().is_some_and(|s| s.is_none()) && !secure {
+        return;
+    }
+    if cookie.name().starts_with("__Secure-") && (!secure || url.scheme() != "https") {
+        return;
+    }
+    if cookie.name().starts_with("__Host-")
+        && (!secure
+            || url.scheme() != "https"
+            || cookie.domain().is_some()
+            || cookie.path() != Some("/"))
+    {
+        return;
+    }
+    if let Some(domain) = cookie.domain() {
+        let domain = domain.trim_start_matches('.').to_ascii_lowercase();
+        if psl::suffix(domain.as_bytes())
+            .is_some_and(|suffix| suffix.as_bytes() == domain.as_bytes())
+        {
+            return;
+        }
+    }
+    // Keep existing sessions rather than evicting them for hostile origins.
+    let Ok(parsed) = cookie_store::Cookie::try_from_raw_cookie(&cookie, url) else {
+        return;
+    };
+    if url.scheme() != "https"
+        && store.iter_unexpired().any(|old| {
+            old.secure() == Some(true) && old.name() == cookie.name() && old.domain.matches(url)
+        })
+    {
+        return;
+    }
+    let parsed = parsed.into_owned();
+    let (Some(domain), Some(owner)) = (
+        parsed.domain.as_cow().map(|domain| domain.into_owned()),
+        owner(&parsed),
+    ) else {
+        return;
+    };
+    let path = String::from(&parsed.path);
+    let name = parsed.name().to_owned();
+    if script
+        && (parsed.http_only() == Some(true)
+            || store
+                .get_any(&domain, &path, &name)
+                .is_some_and(|old| !old.is_expired() && old.http_only() == Some(true)))
+    {
+        return;
+    }
+    let old = store.get_any(&domain, &path, &name).map(stored_size);
+    let new = stored_size(&parsed);
+    // A server deletes a cookie by sending an expired one.
+    if !parsed.is_expired() && !quota.admits(&owner, old, new) {
+        return;
+    }
+    match store.insert(parsed, url) {
+        Ok(cookie_store::StoreAction::ExpiredExisting) => {
+            store.remove(&domain, &path, &name);
+            quota.forget(&owner, old.unwrap_or(0));
+        }
+        Ok(_) => quota.record(owner, old, new),
+        Err(_) => {}
     }
 }
 impl CookieProvider for Jar {
@@ -238,76 +366,8 @@ impl CookieProvider for Jar {
         remove_expired(&mut store);
         let mut quota = Quota::measure(&store);
         for header in headers.take(128) {
-            let Ok(text) = header.to_str() else {
-                continue;
-            };
-            if text.len() > 4096 {
-                continue;
-            }
-            let Ok(cookie) = cookie_store::RawCookie::parse(text) else {
-                continue;
-            };
-            let secure = cookie.secure() == Some(true);
-            if secure && url.scheme() != "https" {
-                continue;
-            }
-            if cookie.same_site().is_some_and(|s| s.is_none()) && !secure {
-                continue;
-            }
-            if cookie.name().starts_with("__Secure-") && (!secure || url.scheme() != "https") {
-                continue;
-            }
-            if cookie.name().starts_with("__Host-")
-                && (!secure
-                    || url.scheme() != "https"
-                    || cookie.domain().is_some()
-                    || cookie.path() != Some("/"))
-            {
-                continue;
-            }
-            if let Some(domain) = cookie.domain() {
-                let domain = domain.trim_start_matches('.').to_ascii_lowercase();
-                if psl::suffix(domain.as_bytes())
-                    .is_some_and(|suffix| suffix.as_bytes() == domain.as_bytes())
-                {
-                    continue;
-                }
-            }
-            // Keep existing sessions rather than evicting them for hostile origins.
-            let Ok(parsed) = cookie_store::Cookie::try_from_raw_cookie(&cookie, url) else {
-                continue;
-            };
-            if url.scheme() != "https"
-                && store.iter_unexpired().any(|old| {
-                    old.secure() == Some(true)
-                        && old.name() == cookie.name()
-                        && old.domain.matches(url)
-                })
-            {
-                continue;
-            }
-            let parsed = parsed.into_owned();
-            let (Some(domain), Some(owner)) = (
-                parsed.domain.as_cow().map(|domain| domain.into_owned()),
-                owner(&parsed),
-            ) else {
-                continue;
-            };
-            let path = String::from(&parsed.path);
-            let name = parsed.name().to_owned();
-            let old = store.get_any(&domain, &path, &name).map(stored_size);
-            let new = stored_size(&parsed);
-            // A server deletes a cookie by sending an expired one.
-            if !parsed.is_expired() && !quota.admits(&owner, old, new) {
-                continue;
-            }
-            match store.insert(parsed, url) {
-                Ok(cookie_store::StoreAction::ExpiredExisting) => {
-                    store.remove(&domain, &path, &name);
-                    quota.forget(&owner, old.unwrap_or(0));
-                }
-                Ok(_) => quota.record(owner, old, new),
-                Err(_) => {}
+            if let Ok(text) = header.to_str() {
+                admit(&mut store, &mut quota, text, url, false);
             }
         }
     }
@@ -336,7 +396,8 @@ impl CookieProvider for Jar {
         if value.is_empty() {
             None
         } else {
-            HeaderValue::from_str(&value).ok()
+            // Scripts may store UTF-8 values, which `from_str` would refuse for all of them.
+            HeaderValue::from_bytes(value.as_bytes()).ok()
         }
     }
 }
@@ -522,5 +583,44 @@ mod tests {
             .to_str()
             .unwrap()
             .contains("insecure="));
+    }
+    #[test]
+    fn scripts_neither_see_nor_replace_http_only_cookies() {
+        let jar = Jar::new(CookieStore::default());
+        let url = Url::parse("https://app.example.com/a/page").unwrap();
+        let headers = [
+            "sid=secret; HttpOnly; Secure; Path=/",
+            "csrf=t; Path=/; SameSite=Strict",
+            "other=1; Path=/b",
+        ]
+        .map(HeaderValue::from_static);
+        jar.set_cookies(&mut headers.iter(), &url);
+        assert_eq!(jar.script_text(&url), "csrf=t");
+        let writes = [
+            "sid=forged; Path=/; Secure",
+            "sid=; Path=/; Max-Age=0",
+            "hidden=1; HttpOnly",
+            "wide=1; Domain=com",
+            "foreign=1; Domain=other.example",
+            "__Host-x=1; Path=/",
+            "split=1\r\nX: y",
+            "tên=giá trị; Path=/",
+        ]
+        .map(str::to_owned);
+        jar.write_from_script(&url, &writes);
+        let mut seen: Vec<_> = jar
+            .script_text(&url)
+            .split("; ")
+            .map(str::to_owned)
+            .collect();
+        seen.sort();
+        assert_eq!(seen, ["csrf=t", "tên=giá trị"]);
+        let sent = jar.cookies(&url).unwrap();
+        let sent = std::str::from_utf8(sent.as_bytes()).unwrap();
+        assert!(sent.contains("sid=secret") && sent.contains("giá trị"));
+        // The same name on another path is a different cookie.
+        jar.write_from_script(&url, &["sid=mine; Path=/a".into()]);
+        assert_eq!(jar.script_text(&url).matches("sid=mine").count(), 1);
+        assert!(!jar.script_text(&url).contains("secret"));
     }
 }

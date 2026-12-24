@@ -4,6 +4,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import pathlib
 import gzip
 import json
+import os
 import tempfile
 import threading
 import time
@@ -553,7 +554,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_response(200 if valid else 400)
             self.end_headers()
             return
-        received=data.decode()
+        received=data.decode(errors="replace")
         if self.path == '/xhr-data':
             self.server.xhr_posts+=1
             valid=(received=='value=café' and self.headers.get('Origin')==f'http://127.0.0.1:{self.server.server_port}'
@@ -584,6 +585,9 @@ server.prevented_requests=0
 threading.Thread(target=server.serve_forever,daemon=True).start()
 try:
     with tempfile.TemporaryDirectory(prefix='metis-browser-') as data:
+        # Previews are offered only with FFmpeg. The fixture is refused before anything is decoded.
+        decoder=pathlib.Path(data,'video-runtime/usr/bin/ffmpeg');decoder.parent.mkdir(parents=True);decoder.touch()
+        os.environ['METIS_VIDEO_RUNTIME']=str(decoder.parents[2])
         session=Session(data)
         try:
             session.wait_for('Create profile')

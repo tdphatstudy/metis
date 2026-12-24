@@ -228,10 +228,20 @@ impl Exchange {
                     && self.method == Method::POST
             {
                 self.method = Method::GET;
+                // The next hop is an ordinary visit, so Lax cookies go with it again.
+                if let Some(jar) = &self.jar {
+                    jar.now_safe();
+                }
                 self.body = None;
                 self.headers.remove(header::CONTENT_TYPE);
                 self.headers.remove(header::CONTENT_ENCODING);
                 self.headers.remove(header::ORIGIN);
+            }
+            // As in the Fetch standard: once a request with an Origin header has left the
+            // origin it was sent to, that header no longer names anyone.
+            if next.origin() != self.url.origin() && self.headers.contains_key(header::ORIGIN) {
+                self.headers
+                    .insert(header::ORIGIN, HeaderValue::from_static("null"));
             }
             self.url = next;
         }

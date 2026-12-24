@@ -49,8 +49,12 @@ jobs:
           python3 tests/prepare.py
           python3 tests/history.py
           python3 tests/cookies.py
+          python3 tests/page_cookies.py
+          python3 tests/sso.py
+          python3 tests/websocket.py
           python3 tests/downloads.py
           python3 tests/images.py
+          python3 tests/graphics.py
           python3 tests/videos.py
           python3 tests/suggestions.py
           python3 tests/unicode_input.py

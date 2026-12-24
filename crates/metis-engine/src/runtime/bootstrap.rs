@@ -52,6 +52,10 @@ pub(super) fn install<'js>(
     ctx.globals().set("__metisIdb", idb)?;
     let storage: rquickjs::Function = ctx.eval(include_str!("storage.js"))?;
     ctx.globals().set("__metisStorage", storage)?;
+    let cookies: rquickjs::Function = ctx.eval(include_str!("cookies.js"))?;
+    ctx.globals().set("__metisCookies", cookies)?;
+    let sockets: rquickjs::Function = ctx.eval(include_str!("sockets.js"))?;
+    ctx.globals().set("__metisSockets", sockets)?;
     let fetch: rquickjs::Function = ctx.eval(include_str!("fetch.js"))?;
     ctx.globals().set("__metisFetchFactory", fetch)?;
     let animations: rquickjs::Function = ctx.eval(include_str!("animations.js"))?;
@@ -80,8 +84,9 @@ pub(super) fn install<'js>(
     intl.call::<_, ()>((include_str!("vendor/time_zones.json"),))
         .context("Intl bootstrap failed")?;
     let crypto: rquickjs::Function = ctx.eval(include_str!("crypto.js"))?;
+    let subtle: rquickjs::Function = ctx.eval(include_str!("subtle.js"))?;
     crypto
-        .call::<_, ()>((random_seed()?,))
+        .call::<_, ()>((random_seed()?, subtle))
         .context("Crypto bootstrap failed")?;
     Session::ensure_budget(deadline).context("Web API factory bootstrap failed")?;
 

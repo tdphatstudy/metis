@@ -30,14 +30,18 @@ time.sleep(60)
 '''
 
 
+requests = []
+
+
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
+        requests.append(self.path)
         body = (b'<title>t</title><h1>Player fixture</h1><video src="/clip.webm" title="Direct"></video>'
                 b'<video src="blob:http://x/1" title="Scripted"></video>'
                 b'<a href="/watch?v=1&amp;x=$(id)">watch</a> <a href="mailto:a@b.test">mail</a>'
                 b'<script>try{open("/auto")}catch(e){}</script>')
         self.send_response(200)
-        self.send_header('Content-Type', 'text/html')
+        self.send_header('Content-Type', 'video/webm' if self.path == '/direct.webm' else 'text/html')
         self.send_header('Set-Cookie', 'secret=1; Path=/')
         self.send_header('Content-Length', str(len(body)))
         self.end_headers()
@@ -51,6 +55,9 @@ server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
 threading.Thread(target=server.serve_forever, daemon=True).start()
 base = f'http://127.0.0.1:{server.server_port}'
 system_path = os.environ['PATH']
+# An empty runtime: this machine has no FFmpeg, whatever is installed.
+empty = tempfile.TemporaryDirectory(prefix='metis-no-ffmpeg-')
+os.environ['METIS_VIDEO_RUNTIME'] = empty.name
 
 
 def alive(pid):
@@ -75,6 +82,9 @@ with tempfile.TemporaryDirectory(prefix='metis-player-') as data:
         s.wait_for('Create profile'); s.send(b'play\r'); s.wait_for('Welcome to Metis')
         s.send(('\x0c' + base + '/page\r').encode()); s.wait_loaded(base + '/page'); s.wait_for('Player fixture')
         s.send(b'p'); s.wait_for('mpv is not installed')
+        # Without FFmpeg, Enter in the video list plays instead of previewing.
+        s.send(b'v'); s.wait_for('Videos in this page'); s.send(b'\r'); s.wait_for('Cannot play: mpv is not installed')
+        s.send(b'\x1b'); s.wait_until(lambda: 'Videos in this page' not in s.screen_text(), label='list closed')
         (tools / 'mpv').write_text(FAKE); (tools / 'mpv').chmod(0o755)
         assert not launches(), 'a page started the player'
         s.send(b'p'); s.wait_for('Opening in mpv')
@@ -97,24 +107,32 @@ with tempfile.TemporaryDirectory(prefix='metis-player-') as data:
         s.send(b'\x1b')
         s.wait_until(lambda: 'Videos in this page' not in s.screen_text()
                      and 'Player fixture' in s.screen_text(), label='video list closed')
-        s.send(b'P'); s.wait_until(lambda: len(launches()) == 4, label='link')
-        assert launches()[3][2][-1] == base + '/watch?v=1&x=$(id)', launches()
+        s.send(b'v'); s.wait_for('Videos in this page'); s.send(b'\r')
+        s.wait_until(lambda: len(launches()) == 4, label='Enter without FFmpeg')
+        assert launches()[3][2][-1] == base + '/clip.webm', launches()
+        assert '/clip.webm' not in requests, 'the video was fetched for a preview that cannot work'
+        s.send(b'\x1b'); s.wait_until(lambda: 'Videos in this page' not in s.screen_text(), label='list closed')
+        s.send(b'P'); s.wait_until(lambda: len(launches()) == 5, label='link')
+        assert launches()[4][2][-1] == base + '/watch?v=1&x=$(id)', launches()
         s.send(b'\tP'); s.wait_for('Cannot play')
-        assert len(launches()) == 4
+        assert len(launches()) == 5
+        # A video's own address never starts the player by itself, but says which key does.
+        s.send(('\x0c' + base + '/direct.webm\r').encode()); s.wait_for('Video preview needs FFmpeg'); s.wait_for('Press p to play it in mpv')
+        assert len(launches()) == 5
         # A player that gives up is reported, and its output never reaches the screen.
         s.send(('\x0c' + base + '/fail\r').encode()); s.wait_loaded(base + '/fail')
         s.send(b'p'); s.wait_for('mpv could not play this address')
         assert 'NOISE' not in s.output.decode(errors='replace')
-        last = launches()[3][0]
+        last = launches()[4][0]
         assert not alive(last)
         # Closing Metis leaves the video the user is watching.
         s.send(('\x0c' + base + '/keep\r').encode()); s.wait_loaded(base + '/keep')
         s.send(b'bB'); s.wait_for('Bookmarks — 1 site')
         s.send(b'p'); s.wait_for('This page has no address to play')
-        assert len(launches()) == 5
-        s.send(b'P'); s.wait_until(lambda: len(launches()) == 6, label='play selected bookmark')
-        assert launches()[5][2][-1] == base + '/keep'
-        kept = launches()[5][0]
+        assert len(launches()) == 6
+        s.send(b'P'); s.wait_until(lambda: len(launches()) == 7, label='play selected bookmark')
+        assert launches()[6][2][-1] == base + '/keep'
+        kept = launches()[6][0]
     finally:
         s.close()
     time.sleep(.3)
