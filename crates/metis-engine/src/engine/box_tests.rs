@@ -153,6 +153,17 @@ fn a_right_float_shares_the_row_of_the_title_before_it() {
     assert_eq!(find(&page, "12 May"), (0, 34));
 }
 #[test]
+fn a_float_with_inline_markup_keeps_the_status_phrase_together() {
+    let page = view(
+        "<footer><span style='float:left'><strong>1</strong> item left</span><a href=/all>All</a></footer>",
+        80,
+        None,
+    );
+    assert_eq!(find(&page, "1 item left"), (0, 0));
+    assert!(find(&page, "All").1 >= "1 item left".len());
+}
+
+#[test]
 fn an_open_menu_covers_the_page_instead_of_pushing_it_down() {
     let html = format!("<div><button data-metis-node-id=1>Menu</button><div role=menu style='position:absolute;top:100%'><a href=/one>First</a><br><a href=/two>Second</a></div></div>{}", "<p>content row that is long enough</p>".repeat(8));
     let page = view(&html, 60, None);

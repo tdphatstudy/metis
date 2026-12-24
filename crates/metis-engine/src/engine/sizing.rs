@@ -93,6 +93,7 @@ impl Layout {
                 let mut min = 0;
                 let mut max = 0;
                 let mut line = 0;
+                let mut space = false;
                 for child in children() {
                     match child.value() {
                         Node::Text(text) => {
@@ -101,16 +102,19 @@ impl Layout {
                                 continue;
                             }
                             min = min.max(words.iter().map(|w| word_width(w)).max().unwrap_or(0));
-                            line += word_width(&words.join(" "));
-                            if text.ends_with(char::is_whitespace) {
+                            if line > 0 && !space && text.starts_with(char::is_whitespace) {
                                 line += 1;
                             }
+                            line += word_width(&words.join(" "));
+                            space = text.ends_with(char::is_whitespace);
+                            line += usize::from(space);
                         }
                         Node::Element(_) => {
                             let child = ElementRef::wrap(child).expect("element");
                             if child.value().name() == "br" {
                                 max = max.max(line);
                                 line = 0;
+                                space = false;
                                 continue;
                             }
                             let (cmin, cmax, cblock) =
@@ -119,8 +123,10 @@ impl Layout {
                             if cblock {
                                 max = max.max(line).max(cmax);
                                 line = 0;
-                            } else {
+                                space = false;
+                            } else if cmax > 0 {
                                 line += cmax;
+                                space = false;
                             }
                         }
                         _ => {}
