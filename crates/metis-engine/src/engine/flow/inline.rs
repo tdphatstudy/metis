@@ -418,7 +418,14 @@ pub(super) fn break_lines(
                 }
                 breaker.glued = true;
             }
-            Item::Picture(picture) => match picture_size(picture, pictures, width) {
+            Item::Picture(picture) => match picture_size(picture, pictures, {
+                // A link's number stands beside its picture, not on a row above it.
+                let number = if breaker.glued { breaker.word.width } else { 0 };
+                match width.checked_sub(number) {
+                    Some(left) if left >= 3 => left,
+                    _ => width,
+                }
+            }) {
                 Some((columns, rows)) => {
                     if !breaker.glued {
                         breaker.place();

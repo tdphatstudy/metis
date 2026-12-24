@@ -125,6 +125,21 @@ fn a_row_too_narrow_to_read_wraps_instead() {
 }
 
 #[test]
+fn a_linked_picture_as_wide_as_its_box_keeps_its_number_beside_it() {
+    let pictures = [("/logo.png".to_owned(), (100, 100))].into_iter().collect();
+    let page = lay_with(
+        "<style>body{margin:0}.logo{width:80px}.logo img{width:100%}</style>\
+         <div class=logo><a href=/job><img src=/logo.png alt=Logo></a></div>",
+        40,
+        Some(pictures),
+    );
+    let image = &page.images[0];
+    assert_eq!(image.line, 0, "{image:?} {:?}", page.lines);
+    assert!(page.lines[0].starts_with("[1]"), "{:?}", page.lines);
+    assert!(image.column >= 3, "{image:?}");
+}
+
+#[test]
 fn a_picture_keeps_its_cells_and_is_listed_there() {
     let pictures = [("/logo.png".to_owned(), (100, 100))].into_iter().collect();
     let page = lay_with(
