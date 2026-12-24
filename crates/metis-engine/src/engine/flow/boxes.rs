@@ -787,9 +787,11 @@ impl<'a> Builder<'a> {
         flow.player |= inner.player;
         node.decor.action = inner.action || matches!(element.value().name(), "a" | "button");
         flow.action |= node.decor.action;
-        // A box narrower than its longest word would run into its neighbour.
-        if (css.width.is_some()
-            || css.max_width.is_some()
+        // A box narrower than its longest word would run into its neighbour. One as wide as
+        // what holds it is not: it keeps the automatic minimum, the width of its content.
+        let narrows = |width: Option<Length>| width.is_some_and(|w| w != Length::Percent(100));
+        if (narrows(css.width)
+            || narrows(css.max_width)
             || matches!(tag, "img" | "video") && self.source.pictures.is_none())
             && css.min_width.is_none()
             && inner.longest > 0
@@ -851,6 +853,24 @@ impl<'a> Builder<'a> {
                 if child.decor.positioned && child.decor.action {
                     child.style.flex_basis = taffy::Dimension::percent(1.0);
                     node.style.flex_wrap = taffy::FlexWrap::Wrap;
+                }
+            }
+        }
+        // A grid item as wide as its area is still at least as wide as its words. Taffy
+        // takes a percentage to have no width of its own, which `auto` does not.
+        if node.style.display == taffy::Display::Grid {
+            for &child in &node.children {
+                let child = &mut self.tree.nodes[child];
+                if !matches!(child.kind, Kind::Block | Kind::Flex | Kind::Grid) {
+                    continue;
+                }
+                let style = &mut child.style;
+                if style.size.width == taffy::Dimension::percent(1.0) {
+                    style.size.width = taffy::Dimension::auto();
+                    style.justify_self = Some(taffy::AlignItems::STRETCH);
+                }
+                if style.max_size.width == taffy::LengthPercentageAuto::percent(1.0) {
+                    style.max_size.width = taffy::LengthPercentageAuto::auto();
                 }
             }
         }

@@ -475,3 +475,16 @@ fn rules_written_inside_a_rule_select_what_is_inside_it() {
     assert!(page.iter().any(|row| row == "one two"), "{page:?}");
     assert!(page.iter().any(|row| row.contains("outside")), "{page:?}");
 }
+
+#[test]
+fn a_grid_column_is_as_wide_as_the_row_that_fills_it() {
+    let page = rows(
+        "<style>body{margin:0}.g{display:grid;grid-template-columns:1fr 1fr}\
+         .l{display:flex;width:100%}.l a{white-space:nowrap;margin-right:8px}</style>\
+         <div class=g><div class=l><a href=/1>Documentation</a><a href=/2>Playground</a>\
+         <a href=/3>Tutorial</a></div><div>Alpha beta gamma delta epsilon zeta eta theta \
+         iota kappa lambda mu nu xi omicron pi rho sigma tau</div></div>",
+        80,
+    );
+    assert!(page[0].contains("[3]Tutorial"), "{page:?}");
+}
