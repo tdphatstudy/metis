@@ -1008,3 +1008,72 @@ fn subtle_crypto_matches_reference_values_and_stays_within_turns() {
     .unwrap();
     assert!(show(&session).contains("false,undefined,undefined,function"));
 }
+
+#[test]
+fn popovers_open_from_scripts_and_buttons_and_close_again() {
+    let html = br#"<button id=opener popovertarget=menu>Menu</button><button id=other>Other</button><p id=result></p>
+        <div id=menu popover><a href=/one>First entry</a><button id=inner>Inner</button></div>
+        <div id=note popover=manual data-metis-popover>Manual note</div><script>
+        const menu=document.getElementById('menu'),note=document.getElementById('note'),log=[];
+        const write=()=>{document.getElementById('result').textContent=log.join('|');};
+        for(const type of ['beforetoggle','toggle'])menu.addEventListener(type,e=>{log.push(type[0]+' '+e.newState+' '+menu.matches(':popover-open'));write();});
+        try{document.getElementById('other').showPopover();}catch(e){log.push(e.name);}
+        try{const loose=document.createElement('div');loose.popover='auto';loose.showPopover();}catch(e){log.push(e.name);}
+        log.push([menu.popover,note.popover,document.body.popover,note.togglePopover(),note.togglePopover()].join());
+        write();
+        </script>"#;
+    let mut session = Session::new(html, &Default::default()).unwrap();
+    let show = |session: &mut Session| {
+        let html = session.snapshot().unwrap();
+        let parsed = crate::engine::ParsedDocument::parse_snapshot(&html, Default::default());
+        crate::engine::render_parsed(
+            &parsed.unwrap(),
+            100,
+            crate::css_import::Sources {
+                raw: &Default::default(),
+                expanded: &Default::default(),
+            },
+            "https://example.org/",
+            &[],
+        )
+        .unwrap()
+        .text()
+    };
+    let id = |session: &mut Session, name: &str| {
+        let html = String::from_utf8(session.snapshot().unwrap()).unwrap();
+        scraper::Html::parse_document(&html)
+            .select(&scraper::Selector::parse(&format!("#{name}")).unwrap())
+            .next()
+            .and_then(|node| node.value().attr("data-metis-node-id")?.parse().ok())
+            .unwrap()
+    };
+    assert!(session.warnings.is_empty(), "{:?}", session.warnings);
+    let text = show(&mut session);
+    assert!(
+        text.contains("NotSupportedError|InvalidStateError|auto,manual,,true,false"),
+        "{text}"
+    );
+    // The page cannot claim that a panel is open.
+    assert!(
+        !text.contains("First entry") && !text.contains("Manual note"),
+        "{text}"
+    );
+    let opener = id(&mut session, "opener");
+    session.event(opener, "click", None).unwrap();
+    session.tick(1).unwrap();
+    let text = show(&mut session);
+    assert!(text.contains("First entry"), "{text}");
+    assert!(text.contains("b open false|t open true"), "{text}");
+    // A click inside keeps it, one elsewhere closes it, and its button closes it as well.
+    for (name, open) in [
+        ("inner", true),
+        ("other", false),
+        ("opener", true),
+        ("opener", false),
+    ] {
+        let target = id(&mut session, name);
+        session.event(target, "click", None).unwrap();
+        assert_eq!(show(&mut session).contains("First entry"), open, "{name}");
+    }
+    assert!(session.warnings.is_empty(), "{:?}", session.warnings);
+}

@@ -38,13 +38,10 @@ pub struct Clients {
 impl Clients {
     pub fn new() -> Result<Self> {
         let build = |guarded: bool| {
-            let builder = http_client();
-            let builder = if guarded {
-                builder.dns_resolver(Arc::new(super::guard::PublicOnly))
-            } else {
-                builder
-            };
-            builder
+            http_client()
+                .dns_resolver(Arc::new(super::guard::Names {
+                    public_only: guarded,
+                }))
                 .connect_timeout(Duration::from_secs(10))
                 // Everything for one site may share a connection. When the network drops
                 // it silently, close it instead of letting each request wait on it.

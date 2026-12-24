@@ -361,5 +361,6 @@
     get(){check(this,'HTMLAnchorElement');return apply(dom.textGet,this,[]);},
     set(value){check(this,'HTMLAnchorElement');apply(dom.textSet,this,[dom.domString(value)]);},
   });
-  return {classes,FileList,type,validName,valueChanged,closeDialog};
+  const isModal=node=>dom.get(node,'open')!==null && dialogs.get(node)?.modal===true;
+  return {classes,FileList,type,validName,valueChanged,closeDialog,isModal};
 })

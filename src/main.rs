@@ -48,6 +48,12 @@ struct Args {
     /// Capacity preset for this session: standard or expanded
     #[arg(long, value_name = "MODE")]
     resource_mode: Option<limits::ResourceMode>,
+    /// Keep inline images off for this browser session
+    #[arg(long)]
+    no_images: bool,
+    /// Reduce background traffic in this browser session
+    #[arg(long)]
+    data_saver: bool,
     /// Print the page at URL as text with its link list, then exit; uses a throwaway profile
     #[arg(long, requires = "url", conflicts_with = "profile")]
     dump: bool,
@@ -240,7 +246,12 @@ fn main() -> Result<()> {
     db.busy_timeout(std::time::Duration::from_secs(2))?;
     db.pragma_update(None, "journal_mode", "WAL")?;
     db.execute_batch("CREATE TABLE IF NOT EXISTS history(url TEXT NOT NULL, visited INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS bookmarks(url TEXT PRIMARY KEY);")?;
-    match browser::run(&mut terminal, &db, &place, args.url, args.resource_mode)? {
+    let options = browser::Options {
+        resource_mode: args.resource_mode,
+        no_images: args.no_images,
+        data_saver: args.data_saver,
+    };
+    match browser::run(&mut terminal, &db, &place, args.url, options)? {
         browser::Exit::Quit => Ok(()),
         browser::Exit::Signal(signal) => {
             drop(db);
@@ -260,6 +271,12 @@ fn main() -> Result<()> {
                 again.arg("--private");
             } else {
                 again.args(["--profile", &place.name]);
+            }
+            if args.no_images {
+                again.arg("--no-images");
+            }
+            if args.data_saver {
+                again.arg("--data-saver");
             }
             let error = again.args(["--resource-mode", "expanded", &url]).exec();
             bail!("Cannot restart in Expanded mode: {error}")

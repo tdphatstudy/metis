@@ -30,14 +30,13 @@ pub(super) fn drop_invisible_text_colors(page: &mut Page) {
         }
     }
 }
-/// Longest run of empty rows kept as is; taller gaps are tall boxes, ad slots and
-/// spacers whose height means nothing in a terminal.
-pub(super) const BLANK_RUN_LIMIT: usize = 4;
-/// Rows kept from a longer run.
-pub(super) const BLANK_RUN_KEEP: usize = 2;
-/// Shortens long runs of empty rows. A row that anything points at (link, image,
-/// video, style run, background or border) is never removed, so every position
-/// the page records stays attached to what it was.
+/// Stands in an empty row of preformatted text, where the row is part of the text (code, a poem)
+/// and not spacing. It never leaves the engine.
+pub(super) const KEPT_ROW: char = '\u{200a}';
+/// Leaves one empty row where a page has several. In pixels a gap of three rows is ordinary
+/// spacing or a box taller than its text; in a terminal it is a tenth of the screen. Rows of
+/// preformatted text stay, and so does every row something is drawn on or points at. A filled
+/// or framed box shrinks with the gap inside it and keeps its edges.
 pub(super) fn compact_blank_runs(page: &mut Page) {
     let count = page.lines.len();
     let mut pinned = vec![false; count + 1];
@@ -56,19 +55,35 @@ pub(super) fn compact_blank_runs(page: &mut Page) {
         (video.line..video.line + video.height.max(1)).for_each(&mut pin);
     }
     for layer in &page.layers {
-        (layer.line..layer.line + layer.height).for_each(&mut pin);
+        pin(layer.line);
     }
     if let Some(popup) = &page.popup {
-        (popup.line..popup.line + popup.height).for_each(&mut pin);
+        pin(popup.line);
     }
-    for run in &page.runs {
-        pin(run.line);
+    // Rows with text before each row, to tell a filled box with text from a bar or a swatch.
+    let mut texts = vec![0usize; count + 1];
+    for (row, line) in page.lines.iter().enumerate() {
+        texts[row + 1] = texts[row] + usize::from(!line.trim().is_empty());
     }
     for paint in &page.backgrounds {
-        (paint.line..paint.line + paint.height.max(1)).for_each(&mut pin);
+        let end = (paint.line + paint.height).min(count);
+        if texts[end] == texts[paint.line.min(end)] {
+            pin(paint.line);
+        }
     }
     for border in &page.borders {
-        (border.line..border.line + border.height.max(1)).for_each(&mut pin);
+        let [top, _, bottom, _] = border.sides.each_ref().map(|side| side.cells());
+        let end = border.line + border.height;
+        (border.line..border.line + top.max(1)).for_each(&mut pin);
+        (end.saturating_sub(bottom.max(1))..end).for_each(&mut pin);
+    }
+    if let Some(dock) = page.dock {
+        pin(dock);
+    }
+    for (row, line) in page.lines.iter().enumerate() {
+        if line.contains(KEPT_ROW) && line.trim().is_empty() {
+            pin(row);
+        }
     }
     let mut keep = vec![true; count];
     let mut start = 0;
@@ -81,14 +96,29 @@ pub(super) fn compact_blank_runs(page: &mut Page) {
         while end < count && page.lines[end].trim().is_empty() && !pinned[end] {
             end += 1;
         }
-        if end - start > BLANK_RUN_LIMIT {
-            for slot in &mut keep[start + BLANK_RUN_KEEP..end] {
-                *slot = false;
-            }
+        // Of the space around the top edge of a filled box, the row inside it is worth more.
+        let edge = |row: usize| start < row && row < end;
+        let opens = page.backgrounds.iter().any(|paint| edge(paint.line))
+            && !page
+                .backgrounds
+                .iter()
+                .any(|paint| edge(paint.line + paint.height));
+        let kept = if opens { end - 1 } else { start };
+        for (row, slot) in keep.iter_mut().enumerate().take(end).skip(start) {
+            *slot = row == kept;
         }
         start = end;
     }
+    // What is left of a style on an empty row is the colour of its spaces.
+    let lines = &page.lines;
+    page.runs
+        .retain(|run| keep[run.line] && !lines[run.line].trim().is_empty());
     drop_rows(page, &keep);
+    for line in &mut page.lines {
+        if line.contains(KEPT_ROW) && line.trim().is_empty() {
+            line.retain(|c| c != KEPT_ROW);
+        }
+    }
 }
 /// A list marker with nothing after it (an item holding only an icon or a hidden control)
 /// tells the reader nothing. One whose content starts on the next row stays.

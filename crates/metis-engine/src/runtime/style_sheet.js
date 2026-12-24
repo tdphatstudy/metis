@@ -1,11 +1,12 @@
-// CSSOM access to <style> elements: CSS-in-JS libraries insert their rules here
-// instead of writing text. Inserted rules replace the element's text in the
+// CSSOM access to <style> elements and sheets made by `new CSSStyleSheet()`: CSS-in-JS libraries
+// and web components insert their rules here instead of writing text. Inserted rules replace the element's text in the
 // snapshot, so the renderer applies them under the same CSP check and limits.
 // Linked stylesheets are not exposed: their text must stay unreadable to scripts.
 ((DOMException, dom) => {
   'use strict';
   const MAX_RULES=20000,MAX_LENGTH=1000000;
-  const sheets=new WeakMap(),token={};
+  const sheets=new WeakMap(),token={},MAX_ADOPTED=256;
+  const defineProperty=Object.defineProperty,PromiseClass=Promise;
   // Splits source at top-level rules, skipping strings, comments and nested blocks.
   function split(source){
     const rules=[];let start=0,depth=0;
@@ -38,10 +39,13 @@
     get selectorText(){return this.#text[0]==='@'?undefined:this.#text.slice(0,this.#text.indexOf('{')).trim();}
   }
   class CSSStyleSheet{
-    #owner;#source;#rules=[];#length=0;#changed=false;
+    #owner=null;#source;#rules=[];#length=0;#changed=false;#disabled=false;#media='';
     constructor(key,owner){
-      if(key!==token)throw new TypeError('Constructed stylesheets are unsupported');
-      this.#owner=owner;this.#load();
+      if(key===token){this.#owner=owner;this.#load();return;}
+      const media=key?.media;
+      this.#media=media==null?'':dom.string(typeof media==='object'?media.mediaText??'':media).trim();
+      if(this.#media.length>4096)throw new DOMException('Media query size limit','QuotaExceededError');
+      this.#disabled=!!key?.disabled;
     }
     #load(){
       this.#source=dom.text(this.#owner);
@@ -49,7 +53,23 @@
       this.#length=this.#source.length;this.#changed=false;
     }
     // Changing the element's text discards inserted rules, as it creates a new sheet.
-    #current(){if(dom.text(this.#owner)!==this.#source)this.#load();return this.#rules;}
+    #current(){if(this.#owner && dom.text(this.#owner)!==this.#source)this.#load();return this.#rules;}
+    // Only a constructed sheet can be given new text. Imports in it are ignored, as in a browser.
+    replaceSync(text){
+      if(this.#owner)throw new DOMException('Only constructed stylesheets can be replaced','NotAllowedError');
+      if(!arguments.length)throw new TypeError('replaceSync requires a text');
+      text=dom.string(text);
+      if(text.length>MAX_LENGTH)throw new DOMException('Stylesheet size limit','QuotaExceededError');
+      const {rules,rest,depth}=split(text);
+      if(depth && rest)rules.push(rest+'}'.repeat(depth));
+      if(rules.length>MAX_RULES)throw new DOMException('Stylesheet size limit','QuotaExceededError');
+      this.#rules=rules.filter(rule=>!/^@import\b/i.test(rule)).map(rule=>new CSSRule(token,rule,this));
+      this.#length=text.length;dom.changed();
+    }
+    replace(text){return new PromiseClass(resolve=>{this.replaceSync(text);resolve(this);});}
+    get disabled(){return this.#disabled;}
+    set disabled(value){this.#disabled=!!value;dom.changed();}
+    get media(){return {mediaText:this.#media,length:this.#media?this.#media.split(',').length:0};}
     get type(){return 'text/css';}
     get href(){return null;}
     get ownerNode(){return this.#owner;}
@@ -79,14 +99,72 @@
     }
     addRule(selector,style,index=this.#current().length){this.insertRule(`${selector}{${style}}`,index);return -1;}
     removeRule(index=0){this.deleteRule(index);}
-    static override(sheet){const rules=sheet.#current();return sheet.#changed?rules.map(rule=>rule.cssText).join('\n'):null;}
+    static override(sheet){
+      if(sheet.#disabled)return '';
+      const rules=sheet.#current();
+      return sheet.#changed?rules.map(rule=>rule.cssText).join('\n'):null;
+    }
+    static adoptable(value){
+      if(typeof value!=='object' || value===null || !(#owner in value))throw new TypeError('Not a CSSStyleSheet');
+      if(value.#owner)throw new DOMException('Only constructed stylesheets can be adopted','NotAllowedError');
+      return value;
+    }
+    static text(sheet){
+      if(sheet.#disabled || !sheet.#rules.length)return '';
+      const text=sheet.#rules.map(rule=>rule.cssText).join('\n');
+      return sheet.#media?`@media ${sheet.#media}{${text}}`:text;
+    }
   }
-  const override=CSSStyleSheet.override;delete CSSStyleSheet.override;
+  const {override,adoptable,text:sheetText}=CSSStyleSheet;
+  delete CSSStyleSheet.override;delete CSSStyleSheet.adoptable;delete CSSStyleSheet.text;
+  // The sheets of a document or shadow root. Scripts replace the list or push onto it.
+  const adopted=new WeakMap();let adopting=false;
+  function adoptedList(root){
+    let entry=adopted.get(root);
+    if(!entry){
+      const list=[];
+      const view=new Proxy(list,{
+        set(target,key,value){
+          if(key!=='length'){
+            if(target.length>=MAX_ADOPTED)throw new DOMException('Too many adopted stylesheets','QuotaExceededError');
+            adoptable(value);adopting=true;
+          }
+          target[key]=value;dom.changed();return true;
+        },
+        defineProperty(){return false;},
+        deleteProperty(target,key){const done=Reflect.deleteProperty(target,key);dom.changed();return done;},
+      });
+      adopted.set(root,entry={list,view});
+    }
+    return entry;
+  }
+  function setAdopted(root,values){
+    const next=[...values].map(adoptable),{view}=adoptedList(root);
+    if(next.length>MAX_ADOPTED)throw new DOMException('Too many adopted stylesheets','QuotaExceededError');
+    view.length=0;
+    for(let i=0;i<next.length;i++)view[i]=next[i];
+  }
+  function adoptedText(root){
+    const list=adopting?adopted.get(root)?.list:null;
+    if(!list?.length)return '';
+    let text='';
+    for(let i=0;i<list.length;i++){
+      if(list[i])text+=sheetText(list[i])+'\n';
+      if(text.length>MAX_LENGTH)break;
+    }
+    return text.trim()?text:'';
+  }
+  function defineAdopted(prototype,check){
+    defineProperty(prototype,'adoptedStyleSheets',{enumerable:true,configurable:true,
+      get(){check(this);return adoptedList(this).view;},
+      set(values){check(this);setAdopted(this,values);},
+    });
+  }
   function sheet(element){
     if(!dom.connected(element))return null;
     let value=sheets.get(element);
     if(!value)sheets.set(element,value=new CSSStyleSheet(token,element));
     return value;
   }
-  return {CSSStyleSheet,CSSRule,sheet,override:element=>{const value=sheets.get(element);return value?override(value):null;}};
+  return {CSSStyleSheet,CSSRule,sheet,defineAdopted,adoptedText,override:element=>{const value=sheets.get(element);return value?override(value):null;}};
 })

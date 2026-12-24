@@ -68,7 +68,7 @@ pub(super) struct TabSet {
     /// The tab replies are applied to as the foreground one.
     pub(super) focused_id: u64,
     /// Addresses of closed tabs, the latest last.
-    pub(super) closed: Vec<String>,
+    pub(super) closed: Vec<(String, bool)>,
 }
 
 /// The one line being typed: an address, a search, a setting, a command.
@@ -98,6 +98,7 @@ pub(super) struct Config {
     pub(super) path: std::path::PathBuf,
     pub(super) settings: crate::config::Settings,
     pub(super) limits: crate::limits::Limits,
+    pub(super) options: Options,
     pub(super) capacity_label: &'static str,
     /// The selected row of the settings view.
     pub(super) row: usize,
@@ -164,12 +165,22 @@ pub(super) struct App<'a> {
     pub(super) profile: &'a str,
 }
 
+impl Config {
+    pub(super) fn data_saver(&self) -> bool {
+        self.options.data_saver || self.settings.data_saver
+    }
+
+    pub(super) fn online_suggestions(&self) -> bool {
+        self.settings.search_suggestions && !self.data_saver()
+    }
+}
+
 impl<'a> App<'a> {
     pub(super) fn new(
         db: &'a Connection,
         place: &'a crate::profiles::Place,
         initial: Option<String>,
-        resource_mode: Option<crate::limits::ResourceMode>,
+        options: Options,
     ) -> Result<Self> {
         db.execute_batch(
             "CREATE TABLE IF NOT EXISTS page_metadata(url TEXT PRIMARY KEY,title TEXT NOT NULL);
@@ -181,11 +192,14 @@ impl<'a> App<'a> {
         crate::terminal::set_mouse(settings.mouse);
         crate::i18n::set(settings.language);
         crate::admin::set_expanded_sites(&settings.expanded_sites);
-        if resource_mode == Some(crate::limits::ResourceMode::Standard) {
+        if options.resource_mode == Some(crate::limits::ResourceMode::Standard) {
             crate::admin::lock_standard();
         }
-        crate::admin::set_auto_expand(settings.auto_expand);
-        let mut limits = resource_mode
+        crate::admin::set_auto_expand(
+            settings.auto_expand && !options.data_saver && !settings.data_saver,
+        );
+        let mut limits = options
+            .resource_mode
             .map(crate::limits::Limits::for_mode)
             .unwrap_or_else(|| settings.limits.clone());
         limits.max_tabs = settings.limits.max_tabs;
@@ -241,6 +255,7 @@ impl<'a> App<'a> {
             config: Config {
                 path: config_path,
                 settings,
+                options,
                 limits,
                 capacity_label,
                 row: 0,
@@ -395,7 +410,7 @@ impl<'a> App<'a> {
     /// How long to wait for input. Replies, timers and animations are looked at between
     /// waits, so only a browser with none of those pending may sleep longer.
     fn patience(&self) -> Duration {
-        let suggesting = self.mode == Mode::Address && self.config.settings.search_suggestions;
+        let suggesting = self.mode == Mode::Address && self.config.online_suggestions();
         let busy = suggesting
             || self.intent.pending.is_some()
             || self.intent.activation.is_some()

@@ -115,6 +115,7 @@ pub struct Submission {
 }
 #[derive(Clone, PartialOrd, Ord, PartialEq, Eq)]
 struct ScriptPost {
+    method: String,
     url: String,
     headers: std::collections::BTreeMap<String, String>,
     body: Option<Vec<u8>>,
@@ -269,6 +270,9 @@ impl Broker {
     /// The selected document is a server's request to sign in.
     pub fn take_challenge(&mut self) -> Option<auth::Challenge> {
         self.cache.get_mut(&self.key)?.challenge.take()
+    }
+    pub fn is_post_document(&self) -> Option<bool> {
+        Some(self.cache.get(&self.key)?.method == reqwest::Method::POST)
     }
     pub fn document_budget(&self) -> Option<(crate::limits::ResourceMode, usize)> {
         let limits = &self.cache.get(&self.key)?.request.limits;

@@ -179,7 +179,9 @@ impl<'a> App<'a> {
             }
             KeyCode::Char('q') => return Ok(self.request_quit()),
             KeyCode::Char('E') if !k.ctrl => {
-                if self.config.limits.mode == crate::limits::ResourceMode::Expanded {
+                if t.posted_at(t.position) {
+                    self.status = "Open an address before restarting in Expanded mode".into();
+                } else if self.config.limits.mode == crate::limits::ResourceMode::Expanded {
                     self.status = "Already in Expanded mode.".into();
                 } else if tab_count > 1 {
                     self.status =
@@ -438,11 +440,15 @@ impl<'a> App<'a> {
             );
             return;
         }
-        let Some(address) = self.tabs.closed.last().cloned() else {
+        let Some((address, posted)) = self.tabs.closed.last().cloned() else {
             self.status = "No closed tab to reopen.".into();
             return;
         };
-        let tab = Tab::home(self.tabs.next_id, self.profile);
+        let mut tab = Tab::home(self.tabs.next_id, self.profile);
+        if posted {
+            tab.history.push(address.clone());
+            tab.show_post_result_unavailable(0);
+        }
         if !activate_tab(&self.net.tx, &tab, None, &mut self.status) {
             return;
         }
@@ -450,7 +456,9 @@ impl<'a> App<'a> {
         self.tabs.list.push(tab);
         self.tabs.next_id += 1;
         self.tabs.active = self.tabs.list.len() - 1;
-        self.intent.pending = Some(PendingNavigation::address(address));
+        if !posted {
+            self.intent.pending = Some(PendingNavigation::address(address));
+        }
     }
 }
 

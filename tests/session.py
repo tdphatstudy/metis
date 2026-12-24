@@ -163,7 +163,7 @@ try:
         earlier = [(base + f'/{name}', int(name == 'x')) for name in ('x', 'y', 'z')]
         with sqlite3.connect(database) as db:
             db.execute('DELETE FROM session_tabs')
-            db.executemany('INSERT INTO session_tabs VALUES(?,?,?)',
+            db.executemany('INSERT INTO session_tabs(position,url,active) VALUES(?,?,?)',
                            [(position, *tab) for position, tab in enumerate(earlier)])
         session = opened('F9 restores the 3 tabs of the last session')
         try:

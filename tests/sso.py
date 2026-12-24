@@ -6,6 +6,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from startup import Session
 
 seen = []
+credentials = {}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -23,7 +24,15 @@ class Handler(BaseHTTPRequestHandler):
         seen.append(('OPTIONS', self.path, self.headers.get('Access-Control-Request-Method'), self.headers.get('Origin'), self.headers.get('Cookie') or ''))
         self.send_response(204)
         self.send_header('Access-Control-Allow-Origin', self.headers.get('Origin'))
-        if self.path != '/api-unprepared':
+        if self.path == '/write-allowed':
+            self.send_header('Access-Control-Allow-Methods', 'DELETE')
+            self.send_header('Access-Control-Allow-Headers', 'authorization')
+        elif self.path == '/write-denied-method':
+            self.send_header('Access-Control-Allow-Methods', 'GET')
+        elif self.path == '/write-denied-header':
+            self.send_header('Access-Control-Allow-Methods', 'DELETE')
+            self.send_header('Access-Control-Allow-Headers', '*')
+        elif self.path != '/api-unprepared':
             self.send_header('Access-Control-Allow-Headers', 'content-type')
         self.end_headers()
 
@@ -68,6 +77,24 @@ class Handler(BaseHTTPRequestHandler):
                 out.push(await post('/api-silent',{body:'plain'}));
                 const x=new XMLHttpRequest();x.open('POST','%s/api-xhr');x.onload=()=>{out.push(JSON.parse(x.responseText).got);document.getElementById('o').textContent=out.join(' / ')};x.send('x=1');
                 })()</script>""" % (idp, idp))
+        elif path == '/writes':
+            self.reply(
+                "<p id=o>waiting</p><script>(async()=>{"
+                "const auth={Authorization:'Bearer fixture'};"
+                "const put=await fetch('/write-put',{method:'PUT',headers:auth,body:'one'});"
+                "const patch=await new Promise(done=>{const x=new XMLHttpRequest();"
+                "x.open('PATCH','/write-patch');x.onload=()=>done(x.responseText);"
+                "x.onerror=()=>done('error');x.send('two')});"
+                "const del=async (path,headers)=>{try{return await (await fetch("
+                f"'{idp}'+path,{{method:'DELETE',headers}})).text()"
+                "}catch(e){return e.name}};"
+                "const result=[await put.text(),patch,await del('/write-allowed',auth),"
+                "await del('/write-denied-method'),await del('/write-denied-header',auth)];"
+                "document.getElementById('o').textContent=result.join(' / ')})()</script>"
+            )
+        elif path.startswith('/write-'):
+            credentials[path] = (self.headers.get('Authorization'), data)
+            self.reply(self.command, headers=[('Access-Control-Allow-Origin', '*')])
         elif path.startswith('/api-'):
             self.send_response(200)
             if path != '/api-silent':
@@ -80,7 +107,7 @@ class Handler(BaseHTTPRequestHandler):
         else:
             self.reply('<h1>other</h1>')
 
-    do_GET = do_POST = answer
+    do_GET = do_POST = do_PUT = do_PATCH = do_DELETE = answer
 
     def log_message(self, *_):
         pass
@@ -118,6 +145,18 @@ try:
             assert [entry[:2] for entry in api] == [('POST', '/api-token'), ('OPTIONS', '/api-json'), ('POST', '/api-json'),
                                                     ('OPTIONS', '/api-unprepared'), ('POST', '/api-silent'), ('POST', '/api-xhr')], api
             assert all(entry[3] == app and not entry[4] for entry in api), api
+
+            session.send(f'\x0c{app}/writes\r'.encode())
+            session.wait_for('PUT / PATCH / DELETE / TypeError / TypeError', timeout=20)
+            assert credentials == {
+                '/write-put': ('Bearer fixture', 'one'),
+                '/write-patch': (None, 'two'),
+                '/write-allowed': ('Bearer fixture', ''),
+            }, credentials
+            assert [entry[0] for entry in requests('/write-allowed')] == ['OPTIONS', 'DELETE']
+            assert [entry[0] for entry in requests('/write-denied-method')] == ['OPTIONS']
+            assert [entry[0] for entry in requests('/write-denied-header')] == ['OPTIONS']
+            assert all(not entry[4] for entry in requests('/write-allowed'))
 
             # A body kept across sites no longer claims its first origin.
             session.send(f'\x0c{app}/keep\r'.encode()); session.wait_for('Collected r2 from null', timeout=20)

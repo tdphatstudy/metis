@@ -1,26 +1,66 @@
-//! A DNS resolver for requests a public page makes: it never hands back an address on the
-//! reader's own machine or network, so a name that is public in text cannot be pointed at a
-//! private address (DNS rebinding) after the page has loaded.
+//! The DNS resolver of the HTTP clients. For requests a public page makes it never hands back
+//! an address on the reader's own machine or network, so a name that is public in text cannot
+//! be pointed at a private address (DNS rebinding) after the page has loaded.
 use std::future::Future;
 use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
 
-pub(super) struct PublicOnly;
+pub(super) struct Names {
+    pub(super) public_only: bool,
+}
 
-impl reqwest::dns::Resolve for PublicOnly {
+impl reqwest::dns::Resolve for Names {
     fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
         let host = name.as_str().to_string();
+        let public_only = self.public_only;
         Box::pin(Lookup::start(move || {
-            if is_proxy_host(&host) {
-                // The reader configured this machine to carry their requests. It is usually
-                // on their own network; the page asked for something else.
-                return Ok((host.as_str(), 0).to_socket_addrs()?.collect());
+            // The reader configured the proxy to carry their requests. It is usually on their
+            // own network; the page asked for something else.
+            if !public_only || is_proxy_host(&host) {
+                return Ok(repeated((host.as_str(), 0).to_socket_addrs()?.collect()));
             }
-            public_addresses(&host)
+            public_addresses(&host).map(repeated)
         }))
     }
+}
+
+/// How many times a connection is started within the connect timeout.
+const CONNECT_ATTEMPTS: usize = 6;
+
+/// The same addresses again until there are enough attempts. The client shares its connect
+/// timeout among the addresses it is given and goes on to the next when one does not answer.
+/// Some networks lose every packet of one connection and carry the next one at once, so
+/// starting over finds a way where waiting for the only address uses up the whole timeout.
+///
+/// The client also starts a second connection, to the other address family, when the first
+/// has no answer after 0.3 s. A host with IPv4 only is given the IPv6 spelling of the same
+/// addresses (`::ffff:192.0.2.1`) for that. The first connection to succeed is used.
+fn repeated(addresses: Vec<SocketAddr>) -> Vec<SocketAddr> {
+    let Some(first) = addresses.first() else {
+        return addresses;
+    };
+    let (preferred, mut other): (Vec<SocketAddr>, Vec<SocketAddr>) = addresses
+        .iter()
+        .partition(|address| address.is_ipv4() == first.is_ipv4());
+    if other.is_empty() {
+        other = preferred
+            .iter()
+            .filter_map(|address| match address.ip() {
+                IpAddr::V4(v4) => Some((v4.to_ipv6_mapped(), address.port()).into()),
+                IpAddr::V6(_) => None,
+            })
+            .collect();
+    }
+    [preferred, other]
+        .into_iter()
+        .filter(|family| !family.is_empty())
+        .flat_map(|family| {
+            let rounds = CONNECT_ATTEMPTS.div_ceil(family.len());
+            family.repeat(rounds)
+        })
+        .collect()
 }
 
 /// The host names of the proxies the environment names, as the HTTP client reads them.
@@ -184,6 +224,38 @@ mod tests {
         block_on(Lookup::start(move || public_addresses(host)))
             .map(|addresses| addresses.collect())
             .map_err(|error| error.to_string())
+    }
+
+    #[test]
+    fn a_connection_is_started_several_times_within_the_timeout() {
+        let list = |text: &str| -> Vec<SocketAddr> {
+            text.split(' ').map(|a| a.parse().unwrap()).collect()
+        };
+        // One IPv4 address: six attempts, and six beside them in the other spelling.
+        assert_eq!(
+            repeated(list("192.0.2.1:0")),
+            [
+                list("192.0.2.1:0").repeat(6),
+                list("[::ffff:192.0.2.1]:0").repeat(6)
+            ]
+            .concat()
+        );
+        // Every address before any of them again, and the preferred family first.
+        assert_eq!(
+            repeated(list("[2001:db8::1]:0 192.0.2.1:0 192.0.2.2:0 192.0.2.3:0")),
+            [
+                list("[2001:db8::1]:0").repeat(6),
+                list("192.0.2.1:0 192.0.2.2:0 192.0.2.3:0").repeat(2)
+            ]
+            .concat()
+        );
+        let many: Vec<_> = (1..=9)
+            .map(|n| SocketAddr::from(([0x2001, 0xdb8, 0, 0, 0, 0, 0, n], 0)))
+            .collect();
+        assert_eq!(repeated(many.clone()), many);
+        assert!(repeated(Vec::new()).is_empty());
+        // The other spelling of a private address is just as private.
+        assert!(is_private("::ffff:192.168.1.1".parse().unwrap()));
     }
 
     #[test]

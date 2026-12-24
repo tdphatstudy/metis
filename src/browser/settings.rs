@@ -24,6 +24,7 @@ pub(super) enum Row {
     Language,
     AutoExpand,
     Pictures,
+    DataSaver,
 }
 
 /// The rows from top to bottom. A row with a group name starts that group.
@@ -42,6 +43,7 @@ const ROWS: &[(&str, Row)] = &[
     ("", Row::Language),
     ("Heavy pages", Row::AutoExpand),
     ("Pictures", Row::Pictures),
+    ("", Row::DataSaver),
 ];
 
 impl Row {
@@ -61,6 +63,7 @@ impl Row {
             Self::Language => "Language",
             Self::AutoExpand => "Larger budget when needed",
             Self::Pictures => "Pictures in pages",
+            Self::DataSaver => "Data saver",
         }
     }
     fn help(self) -> &'static str {
@@ -84,6 +87,7 @@ impl Row {
             Self::Mouse => "Click and scroll. Hold Shift to select text while on.",
             Self::Language => "Language of menus and messages.",
             Self::AutoExpand => "A page too large for Standard loads with the Expanded budget.",
+            Self::DataSaver => "Reduces traffic from inline pictures, suggestions and automatic resource expansion.",
             Self::Pictures => {
                 "Off shows their descriptions and saves data. For pages opened from now on."
             }
@@ -114,6 +118,7 @@ impl Row {
             Self::Mouse => on(settings.mouse),
             Self::AutoExpand => on(settings.auto_expand),
             Self::Pictures => on(settings.pictures),
+            Self::DataSaver => on(settings.data_saver),
             Self::Language => settings.language.name().to_owned(),
             Self::ClearSites | Self::ClearHistory => return None,
         })
@@ -144,6 +149,7 @@ impl Row {
             Self::Mouse => settings.mouse = !settings.mouse,
             Self::AutoExpand => settings.auto_expand = !settings.auto_expand,
             Self::Pictures => settings.pictures = !settings.pictures,
+            Self::DataSaver => settings.data_saver = !settings.data_saver,
             Self::Language => {
                 settings.language = match settings.language {
                     Language::En => Language::Vi,
@@ -244,7 +250,9 @@ impl App<'_> {
                 crate::terminal::set_mouse(self.config.settings.mouse);
             }
             Row::Language => crate::i18n::set(self.config.settings.language),
-            Row::AutoExpand => crate::admin::set_auto_expand(self.config.settings.auto_expand),
+            Row::AutoExpand | Row::DataSaver => crate::admin::set_auto_expand(
+                self.config.settings.auto_expand && !self.config.data_saver(),
+            ),
             _ => {}
         }
         self.status = if row == Row::Resources {

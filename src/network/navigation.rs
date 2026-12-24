@@ -60,6 +60,11 @@ impl Broker {
                     .cache
                     .get(&self.key)
                     .context("Missing navigation document")?;
+                if navigation.kind == NavigationKind::Reload
+                    && cached.method == reqwest::Method::POST
+                {
+                    bail!("A form result cannot be reloaded");
+                }
                 let target = Self::navigation_target(cached, &navigation)?;
                 if navigation.kind.history() {
                     history_steps += 1;

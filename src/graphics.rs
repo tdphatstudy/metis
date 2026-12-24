@@ -1,7 +1,7 @@
 //! Real pixels in terminals that can show them: the Kitty graphics protocol or Sixel.
 //! Pictures arrive here as decoded samples. Metis encodes them itself, so nothing a site sent
-//! reaches the terminal as it was, and terminals without either protocol keep half blocks.
-use crate::terminal::Depth;
+//! reaches the terminal as it was, and terminals without either protocol get coloured blocks.
+use crate::{media_view::Blocks, terminal::Depth};
 use metis_engine::media::{Frame, MAX_HEIGHT, MAX_PIXELS, MAX_WIDTH};
 use ratatui::{buffer::Cell, layout::Rect};
 use std::{
@@ -20,6 +20,8 @@ struct Support {
     protocol: Option<Protocol>,
     /// Width and height of a character cell, when the terminal told.
     cell: Option<(u16, u16)>,
+    /// What stands in for pixels.
+    blocks: Blocks,
 }
 static SUPPORT: OnceLock<Support> = OnceLock::new();
 static SCREEN: Mutex<Screen> = Mutex::new(Screen {
@@ -38,16 +40,14 @@ pub fn detect() {
     SUPPORT.get_or_init(|| {
         let term = std::env::var("TERM").unwrap_or_default();
         let silent = Depth::detect() == Depth::Mono || matches!(term.as_str(), "linux" | "");
-        match std::env::var("METIS_GRAPHICS").as_deref() {
-            Ok("kitty") => Support {
-                protocol: Some(Protocol::Kitty),
-                cell: None,
-            },
-            Ok("sixel") => Support {
-                protocol: Some(Protocol::Sixel),
-                cell: None,
-            },
-            Ok("none") => Support::default(),
+        let only = |protocol| Support {
+            protocol,
+            ..Support::default()
+        };
+        let support = match std::env::var("METIS_GRAPHICS").as_deref() {
+            Ok("kitty") => only(Some(Protocol::Kitty)),
+            Ok("sixel") => only(Some(Protocol::Sixel)),
+            Ok("none" | "half" | "quadrants" | "sextants") => only(None),
             _ if silent => Support::default(),
             _ => ask(hinted(
                 &term,
@@ -55,6 +55,17 @@ pub fn detect() {
                 std::env::var_os("KITTY_WINDOW_ID").is_some(),
                 &std::env::var("TERM_PROGRAM").unwrap_or_default(),
             )),
+        };
+        // The fonts of the Linux console have half blocks only.
+        let detail = std::env::var("METIS_GRAPHICS");
+        Support {
+            blocks: match detail.as_deref() {
+                Ok("half") => Blocks::Half,
+                Ok("sextants") => Blocks::Sextants,
+                _ if term == "linux" => Blocks::Half,
+                _ => Blocks::Quadrants,
+            },
+            ..support
         }
     });
 }
@@ -147,6 +158,7 @@ fn parse(reply: &[u8]) -> Support {
             sixel.then_some(Protocol::Sixel)
         },
         cell,
+        ..Support::default()
     }
 }
 fn plausible(width: u16, height: u16) -> Option<(u16, u16)> {
@@ -155,6 +167,9 @@ fn plausible(width: u16, height: u16) -> Option<(u16, u16)> {
 
 pub fn protocol() -> Option<Protocol> {
     SUPPORT.get()?.protocol
+}
+pub fn blocks() -> Blocks {
+    SUPPORT.get().map_or(Blocks::Half, |support| support.blocks)
 }
 /// Cell size as the kernel knows it; a font change updates it.
 fn measured() -> Option<(u16, u16)> {
@@ -191,7 +206,11 @@ fn within(width: u32, height: u32, pixels: u32) -> (u32, u32) {
 pub fn canvas(columns: usize, rows: usize) -> (u32, u32) {
     let (columns, rows) = (columns.clamp(1, 4096) as u32, rows.clamp(1, 4096) as u32);
     if protocol().is_none() {
-        return (columns.min(GRID.0), (rows * 2).min(GRID.1));
+        return if blocks() == Blocks::Half {
+            (columns.min(GRID.0), (rows * 2).min(GRID.1))
+        } else {
+            ((columns * 2).min(GRID.0 * 2), (rows * 4).min(GRID.1 * 2))
+        };
     }
     let (width, height) = cell();
     within(
@@ -203,7 +222,7 @@ pub fn canvas(columns: usize, rows: usize) -> (u32, u32) {
 /// The same for each picture of a video, of which many are kept.
 pub fn video_canvas(columns: usize, rows: usize, grid: (u32, u32), pixels: u32) -> (u32, u32) {
     let (width, height) = canvas(columns, rows);
-    if protocol().is_none() {
+    if protocol().is_none() && blocks() == Blocks::Half {
         return (width.min(grid.0), height.min(grid.1));
     }
     within(width, height, pixels)
@@ -224,7 +243,7 @@ pub struct Shown {
 /// A picture the frame being drawn wants to show.
 pub struct Picture {
     shown: Shown,
-    /// Half blocks drawn in its place. Whatever covers one of them hides the picture.
+    /// Blocks drawn in its place. Whatever covers one of them hides the picture.
     cells: Vec<Cell>,
     /// Where those are.
     region: Rect,
@@ -260,7 +279,7 @@ fn placed(wide: u32, high: u32, area: Rect, cell: (u32, u32)) -> (u32, u32, Rect
     (wide, high, area)
 }
 impl Picture {
-    /// `buffer` already holds the half-block version of `frame` in `area`.
+    /// `buffer` already holds the block version of `frame` in `area`.
     pub fn new(
         frame: &Frame,
         area: Rect,
@@ -308,7 +327,7 @@ impl Picture {
     }
     /// The visible part of a picture in a page. `corner` is the screen cell of the top left of
     /// its box, which may be outside; `region` is what can be seen of the box, already drawn
-    /// in half blocks. `key` stands for the sample on this background.
+    /// in blocks. `key` stands for the sample on this background.
     pub fn in_page(
         frame: &Frame,
         key: u64,

@@ -14,7 +14,7 @@ import termios
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from startup import Session
+from startup import Session, blocks
 
 PNG = (pathlib.Path(__file__).resolve().parent / 'fixtures/media/fixture.png').read_bytes()
 SIXEL = re.compile(rb'\x1b7\x1b\[(\d+);(\d+)H\x1bP0;1;0q"1;1;(\d+);(\d+)#.*?\x1b\\\x1b8', re.S)
@@ -93,7 +93,7 @@ try:
             row, column, width, height = map(int, SIXEL.findall(s.screen_bytes)[-1])
             # 25 rows below the caption: 400 pixels high, twice as wide, centered.
             assert (row, column, width, height) == (4, 6, 800, 400), (row, column, width, height)
-            assert '▀' not in s.screen_text() and 'Images in this page' not in s.screen_text()
+            assert not blocks(s.screen_text()) and 'Images in this page' not in s.screen_text()
             count = len(SIXEL.findall(s.screen_bytes)); read(s, .4)
             assert len(SIXEL.findall(s.screen_bytes)) == count, 'an unchanged picture was sent again'
             # Leaving wipes the pixels and writes the text again.
@@ -122,7 +122,7 @@ try:
             png = base64.b64decode(b''.join(re.findall(rb'm=[01](?:,q=2)?;([^\x1b]*)\x1b', encoded)), validate=True)
             assert png[:8] == b'\x89PNG\r\n\x1a\n' and png != PNG, 'bytes of the site reached the terminal'
             assert (int(columns), int(rows)) == (100, 25), (columns, rows)
-            assert '▀' not in s.screen_text()
+            assert not blocks(s.screen_text())
             s.send(b'\x1b[14~'); s.wait_for('History —'); read(s, .2); assert DELETE.findall(s.output) == [first]
             assert CLEAR not in s.output
             s.send(b'\x1b[14~'); s.wait_until(lambda: KITTY.search(s.output), label='picture after the panel')
@@ -139,7 +139,7 @@ try:
             try:
                 read(s, .2); profile(s)
                 assert not [p.name for p in pathlib.Path(data, 'metis').iterdir() if p.is_dir() and p.name != 'pixels'], 'an answer was read as typed text'
-                s.send((base + '/fixture.png\r').encode()); s.wait_for('Image preview · 16 × 8'); s.wait_until(lambda: '▀' in s.screen_text(), label='half blocks')
+                s.send((base + '/fixture.png\r').encode()); s.wait_for('Image preview · 16 × 8'); s.wait_until(lambda: blocks(s.screen_text()), label='half blocks')
                 assert b'\x1bP' not in s.screen_bytes and b'\x1b_Ga=T' not in s.screen_bytes
                 s.send(b'q'); assert s.wait_exit() == 0
             finally:

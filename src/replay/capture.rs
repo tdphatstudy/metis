@@ -42,7 +42,7 @@ impl Capture {
     fn new() -> Result<Self> {
         let client = Client::builder()
             .no_proxy()
-            .dns_resolver(Arc::new(guard::PublicOnly))
+            .dns_resolver(Arc::new(guard::Names { public_only: true }))
             .redirect(reqwest::redirect::Policy::none())
             .timeout(Duration::from_secs(30))
             .user_agent("Mozilla/5.0 Metis/0.1")

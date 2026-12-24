@@ -241,6 +241,7 @@ struct Response {
     outgrown: bool,
     challenge: Option<crate::network::auth::Challenge>,
     document_error: Option<reqwest::StatusCode>,
+    post_document: Option<bool>,
     document_budget: Option<(crate::limits::ResourceMode, usize)>,
     video_preview: bool,
     video: Option<std::sync::Arc<crate::video::Clip>>,
@@ -263,6 +264,7 @@ impl Response {
             outgrown: false,
             challenge: None,
             document_error: None,
+            post_document: None,
             document_budget: None,
             video_preview: false,
             video: None,
@@ -385,14 +387,20 @@ pub enum Exit {
     Signal(i32),
     Expanded(String),
 }
+pub struct Options {
+    pub resource_mode: Option<crate::limits::ResourceMode>,
+    pub no_images: bool,
+    pub data_saver: bool,
+}
+
 pub fn run<B: Backend<Error = std::io::Error>>(
     terminal: &mut Terminal<B>,
     db: &Connection,
     place: &crate::profiles::Place,
     initial: Option<String>,
-    resource_mode: Option<crate::limits::ResourceMode>,
+    options: Options,
 ) -> Result<Exit> {
-    App::new(db, place, initial, resource_mode)?.run_loop(terminal)
+    App::new(db, place, initial, options)?.run_loop(terminal)
 }
 /// Play in the chosen place. Playing in this terminal returns when the user quits mpv.
 fn play<B: Backend<Error = std::io::Error>>(

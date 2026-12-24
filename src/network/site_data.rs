@@ -55,9 +55,9 @@ fn write(db: &Connection, origin: &str, area: &Area) -> Result<()> {
         db.execute("DELETE FROM site_storage WHERE origin=?1", [origin])?;
         return Ok(());
     }
-    // The rowid grows with every write, so it orders writes within one second too.
+    // Advance from the stored order even when the system clock moves backwards.
     db.execute(
-        "INSERT OR REPLACE INTO site_storage VALUES(?1,?2,unixepoch())",
+        "INSERT OR REPLACE INTO site_storage VALUES(?1,?2,(SELECT MAX(unixepoch(),COALESCE(MAX(used),0)+1) FROM site_storage))",
         rusqlite::params![origin, serde_json::to_string(area)?],
     )?;
     while db.query_row(

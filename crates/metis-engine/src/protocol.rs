@@ -469,13 +469,17 @@ fn script_http_url_valid(value: &str, allow_data: bool) -> bool {
 }
 
 impl ScriptHttpRequest {
+    pub fn changes_state(&self) -> bool {
+        matches!(self.method.as_str(), "POST" | "PUT" | "PATCH" | "DELETE")
+    }
+
     fn body_bytes(&self) -> anyhow::Result<Option<Vec<u8>>> {
         use base64::Engine as _;
         let Some(body) = &self.body else {
             anyhow::ensure!(!self.body_is_base64, "Missing binary body");
             return Ok(None);
         };
-        anyhow::ensure!(self.method == "POST", "Unexpected request body");
+        anyhow::ensure!(self.changes_state(), "Unexpected request body");
         let bytes = if self.body_is_base64 {
             anyhow::ensure!(
                 body.len() <= SCRIPT_HTTP_BODY_LIMIT.div_ceil(3) * 4,
@@ -512,7 +516,7 @@ impl ScriptHttpRequest {
         let module = self.script.as_ref().is_some_and(|script| script.module);
         if !self.id_valid()
             || (module && (self.method != "GET" || self.body.is_some() || !self.allow_cors))
-            || !matches!(self.method.as_str(), "GET" | "HEAD" | "POST")
+            || !matches!(self.method.as_str(), "GET" | "HEAD") && !self.changes_state()
             || !script_http_url_valid(&self.target, self.method == "GET" && self.script.is_none())
             || (self.media_probe
                 && (self.method != "HEAD"
@@ -539,9 +543,9 @@ impl ScriptHttpRequest {
                 .is_some_and(|base| !script_http_url_valid(base, false))
             || self.headers.len() > 16
             || self.headers.iter().any(|(name, value)| {
-                let allowed = matches!(name.as_str(), "accept" | "content-type")
+                let allowed = matches!(name.as_str(), "accept" | "content-type" | "authorization")
                     || (name == "content-encoding"
-                        && self.method == "POST"
+                        && self.changes_state()
                         && self.body_is_base64
                         && value.eq_ignore_ascii_case("gzip"))
                     || (name == "range" && self.method == "GET" && valid_byte_range(value))
@@ -1242,7 +1246,6 @@ mod tests {
         request.base = None;
         for header in [
             "cookie",
-            "authorization",
             "origin",
             "x-http-method-override",
             "content-encoding",

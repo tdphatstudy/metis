@@ -153,6 +153,25 @@ fn a_right_float_shares_the_row_of_the_title_before_it() {
     assert_eq!(find(&page, "12 May"), (0, 34));
 }
 #[test]
+fn empty_background_padding_compacts_and_keeps_interactive_rows() {
+    let page = view(
+        "<div style='background:#123456;padding-block:72px'><p>Before</p><p><a href=/next>Next</a></p></div><p>After</p>",
+        80,
+        None,
+    );
+    let (before, _) = find(&page, "Before");
+    let (after, _) = find(&page, "After");
+    assert!(before <= 1 && after - before <= 3, "{}", page.text());
+    let link = &page.links[0];
+    assert!(page.lines[link.line].contains("Next"));
+    assert!(page
+        .backgrounds
+        .iter()
+        .any(|paint| paint.line <= before && link.line < paint.line + paint.height));
+    page.validate().unwrap();
+}
+
+#[test]
 fn a_float_with_inline_markup_keeps_the_status_phrase_together() {
     let page = view(
         "<footer><span style='float:left'><strong>1</strong> item left</span><a href=/all>All</a></footer>",

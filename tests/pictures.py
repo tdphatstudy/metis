@@ -12,7 +12,7 @@ import threading
 import time
 import zlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from startup import Session, configure
+from startup import Session, configure, blocks as blocks_in
 
 
 
@@ -97,7 +97,7 @@ def open_page(s, base, path, text):
 
 
 def blocks(s, line):
-    return s.screen_lines()[line].count('▀')
+    return blocks_in(s.screen_lines()[line])
 
 
 server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
@@ -157,13 +157,15 @@ try:
         finally:
             s.close()
     # Without colours, in ASCII, or when switched off, the words stay and nothing is fetched.
-    for options in ({'term': 'vt100'}, {'no_color': True}, {'config': 'pictures = false\n'}, {'config': 'ascii_borders = true\n'}):
+    for options in ({'term': 'vt100'}, {'no_color': True}, {'config': 'pictures = false\n'}, {'config': 'ascii_borders = true\n'},
+                    {'config': 'data_saver = true\n'}, {'extra_args': ['--no-images']},
+                    {'extra_args': ['--data-saver']}):
         with tempfile.TemporaryDirectory(prefix='metis-pictures-off-') as data:
             asked.clear(); s = start(data, **options)
             try:
                 open_page(s, base, '/', 'Company'); read(s, .5)
                 assert not [path for path in asked if path.endswith('.png')], asked
-                assert '▀' not in s.screen_text()
+                assert not blocks_in(s.screen_text())
             finally:
                 s.close()
     # Four concurrent transfers must share the document budget.

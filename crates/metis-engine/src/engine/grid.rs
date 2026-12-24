@@ -168,8 +168,17 @@ impl Layout {
             let fit = (available + gap) / (minimum + gap);
             tracks = vec![Track::Fraction(1); fit.clamp(1, children.len().min(16))];
         }
-        if available < tracks.len() * 8 + style.column_gap * tracks.len().saturating_sub(1) {
-            tracks = vec![Track::Fraction(1)];
+        let gaps = style.column_gap * tracks.len().saturating_sub(1);
+        if available < tracks.len() * 8 + gaps {
+            // Columns of days or colour samples stay readable below the usual width.
+            let widest = children.iter().map(|child| {
+                let mut budget = 200;
+                self.intrinsic(*child, style, depth, &mut budget).1
+            });
+            let widest = widest.max().unwrap_or(8).clamp(2, 8);
+            if tracks.len() < 3 || available < tracks.len() * widest + gaps {
+                tracks = vec![Track::Fraction(1)];
+            }
         }
         // `grid-auto-flow: column` over explicit rows: item i goes to row i % rows and column
         // i / rows. Rows are then laid out in that order, the last ones one cell short.
@@ -210,9 +219,16 @@ impl Layout {
             }
         }
         // A `min-content` track takes the width its items state; with none stated it shares
-        // the remainder like `1fr`.
-        if tracks.contains(&Track::Content) {
+        // the remainder like `1fr`. A fitted track measures its items, and leaves a readable
+        // column to each of the others.
+        if tracks.contains(&Track::Content) || tracks.contains(&Track::Fit) {
             let count = tracks.len();
+            let fitted = tracks.iter().filter(|t| **t == Track::Fit).count();
+            let others = style.column_gap * (count - 1) + 16 * (count - fitted);
+            let most = available
+                .saturating_sub(others)
+                .max(available / 3)
+                .div_ceil(fitted.max(1));
             let mut stated = vec![0usize; count];
             let pinned = |index: usize| -> usize {
                 area_cols[index]
@@ -229,10 +245,18 @@ impl Layout {
                 if let Some(length) = c.width {
                     let column = pinned(index);
                     stated[column] = stated[column].max(length.resolve(available));
+                } else if c.grid_span <= 1 && tracks[pinned(index)] == Track::Fit {
+                    let mut budget = 2000;
+                    let natural = self
+                        .intrinsic(children[index], style, depth, &mut budget)
+                        .1
+                        .min(most);
+                    let column = pinned(index);
+                    stated[column] = stated[column].max(natural);
                 }
             }
             for (track, width) in tracks.iter_mut().zip(stated) {
-                if *track == Track::Content {
+                if matches!(track, Track::Content | Track::Fit) {
                     *track = if width > 0 {
                         Track::Fixed(crate::css::Length::Cells(width))
                     } else {
@@ -266,7 +290,7 @@ impl Layout {
             .map(|t| match t {
                 Track::Fixed(n) => n.resolve(content).max(1),
                 Track::Fraction(n) => (remaining * n / fractions.max(1)).max(1),
-                Track::Auto(_) | Track::Content => 1,
+                Track::Auto(_) | Track::Content | Track::Fit => 1,
             })
             .collect();
         while widths.iter().sum::<usize>() > content {

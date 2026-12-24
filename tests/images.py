@@ -1,7 +1,7 @@
 """Decode and display real web images in the sandboxed browser, including policy/error cases."""
 import base64,pathlib,tempfile,threading,fcntl,termios,struct,os,signal
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
-from startup import Session
+from startup import Session, blocks
 ROOT=pathlib.Path(__file__).resolve().parent/'fixtures/media'
 FORMATS=['png','jpg','gif','webp','bmp','ico']
 PNG=(ROOT/'fixture.png').read_bytes()
@@ -36,9 +36,9 @@ try:
                 session.wait_for('Create profile');session.send(b'images\r');session.wait_for('Welcome to Metis')
                 session.send((base+'/fixture.png\r').encode());session.wait_for('Image preview · 16 × 8')
                 if term in ('vt100',)or no_color:
-                    assert '▀'not in session.screen_text();assert '38;2;'not in session.screen_bytes.decode(errors='replace')
+                    assert not blocks(session.screen_text());assert '38;2;'not in session.screen_bytes.decode(errors='replace')
                 elif term=='xterm-direct':
-                    assert '▀'in session.screen_text();assert b'38;2;'in session.screen_bytes and b'48;2;'in session.screen_bytes
+                    assert blocks(session.screen_text());assert b'38;2;'in session.screen_bytes and b'48;2;'in session.screen_bytes
                 else:assert b'38;2;'not in session.screen_bytes
                 assert not list(pathlib.Path(data,'metis/images/downloads').iterdir()),'images were downloaded instead of previewed'
                 session.send(('\x0c'+base+'/\r').encode());session.wait_for('Count 0');session.send(b'\r');session.wait_for('Count 1')
@@ -60,7 +60,10 @@ try:
                 session.send(b'\x1b');session.wait_for('Count 0')
                 if len(kinds)>1:
                     for path in ['/redirect-policy','/dynamic-policy']:
+                        visited=len(server.requests)
                         session.send(('\x0c'+base+path+'\r').encode());session.wait_loaded(base+path);session.wait_for('Image policy fixture');session.wait_until(lambda:path in server.requests,30,path)
+                        # The page draws its pictures by itself, so its own request comes first.
+                        if path=='/redirect-policy':session.wait_until(lambda:'/redirect-image'in server.requests[visited:],30,'the picture of the page')
                         before=list(server.requests);session.send(b'i');session.wait_for('Images in this page');session.send(b'\r');session.wait_for('Image preview failed:')
                         assert server.requests[len(before):]==(['/redirect-image']if path=='/redirect-policy'else []),server.requests[len(before):]
                         if path=='/redirect-policy':
@@ -71,7 +74,7 @@ try:
                 session.send(('\x0c'+base+'/fixture.png\r').encode());session.wait_for('Image preview · 16 × 8')
                 fcntl.ioctl(session.master,termios.TIOCSWINSZ,struct.pack('HHHH',30,90,0,0));os.kill(session.process.pid,signal.SIGWINCH)
                 if term=='xterm-direct'and not no_color:
-                    session.wait_until(lambda:max(line.count('▀')for line in session.screen_lines())==90,label='image resized to 90 columns')
+                    session.wait_until(lambda:max(blocks(line)for line in session.screen_lines())==90,label='image resized to 90 columns')
                 else:session.wait_until(lambda:'Loading'not in session.screen_text(),label='resized image')
                 session.send(b'\x1b[14~');session.wait_for('History —');assert 'Image preview ·'not in session.screen_text()
                 session.send(b'\x1b[14~');session.wait_until(lambda:'History —'not in session.screen_text(),label='history overlay closed')

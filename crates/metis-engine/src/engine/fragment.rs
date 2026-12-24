@@ -579,24 +579,27 @@ impl Layout {
 
     /// A menu, tooltip or small dialog that a page opened over its content.
     fn pops_over(&self, element: ElementRef<'_>, style: &crate::css::Style) -> bool {
+        let popped = element.value().attr("data-metis-popover").is_some();
         self.live
             && !self.page.reader
             && style.positioned_outside_flow
-            && !style.fixed
+            && (!style.fixed || popped)
             && !style.invisible
             && self.overlays.len() < MAX_OVERLAYS
-            && (matches!(
-                element.value().attr("role"),
-                Some("menu" | "listbox" | "tooltip" | "dialog")
-            ) || style.z_index >= 10
-                && style.has_top
-                && !style.has_bottom
-                && element
-                    .descendants()
-                    .filter_map(ElementRef::wrap)
-                    .filter(|e| matches!(e.value().name(), "a" | "button"))
-                    .nth(1)
-                    .is_some())
+            && (popped
+                || matches!(
+                    element.value().attr("role"),
+                    Some("menu" | "listbox" | "tooltip" | "dialog")
+                )
+                || style.z_index >= 10
+                    && style.has_top
+                    && !style.has_bottom
+                    && element
+                        .descendants()
+                        .filter_map(ElementRef::wrap)
+                        .filter(|e| matches!(e.value().name(), "a" | "button"))
+                        .nth(1)
+                        .is_some())
             && !crate::html_tree::text(element).trim().is_empty()
     }
     #[inline(never)]

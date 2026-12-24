@@ -121,8 +121,9 @@ fn invalid_unsupported_and_over_budget_selectors_fail_even_on_empty_trees() {
           try{action();throw new Error('Accepted invalid selector');}catch(error){check(error.name===name,'Expected '+name+' for '+String(selector).slice(0,80)+' got '+error.name);}
         }}
         for(const value of ['', ' ', '#', '#123', '.', '[x=', '[x="unterminated]', '[x!=y]', '[x=y z]', 'div >', '> div', 'div,,a', 'div/**/span', ':not()', ':not(.x,:unknown)', ':nth-child(2 n)', ':nth-child(2 of )', ':unknown', ':unknown()'])reject(value,'SyntaxError');
-        for(const value of [':has(a)', ':hover', 'svg|a', '::before', ':is(.x,:has(a))'])reject(value,'NotSupportedError');
-        reject(Symbol('query'),'TypeError');reject('.x'.repeat(2049),'RangeError');reject('.x'.repeat(260),'RangeError');
+        for(const value of [':has()', ':has(:has(a))', ':has(a,)', ':has(>)'])reject(value,'SyntaxError');
+        for(const value of [':lang(en)', ':valid', 'svg|a', '::before', ':is(.x,:lang(en))'])reject(value,'NotSupportedError');
+        reject(Symbol('query'),'TypeError');reject('.x'.repeat(8193),'RangeError');reject('.x'.repeat(1030),'RangeError');
         reject(':not('.repeat(17)+'div'+')'.repeat(17),'RangeError');
         check(typeof __metisSelectorFactory==='undefined','private factory leaked');
         "#,
@@ -293,4 +294,64 @@ fn state_selectors_follow_live_controls_focus_and_the_address() {
         .unwrap()
         .text()
         .contains("verified"));
+}
+
+#[test]
+fn remembered_addresses_and_selectors_never_show_an_older_answer() {
+    verify(
+        r#"<style>.late #one{display:none}</style><div id='box'><p id='one' class='on'></p><p id='two'></p></div>"#,
+        r#"
+        // The setters of one URL object must not reach another with the same address.
+        const first=new URL('https://example.com/a/b?x=1#y');
+        first.pathname='/changed/path';first.search='?z=2';first.host='other.example';first.hash='';
+        check(new URL('https://example.com/a/b?x=1#y').href==='https://example.com/a/b?x=1#y','absolute address after setters');
+        const base=new URL('https://example.com/dir/page');
+        new URL('leaf',base).pathname='/x';
+        check(new URL('leaf',base).href==='https://example.com/dir/leaf','relative address after setters');
+        check(new URL('1','https://a.test/').href==='https://a.test/1' && new URL('/','https://a.test/1').href==='https://a.test/','address and base are not mixed up');
+        for(let turn=0;turn<2;turn++){
+            let failed=false;try{new URL('http://[bad');}catch(error){failed=error instanceof TypeError;}
+            check(failed,'an invalid address stays invalid');
+        }
+        // A base element added, changed and removed later applies at once. In the page itself the
+        // broker has to admit it first.
+        const other=document.implementation.createHTMLDocument('');
+        other.body.innerHTML='<a href="page?q=1"></a>';
+        const link=other.querySelector('a'),before=link.href;
+        const element=other.createElement('base');element.setAttribute('href','https://base.test/one/');
+        other.head.append(element);check(link.href==='https://base.test/one/page?q=1','new base');
+        element.setAttribute('href','https://base.test/two/');check(link.href==='https://base.test/two/page?q=1','changed base');
+        element.remove();check(link.href===before,'removed base');
+        // Answers of a selector follow the tree and its attributes, computed styles included.
+        const one=document.getElementById('one'),two=document.getElementById('two'),box=document.getElementById('box');
+        const found=()=>ids([...document.querySelectorAll('#box > p.on:first-child')]);
+        check(found()==='one','first query');
+        one.className='';check(found()==='','class removed');
+        two.className='on';box.prepend(two);check(found()==='two','moved to the front');
+        check(getComputedStyle(one).display==='block','style without its ancestor');
+        box.className='late';check(getComputedStyle(one).display==='none','style after the ancestor changed');
+        // More selectors than are remembered.
+        for(let index=0;index<300;index++)check(document.querySelector('#box .missing'+index)===null,'many selectors');
+        check(found()==='two','evicted selector');
+        "#,
+    );
+}
+
+#[test]
+fn has_looks_below_and_after_an_element() {
+    verify(
+        "<div id='host'><section id='a'><p class='x'><b>1</b></p></section><section id='b'><i>2</i></section><hr id='c'><p class='x' id='d'></p></div>",
+        r#"
+        const found=selector=>Array.from(document.querySelectorAll('#host '+selector),node=>node.id).join();
+        for(const [selector,expected] of [
+          ['section:has(b)','a'],['section:has(> b)',''],['section:has(> .x > b)','a'],['section:not(:has(b))','b'],
+          ['section:has(+ section)','a'],['section:has(~ .x)','a,b'],['section:has(~ hr + .x)','a,b'],['hr:has(+ .x)','c'],
+          ['section:has(i, b)','a,b'],['.x:has(#host b)',''],
+        ])check(found(selector)===expected,selector+' gave '+found(selector));
+        check(document.getElementById('host').matches(':has(section p b)') && !document.getElementById('d').matches(':has(*)'),'matches');
+        check(!document.getElementById('d').matches(':hover') && !document.body.matches(':active'),'nothing is pointed at');
+        document.getElementById('b').append(document.createElement('b'));
+        check(found('section:has(b)')==='a,b','after a change');
+        "#,
+    );
 }

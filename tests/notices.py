@@ -72,20 +72,22 @@ try:
                 session.send(b'q'); assert session.wait_exit() == 0
             finally:
                 session.close()
-    for mode in ['standard', 'strict-profile', 'expanded', 'automatic', 'custom']:
+    for mode in ['standard', 'strict-profile', 'expanded', 'automatic', 'custom', 'data-saver']:
         with tempfile.TemporaryDirectory(prefix='metis-capacity-notice-') as data:
             # The larger budget is for a page that needs it, unless the reader said otherwise:
             # by switching it off or by choosing limits.
             if mode == 'strict-profile': configure(data, 'capacity', STRICT)
             if mode == 'custom': configure(data, 'capacity', 'expanded_sites = ["127.0.0.1"]\n[limits]\nresource_bytes = 1900000\n')
-            session = Session(data, extra_args=['--resource-mode', mode] if mode in ('standard', 'expanded') else [])
+            args = ['--resource-mode', mode] if mode in ('standard', 'expanded') else []
+            if mode == 'data-saver': args = ['--data-saver']
+            session = Session(data, extra_args=args)
             try:
                 session.wait_for('Create profile'); session.send(b'capacity\r'); session.wait_for('Welcome to Metis')
                 session.send(f'\x0chttp://127.0.0.1:{server.server_port}/large\r'.encode())
                 if mode == 'custom':
                     session.wait_for('No visible page content.')
                     session.wait_for('shared limit: 1900000 bytes; mode: standard')
-                elif mode in ('standard', 'strict-profile'):
+                elif mode in ('standard', 'strict-profile', 'data-saver'):
                     session.wait_for('No visible page content.')
                     session.wait_for('remaining: 2000000 bytes; shared limit: 2000000 bytes; mode: standard')
                     session.wait_for('metis --resource-mode expanded')

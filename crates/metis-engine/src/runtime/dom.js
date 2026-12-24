@@ -24,6 +24,7 @@
   const canvasFactory=globalThis.__metisCanvasFactory;delete globalThis.__metisCanvasFactory;
   const canvasColors=JSON.parse(globalThis.__metisCanvasColors);delete globalThis.__metisCanvasColors;
   const htmlElementFactory=globalThis.__metisHTMLElementFactory;delete globalThis.__metisHTMLElementFactory;
+  const popoverFactory=globalThis.__metisPopoverFactory;delete globalThis.__metisPopoverFactory;
   const shadowFactory=globalThis.__metisShadowFactory;delete globalThis.__metisShadowFactory;
   const customElementsFactory=globalThis.__metisCustomElementsFactory;delete globalThis.__metisCustomElementsFactory;
   const htmlFragmentFactory=globalThis.__metisHTMLFragmentFactory;delete globalThis.__metisHTMLFragmentFactory;
@@ -265,6 +266,13 @@
     checked:node=>isHTML(node,'option')?node.selected:isHTML(node,'input') && ['checkbox','radio'].includes(selectors.lower(node.attrs.type??'')) && checkedOf(node),
     disabled:isDisabled,enabled:node=>canDisable(node) && !isDisabled(node),
     link:isLink,'any-link':isLink,
+    'popover-open':node=>popovers.isOpen(node),modal:node=>isHTML(node,'dialog') && htmlElements.isModal(node),
+    // Keys and clicks arrive one by one: nothing is pointed at or held between them.
+    hover:()=>false,active:()=>false,visited:()=>false,fullscreen:()=>false,autofill:()=>false,
+    indeterminate:node=>isHTML(node,'input') && node.indeterminate===true || isHTML(node,'progress') && node.attrs.value===undefined,
+    required:node=>isHTML(node,'input','select','textarea') && node.attrs.required!==undefined,
+    optional:node=>isHTML(node,'input','select','textarea') && node.attrs.required===undefined,
+    'placeholder-shown':node=>isHTML(node,'input','textarea') && !!node.attrs.placeholder && node.value==='',
     focus:node=>focusedElement===node,'focus-visible':node=>focusedElement===node,
     'focus-within':node=>{for(let at=focusedElement;at;at=composedParent(at))if(at===node)return true;return false;},
     target:node=>{
@@ -1221,16 +1229,7 @@
     volumeChanged:node=>scheduling.queueMicrotask(()=>events.dispatchTrusted(node,new Event('volumechange'))),
     frameWindow:node=>frameWindow(node),
     connected:node=>rootOf(node,true)===document,
-    focusInside:node=>{
-      const previous=focusedElement;
-      let target=null;
-      for(const child of collectElements(node,child=>focusable(child))){
-        if(ownProperty(child.attrs,'autofocus')){target=child;break;}
-        target??=child;
-      }
-      if(target)changeFocus(target);
-      return previous;
-    },
+    focusInside,
     focusAgain:node=>{if(focusable(node))changeFocus(node);},
     dialogCancel:node=>events.dispatchTrusted(node,new Event('cancel',{cancelable:true})),
     dialogClosed:node=>scheduling.queueMicrotask(()=>events.dispatchTrusted(node,new Event('close'))),
@@ -1720,6 +1719,8 @@
     signal:mutations.signalSlots,dispatch:slot=>events.dispatchTrusted(slot,new Event('slotchange',{bubbles:true})),
   });
   globalThis.ShadowRoot=shadow.ShadowRoot;
+  styleSheets.defineAdopted(Document.prototype,node=>documentData(node));
+  styleSheets.defineAdopted(shadow.ShadowRoot.prototype,node=>{if(!shadowHosts.has(node))throw new TypeError('Illegal ShadowRoot invocation');});
   customs=customElementsFactory(HTMLElement,DOMException,{
     shadow:node=>shadowRoots.get(node),
     HTML:HTML_NS,map:PrivateMap,weakMap:PrivateWeakMap,domString,validName:htmlElements.validName,reportError:events.reportError,
@@ -1924,6 +1925,7 @@
       if(node.attrs.download!==undefined)events.reportError(new TypeError('Scripted downloads are not supported; use the download key'),'reportError');
       else locations.location.assign(readLinkHref(node));
     }else if(isHTML(node,'button','input')){
+      popovers.press(node);
       const form=formOf(node),type=inputType(node)||(isHTML(node,'button')?'submit':'text');
       if(type==='checkbox' || type==='radio'){
         for(const name of ['input','change'])events.dispatchTrusted(node,new Event(name,{bubbles:true}));
@@ -1946,6 +1948,32 @@
       }
     }
   }
+  function focusInside(node){
+    const previous=focusedElement;
+    let target=null;
+    for(const child of collectElements(node,child=>focusable(child))){
+      if(ownProperty(child.attrs,'autofocus')){target=child;break;}
+      target??=child;
+    }
+    if(target)changeFocus(target);
+    return previous;
+  }
+  const popovers=popoverFactory(DOMException,HTMLElement,htmlElements.classes.HTMLButtonElement,htmlElements.classes.HTMLInputElement,{
+    Event,weakMap:()=>new PrivateWeakMap(),lower:selectors.lower,domString,
+    isElement:node=>elementNames.has(node),
+    get:(node,name)=>node.attrs[name]??null,
+    set:(node,name,value)=>apply(elementSetAttribute,node,[name,value]),
+    remove:(node,name)=>apply(elementRemoveAttribute,node,[name]),
+    connected:node=>rootOf(node,true)===document,
+    contains:(node,other)=>{for(let at=other;at;at=composedParent(at))if(at===node)return true;return false;},
+    byId:(node,id)=>findId(rootOf(node),id),
+    changed:()=>{styleVersion++;},
+    dispatch:(node,event)=>events.dispatchTrusted(node,event),
+    later:callback=>scheduling.queueMicrotask(callback),
+    hasAutofocus:node=>collectElements(node,child=>ownProperty(child.attrs,'autofocus')).length>0,
+    focusInside,focusAgain:node=>{if(focusable(node))changeFocus(node);},
+  });
+  globalThis.ToggleEvent=popovers.ToggleEvent;
   const readLinkHref=node=>resolveReflectedURL(node,node.attrs.href,false);
   defineProperty(HTMLElement.prototype,'click',{value:function click(){
     elementName(this);
@@ -2362,6 +2390,20 @@
       allow_cors:crossOrigin!==null && selectors.lower(crossOrigin)!=='use-credentials',
       script:{nonce:attr('nonce'),integrity:attr('integrity'),allow_embedding:crossOrigin===null}};
   }
+  // Adopted sheets are drawn from a style element that exists in the snapshot only: at the end of
+  // the head, or before the content of a shadow root.
+  const adoptedStyles=new PrivateWeakMap(),adoptedRoots=new PrivateWeakMap();
+  function withAdopted(node,children,shadowRoot){
+    const root=shadowRoot??(node.tag==='head' && rootOf(node)===document?document:null);
+    if(!root || !styleSheets.adoptedText(root))return children;
+    let style=adoptedStyles.get(root);
+    if(!style){style=makeNode({tag:'style'},document);adoptedStyles.set(root,style);adoptedRoots.set(style,root);}
+    const list=[];
+    if(shadowRoot)defineProperty(list,0,{value:style});
+    for(let i=0;i<children.length;i++)defineProperty(list,list.length,{value:children[i]});
+    if(!shadowRoot)defineProperty(list,list.length,{value:style});
+    return list;
+  }
   let snapshotFrames=null,snapshotDepth=0,snapshotRows=0,projection=null;
   function serializeSnapshot(restart,batchSize){
     const push=(list,value)=>defineProperty(list,list.length,{value,writable:true,configurable:true,enumerable:true});
@@ -2395,8 +2437,9 @@
     while(snapshotDepth && visited<batchSize){
       const frame=snapshotFrames[snapshotDepth-1],node=frame.node;
       const view=projection?.get(node),replacement=view && ownProperty(view,'tag')?view.tag:null;
-      const children=view?.children??childrenOf(node),content=templates.get(node);
-      const inserted=!replacement && node.tag==='style' && !frame.hidden?styleSheets.override(node):null;
+      const children=withAdopted(node,view?.children??childrenOf(node),view?.root),content=templates.get(node);
+      const adopter=adoptedRoots.get(node);
+      const inserted=adopter?styleSheets.adoptedText(adopter):!replacement && node.tag==='style' && !frame.hidden?styleSheets.override(node):null;
       const hiddenChildren=frame.hidden || node.tag==='script' || inserted!==null;
       if(frame.nextChild===0){
         visited++;
@@ -2404,7 +2447,7 @@
         if(!frame.hidden){
           const name=elementNames.get(node),row=createObject(null),data=createObject(null);
           row.child_count=inserted!==null?1:hiddenChildren?0:children.length;row.node=data;
-          if(projection && name)data.shadow_scope=projection.scope(node);
+          if(projection && name)data.shadow_scope=projection.scope(adopter??node);
           data.node_id=ids.get(node);data.tag=node.tag;data.namespace=name?.namespaceURI??null;data.prefix=name?.prefix??null;
           data.text=name?'':node.text;
           if(frame.click && node.tag==='a')data.clickable=true;
@@ -2422,14 +2465,20 @@
             data.attrs=assignObject(createObject(null),node.attrs);
             data.attrs['data-metis-no-selection']='';
           }
+          if(node.attrs.popover!==undefined || node.attrs['data-metis-popover']!==undefined){
+            data.attrs=assignObject(createObject(null),data.attrs);
+            if(popovers.isOpen(node))data.attrs['data-metis-popover']='';
+            else delete data.attrs['data-metis-popover'];
+          }
           if(replacement){
+            const shown=data.attrs;
             data.tag=replacement;data.namespace=null;data.prefix=null;
             data.attrs=createObject(null);data.attribute_namespaces=undefined;
             // Retain presentation and accessibility hints without associating
             // a shadow control with a light DOM form in the flattened markup.
             if(replacement!=='#comment'){
-              for(const key of ['hidden','disabled','class','id','style','part','slot','title','aria-label','aria-hidden'])
-                if(ownProperty(node.attrs,key))data.attrs[key]=node.attrs[key];
+              for(const key of ['hidden','disabled','class','id','style','part','slot','title','aria-label','aria-hidden','popover','data-metis-popover'])
+                if(ownProperty(shown,key))data.attrs[key]=shown[key];
               if(replacement==='button')data.attrs.type='button';
             }
           }
@@ -2542,7 +2591,9 @@
         ? new MouseEvent(type,{bubbles:true,cancelable:true,composed:true,view:globalThis,detail:0})
         : type==='submit' ? new SubmitEvent(type,{bubbles:true,cancelable:true,submitter})
         : new Event(type,{bubbles:true});
+      if(type==='click')popovers.dismiss(node);
       const allowed=events.dispatchTrusted(node,event);
+      if(allowed && type==='click' && isHTML(node,'button','input'))popovers.press(node);
       if(allowed && type==='click' && isHTML(node,'summary'))activate(node,node);
       if(allowed && type==='submit' && closesDialog(node,submitter))return true;
       if(allowed && type==='click' && isSubmitter(node)){

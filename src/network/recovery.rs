@@ -92,6 +92,9 @@ impl Broker {
         let Some(cached) = self.cache.get(&self.key).filter(|page| route.current(page)) else {
             return Ok(reply);
         };
+        if cached.method != reqwest::Method::GET {
+            return Ok(reply);
+        }
         if !reply.page.as_ref().is_some_and(|page| page.script_failed) {
             self.recovery = Some(route);
             return Ok(reply);

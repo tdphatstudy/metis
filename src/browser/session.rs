@@ -5,7 +5,7 @@ use super::*;
 /// Tab addresses in order, and which of them was in front.
 #[derive(Clone, Debug, Default, PartialEq)]
 struct Tabs {
-    urls: Vec<String>,
+    entries: Vec<(String, bool)>,
     active: usize,
 }
 
@@ -23,8 +23,23 @@ pub(super) struct Session {
 
 impl Session {
     pub(super) fn open(db: &Connection) -> Result<Self> {
-        db.execute_batch("CREATE TABLE IF NOT EXISTS session_tabs(position INTEGER PRIMARY KEY,url TEXT NOT NULL,active INTEGER NOT NULL)")?;
-        db.execute_batch("CREATE TABLE IF NOT EXISTS session_older(position INTEGER PRIMARY KEY,url TEXT NOT NULL,active INTEGER NOT NULL)")?;
+        let transaction = db.unchecked_transaction()?;
+        for table in ["session_tabs", "session_older"] {
+            transaction.execute_batch(&format!(
+                "CREATE TABLE IF NOT EXISTS {table}(position INTEGER PRIMARY KEY,url TEXT NOT NULL,active INTEGER NOT NULL,posted INTEGER NOT NULL DEFAULT 0)"
+            ))?;
+            let has_posted: bool = transaction.query_row(
+                "SELECT EXISTS(SELECT 1 FROM pragma_table_info(?1) WHERE name='posted')",
+                params![table],
+                |row| row.get(0),
+            )?;
+            if !has_posted {
+                transaction.execute_batch(&format!(
+                    "ALTER TABLE {table} ADD COLUMN posted INTEGER NOT NULL DEFAULT 0"
+                ))?;
+            }
+        }
+        transaction.commit()?;
         Ok(Self {
             previous: read(db, "session_tabs")?,
             older: read(db, "session_older")?,
@@ -34,7 +49,7 @@ impl Session {
     }
     /// The status line of a new session, empty when there is nothing to restore.
     pub(super) fn offer(&self) -> String {
-        match self.previous.urls.len() {
+        match self.previous.entries.len() {
             0 => String::new(),
             1 => "F9 restores the tab of the last session".into(),
             count => format!("F9 restores the {count} tabs of the last session"),
@@ -43,7 +58,7 @@ impl Session {
     /// What to store for the open tabs: they come first, then any still waiting for room.
     fn with_waiting(&self, mut open: Tabs) -> Tabs {
         if self.asked {
-            open.urls.extend_from_slice(&self.previous.urls);
+            open.entries.extend_from_slice(&self.previous.entries);
         }
         open
     }
@@ -90,8 +105,8 @@ impl Session {
         // earlier tab only replaces the kept one when there is nothing else to keep.
         if first
             && !self.asked
-            && !self.previous.urls.is_empty()
-            && (self.previous.urls.len() > 1 || self.older.urls.is_empty())
+            && !self.previous.entries.is_empty()
+            && (self.previous.entries.len() > 1 || self.older.entries.is_empty())
         {
             write(&transaction, "session_older", &self.previous)?;
         }
@@ -103,16 +118,22 @@ impl Session {
 
 fn read(db: &Connection, table: &str) -> Result<Tabs> {
     let mut statement = db.prepare(&format!(
-        "SELECT url,active FROM {table} ORDER BY position LIMIT 64"
+        "SELECT url,active,posted FROM {table} ORDER BY position LIMIT 64"
     ))?;
     let mut tabs = Tabs::default();
-    for row in statement.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, bool>(1)?)))? {
-        let (url, active) = row?;
+    for row in statement.query_map([], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, bool>(1)?,
+            r.get::<_, bool>(2)?,
+        ))
+    })? {
+        let (url, active, posted) = row?;
         if let Ok(url) = crate::normalize_address(&url) {
             if active {
-                tabs.active = tabs.urls.len();
+                tabs.active = tabs.entries.len();
             }
-            tabs.urls.push(url);
+            tabs.entries.push((url, posted));
         }
     }
     Ok(tabs)
@@ -120,10 +141,10 @@ fn read(db: &Connection, table: &str) -> Result<Tabs> {
 
 fn write(db: &Connection, table: &str, tabs: &Tabs) -> Result<()> {
     db.execute(&format!("DELETE FROM {table}"), [])?;
-    for (position, url) in tabs.urls.iter().enumerate() {
+    for (position, (url, posted)) in tabs.entries.iter().enumerate() {
         db.execute(
-            &format!("INSERT INTO {table} VALUES(?1,?2,?3)"),
-            params![position as i64, url, position == tabs.active],
+            &format!("INSERT INTO {table}(position,url,active,posted) VALUES(?1,?2,?3,?4)"),
+            params![position as i64, url, position == tabs.active, posted],
         )?;
     }
     Ok(())
@@ -133,16 +154,11 @@ fn write(db: &Connection, table: &str, tabs: &Tabs) -> Result<()> {
 fn open_tabs(tabs: &[Tab], active: usize) -> Tabs {
     let mut open = Tabs::default();
     for (index, tab) in tabs.iter().enumerate() {
-        let url = if tab.url.is_empty() {
-            tab.history.get(tab.position)
-        } else {
-            Some(&tab.url)
-        };
-        if let Some(url) = url {
+        if let Some(entry) = tab.saved_address() {
             if index == active {
-                open.active = open.urls.len();
+                open.active = open.entries.len();
             }
-            open.urls.push(url.clone());
+            open.entries.push(entry);
         }
     }
     open
@@ -164,7 +180,7 @@ impl App<'_> {
     /// front loads now; the others load when they are first shown.
     pub(super) fn restore_session(&mut self) {
         // A second F9, with the last session already back, brings the one before it.
-        if self.session.asked && self.session.previous.urls.is_empty() {
+        if self.session.asked && self.session.previous.entries.is_empty() {
             self.session.previous = std::mem::take(&mut self.session.older);
             if let Err(error) = self.db.execute("DELETE FROM session_older", []) {
                 self.status = format!("Open tabs were not saved: {error}");
@@ -172,7 +188,7 @@ impl App<'_> {
         }
         self.session.asked = true;
         let mut previous = std::mem::take(&mut self.session.previous);
-        if previous.urls.is_empty() {
+        if previous.entries.is_empty() {
             self.status = "No earlier tabs to restore".into();
             return;
         }
@@ -187,18 +203,21 @@ impl App<'_> {
             self.status = "Close a tab first, then press F9 again".into();
             return;
         }
-        let total = previous.urls.len();
-        let rest = previous.urls.split_off(room.min(total));
-        let front = previous.active.min(previous.urls.len() - 1);
+        let total = previous.entries.len();
+        let rest = previous.entries.split_off(room.min(total));
+        let front = previous.active.min(previous.entries.len() - 1);
         let mut target = self.tabs.active;
-        for (index, url) in previous.urls.iter().enumerate() {
+        for (index, (url, posted)) in previous.entries.iter().enumerate() {
             let mut tab = Tab {
                 history: vec![url.clone()],
                 url: url.clone(),
                 page: message("This tab has not been loaded yet. Press r to load it."),
-                asleep: true,
+                asleep: !posted,
                 ..Tab::default()
             };
+            if *posted {
+                tab.show_post_result_unavailable(0);
+            }
             let place = if index == 0 && blank {
                 tab.id = self.tabs.list[self.tabs.active].id;
                 tab.generation = self.tabs.list[self.tabs.active].generation;
@@ -215,14 +234,14 @@ impl App<'_> {
             }
         }
         self.status = if rest.is_empty() {
-            match self.session.older.urls.len() {
+            match self.session.older.entries.len() {
                 0 => format!("Restored tabs: {total}"),
                 n => format!("Restored tabs: {total} · F9 again restores {n} from before"),
             }
         } else {
             format!("Restored {room} of {total} tabs. Close some, then F9 restores the rest")
         };
-        self.session.previous.urls = rest;
+        self.session.previous.entries = rest;
         if target == self.tabs.active
             || activate_tab(
                 &self.net.tx,
@@ -240,6 +259,10 @@ impl App<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn entry(url: &str) -> (String, bool) {
+        (url.into(), false)
+    }
 
     fn tab(url: &str) -> Tab {
         Tab {
@@ -264,13 +287,29 @@ mod tests {
         assert_eq!(
             second.previous,
             Tabs {
-                urls: vec!["https://a.invalid/".into(), "https://b.invalid/".into()],
+                entries: vec![entry("https://a.invalid/"), entry("https://b.invalid/")],
                 active: 1
             }
         );
         assert!(second.offer().contains("2 tabs"));
         second.forget(&db).unwrap();
         assert_eq!(Session::open(&db).unwrap().offer(), "");
+    }
+
+    #[test]
+    fn migrates_tab_addresses_and_saves_only_the_post_marker() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch("CREATE TABLE session_tabs(position INTEGER PRIMARY KEY,url TEXT NOT NULL,active INTEGER NOT NULL);
+            INSERT INTO session_tabs VALUES(0,'https://a.invalid/',1);").unwrap();
+        let mut session = Session::open(&db).unwrap();
+        assert_eq!(session.previous.entries, [entry("https://a.invalid/")]);
+        let mut confirmation = tab("https://b.invalid/saved");
+        confirmation.set_post_document(true);
+        session.store(&db, open_tabs(&[confirmation], 0)).unwrap();
+        assert_eq!(
+            Session::open(&db).unwrap().previous.entries,
+            [("https://b.invalid/saved".into(), true)]
+        );
     }
 
     #[test]
@@ -284,10 +323,10 @@ mod tests {
             short.store(&db, open_tabs(&[tab(visit)], 0)).unwrap();
         }
         let last = Session::open(&db).unwrap();
-        assert_eq!(last.previous.urls, ["https://d.invalid/"]);
+        assert_eq!(last.previous.entries, [entry("https://d.invalid/")]);
         assert_eq!(
-            last.older.urls,
-            ["https://a.invalid/", "https://b.invalid/"]
+            last.older.entries,
+            [entry("https://a.invalid/"), entry("https://b.invalid/")]
         );
     }
 
@@ -308,7 +347,7 @@ mod tests {
                 .unwrap(),
             1
         );
-        assert_eq!(session.previous.urls, ["https://first.invalid/"]);
+        assert_eq!(session.previous.entries, [entry("https://first.invalid/")]);
         session.clear_history(&db, &[], 0, false).unwrap();
         assert_eq!(Session::open(&db).unwrap().previous, session.previous);
         db.execute_batch("DROP TRIGGER fail;").unwrap();
@@ -321,9 +360,9 @@ mod tests {
     fn stored_addresses_that_are_not_web_pages_are_ignored() {
         let db = Connection::open_in_memory().unwrap();
         Session::open(&db).unwrap();
-        db.execute_batch("INSERT INTO session_tabs VALUES(0,'file:///etc/passwd',0),(1,'https://a.invalid/',1),(2,'javascript:x',0)").unwrap();
+        db.execute_batch("INSERT INTO session_tabs(position,url,active) VALUES(0,'file:///etc/passwd',0),(1,'https://a.invalid/',1),(2,'javascript:x',0)").unwrap();
         let previous = Session::open(&db).unwrap().previous;
-        assert_eq!(previous.urls, ["https://a.invalid/"]);
+        assert_eq!(previous.entries, [entry("https://a.invalid/")]);
         assert_eq!(previous.active, 0);
     }
 }

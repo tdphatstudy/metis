@@ -37,6 +37,8 @@ pub(super) fn install<'js>(
     ctx.globals().set("__metisHTMLElementFactory", elements)?;
     let shadow: rquickjs::Function = ctx.eval(include_str!("shadow.js"))?;
     ctx.globals().set("__metisShadowFactory", shadow)?;
+    let popover: rquickjs::Function = ctx.eval(include_str!("popover.js"))?;
+    ctx.globals().set("__metisPopoverFactory", popover)?;
     let custom_elements: rquickjs::Function = ctx.eval(include_str!("custom_elements.js"))?;
     ctx.globals()
         .set("__metisCustomElementsFactory", custom_elements)?;

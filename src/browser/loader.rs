@@ -329,6 +329,7 @@ fn run(
                 outgrown,
                 challenge: broker.take_challenge().filter(|_| navigation),
                 document_error: broker.document_error(),
+                post_document: broker.is_post_document(),
                 document_budget: broker.document_budget(),
                 video_preview,
                 video,

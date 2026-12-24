@@ -295,14 +295,7 @@ impl<'a> App<'a> {
         }
         if k.ctrl && k.key.code == KeyCode::Char('w') {
             let closed = Some(self.tabs.list[self.tabs.active].id);
-            let address = {
-                let tab = &self.tabs.list[self.tabs.active];
-                if tab.url.is_empty() {
-                    tab.history.get(tab.position).cloned()
-                } else {
-                    Some(tab.url.clone())
-                }
-            };
+            let address = self.tabs.list[self.tabs.active].saved_address();
             self.status.clear();
             if self.tabs.list.len() == 1 {
                 let mut new_tab = Tab::home(self.tabs.next_id, self.profile);

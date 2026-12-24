@@ -210,7 +210,7 @@ impl Layout {
                     word.clear();
                 }
                 if preserve_lines && c == '\n' {
-                    self.flush()?;
+                    self.kept_row()?;
                 } else {
                     self.space = true;
                 }
@@ -282,6 +282,14 @@ impl Layout {
         }
         self.kept_word(&mut word)
     }
+    /// Ends a row of text whose line breaks count, an empty one included.
+    fn kept_row(&mut self) -> Result<()> {
+        if self.line.trim().is_empty() {
+            self.indent()?;
+            self.line.push(postprocess::KEPT_ROW);
+        }
+        self.flush()
+    }
     pub(super) fn kept_word(&mut self, word: &mut String) -> Result<()> {
         word.retain(|c| !c.is_control());
         if !word.is_empty() {
@@ -293,7 +301,7 @@ impl Layout {
     pub(super) fn pre(&mut self, text: &str) -> Result<()> {
         for grapheme in text.graphemes(true) {
             match grapheme {
-                "\n" | "\r\n" => self.flush()?,
+                "\n" | "\r\n" => self.kept_row()?,
                 "\t" => {
                     self.indent()?;
                     let n = 4 - self.cells.saturating_sub(self.left) % 4;

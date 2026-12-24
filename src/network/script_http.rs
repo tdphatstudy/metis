@@ -295,8 +295,9 @@ impl Broker {
         {
             bail!("Script HTTP target blocked");
         }
-        if request.method == "POST" {
+        if request.changes_state() {
             let fingerprint = ScriptPost {
+                method: request.method.clone(),
                 url: target.to_string(),
                 headers: request.headers.clone(),
                 body: body.clone(),
@@ -307,7 +308,7 @@ impl Broker {
                     .get(&fingerprint)
                     .is_some_and(|realm| *realm != cached.script_realm)
             {
-                bail!("Script POST already attempted before rebuilding the realm");
+                bail!("Script write already attempted before rebuilding the realm");
             }
             // Record the attempt before transmitting. A timeout cannot tell
             // us whether the remote endpoint committed the request.
@@ -367,7 +368,7 @@ impl Job {
         for (name, value) in &self.request.headers {
             exchange = exchange.header(HeaderName::from_bytes(name.as_bytes())?, value)?;
         }
-        if self.cors || self.request.method == "POST" {
+        if self.cors || self.request.changes_state() {
             exchange = exchange.header(header::ORIGIN, &origin_text)?;
         }
         if let Some(body) = self.body.take() {
@@ -559,7 +560,8 @@ impl Job {
             .filter(|(name, value)| needs_preflight(name, value))
             .map(|(name, _)| name.as_str())
             .collect::<Vec<_>>();
-        if requested.is_empty() {
+        let explicit_method = !matches!(self.request.method.as_str(), "GET" | "HEAD" | "POST");
+        if requested.is_empty() && !explicit_method {
             return Ok(());
         }
         let mut preflight = Exchange::new(
@@ -570,11 +572,25 @@ impl Job {
         )
         .header(header::ACCEPT, "*/*")?
         .header(header::ORIGIN, origin)?
-        .header(header::ACCESS_CONTROL_REQUEST_METHOD, &self.request.method)?
-        .header(header::ACCESS_CONTROL_REQUEST_HEADERS, &requested.join(","))?;
+        .header(header::ACCESS_CONTROL_REQUEST_METHOD, &self.request.method)?;
+        if !requested.is_empty() {
+            preflight =
+                preflight.header(header::ACCESS_CONTROL_REQUEST_HEADERS, &requested.join(","))?;
+        }
         preflight.cancel_on(self.abandoned.clone());
         let answer = preflight.send()?.response;
+        let allows_method = answer
+            .headers()
+            .get_all(header::ACCESS_CONTROL_ALLOW_METHODS)
+            .iter()
+            .filter_map(|value| value.to_str().ok())
+            .flat_map(|value| value.split(',').map(str::trim))
+            .any(|method| {
+                method == self.request.method
+                    || (method == "*" && !self.request.include_credentials)
+            });
         if !answer.status().is_success()
+            || (explicit_method && !allows_method)
             || !preflight_grants(
                 answer.headers(),
                 origin,

@@ -358,9 +358,11 @@ impl BorderSide {
 pub enum Track {
     Fixed(Length),
     Fraction(usize),
-    /// `min-content` or `max-content`: as wide as the widest item that states a width, and an
-    /// equal share when none does.
+    /// `min-content`: as wide as the widest item that states a width, and an equal share when
+    /// none does.
     Content,
+    /// `max-content`, `fit-content()`, or `auto` beside an `fr` track: as wide as its widest item.
+    Fit,
     /// `repeat(auto-fit | auto-fill, minmax(<min>, 1fr))`: as many equal tracks as fit.
     Auto(Length),
 }
@@ -431,7 +433,45 @@ fn static_selector(selector: &str) -> String {
     ] {
         text = text.replace(&format!(":not({state})"), "");
     }
+    if !text.contains(':') {
+        return text;
+    }
+    for (state, attribute) in [
+        ("checked", "[checked]"),
+        ("disabled", "[disabled]"),
+        ("any-link", "[href]"),
+        ("link", "[href]"),
+        ("popover-open", "[data-metis-popover]"),
+        ("modal", "[open]"),
+    ] {
+        text = state_as_attribute(&text, state, attribute);
+    }
     text
+}
+/// The snapshot of a page carries these states as attributes, which selectors can match.
+fn state_as_attribute(text: &str, state: &str, attribute: &str) -> String {
+    let mut out = String::new();
+    let mut quote = None;
+    let mut rest = text;
+    while let Some(c) = rest.chars().next() {
+        let before = out.chars().next_back();
+        if quote == Some(c) && before != Some('\\') {
+            quote = None;
+        } else if quote.is_none() && matches!(c, '"' | '\'') {
+            quote = Some(c);
+        } else if quote.is_none() && c == ':' && !matches!(before, Some('\\' | ':')) {
+            if let Some(after) = rest[1..].strip_prefix(state).filter(|after| {
+                !after.starts_with(|c: char| c.is_alphanumeric() || "-_\\(".contains(c))
+            }) {
+                out.push_str(attribute);
+                rest = after;
+                continue;
+            }
+        }
+        out.push(c);
+        rest = &rest[c.len_utf8()..];
+    }
+    out
 }
 pub(crate) fn rule_key(selector: &str) -> Option<(char, String)> {
     // Skip ambiguous escapes and ignore punctuation inside quoted values.

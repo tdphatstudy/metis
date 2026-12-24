@@ -409,3 +409,65 @@ fn generated_content_and_sizing_respect_stylesheet_admission_and_resize() {
         result(&session)
     );
 }
+
+#[test]
+fn constructed_style_sheets_apply_where_they_are_adopted() {
+    let run = |script: &str| {
+        let html = format!(
+            "<p class='gone'>secret</p><p class='kept'>shown</p><div id='host'></div><script>{script}</script>"
+        );
+        let (html, warnings) = super::execute(html.as_bytes()).unwrap();
+        assert!(warnings.is_empty(), "{warnings:?}");
+        let parsed = crate::engine::ParsedDocument::parse_snapshot(&html, Default::default());
+        crate::engine::render_parsed(
+            &parsed.unwrap(),
+            80,
+            crate::css_import::Sources {
+                raw: &Default::default(),
+                expanded: &Default::default(),
+            },
+            "https://example.org/",
+            &[],
+        )
+        .unwrap()
+        .text()
+    };
+    let text = run("const sheet=new CSSStyleSheet();sheet.replaceSync('@import \"x.css\";.gone{display:none}');
+        if(sheet.cssRules.length!==1 || sheet.ownerNode!==null || document.adoptedStyleSheets.length)throw new Error('new sheet');
+        document.adoptedStyleSheets.push(sheet);
+        if(document.adoptedStyleSheets[0]!==sheet || document.querySelectorAll('style').length)throw new Error('adopted');");
+    assert!(!text.contains("secret") && text.contains("shown"), "{text}");
+    // Later rules count, disabling and removing take them back, and media is kept.
+    for (script, hidden) in [
+        ("sheet.insertRule('.gone{display:none}');", true),
+        (
+            "sheet.replaceSync('.gone{display:none}');sheet.disabled=true;",
+            false,
+        ),
+        (
+            "sheet.replaceSync('.gone{display:none}');document.adoptedStyleSheets=[];",
+            false,
+        ),
+    ] {
+        let text = run(&format!(
+            "const sheet=new CSSStyleSheet();document.adoptedStyleSheets=[sheet];{script}"
+        ));
+        assert_eq!(!text.contains("secret"), hidden, "{script}: {text}");
+    }
+    let text = run("const wide=new CSSStyleSheet({media:'(min-width:9000px)'});wide.replaceSync('.gone{display:none}');document.adoptedStyleSheets=[wide];");
+    assert!(text.contains("secret"), "{text}");
+    // In a shadow root the rules reach its own tree only, and one sheet serves several roots.
+    let text = run("const sheet=new CSSStyleSheet();sheet.replaceSync('.kept{display:none}.gone{display:none}');
+        const root=document.getElementById('host').attachShadow({mode:'open'});
+        root.innerHTML='<b class=gone>inner</b><i>visible</i>';root.adoptedStyleSheets=[sheet];");
+    assert!(
+        text.contains("secret") && text.contains("shown") && text.contains("visible"),
+        "{text}"
+    );
+    assert!(!text.contains("inner"), "{text}");
+    let text = run("let refused=0;const style=document.createElement('style');document.head.append(style);
+        for(const wrong of [()=>{document.adoptedStyleSheets=[{}]},()=>{document.adoptedStyleSheets=[style.sheet]},()=>document.adoptedStyleSheets.push('x'),()=>style.sheet.replaceSync('')])
+          try{wrong();}catch(error){refused++;}
+        if(refused!==4 || document.adoptedStyleSheets.length)throw new Error('refused '+refused);");
+    assert!(text.contains("secret"), "{text}");
+}

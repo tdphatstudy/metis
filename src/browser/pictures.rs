@@ -226,6 +226,8 @@ impl<'a> App<'a> {
     pub(super) fn shows_pictures(&self) -> bool {
         let settings = &self.config.settings;
         settings.pictures
+            && !self.config.options.no_images
+            && !self.config.data_saver()
             && settings.theme != crate::config::Theme::Monochrome
             && self.depth != crate::terminal::Depth::Mono
             && !settings.ascii_borders
@@ -236,6 +238,9 @@ impl<'a> App<'a> {
         &mut self,
         terminal: &mut Terminal<B>,
     ) -> Result<()> {
+        if self.config.data_saver() {
+            return Ok(());
+        }
         let t = &mut self.tabs.list[self.tabs.active];
         if t.loading.is_some()
             || t.failed
@@ -614,6 +619,7 @@ fn half_blocks(sample: &Sample, (size, depth, ascii, backdrop): Look) -> Buffer 
     let area = Rect::new(0, 0, size.0, size.1);
     let mut buffer = Buffer::empty(area);
     crate::media_view::Image {
+        blocks: crate::graphics::blocks(),
         frame: sample,
         depth,
         ascii,

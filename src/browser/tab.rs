@@ -22,6 +22,8 @@ pub(super) struct Tab {
     pub(super) full_view: Option<(u16, u16, usize)>,
     pub(super) link: usize,
     pub(super) history: Vec<String>,
+    pub(super) post_entries: std::collections::BTreeSet<usize>,
+    pub(super) post_auth_challenge: bool,
     pub(super) position: usize,
     pub(super) loading: Option<loader::Progress>,
     /// Restored from the last session and loaded when first shown.
@@ -53,6 +55,8 @@ pub(super) struct Place {
 pub(super) struct Navigation {
     pub(super) url: String,
     pub(super) history: Vec<String>,
+    post_entries: std::collections::BTreeSet<usize>,
+    post_auth_challenge: bool,
     pub(super) position: usize,
 }
 impl Tab {
@@ -182,10 +186,41 @@ impl Tab {
             .get(url)
             .is_some_and(|place| place.full_view.is_some())
     }
+    pub(super) fn posted_at(&self, position: usize) -> bool {
+        self.post_entries.contains(&position)
+    }
+    pub(super) fn set_post_document(&mut self, post: bool) {
+        if post && self.position < self.history.len() {
+            self.post_entries.insert(self.position);
+        } else {
+            self.post_entries.remove(&self.position);
+        }
+    }
+    /// Recover the tab or history slot without sending a request to the old form action.
+    pub(super) fn show_post_result_unavailable(&mut self, position: usize) {
+        let address = self.history[position].clone();
+        self.navigate(address, Some(position), loader::Progress::new());
+        self.accept(
+            self.generation,
+            Ok(message("Form result unavailable · Ctrl+L opens an address")),
+        );
+        self.document_budget = None;
+        self.set_post_document(true);
+    }
+    pub(super) fn saved_address(&self) -> Option<(String, bool)> {
+        let address = if self.url.is_empty() {
+            self.history.get(self.position)?
+        } else {
+            &self.url
+        };
+        Some((address.clone(), self.posted_at(self.position)))
+    }
     pub(super) fn rollback_navigation(&mut self) {
         if let Some(previous) = self.before_navigation.take() {
             self.url = previous.url;
             self.history = previous.history;
+            self.post_entries = previous.post_entries;
+            self.post_auth_challenge = previous.post_auth_challenge;
             self.position = previous.position;
         }
     }
@@ -198,6 +233,7 @@ impl Tab {
             page,
             position: self.position,
             history: std::mem::take(&mut self.history),
+            post_entries: std::mem::take(&mut self.post_entries),
             left_at: std::mem::take(&mut self.left_at),
             ..Self::default()
         };
@@ -206,6 +242,7 @@ impl Tab {
     /// reuses an existing position even when two entries have the same URL.
     pub(super) fn commit(&mut self, commit: &crate::protocol::NavigationCommit) {
         use crate::protocol::NavigationKind;
+        let posted = self.posted_at(self.position);
         if let NavigationKind::TraverseState { delta } = commit.kind {
             if let Some(position) = self
                 .position
@@ -219,8 +256,10 @@ impl Tab {
             || (commit.kind == NavigationKind::Assign && commit.url != self.url)
         {
             self.history.truncate(self.position + 1);
+            self.post_entries.retain(|&index| index <= self.position);
             self.history.push(commit.url.clone());
             self.position = self.history.len() - 1;
+            self.set_post_document(posted && commit.same_document);
         } else if let Some(entry) = self.history.get_mut(self.position) {
             *entry = commit.url.clone();
         }
@@ -246,6 +285,8 @@ impl Tab {
             self.before_navigation = Some(Navigation {
                 url: self.url.clone(),
                 history: self.history.clone(),
+                post_entries: self.post_entries.clone(),
+                post_auth_challenge: self.post_auth_challenge,
                 position: self.position,
             });
         }
@@ -257,12 +298,14 @@ impl Tab {
         } else {
             if !self.history.is_empty() {
                 self.history.truncate(self.position + 1);
+                self.post_entries.retain(|&index| index <= self.position);
             }
             self.history.push(url.clone());
             self.position = self.history.len() - 1;
             self.left_at.remove(&url);
             None
         };
+        self.post_auth_challenge = false;
         self.url = url;
         if let Some(video) = &mut self.video {
             video.pause();

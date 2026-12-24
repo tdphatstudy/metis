@@ -131,11 +131,21 @@ impl Layout {
             style.margin[1] + style.margin[3] + style.padding[1] + style.padding[3] == 0
                 && style.borders.iter().all(|side| side.cells() == 0)
         };
+        // A link's own padding is painted behind its label, not before its number.
+        let touching = (1..items.len()).any(|next| {
+            // Single characters side by side are a word cut into boxes, or icons.
+            items[next - 1].natural > 1
+                && items[next].natural > 1
+                && bare(&styles[next - 1])
+                && (bare(&styles[next]) || children[next].value().name() == "a")
+        });
         if gap == 0
-            && items.len() > 1
-            && styles.iter().filter(|style| bare(style)).count() > 1
-            && items.iter().all(|item| item.natural > 1)
-            && items.iter().map(|item| item.basis + 1).sum::<usize>() <= available + 1
+            && touching
+            // A gap alone must not break a row that fits; one that breaks anyway gets it too.
+            && {
+                let used: usize = items.iter().map(|item| item.basis).sum();
+                used + items.len() <= available + 1 || used > available
+            }
         {
             gap = 1;
         }

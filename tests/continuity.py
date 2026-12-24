@@ -154,6 +154,36 @@ class Continuity(unittest.TestCase):
                     finally:
                         s.close()
 
+    def test_post_history_and_session_restore_do_not_send_a_request(self):
+        s = self.open('/form/saved')
+        s.wait_for('Draft form')
+        s.send(b'f\x1b[B\r')
+        s.wait_for('Saved by POST')
+        s.send(b'r')
+        s.wait_for('Form result cannot be reloaded')
+        s.wait_for('Saved by POST')
+        s.send(('\x0c' + self.base + '/a\r').encode())
+        s.wait_for('/a started 1 clicks 0')
+        s.send(b'\x1b[1;3D')
+        s.wait_for('Form result unavailable')
+        s.send(b'\x17')
+        s.wait_for('Welcome to Metis')
+        s.send((self.base + '/a\r').encode())
+        s.wait_for('/a started 1 clicks 0')
+        s.send(b'u')
+        s.wait_for('Form result unavailable')
+        s.send(b'q')
+        self.assertEqual(s.wait_exit(), 0)
+
+        restored = self.open()
+        restored.wait_for('F9 restores the 2 tabs')
+        restored.send(F9)
+        restored.wait_for('Form result unavailable')
+        restored.send(b'r')
+        restored.wait_for('Form result cannot be reloaded')
+        self.assertNotIn('/saved', self.server.gets)
+        self.assertEqual([post[0] for post in self.server.posts], ['/saved'])
+
     def test_post(self):
         s = self.login('login')
         s.wait_for('Resend form')

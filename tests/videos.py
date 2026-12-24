@@ -1,7 +1,7 @@
 """Real video codecs through broker, namespace, native TUI and media policy."""
 import os,pathlib,re,select,tempfile,threading,time,fcntl,termios,struct,signal
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
-from startup import Session,BINARY
+from startup import Session,BINARY, blocks
 from process_memory import rss
 ROOT=pathlib.Path(__file__).resolve().parent/'fixtures/media'
 WEBM=(ROOT/'fixture.webm').read_bytes();MP4=(ROOT/'fixture.mp4').read_bytes()
@@ -71,12 +71,12 @@ try:
                     if term!='xterm-direct'or no_color:assert s.screen_lines()[6:28]!=pixels,'ASCII raster did not change with frame'
                     if term=='xterm-direct'and not no_color:assert b'38;2;'in s.output and b'48;2;'in s.output,'moving raster color updates missing'
                     else:assert b'38;2;'not in s.screen_bytes
-                    if term=='vt100'or no_color:assert '▀'not in s.screen_text()
+                    if term=='vt100'or no_color:assert not blocks(s.screen_text())
                     s.send(b' ');s.wait_until(lambda:'Paused'in s.screen_text()or'Ended'in s.screen_text(),label='pause/end')
                     s.send(b'\x1b[C');s.wait_for('Ended');s.send(b' ');s.wait_for('Playing');s.send(b' ');s.wait_for('Paused');s.send(b'\x1b[H');s.wait_for('Frame 1/30')
                 # Validated samples resize in the native widget without another fetch/decode.
                 before=len(server.requests);fcntl.ioctl(s.master,termios.TIOCSWINSZ,struct.pack('HHHH',30,70,0,0));os.kill(s.process.pid,signal.SIGWINCH)
-                if term=='xterm-direct'and not no_color:s.wait_until(lambda:0<max(line.count('▀')for line in s.screen_lines())<=70,label='scaled video raster')
+                if term=='xterm-direct'and not no_color:s.wait_until(lambda:0<max(blocks(line)for line in s.screen_lines())<=70,label='scaled video raster')
                 drain(s,.15);assert len(server.requests)==before
                 fcntl.ioctl(s.master,termios.TIOCSWINSZ,struct.pack('HHHH',30,110,0,0));os.kill(s.process.pid,signal.SIGWINCH)
                 enter(s,base,'/');s.wait_for('Count 0');s.send(b'\r');s.wait_for('Count 1');s.send(b'v');s.wait_for('Videos in this page');s.wait_for('Source MP4')
@@ -90,9 +90,9 @@ try:
                     s.send(b'v');s.wait_for('Videos in this page');s.send(b'\x1b[B'*3+b'\r');s.wait_for('Loading video');s.send(b'\x1b');s.wait_for('Videos in this page');drain(s,1);assert 'Video preview ·'not in s.screen_text()
                     s.send(b'\x1b');s.wait_for('Count 2');s.send(b'\r');s.wait_for('Count 3')
                     # The same film in its place in the page: Enter starts, Space holds, Esc ends it.
-                    s.send(b'\t\r');s.wait_for('· Space ·',timeout=20);s.wait_until(lambda:sum(line.count('▀')for line in s.screen_lines())>100,label='film in the page');s.wait_for('Count 3')
+                    s.send(b'\t\r');s.wait_for('· Space ·',timeout=20);s.wait_until(lambda:sum(blocks(line)for line in s.screen_lines())>100,label='film in the page');s.wait_for('Count 3')
                     s.send(b' ');s.wait_for('⏸');drain(s,.2);still=s.screen_lines();drain(s,.3);assert s.screen_lines()==still,'paused film moved'
-                    s.send(b'\x1b');s.wait_for('Video stopped');s.wait_for('▶ [2] Embedded WebM');s.wait_until(lambda:'▀'not in s.screen_text(),label='film gone')
+                    s.send(b'\x1b');s.wait_for('Video stopped');s.wait_for('▶ [2] Embedded WebM');s.wait_until(lambda:not blocks(s.screen_text()),label='film gone')
                     # Leaving the page while it loads drops it.
                     s.send(b'\t\t\t\r');s.wait_for('Loading…');enter(s,base,'/');s.wait_for('Count 0');drain(s,.9);assert '· Space ·'not in s.screen_text();s.send(b'\r');s.wait_for('Count 1')
                     for path in ['/blocked','/dynamic-policy','/sandbox']:
@@ -121,7 +121,7 @@ try:
                 rate=(s.screen_bytes.count(start)-begin)/3
                 # Unoptimized builds encode Sixel at about a quarter of the speed of the video.
                 assert rate>=(3 if kind=='sixel'else 10),f'{kind}: {rate:.1f} pictures per second'
-                assert len(set(size.findall(s.screen_bytes)))==1 and '▀'not in s.screen_text()
+                assert len(set(size.findall(s.screen_bytes)))==1 and not blocks(s.screen_text())
                 if kind=='sixel':assert b'\x1b[2J'not in s.screen_bytes[s.screen_bytes.index(start):],'the screen was wiped between pictures'
                 else:assert abs(s.screen_bytes.count(b'\x1b_Ga=d,d=I')-s.screen_bytes.count(start))<=1,'old pictures pile up in the terminal'
                 s.send(b' ');s.wait_for('Paused');drain(s,.3);begin=s.screen_bytes.count(start);drain(s,.5);assert s.screen_bytes.count(start)==begin

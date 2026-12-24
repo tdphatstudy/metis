@@ -187,6 +187,13 @@ impl<'a> App<'a> {
                             continue;
                         }
                         t.document_budget = r.document_budget;
+                        if let Some(post) = r.post_document {
+                            t.set_post_document(post);
+                        }
+                        if r.navigation {
+                            t.post_auth_challenge =
+                                r.challenge.as_ref().is_some_and(|c| c.post.is_some());
+                        }
                         for field in r.acknowledged {
                             if t.dirty_fields.get(&field.target) == Some(&field) {
                                 t.dirty_fields.remove(&field.target);
@@ -594,6 +601,23 @@ impl<'a> App<'a> {
             match pending.destination(&self.config.settings) {
                 Ok(url) => {
                     let t = &mut self.tabs.list[self.tabs.active];
+                    if let Some(index) = pending.history_index.filter(|&index| {
+                        t.posted_at(index)
+                            && pending.submission.is_none()
+                            && !(index == t.position && t.post_auth_challenge)
+                    }) {
+                        if index != t.position || t.url.is_empty() {
+                            t.show_post_result_unavailable(index);
+                        }
+                        self.mode = Mode::Browse;
+                        self.status =
+                            "Form result cannot be reloaded · Ctrl+L opens an address".into();
+                        return Ok(Flow::Next);
+                    }
+                    let posted = pending
+                        .submission
+                        .as_ref()
+                        .is_some_and(|form| form.method == "POST");
                     let initiator = pending
                         .submission
                         .as_ref()
@@ -629,6 +653,7 @@ impl<'a> App<'a> {
                         Ok(()) => {
                             t.dirty_fields.clear();
                             t.navigate(url, pending.history_index, progress);
+                            t.set_post_document(posted);
                             t.outstanding = 0;
                             t.busy = false;
                             self.status = "Loading…".into();
@@ -720,7 +745,7 @@ impl<'a> App<'a> {
     pub(super) fn update_suggestions(&mut self) -> Result<Flow> {
         let context = (
             self.config.settings.suggestion_url.clone(),
-            self.config.settings.search_suggestions,
+            self.config.online_suggestions(),
             self.mode == Mode::Address,
         );
         if self.mode != Mode::Address {
@@ -738,7 +763,7 @@ impl<'a> App<'a> {
             self.suggest.context = context;
             self.suggest.generation = self.suggest.remote.invalidate();
             self.suggest.due = (self.mode == Mode::Address
-                && self.config.settings.search_suggestions
+                && self.config.online_suggestions()
                 && crate::suggestions::query(typed).is_some())
             .then(|| std::time::Instant::now() + Duration::from_millis(250));
             self.suggest.items = address_suggestions(self.db, typed)?;
@@ -762,7 +787,7 @@ impl<'a> App<'a> {
         while let Some(reply) = self.suggest.remote.poll() {
             if reply.generation == self.suggest.generation
                 && self.mode == Mode::Address
-                && self.config.settings.search_suggestions
+                && self.config.online_suggestions()
             {
                 for phrase in &reply.phrases {
                     if self.suggest.items.len() >= 12 {

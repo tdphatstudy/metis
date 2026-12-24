@@ -77,9 +77,10 @@ pub(super) fn preflight_grants(
         .collect::<Vec<_>>();
     cors_grants(headers, origin, credentialed)
         && requested.iter().all(|name| {
-            allowed
-                .iter()
-                .any(|entry| entry.eq_ignore_ascii_case(name) || (!credentialed && *entry == "*"))
+            allowed.iter().any(|entry| {
+                entry.eq_ignore_ascii_case(name)
+                    || (!credentialed && *entry == "*" && *name != "authorization")
+            })
         })
 }
 pub(super) fn transport_failure(error: &anyhow::Error) -> Option<String> {

@@ -395,7 +395,7 @@
       const address = source ? source.address : adapters.requestURL(string(input));
       const url = address.url;
       const method = string(init.method ?? source?.method ?? 'GET').toUpperCase();
-      if (!['GET','HEAD','POST'].includes(method) || url.length > (method === 'GET' && /^data:/i.test(url) ? 65536 : 8192)) throw new TypeError('Unsupported request');
+      if (!['GET','HEAD','POST','PUT','PATCH','DELETE'].includes(method) || url.length > (method === 'GET' && /^data:/i.test(url) ? 65536 : 8192)) throw new TypeError('Unsupported request');
       const mode = init.mode ?? source?.mode ?? 'cors';
       const credentials = init.credentials ?? source?.credentials ?? 'same-origin';
       const redirect = init.redirect ?? source?.redirect ?? 'follow';
@@ -407,7 +407,7 @@
       const supplied = init.body;
       const encoded = adapters.encodedBody(supplied);
       const body = encoded ?? bodyText(supplied ?? source?.body);
-      if (body !== null && (method !== 'POST' || (source && supplied == null && unavailable(source))))
+      if (body !== null && (method === 'GET' || method === 'HEAD' || (source && supplied == null && unavailable(source))))
         throw new TypeError('Invalid request body');
       const list = new Headers(init.headers ?? source?.headers);
       if (typeof body==='string' && !list.has('content-type')) list.set('content-type',encoded===null?'text/plain;charset=UTF-8':formType);

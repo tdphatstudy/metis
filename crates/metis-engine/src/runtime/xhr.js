@@ -93,7 +93,7 @@
       if (!/^[!#$%&'*+.^_`|~0-9A-Z-]+$/.test(method)) fail('Invalid HTTP method','SyntaxError');
       if (method === 'CONNECT' || method === 'TRACE' || method === 'TRACK')
         fail('Forbidden HTTP method','SecurityError');
-      if (!async || user !== null || password !== null || (method !== 'GET' && method !== 'HEAD' && method !== 'POST'))
+      if (!async || user !== null || password !== null || !['GET','HEAD','POST','PUT','PATCH','DELETE'].includes(method))
         fail('Unsupported XMLHttpRequest configuration','NotSupportedError');
       let address;
       try { address=adapters.requestURL(url); }
@@ -116,9 +116,9 @@
             last<first || last>18446744073709551615n)
           fail('Invalid or unsupported byte range','SyntaxError');
       }
-      if(name==='content-encoding' && (state.method!=='POST' || !/^gzip$/i.test(value) ||
+      if(name==='content-encoding' && ((state.method==='GET'||state.method==='HEAD') || !/^gzip$/i.test(value) ||
           state.requestHeaders[name]!==undefined))fail('Unsupported request encoding','NotSupportedError');
-      if (name !== 'accept' && name !== 'content-type' && name !== 'content-encoding' && name !== 'range' &&
+      if (name !== 'accept' && name !== 'content-type' && name !== 'content-encoding' && name !== 'range' && name !== 'authorization' &&
           !(name.startsWith('x-') && name !== 'x-http-method' && name !== 'x-http-method-override' && name !== 'x-method-override')) return;
       const combined = state.requestHeaders[name] === undefined ? value : state.requestHeaders[name] + ', ' + value;
       if (name.length > 64 || combined.length > 2048 || (state.requestHeaders[name] === undefined && keys(state.requestHeaders).length >= 16))
@@ -139,7 +139,7 @@
     send(body=null) {
       const state = data(this);
       if (state.ready !== 1 || state.id) fail('Request is not open','InvalidStateError');
-      if(state.method!=='POST')body=null;
+      if(state.method==='GET'||state.method==='HEAD')body=null;
       const bytes=adapters.bodyBytes(body);
       if(state.requestHeaders['content-encoding']!==undefined && !bytes)
         fail('Request encoding needs a binary body','NotSupportedError');

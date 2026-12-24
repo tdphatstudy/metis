@@ -131,6 +131,11 @@ const WORDS: &[(&str, &str)] = &[
     ("Video stopped", "Đã dừng video"),
     ("Window closed · its text is at the end of the page", "Đã đóng cửa sổ · nội dung của nó nằm cuối trang"),
     ("Pictures in pages", "Ảnh ngay trong trang"),
+    ("Data saver", "Tiết kiệm dữ liệu"),
+    (
+        "Reduces traffic from inline pictures, suggestions and automatic resource expansion.",
+        "Giảm lưu lượng từ ảnh trong trang, gợi ý và tự động tăng ngân sách.",
+    ),
     ("Larger budget when needed", "Tự tăng ngân sách khi cần"),
     ("A page too large for Standard loads with the Expanded budget.", "Trang quá lớn cho Standard sẽ được tải với ngân sách Expanded."),
     ("Loading again with a larger budget", "Đang tải lại với ngân sách lớn hơn"),

@@ -33,9 +33,10 @@ for name in args.images:
         # The player fixture launches its own fake mpv and checks process groups,
         # liveness after Metis exits and terminal handoff. Keep the observer and
         # child in the same PID namespace, with the same Python, PATH and DISPLAY.
-        if test == 'player.py':
+        # The graphics tests choose a protocol through the environment, which the wrapper clears.
+        if test in ('player.py', 'graphics.py', 'pictures.py', 'videos.py'):
             invocation = command(name, ['/usr/bin/env', 'METIS_TEST_BINARY=/app/dist/metis',
-                                        '/usr/bin/python3', '/app/tests/player.py'])
+                                        '/usr/bin/python3', f'/app/tests/{test}'])
         else:
             invocation = [sys.executable, str(REPO/'tests'/test)]
         result=subprocess.run(invocation,env=env,text=True,capture_output=True)

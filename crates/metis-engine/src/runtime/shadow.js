@@ -150,7 +150,10 @@
       for(let i=list.length-1;i>=0;i--)pending.push([list[i],depth+1,scope]);
       if(root){
         overrides.set(node,{children:children(root),root});
-        pending.push([root,depth+1,distribute(root)]);
+        const inner=distribute(root);
+        // For the sheets the root adopted, which are nodes of no tree.
+        scopes.set(root,inner.id);
+        pending.push([root,depth+1,inner]);
       }else if(scope){
         const assigned=scope.bySlot.get(node);
         if(assigned)overrides.set(node,{children:assigned});

@@ -804,6 +804,7 @@ fn draw_media(
     };
     f.render_widget(
         crate::media_view::Image {
+            blocks: crate::graphics::blocks(),
             frame,
             depth: paint.depth,
             ascii: paint.ascii,

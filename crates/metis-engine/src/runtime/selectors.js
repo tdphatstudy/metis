@@ -36,7 +36,7 @@
       if (depth > 16) throw new RangeError('Selector nesting limit');
       this.source = source; this.i = 0; this.budget = budget; this.depth = depth;
     }
-    charge() { if (++this.budget.tokens > 256) throw new RangeError('Selector complexity limit'); }
+    charge() { if (++this.budget.tokens > 1024) throw new RangeError('Selector complexity limit'); }
     comments() {
       while (this.source.slice(this.i, this.i + 2) === '/*') {
         const end = this.source.indexOf('*/', this.i + 2);
@@ -210,7 +210,8 @@
           return {virtual: name !== 'not', match: (node, scope, state) => name === 'not' ? !matchList(node, list, scope, state) : matchList(node, list, scope, state)};
         }
         if (['nth-child','nth-last-child','nth-of-type','nth-last-of-type'].includes(name)) return this.nth(name, source);
-        if (['has','lang','dir','host','host-context','state','nth-col','nth-last-col'].includes(name)) unsupported(':' + name + '()');
+        if (name === 'has') return this.has(source);
+        if (['lang','dir','host','host-context','state','nth-col','nth-last-col'].includes(name)) unsupported(':' + name + '()');
         syntax();
       }
       if (name === 'scope') return {virtual: true, match: (node, scope) => node === scope};
@@ -226,7 +227,7 @@
         return {match: (node, scope, state) => (name.startsWith('first') || name.startsWith('only') ? first.match(node, scope, state) : true) && (name.startsWith('last') || name.startsWith('only') ? last.match(node, scope, state) : true)};
       }
       if (Object.hasOwn(states,name)) return {match: states[name]};
-      if (['has','lang','dir','enabled','disabled','checked','indeterminate','hover','focus','focus-within','focus-visible','active','visited','link','any-link','target','defined','host'].includes(name)) unsupported(':' + name);
+      if (['has','lang','dir','host','valid','invalid','user-valid','user-invalid','in-range','out-of-range','read-only','read-write','default','playing','paused'].includes(name)) unsupported(':' + name);
       syntax();
     }
     compound() {
@@ -251,10 +252,31 @@
       if (!tests.length) syntax();
       this.charge(); return tests;
     }
-    list() {
+    // `:has(> a, + b)`: a selector that starts from the element itself.
+    has(source) {
+      if (this.budget.inside) syntax();
+      this.budget.inside = true;
+      let list;
+      try { list = new Parser(source, this.budget, this.depth + 1).list(true); }
+      finally { this.budget.inside = false; }
+      const id = ++this.budget.positions;
+      return {match: (node, scope, state) => {
+        let known = (state.has ??= new WeakMap()).get(node);
+        if (!known) { known = new Map(); state.has.set(node, known); }
+        let found = known.get(id);
+        if (found === undefined) known.set(id, found = list.some(complex => leads(node, complex, scope)));
+        return found;
+      }};
+    }
+    list(relative = false) {
       const list = []; this.whitespace();
       for (;;) {
-        const parts = [{tests: this.compound(), relation: null}];
+        const parts = [];
+        if (relative) {
+          let relation = ' ';
+          if ('>+~'.includes(this.source[this.i] ?? ' ')) { relation = this.source[this.i++]; this.whitespace(); }
+          parts.push({tests: [{virtual: true, match: (node, scope, state) => node === state.anchor}], relation: null}, {tests: this.compound(), relation});
+        } else parts.push({tests: this.compound(), relation: null});
         for (;;) {
           const separated = this.whitespace(), c = this.source[this.i];
           if (c === undefined || c === ',') break;
@@ -283,7 +305,7 @@
     if (!matchAll(node, part.tests, scope, state)) return false;
     if (index === 0) return true;
     let memo = (state.memo ??= new WeakMap()).get(node);
-    const key = complex.id * 1024 + index;
+    const key = complex.id * 4096 + index;
     if (memo?.has(key)) return memo.get(key);
     let result = true;
     {
@@ -301,6 +323,24 @@
     if (!memo) { memo = new Map(); state.memo.set(node, memo); }
     memo.set(key, result); return result;
   }
+  // Whether something below `anchor`, or after it, completes a selector that starts there.
+  function leads(anchor, complex, scope) {
+    const state = {memo: null, positions: null, anchor}, last = complex.parts.length - 1;
+    const beside = complex.parts[1].relation === '+' || complex.parts[1].relation === '~';
+    const search = first => {
+      const pending = [...first].reverse();
+      while (pending.length) {
+        const node = pending.pop();
+        if (matchComplex(node, complex, last, scope, state)) return true;
+        const children = node.children;
+        for (let i = children.length - 1; i >= 0; i--) pending.push(children[i]);
+      }
+      return false;
+    };
+    if (!beside) return search(anchor.children);
+    for (let next = anchor.nextElementSibling; next; next = next.nextElementSibling) if (search([next])) return true;
+    return false;
+  }
   function matchList(node, list, scope, state) {
     for (let i = 0; i < list.length; i++) if (matchComplex(node, list[i], list[i].parts.length - 1, scope, state)) return true;
     return false;
@@ -308,7 +348,7 @@
   function compile(text) {
     if (typeof text === 'symbol') throw new TypeError('Cannot convert a Symbol to DOMString');
     text = String(text);
-    if (text.length > 4096) throw new RangeError('Selector length limit');
+    if (text.length > 16384) throw new RangeError('Selector length limit');
     let source = sources.get(text);
     if (source === undefined) {
       source = preprocess(text);

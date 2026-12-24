@@ -6,6 +6,7 @@ pub(super) enum Value {
     /// Text of `content`, which keeps its capitals.
     Text(String),
     Side(String, usize),
+    BlockSpacing(Box<Value>),
     Gap(String, usize),
     Flex(String, usize),
     Background(String),
@@ -15,6 +16,7 @@ pub(super) enum Value {
 impl Value {
     pub(super) fn raw(&self) -> &str {
         match self {
+            Self::BlockSpacing(value) => value.raw(),
             Self::Direct(v)
             | Self::Text(v)
             | Self::Side(v, _)
@@ -26,6 +28,17 @@ impl Value {
         }
     }
     pub(super) fn compute(&self, variables: &crate::css_variables::Computed) -> Option<String> {
+        if let Self::BlockSpacing(value) = self {
+            let value = value.compute(variables)?;
+            // Keep authored cell units. Large logical pixel/font gutters would
+            // otherwise stack several empty rows around ordinary terminal text.
+            return Some(if value.ends_with("ch") {
+                value
+            } else {
+                super::lengths::spacing_capped(&value, true, 1)
+                    .map_or(value, |rows| format!("{rows}ch"))
+            });
+        }
         if let Self::Text(text) = self {
             if !text.to_ascii_lowercase().contains("var(") {
                 return Some(text.clone());
@@ -41,6 +54,7 @@ impl Value {
         };
         match self {
             Self::Direct(_) | Self::Text(_) => Some(value),
+            Self::BlockSpacing(_) => unreachable!("handled before resolving the raw value"),
             Self::Border(_, component) => Some(border_shorthand(&value)?[*component].clone()),
             Self::BorderSides(_, side, component) => {
                 let words = border_words(&value);
@@ -59,7 +73,7 @@ impl Value {
             Self::Flex(_, part) => Some(flex_parts(&value)?[*part].clone()),
             Self::Background(_) => crate::colors::first_color(&value),
             Self::Side(_, side) => {
-                let words: Vec<_> = value.split_whitespace().collect();
+                let words = border_words(&value);
                 let sides = match words.as_slice() {
                     [a] => [*a, *a, *a, *a],
                     [a, b] => [*a, *b, *a, *b],
@@ -70,7 +84,7 @@ impl Value {
                 Some(sides[*side].into())
             }
             Self::Gap(_, side) => {
-                let words: Vec<_> = value.split_whitespace().collect();
+                let words = border_words(&value);
                 match words.as_slice() {
                     [a] => Some((*a).into()),
                     [a, b] => Some(if *side == 0 { *a } else { *b }.into()),
@@ -293,6 +307,11 @@ pub(super) fn declarations(text: &str) -> Vec<(String, Value, bool)> {
                 } else {
                     Value::Side(value.clone(), if index == 0 { 0 } else { 1 })
                 };
+                let value = if base != "inset" && matches!(*side, "top" | "bottom") {
+                    Value::BlockSpacing(Box::new(value))
+                } else {
+                    value
+                };
                 result.push((name, value, important));
             }
         } else if name == "inset" {
@@ -377,6 +396,7 @@ pub(super) fn declarations(text: &str) -> Vec<(String, Value, bool)> {
                 | "row-gap"
                 | "font-weight"
                 | "font-family"
+                | "font-size"
                 | "box-sizing"
                 | "width"
                 | "min-width"

@@ -37,6 +37,7 @@ pub struct Settings {
     pub auto_expand: bool,
     /// Pictures are drawn in the page, where the terminal has colours for them.
     pub pictures: bool,
+    pub data_saver: bool,
     /// Search shortcuts: `w = "https://…?q={query}"` makes "w rust" in the address box search there.
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub search_keywords: std::collections::BTreeMap<String, String>,
@@ -60,6 +61,7 @@ impl Default for Settings {
             expanded_sites: Vec::new(),
             auto_expand: true,
             pictures: true,
+            data_saver: false,
             search_keywords: Default::default(),
             keys: Default::default(),
         }

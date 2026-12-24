@@ -44,6 +44,14 @@ def configure(data, profile, text):
 # A page too large for Standard then stays in Standard instead of getting the larger budget.
 STRICT = 'auto_expand = false\n'
 
+# What a picture without real pixels is made of: two colours per cell in one of these shapes.
+BLOCKS = '▘▀▌▛▚▜▙'
+
+
+def blocks(text):
+    return sum(text.count(shape) for shape in BLOCKS)
+
+
 class Session:
     def __init__(self, data, term="xterm-256color", no_color=False, extra_args=None, *, command=None):
         self.master, slave = pty.openpty()

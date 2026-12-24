@@ -1,4 +1,3 @@
-use super::postprocess::BLANK_RUN_LIMIT;
 use super::*;
 #[test]
 fn long_tokens_break_after_separators_and_keep_their_link_marker_on_the_row() {
@@ -36,10 +35,10 @@ fn replaced_elements_do_not_pad_their_box_out_to_the_css_height() {
     let page = render(tall.as_bytes(), 80).unwrap();
     let rows = page.text().lines().count();
     assert!(rows <= 10, "{rows} rows:\n{}", page.text());
-    // A text block keeps the height it asks for, within the existing cap.
+    // The room a text block asks for below its text is one empty row.
     let boxed = "<style>div{height:96px}</style><p>before</p><div>text</div><p>after</p>";
     let rows = render(boxed.as_bytes(), 80).unwrap().text().lines().count();
-    assert!(rows >= 6, "{rows}");
+    assert_eq!(rows, 4);
 }
 #[test]
 fn player_wrappers_collapse_only_the_unused_height_of_visible_video() {
@@ -70,7 +69,8 @@ fn player_wrappers_collapse_only_the_unused_height_of_visible_video() {
             "<video></video><div style='height:360px;background:navy'>{other}Article</div><p>After</p>"
         );
         let page = render(html.as_bytes(), 80).unwrap();
-        assert_eq!(page.backgrounds[0].height, 8, "{other}");
+        // Its text and one row of the room below it.
+        assert_eq!(page.backgrounds[0].height, 2, "{other}");
     }
 }
 
@@ -446,11 +446,12 @@ fn block_backgrounds_cover_padding_and_layer_children_inside_margins() {
     let inner = &page.backgrounds[1];
     assert_eq!(
         (outer.line, outer.column, outer.width, outer.height),
-        (1, 1, 16, 3)
+        // The empty row above is the box's own, not the margin outside it.
+        (0, 1, 16, 3)
     );
     assert_eq!(
         (inner.line, inner.column, inner.width, inner.height),
-        (2, 3, 12, 1)
+        (1, 3, 12, 1)
     );
     assert_eq!(outer.color, "#ff0000");
     assert_eq!(inner.color, "#0000ff");
@@ -502,11 +503,12 @@ fn block_box_sizing_resolves_percentages_before_padding_and_borders() {
         assert_eq!(
             sizes,
             [
-                (viewport / 2, 6),
-                (viewport / 2 + 6, 10),
+                // One empty row is left of the six asked for.
+                (viewport / 2, 5),
+                (viewport / 2 + 6, 5),
                 (12, 6),
                 (12, 6),
-                (7, 6)
+                (7, 5)
             ]
         );
         assert!(page.text().contains("A"));
@@ -660,10 +662,10 @@ fn list_style_none_drops_markers_and_pixel_gutters_round_to_rows() {
     assert!(!line("First").contains('\u{2022}'), "{text}");
     assert!(!line("Typed").contains('\u{2022}'), "{text}");
     assert!(line("Plain item").contains('\u{2022}'), "{text}");
-    // 16.5px of padding is one row above and below, not two.
+    // 16.5px of padding is one row above and below, not two, and the two meet as one.
     let first = text.lines().position(|l| l.contains("First")).unwrap();
     let second = text.lines().position(|l| l.contains("Second")).unwrap();
-    assert_eq!(second - first, 3, "{text}");
+    assert_eq!(second - first, 2, "{text}");
 }
 #[test]
 fn large_sheets_index_rules_and_visually_hidden_text_stays_readable() {
@@ -1047,7 +1049,7 @@ fn long_empty_gaps_shrink_but_links_and_paint_keep_their_rows() {
         let run = if line.trim().is_empty() { run + 1 } else { 0 };
         (best.max(run), run)
     });
-    assert!(longest.0 <= BLANK_RUN_LIMIT, "gaps stay short: {text:?}");
+    assert_eq!(longest.0, 1, "gaps stay short: {text:?}");
     let link_line = page.links[0].line;
     assert!(page.lines[link_line].contains("link"), "{text:?}");
     page.validate().unwrap();
@@ -1129,7 +1131,7 @@ fn fixed_headers_use_the_space_reserved_by_body_padding() {
     let pinned = render_resources(html, 80, &resources).unwrap();
     assert_eq!(&pinned.lines[..4], ["Top", "More", "", "Article"]);
     let ordinary = render(html, 80).unwrap();
-    assert_eq!(&ordinary.lines[..4], ["", "", "", "Article"]);
+    assert_eq!(&ordinary.lines[..2], ["", "Article"]);
 }
 
 #[test]
@@ -1765,7 +1767,7 @@ fn box_spacing_width_and_css_override_of_pre_defaults() {
     let page=render(b"<div style='width:12ch;padding:1ch 2ch;margin:1ch'>alpha beta gamma</div><p>after</p><pre style='white-space:normal'>a  b</pre>",40).unwrap();
     assert_eq!(
         page.lines,
-        vec!["", "", "   alpha beta", "   gamma", "", "after", "a b"]
+        vec!["", "   alpha beta", "   gamma", "", "after", "a b"]
     );
 }
 #[test]
@@ -2320,4 +2322,111 @@ fn frames_open_as_pages_and_written_ones_show_their_text() {
         text.matches("inner").count() == 4 && text.contains("Rest"),
         "{text}"
     );
+}
+#[test]
+fn state_selectors_follow_the_attributes_of_the_snapshot() {
+    let html = br"<style>.panel{display:none}#two:checked ~ .second{display:block}
+        button:disabled{display:none}a:not(:link){display:none}.a\:checked{display:none}
+        section:has(> .bad){display:none}</style>
+        <input type=radio name=t id=one><input type=radio name=t id=two checked>
+        <div class='panel first'>First panel</div><div class='panel second'>Second panel</div>
+        <button disabled>Gone button</button><button>Kept button</button>
+        <a>Bare anchor</a><a href=/x>Real link</a><p class='a:checked'>Escaped name</p>
+        <section><p class=bad>Bad part</p></section><section><p>Good part</p></section>";
+    let text = render(html, 80).unwrap().text();
+    for shown in ["Second panel", "Kept button", "Real link", "Good part"] {
+        assert!(text.contains(shown), "{shown}: {text}");
+    }
+    for hidden in [
+        "First panel",
+        "Gone button",
+        "Bare anchor",
+        "Escaped name",
+        "Bad part",
+    ] {
+        assert!(!text.contains(hidden), "{hidden}: {text}");
+    }
+}
+#[test]
+fn lengths_are_computed_and_tracks_follow_their_content() {
+    let row = |html: &str, word: &str| {
+        let text = render(html.as_bytes(), 80).unwrap().text();
+        let line = text.lines().find(|line| line.contains(word));
+        line.unwrap_or_else(|| panic!("{word}: {text}")).to_owned()
+    };
+    let at = |html: &str, first: &str, second: &str| {
+        let line = row(html, first);
+        let column = |word: &str| line.find(word).unwrap_or_else(|| panic!("{word}: {line}"));
+        column(second) - column(first)
+    };
+    // A column stands for ten pixels here.
+    let grid = |tracks: &str| {
+        format!("<style>:root{{--half:50%}}.g{{display:grid;grid-template-columns:{tracks}}}</style><div class=g><p>Left</p><p>Right</p><p>Next</p></div>")
+    };
+    let fixed = at(&grid("calc(320px - 5 * 8px) 1fr"), "Left", "Right");
+    assert!((27..=30).contains(&fixed), "{fixed}");
+    let least = at(&grid("min(240px, 90%) 1fr"), "Left", "Right");
+    assert!((23..=26).contains(&least), "{least}");
+    // An automatic column is as wide as its text and the fraction takes the rest.
+    let fitted = at(&grid("auto 1fr"), "Left", "Right");
+    assert!((4..=12).contains(&fitted), "{fitted}");
+    let halves = at(&grid("1.5fr repeat(1, 0.5fr)"), "Left", "Right");
+    assert!((56..=62).contains(&halves), "{halves}");
+    // Nonsense leaves the page readable.
+    for broken in [
+        "calc(1px / 0) 1fr",
+        "calc((((",
+        "min() 1fr",
+        "repeat(-1, 1fr)",
+    ] {
+        assert!(row(&grid(broken), "Left").contains("Left"), "{broken}");
+    }
+}
+#[test]
+fn runs_of_empty_rows_shrink_except_in_preformatted_text() {
+    let html = b"<div><p>One</p><div style='height:200px;margin:90px 0'></div><p><br><br><br></p><p>Two</p></div><pre>a\n\n\n\nb</pre>";
+    let text = render(html, 40).unwrap().text();
+    let gap = |from: &str, to: &str| {
+        let lines: Vec<_> = text.lines().map(str::trim).collect();
+        let find = |word: &str| lines.iter().position(|line| *line == word).unwrap();
+        find(to) - find(from)
+    };
+    assert_eq!(gap("One", "Two"), 2, "{text:?}");
+    assert_eq!(gap("a", "b"), 4, "{text:?}");
+}
+#[test]
+fn neighbours_in_a_row_never_run_together() {
+    let item = |name: &str| format!("<div><a href=/{name}>{name}</a></div>");
+    for names in [
+        &["Signin", "Signup"][..],
+        &["Signin", "Signup", "Somewhere", "Elsewhere", "Nowhere"],
+    ] {
+        let row: String = names.iter().map(|name| item(name)).collect();
+        for wrap in ["nowrap", "wrap"] {
+            let html = format!("<div style='display:flex;flex-wrap:{wrap}'>{row}</div>");
+            let text = render(html.as_bytes(), 40).unwrap().text();
+            assert!(
+                !text.contains("Signin[") && !text.contains("SigninS"),
+                "{wrap}: {text}"
+            );
+        }
+    }
+}
+#[test]
+fn labels_of_no_size_ignore_the_box_of_their_icon() {
+    let html = |size: &str| {
+        format!("<style>label{{display:flex;font-size:{size};width:45px;height:65px;position:absolute;left:0;top:-65px}}</style><input type=checkbox id=t><label for=t>Toggle All Items</label><p>Next</p>")
+    };
+    for size in ["0", "0px", "0rem"] {
+        let text = render(html(size).as_bytes(), 80).unwrap().text();
+        assert!(text.contains("Toggle All Items"), "{size}: {text}");
+    }
+    let text = render(html("16px").as_bytes(), 80).unwrap().text();
+    assert!(!text.contains("Toggle All Items"), "{text}");
+    // On a container it only removes the gaps between its children.
+    let grid = b"<div style='font-size:0;width:100px'><span style='font-size:16px'>Several words in here</span></div>";
+    assert!(!render(grid, 80)
+        .unwrap()
+        .text()
+        .contains("Several words in here"));
 }

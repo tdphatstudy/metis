@@ -128,11 +128,13 @@ impl Sheet {
     ) -> Style {
         let hidden = element.value().attr("hidden");
         let until_found = hidden.is_some_and(|value| value.eq_ignore_ascii_case("until-found"));
+        let popped = element.value().attr("data-metis-popover").is_some();
         let mut style = Style {
+            positioned_outside_flow: popped,
             // UA rules: `[popover]:not(:popover-open)` and a closed `<dialog>` are
             // display:none until an author rule or script says otherwise.
             hidden: hidden.is_some()
-                || element.value().attr("popover").is_some()
+                || element.value().attr("popover").is_some() && !popped
                 || (element.value().name() == "dialog" && element.value().attr("open").is_none()),
             color: parent.color.clone(),
             invisible: parent.invisible,
@@ -343,6 +345,13 @@ impl Sheet {
                 .is_some_and(|v| matches!(v.as_str(), "absolute" | "fixed"));
         let icons = values.get("font-family").is_some_and(|v| icon_font(v));
         let offscreen = is_offscreen(&values);
+        // Text of no size is a label for assistive technology. The box was measured for the icon
+        // that covers it, so the words would wrap one by one in there.
+        let sizeless = values.get("font-size").is_some_and(|v| {
+            v.trim_end_matches(|c: char| c.is_ascii_alphabetic() || c == '%')
+                .parse::<f32>()
+                == Ok(0.0)
+        }) && !element.children().any(|child| child.value().is_element());
         // HashMap order differs per process; some declarations (display, float, width...)
         // interact, so apply them in a fixed order or the same page lays out differently each run.
         let mut ordered: Vec<(String, String)> = values.into_iter().collect();
@@ -352,6 +361,9 @@ impl Sheet {
         // "arrow_drop_down" that a terminal would print literally.
         if icons || offscreen || faded {
             style.hidden = true;
+        }
+        if sizeless {
+            (style.width, style.max_width, style.height) = (None, None, None);
         }
         if column {
             // The direction only reorders the children of a flex container.

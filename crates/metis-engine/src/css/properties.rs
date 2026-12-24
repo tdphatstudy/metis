@@ -301,7 +301,7 @@ pub(super) fn apply_declarations(
                 };
             }
             "gap" => {
-                let values: Vec<_> = value.split_whitespace().collect();
+                let values = border_words(&value);
                 if let Some(first) = values.first() {
                     style.row_gap = spacing(first, true).unwrap_or(0);
                     style.column_gap = spacing(values.get(1).unwrap_or(first), false).unwrap_or(0);

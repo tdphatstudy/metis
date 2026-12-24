@@ -1143,8 +1143,8 @@ impl Layout {
                 // wrapper. The terminal already painted its label and controls.
                 // Discard only excess height, before positioning backgrounds,
                 // borders and links. Keep intentional short gaps and text boxes.
-                let video_space = self.video_labels != previous_videos
-                    && height.saturating_sub(used) > postprocess::BLANK_RUN_LIMIT;
+                let video_space =
+                    self.video_labels != previous_videos && height.saturating_sub(used) > 4;
                 // Pages size one-line rows and controls in pixels (a 40px
                 // file row) and flex-centre the text in them. A terminal row
                 // is already that line; padding it only doubles the list. Empty

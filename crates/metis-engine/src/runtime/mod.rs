@@ -1704,7 +1704,7 @@ mod tests {
     }
     #[test]
     fn csp_nonce_and_eval_lockdown_are_enforced_in_vm() {
-        let html=b"<p id='result'>initial</p><script>document.getElementById('result').textContent='bad';</script><script nonce='trusted'>try{(function(){}).constructor(\"document.title='escaped'\")();}catch(e){document.getElementById('result').textContent='nonce allowed and eval blocked';}</script>";
+        let html=b"<p id='result'>initial</p><script>document.getElementById('result').textContent='bad';</script><script nonce='trusted'>try{(function(){}).constructor(\"document.title='escaped'\")();}catch(e){if(!/A/.test(Function.prototype.toString.call(class A{}))||!((()=>{}) instanceof Function)||!(e instanceof EvalError))throw e;document.getElementById('result').textContent='nonce allowed and eval blocked';}</script>";
         let session = Session::new_policy(
             html,
             &Default::default(),
