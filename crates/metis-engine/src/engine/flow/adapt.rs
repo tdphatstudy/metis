@@ -100,12 +100,13 @@ fn separate(tree: &mut Tree, index: usize) -> bool {
             // Single letters are a word spelled out in boxes; anything longer is its own.
             (node.decor.action || node.decor.chars > 2)
                 && node.decor.sides.is_none()
-                && node.decor.background.is_none()
                 && node.style.padding.left == taffy::LengthPercentage::length(0.0)
                 && node.style.padding.right == taffy::LengthPercentage::length(0.0)
         };
         plain(left)
             && plain(right)
+            // Boxes of one colour read as one; different colours already tell them apart.
+            && left.decor.background == right.decor.background
             && left.layout.location.y == right.layout.location.y
             // Words that stop short of their box's edge already have room after them.
             && left.layout.location.x + drawn(tree, pair[0]) >= right.layout.location.x

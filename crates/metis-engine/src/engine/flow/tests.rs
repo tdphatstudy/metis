@@ -357,3 +357,13 @@ fn a_table_of_data_is_ruled_and_one_that_arranges_the_page_is_not() {
     );
     assert!(!layout.join("").contains('|'), "{layout:?}");
 }
+
+#[test]
+fn tabs_of_one_colour_are_kept_apart() {
+    let page = rows(
+        "<style>body{margin:0}.m{display:flex}.m div{background:white}</style>\
+         <div class=m><div><button>HTML</button></div><div><button>CSS</button></div></div>",
+        60,
+    );
+    assert_eq!(page, ["HTML CSS"]);
+}
