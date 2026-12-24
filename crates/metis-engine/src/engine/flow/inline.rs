@@ -175,6 +175,12 @@ impl Breaker<'_, '_> {
         if word.is_empty() {
             return;
         }
+        // Entries that draw nothing take no space of their own.
+        if word.parts.is_empty() && word.boxed.is_none() {
+            self.line.links.extend(&word.links);
+            self.line.anchors.extend(&word.anchors);
+            return;
+        }
         let width = word.width + word.boxed.map_or(0, |(_, width, _)| width);
         self.longest = self.longest.max(width.min(WORD_FLOOR));
         if self.used > 0 && !self.fits(width) {

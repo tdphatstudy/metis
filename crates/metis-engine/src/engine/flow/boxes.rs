@@ -125,17 +125,23 @@ fn frame(
     })
 }
 
-/// A picture at most three cells wide inside a link or button that also has words.
+/// A picture at most 32px or three cells wide inside a link or button that also has words.
 fn icon_beside_words(element: ElementRef<'_>, css: &Style) -> bool {
-    matches!(
-        css.picture.width.flatten(),
-        Some(Length::Cells(cells)) if cells <= 3
-    ) && element
-        .ancestors()
-        .filter_map(ElementRef::wrap)
-        .take(4)
-        .find(|parent| matches!(parent.value().name(), "a" | "button" | "summary"))
-        .is_some_and(|control| !crate::html_tree::text(control).trim().is_empty())
+    let small = match css.picture.width.flatten() {
+        Some(Length::Cells(cells)) => cells <= 3,
+        _ => element
+            .value()
+            .attr("width")
+            .and_then(|width| width.trim().parse::<u32>().ok())
+            .is_some_and(|width| width <= 32),
+    };
+    small
+        && element
+            .ancestors()
+            .filter_map(ElementRef::wrap)
+            .take(4)
+            .find(|parent| matches!(parent.value().name(), "a" | "button" | "summary"))
+            .is_some_and(|control| !crate::html_tree::text(control).trim().is_empty())
 }
 
 fn clean(text: &str, limit: usize) -> String {
@@ -435,6 +441,20 @@ impl<'a> Builder<'a> {
             .and_then(ElementRef::wrap)
             .is_some_and(|p| p.value().name() == "details" && p.value().attr("open").is_none());
         if css.positioned_outside_flow && tag != "summary" && closed {
+            return Ok(());
+        }
+        // A "skip to content" link waits outside the page until the keyboard reaches it.
+        if css.positioned_outside_flow
+            && !css.fixed
+            && tag == "a"
+            && el
+                .attr("href")
+                .is_some_and(|href| href.len() > 1 && href.starts_with('#'))
+            && crate::html_tree::text(element)
+                .trim_start()
+                .to_ascii_lowercase()
+                .starts_with("skip")
+        {
             return Ok(());
         }
         if tag == "br" {

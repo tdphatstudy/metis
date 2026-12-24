@@ -259,3 +259,14 @@ fn a_small_icon_beside_words_adds_none() {
     assert_eq!(page.lines, ["[1]Docs [2]Search"]);
     assert_eq!(page.images.len(), 2);
 }
+
+#[test]
+fn a_skip_link_parked_outside_the_page_is_not_drawn() {
+    let page = rows(
+        "<style>body{margin:0}.skip{position:absolute;top:-40px}</style>\
+         <a class=skip href='#main'>Skip to content</a><a href='#top'>Top</a><p id=main>Body</p>",
+        40,
+    );
+    assert!(!page.join("\n").contains("Skip"), "{page:?}");
+    assert!(page.join("\n").contains("[1]Top"), "{page:?}");
+}
