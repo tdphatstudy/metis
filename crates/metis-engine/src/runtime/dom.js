@@ -3,6 +3,7 @@
   const formControlsFactory=globalThis.__metisFormControlsFactory;delete globalThis.__metisFormControlsFactory;
   const computedStyleFactory=globalThis.__metisComputedStyleFactory;delete globalThis.__metisComputedStyleFactory;
   const styleAttributesAllowed=globalThis.__metisStyleAttributesAllowed;delete globalThis.__metisStyleAttributesAllowed;
+  const installIdb=globalThis.__metisIdb;delete globalThis.__metisIdb;
   const installStorage=globalThis.__metisStorage;delete globalThis.__metisStorage;
   const storedData=JSON.parse(globalThis.__metisStoredData);delete globalThis.__metisStoredData;
   const fetchFactory=globalThis.__metisFetchFactory;delete globalThis.__metisFetchFactory;
@@ -2116,6 +2117,7 @@
     frameWindows.set(frame,view);
     return view;
   }
+  const idb=installIdb(events,DOMException,storedData.databases);
   const storage=installStorage({Event,dispatch:events.dispatchTrusted,PrivateMap,PrivateWeakMap,domString,DOMException,initial:storedData});
   globalThis.requestAnimationFrame=scheduling.requestAnimationFrame;
   globalThis.cancelAnimationFrame=scheduling.cancelAnimationFrame;
@@ -2338,9 +2340,10 @@
       events.dispatchTrusted(node,new Event(type));
     },
     completeScriptHttp(encoded){const result=JSON.parse(encoded);if(!completeMediaProbe(result))xhr.complete(result);},
-    refreshLocal(entries,source,cleared){storage.refresh(entries,source,cleared);},
+    refreshLocal(entries,source,cleared,databases){storage.refresh(entries,source,cleared);idb.refresh(databases);},
     runStorageTask:storage.tick,
-    takeStorage(){const changes=storage.take();return changes===null?null:stringify(changes);},
+    runDatabaseTask:idb.tick,
+    takeStorage(){const changes=storage.take(idb.take());return changes===null?null:stringify(changes);},
     takeNavigation(){return stringify(sessionHistory.takeNavigation() ?? locations.takeNavigation());},
     addFrameRealm(view){spareFrames[spareFrameCount++]=view;},
     commitLocation(encoded,kind){sessionHistory.commit(JSON.parse(encoded),JSON.parse(kind));},
@@ -2398,7 +2401,7 @@
     promiseRejection:events.promiseRejection,
     emitScriptError(error,message){return events.emitError(error,message);},
     takeErrors(){return stringify(events.takeErrors());},
-    pending(){return storage.pending() || timers.size>0 || viewportObservers.pending() || mutations.pending() || locations.pending() || xhr.pending() || activeDynamicScripts.size>0 || !!nextDynamicScript() || pendingMedia.size>0 || !!activeMedia || sessionHistory.pending() || scheduling.pending() || messaging.pending();},
+    pending(){return idb.pending() || storage.pending() || timers.size>0 || viewportObservers.pending() || mutations.pending() || locations.pending() || xhr.pending() || activeDynamicScripts.size>0 || !!nextDynamicScript() || pendingMedia.size>0 || !!activeMedia || sessionHistory.pending() || scheduling.pending() || messaging.pending();},
     domVersion:()=>treeVersion+styleVersion+events.clickVersion(),
     serialize:serializeSnapshot
   };

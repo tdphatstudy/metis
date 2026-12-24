@@ -99,6 +99,11 @@ impl SiteData {
             return StoredData::default();
         };
         StoredData {
+            // The prefix cannot collide with a serialized HTTP(S) origin. This
+            // keeps IDB opaque to the broker but subject to the same profile cap.
+            databases: read(db, &format!("idb:{origin}"))
+                .remove("")
+                .unwrap_or_default(),
             local: read(db, &origin),
             session: self
                 .session
@@ -121,6 +126,17 @@ impl SiteData {
             return Ok(true);
         };
         let mut fits = true;
+        if let Some(data) = &changes.databases {
+            if data.len() > crate::protocol::STORAGE_BYTES {
+                fits = false;
+            } else {
+                let mut area = Area::new();
+                if !data.is_empty() {
+                    area.insert(String::new(), data.clone());
+                }
+                write(db, &format!("idb:{origin}"), &area)?;
+            }
+        }
         if !changes.session.is_empty() {
             let key = (tab, origin.clone());
             if !self.session.contains_key(&key) && self.session.len() >= SESSION_AREAS {
@@ -214,6 +230,7 @@ mod tests {
     fn data_stays_with_its_origin_and_session_data_with_its_tab() {
         let (db, mut data) = (database(), SiteData::default());
         let both = StorageChanges {
+            databases: None,
             local: set("k", "kept"),
             session: set("s", "tab"),
         };

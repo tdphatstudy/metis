@@ -279,14 +279,13 @@ impl Broker {
             }
             Some(
                 self.site_data
-                    .load(&self.db, self.cookies.generation(), tab, &cached.url)
-                    .local,
+                    .load(&self.db, self.cookies.generation(), tab, &cached.url),
             )
         });
         let (key, worker) = self.active.as_mut()?;
         if let Some(slot) = resume {
             let other = self.parked[slot].key;
-            let Some(local) = snapshot else {
+            let Some(snapshot) = snapshot else {
                 self.suspend();
                 return None;
             };
@@ -311,7 +310,8 @@ impl Broker {
                     keep_current,
                     source,
                     cleared,
-                    local,
+                    local: snapshot.local,
+                    databases: snapshot.databases,
                 })
                 .is_err()
             {

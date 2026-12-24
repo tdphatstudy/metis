@@ -64,6 +64,7 @@ impl Session {
         }
         for (name, phase) in [
             ("runStorageTask", "storage"),
+            ("runDatabaseTask", "database"),
             ("runMessageTask", "message"),
             ("runHistoryTask", "history"),
         ] {

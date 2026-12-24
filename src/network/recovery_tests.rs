@@ -141,6 +141,11 @@ fn a_route_expires_with_its_document_realm_address_policy_and_age() {
         .checked_sub(Duration::from_secs(21))
         .expect("monotonic clock is older than the recovery window");
     assert!(!old.current(&cached(url)));
+    let mut expanded = cached(url);
+    expanded.request.limits.mode = crate::limits::ResourceMode::Expanded;
+    assert!(old.current(&expanded));
+    old.start = Instant::now().checked_sub(Duration::from_secs(76)).unwrap();
+    assert!(!old.current(&expanded));
 }
 
 /// Answers every request with `response` and records the request lines.

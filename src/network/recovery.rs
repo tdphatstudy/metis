@@ -58,7 +58,14 @@ impl Route {
     }
 
     fn current(&self, cached: &Cached) -> bool {
-        self.start.elapsed() < Duration::from_secs(20)
+        // Expanded sites may spend over 20 seconds running their initial route.
+        // Time alone never authorizes a retry. A heap failure is still required.
+        let seconds = if cached.request.limits.mode == crate::limits::ResourceMode::Expanded {
+            75
+        } else {
+            20
+        };
+        self.start.elapsed() < Duration::from_secs(seconds)
             && self.document == cached.document
             && self.realm == cached.script_realm
             && self.committed == cached.url

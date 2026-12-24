@@ -25,6 +25,10 @@ Enter runs the selected element's ordinary action. For a plain HTTP(S) link, `L`
 
 A paused tab receives the net changes since suspension after it resumes. Each event reports the key, old and new values, the existing storage object and the last writing document URL. A clear of a nonempty store produces a null-key event before any remaining entries. The writer and sessionStorage receive no notifications. This subset coalesces repeated writes and uses a bounded queue of up to 2,049 events, processed one per background turn. It does not replay every intermediate value or run scripts in paused tabs.
 
+### IndexedDB subset
+
+The development build offers `indexedDB` with versioned upgrades, object stores with explicit or single-field keys, and transactions with `put`, `add`, `get`, `delete`, `clear`, `count` and `getAll`. Indexes, cursors, key ranges, `getAllKeys`, compound keys and auto-increment keys are not available. Keys are strings and finite numbers. Values are stored as JSON, so dates, blobs, maps and typed arrays lose their type. All databases of one origin share about 87,000 characters. The broker files them per origin under the profile's 16 MiB site-data limit, and clearing site data removes them.
+
 ## HTML and layout
 
 With an active runtime, the first direct `<summary>` of a `<details>` is a numbered action. Enter and a mouse click send a cancelable click to that summary. If allowed, the action toggles `open`. Closed sections omit the body from layout, including its numbered links, media previews and fixed bars. A missing summary or unavailable runtime leaves in-flow text readable. Metis does not generate a default summary or implement exclusive groups via `name`.

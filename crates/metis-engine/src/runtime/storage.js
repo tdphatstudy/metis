@@ -140,10 +140,10 @@
       state.data=data;
       state.chars=chars;
     },
-    take(){
+    take(databases){
       const local=storageStates.get(localStorageObject),session=storageStates.get(sessionStorageObject);
-      if(!local.cleared && !session.cleared && !local.changed.size && !session.changed.size)return null;
-      const report=createObject(null);report.local=take(localStorageObject);report.session=take(sessionStorageObject);
+      if(databases===null && !local.cleared && !session.cleared && !local.changed.size && !session.changed.size)return null;
+      const report=createObject(null);report.databases=databases;report.local=take(localStorageObject);report.session=take(sessionStorageObject);
       return report;
     },
   };

@@ -22,13 +22,14 @@ impl Session {
         local: &std::collections::BTreeMap<String, String>,
         source: Option<&str>,
         cleared: bool,
+        databases: &str,
     ) -> Result<()> {
         let encoded = serde_json::to_string(local)?;
         self.reset_deadline();
         self.context.with(|ctx| -> Result<()> {
             let bridge = self.bridge.clone().restore(&ctx)?;
             let refresh: rquickjs::Function = bridge.get("refreshLocal")?;
-            Ok(refresh.call((ctx.json_parse(encoded)?, source, cleared))?)
+            Ok(refresh.call((ctx.json_parse(encoded)?, source, cleared, databases))?)
         })
     }
     /// What scripts changed in `localStorage` and `sessionStorage` since the last call.

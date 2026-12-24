@@ -702,11 +702,14 @@ pub fn run(memory_mb: usize, mode: crate::limits::ResourceMode) -> Result<()> {
                 Command::RestoreParked {
                     slot,
                     keep_current,
+                    databases,
                     source,
                     cleared,
                     local,
                 } => {
-                    if !crate::protocol::storable(&local) {
+                    if databases.len() > crate::protocol::STORAGE_BYTES
+                        || !crate::protocol::storable(&local)
+                    {
                         bail!("Invalid local storage snapshot");
                     }
                     if slot >= parked.len() || (keep_current && document.is_none()) {
@@ -720,7 +723,7 @@ pub fn run(memory_mb: usize, mode: crate::limits::ResourceMode) -> Result<()> {
                         parked.push(doc);
                     }
                     if let Some(vm) = &restored.vm {
-                        vm.refresh_local(&local, source.as_deref(), cleared)?;
+                        vm.refresh_local(&local, source.as_deref(), cleared, &databases)?;
                     }
                     restored.set_suspended(false, now);
                     document = Some(restored);

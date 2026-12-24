@@ -44,6 +44,8 @@ pub(super) fn install<'js>(
     ctx.globals().set("__metisMediaFactory", media)?;
     let scheduling: rquickjs::Function = ctx.eval(include_str!("scheduling.js"))?;
     ctx.globals().set("__metisSchedulingFactory", scheduling)?;
+    let idb: rquickjs::Function = ctx.eval(include_str!("indexeddb.js"))?;
+    ctx.globals().set("__metisIdb", idb)?;
     let storage: rquickjs::Function = ctx.eval(include_str!("storage.js"))?;
     ctx.globals().set("__metisStorage", storage)?;
     let fetch: rquickjs::Function = ctx.eval(include_str!("fetch.js"))?;

@@ -181,15 +181,17 @@ pub const STORAGE_KEYS: usize = 1024;
 #[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StoredData {
+    #[serde(default)]
+    pub databases: String,
     pub local: BTreeMap<String, String>,
     pub session: BTreeMap<String, String>,
 }
 impl StoredData {
     pub fn is_empty(&self) -> bool {
-        self.local.is_empty() && self.session.is_empty()
+        self.databases.is_empty() && self.local.is_empty() && self.session.is_empty()
     }
     fn valid(&self) -> bool {
-        storable(&self.local) && storable(&self.session)
+        self.databases.len() <= STORAGE_BYTES && storable(&self.local) && storable(&self.session)
     }
 }
 /// Whether one area is within what the broker keeps.
@@ -238,12 +240,14 @@ impl StorageChange {
 #[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StorageChanges {
+    #[serde(default)]
+    pub databases: Option<String>,
     pub local: StorageChange,
     pub session: StorageChange,
 }
 impl StorageChanges {
     pub fn is_empty(&self) -> bool {
-        self.local.is_empty() && self.session.is_empty()
+        self.databases.is_none() && self.local.is_empty() && self.session.is_empty()
     }
 }
 
@@ -615,6 +619,8 @@ pub enum Command<R = Box<RenderRequest>, S = String> {
         #[serde(default)]
         slot: usize,
         keep_current: bool,
+        #[serde(default)]
+        databases: String,
         source: Option<String>,
         #[serde(default)]
         cleared: bool,
