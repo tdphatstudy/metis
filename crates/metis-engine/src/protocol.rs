@@ -613,6 +613,7 @@ pub enum Command<R = Box<RenderRequest>, S = String> {
     /// Resume the spare document and optionally pause the current one in its place.
     RestoreParked {
         keep_current: bool,
+        local: BTreeMap<String, String>,
     },
     ForgetParked,
     /// Static discovery while the spare slot is occupied. No active document is installed.

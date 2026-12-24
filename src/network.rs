@@ -258,14 +258,33 @@ impl Broker {
     /// prevents keeping its VM and must never deliver to the other tab.
     pub fn activate_tab(&mut self, tab: u64) {
         self.recovery = None;
+        let resume = self.parked.filter(|other| other.0 == tab);
+        let snapshot = resume.and_then(|other| {
+            let cached = self.cache.get(&other)?;
+            if !crate::csp::Policy::new(&cached.url, &cached.request.csp).keeps_origin() {
+                return None;
+            }
+            Some(
+                self.site_data
+                    .load(&self.db, self.cookies.generation(), tab, &cached.url)
+                    .local,
+            )
+        });
         let Some((key, worker)) = &mut self.active else {
             return;
         };
-        if let Some(other) = self.parked.filter(|other| other.0 == tab) {
+        if let Some(other) = resume {
+            let Some(local) = snapshot else {
+                self.suspend();
+                return;
+            };
             let keep_current = self.transfers.idle();
             self.transfers.abandon();
             if worker
-                .request(crate::protocol::Command::RestoreParked { keep_current })
+                .request(crate::protocol::Command::RestoreParked {
+                    keep_current,
+                    local,
+                })
                 .is_err()
             {
                 self.suspend();

@@ -34,6 +34,17 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         self.server.gets.append(self.path)
+        if self.path.startswith('/shared'):
+            return self.reply("""<button id=go>Check</button><p id=result></p><script>
+              const saved=localStorage, page=location.pathname;
+              sessionStorage.page=page;
+              if(page==='/shared-a') saved.value='first';
+              document.getElementById('go').onclick=()=>{
+                document.getElementById('result').textContent=sessionStorage.page+' saw '+saved.getItem('value');
+                if(page==='/shared-b') saved.value='second';
+                else saved.clear();
+              };
+            </script>""")
         if self.path == '/edit':
             return self.reply('<p>Write here</p><input placeholder="Notes"><form><input name=mail></form>'
                               '<script>document.title="Notes"</script>')
@@ -132,6 +143,21 @@ class Continuity(unittest.TestCase):
             s.send(b'\r')
             s.wait_for(f'/{path} started 1 clicks {count}')
         self.assertEqual(self.server.gets, ['/a', '/b'])
+
+    def test_storage_on_resume(self):
+        s = self.open('/shared-a')
+        s.wait_for('Check')
+        s.send(b'\x14')
+        s.wait_for('Welcome to Metis')
+        s.send((self.base + '/shared-b\r').encode())
+        for key, tab, value in [(b'', 'b', 'first'), (b'\x1b1', 'a', 'second'), (b'\x1b2', 'b', 'null')]:
+            if key:
+                s.send(key)
+            path = '/shared-' + tab
+            s.wait_loaded(self.base + path)
+            s.send(b'\r')
+            s.wait_for(path + ' saw ' + value)
+        self.assertEqual(self.server.gets, ['/shared-a', '/shared-b'])
 
     def test_two_drafts(self):
         s = self.open('/edit')

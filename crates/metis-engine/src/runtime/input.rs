@@ -17,6 +17,15 @@ impl Session {
             Ok(request)
         })
     }
+    pub fn refresh_local(&self, local: &std::collections::BTreeMap<String, String>) -> Result<()> {
+        let encoded = serde_json::to_string(local)?;
+        self.reset_deadline();
+        self.context.with(|ctx| -> Result<()> {
+            let bridge = self.bridge.clone().restore(&ctx)?;
+            let refresh: rquickjs::Function = bridge.get("refreshLocal")?;
+            Ok(refresh.call((ctx.json_parse(encoded)?,))?)
+        })
+    }
     /// What scripts changed in `localStorage` and `sessionStorage` since the last call.
     pub fn take_storage(&self) -> Result<crate::protocol::StorageChanges> {
         #[cfg(test)]

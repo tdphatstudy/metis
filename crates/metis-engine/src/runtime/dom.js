@@ -2338,6 +2338,7 @@
       events.dispatchTrusted(node,new Event(type));
     },
     completeScriptHttp(encoded){const result=JSON.parse(encoded);if(!completeMediaProbe(result))xhr.complete(result);},
+    refreshLocal(entries){storage.refresh(entries);},
     takeStorage(){const changes=storage.take();return changes===null?null:stringify(changes);},
     takeNavigation(){return stringify(sessionHistory.takeNavigation() ?? locations.takeNavigation());},
     addFrameRealm(view){spareFrames[spareFrameCount++]=view;},

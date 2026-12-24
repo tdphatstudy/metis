@@ -2,12 +2,24 @@
 
 The previous alpha's narrow acceptance tests did not establish the browsing experience the user expects. This work keeps the profile-picker → browser TUI workflow and the owned/sandboxed engine, while expanding rendering and browser features. The goal remains open until all requirements below have working behavior and direct evidence. The published alpha and its evidence remain historical snapshots.
 
+## Remaining stages for everyday terminal use
+
+| Stage | Next acceptance check |
+|---|---|
+| 1. Tabs and session state | Two small same-origin tabs now refresh localStorage on resume. Exercise three independent documents, eviction, memory pressure and storage events before extending retention. |
+| 2. Script-driven navigation | Reproduce the missing content after YouTube Enter with a local fixture. Require the watch element and successful Back through normal activation. Keep direct navigation results separate. |
+| 3. Forms and site APIs | Exercise real sign-in on a controlled site, multipart file selection with explicit consent, IndexedDB transactions and WebSocket disconnects. Preserve broker policy and sandbox isolation. |
+| 4. Terminal reading and input | Verify mixed-direction text, IME input, narrow layouts, long history and keyboard-only navigation over SSH and the serial console. |
+| 5. Files and media | Verify interruption and recovery of downloads and previews on a packaged build. Track streaming and external player handoff separately. |
+| 6. Live browsing | Repeat search, reading, find, Back, GitHub navigation and interactive apps. Record network challenges and missing content separately from successes. |
+| 7. Release | Run memory, terminal, SSH, distro, 1 GB VM, audit, packaging and hosted CI checks against the release candidate. |
+
 ## User acceptance targets
 
 | Requirement | Current development state | Completion evidence still required |
 |---|---|---|
 | Google opens and search is usable | The live search still reaches an HTTP 429 traffic challenge on the test network | Live page, usable form/search, readable multilingual results |
-| YouTube opens with meaningful rendered content | Expanded displays results. A numbered link followed by `O` reaches a watch page and video element in a new tab. Enter changes the URL but the video element is missing | Verify the in-page transition with `tests/live_pages.py youtube-enter` and test playback separately |
+| YouTube opens with meaningful rendered content | Expanded displays results. A numbered link followed by `L` reached a watch element and returned with Back on retry. A numbered link followed by `O` reaches a watch page and video element in a new tab. Enter changes the URL but the video element is missing | Verify the in-page transition with `tests/live_pages.py youtube-enter` and test playback separately |
 | HTML/CSS layout and available colors | Responsive grid/flex columns, width-based media queries, inherited variables, gaps/canvas/colors, padded backgrounds and bounded block borders | Broader real-site layouts, inline borders, outlines/decoration, wider media features and visual inspection |
 | JavaScript works visibly | The eight TodoMVC workflows pass in Expanded, including Angular. Same-document Back and Forward survive redirects. Fetch and XHR support binary POSTs and bounded responses | General browser APIs needed by the live target sites; no silent no-op shims that pretend compatibility |
 | Multilingual Unicode | UTF-8 layout, legacy HTTP charsets, grapheme backspace and bounded bracketed paste in address/form/profile editors; wide address edit tail | RTL/bidi/shaping and terminal/IME/font behavior still require broader implementation and evidence |

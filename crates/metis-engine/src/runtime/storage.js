@@ -88,6 +88,20 @@
     return report;
   }
   return {
+    // Preserve references held by the page. A broker refresh is never a page write.
+    refresh(entries){
+      const state=storageStates.get(localStorageObject);
+      if(state.cleared || state.changed.size)throw new Error('Pending storage changes');
+      const names=objectKeys(entries),data=PrivateMap();
+      let chars=0;
+      for(let i=0;i<names.length;i++){
+        const name=names[i],value=entries[name];
+        data.set(name,value);
+        chars+=name.length+value.length;
+      }
+      state.data=data;
+      state.chars=chars;
+    },
     take(){
       const local=storageStates.get(localStorageObject),session=storageStates.get(sessionStorageObject);
       if(!local.cleared && !session.cleared && !local.changed.size && !session.changed.size)return null;

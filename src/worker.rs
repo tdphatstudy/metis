@@ -694,7 +694,13 @@ pub fn run(memory_mb: usize, mode: crate::limits::ResourceMode) -> Result<()> {
                     parked = document.take();
                     Ok((None, false))
                 }
-                Command::RestoreParked { keep_current } => {
+                Command::RestoreParked {
+                    keep_current,
+                    local,
+                } => {
+                    if !crate::protocol::storable(&local) {
+                        bail!("Invalid local storage snapshot");
+                    }
                     let mut restored = parked.take().context("No parked document")?;
                     let now = Instant::now();
                     if keep_current {
@@ -702,6 +708,9 @@ pub fn run(memory_mb: usize, mode: crate::limits::ResourceMode) -> Result<()> {
                         if let Some(doc) = &mut parked {
                             doc.set_suspended(true, now);
                         }
+                    }
+                    if let Some(vm) = &restored.vm {
+                        vm.refresh_local(&local)?;
                     }
                     restored.set_suspended(false, now);
                     document = Some(restored);
