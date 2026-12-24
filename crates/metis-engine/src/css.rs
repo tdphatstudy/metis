@@ -659,6 +659,8 @@ pub struct Sheet {
     /// Rules for `::before` and `::after`, with the pseudo-element taken off their selectors.
     generated: [Option<Box<Sheet>>; 2],
     viewport: crate::Viewport,
+    /// Custom-property tables already computed for this document.
+    variables: crate::css_variables::Memo,
 }
 impl Default for Sheet {
     fn default() -> Self {
@@ -699,6 +701,7 @@ impl Sheet {
             index: RuleIndex::default(),
             generated: [None, None],
             viewport: viewport.into(),
+            variables: Default::default(),
         }
     }
     pub(crate) fn is_empty(&self) -> bool {

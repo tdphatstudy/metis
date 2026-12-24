@@ -1,5 +1,38 @@
 use super::*;
 
+/// Where a declaration stands in the cascade; the greatest wins.
+type Rank = (bool, u8, u8, u32, usize, usize);
+/// The winning declaration of each property an element has one for.
+type Cascaded<'a> = HashMap<&'a str, (Rank, &'a Value)>;
+
+fn apply<'a>(
+    values: &mut Cascaded<'a>,
+    declarations: &'a [(String, Value, bool)],
+    specificity: u32,
+    order: usize,
+    layered: bool,
+    context: u8,
+) {
+    for (index, (name, value, important)) in declarations.iter().enumerate() {
+        // Normal declarations: unlayered beats layered. !important reverses it.
+        let layer_rank = u8::from(layered == *important);
+        let rank = (
+            *important,
+            if *important { 2 - context } else { context },
+            layer_rank,
+            specificity,
+            order,
+            index,
+        );
+        if values
+            .get(name.as_str())
+            .is_none_or(|(old, _)| rank >= *old)
+        {
+            values.insert(name, (rank, value));
+        }
+    }
+}
+
 impl Sheet {
     #[cfg(test)]
     pub fn style(&self, element: ElementRef<'_>, parent: &Style) -> Style {
@@ -185,33 +218,25 @@ impl Sheet {
             },
             ..Style::default()
         };
-        let mut values = HashMap::<String, ((bool, u8, u8, u32, usize, usize), Value)>::new();
-        let mut apply = |declarations: &[(String, Value, bool)],
-                         specificity: u32,
-                         order: usize,
-                         layered: bool,
-                         context: u8| {
-            for (index, (name, value, important)) in declarations.iter().enumerate() {
-                // Normal declarations: unlayered beats layered. !important reverses it.
-                let layer_rank = u8::from(layered == *important);
-                let rank = (
-                    *important,
-                    if *important { 2 - context } else { context },
-                    layer_rank,
-                    specificity,
-                    order,
-                    index,
-                );
-                if values.get(name).is_none_or(|(old, _)| rank >= *old) {
-                    values.insert(name.clone(), (rank, value.clone()));
-                }
-            }
-        };
+        let inline = element
+            .value()
+            .attr("style")
+            .filter(|_| inline_allowed)
+            .map(declarations);
+        // Borrowed from the rules: a page applies hundreds of thousands of declarations.
+        let mut values = Cascaded::new();
         if !self.rules.is_empty() {
             for order in self.candidates(element) {
                 let rule = &self.rules[order];
                 if !rule.declarations.is_empty() && rule.selector.matches(&element) {
-                    apply(&rule.declarations, rule.specificity, order, rule.layered, 1);
+                    apply(
+                        &mut values,
+                        &rule.declarations,
+                        rule.specificity,
+                        order,
+                        rule.layered,
+                        1,
+                    );
                 }
             }
         }
@@ -220,6 +245,7 @@ impl Sheet {
                 let rule = &sheet.rules[*index];
                 if let Some(rank) = boundary.rank(&rule.selector, element, context) {
                     apply(
+                        &mut values,
                         &rule.declarations,
                         rule.specificity,
                         *index,
@@ -229,8 +255,8 @@ impl Sheet {
                 }
             }
         }
-        if let Some(inline) = element.value().attr("style").filter(|_| inline_allowed) {
-            apply(&declarations(inline), 1 << 24, self.rules.len(), false, 1);
+        if let Some(inline) = &inline {
+            apply(&mut values, inline, 1 << 24, self.rules.len(), false, 1);
         }
         // Most elements on a long article have no matching declarations.
         // Inheritance and HTML presentation hints still apply to these nodes.
@@ -238,20 +264,23 @@ impl Sheet {
             style.variables = parent.variables.clone();
             return Self::finish_style(element, style, false);
         }
-        let own = values
+        let mut own: Vec<(&str, &str)> = values
             .iter()
             .filter(|(name, _)| name.starts_with("--"))
-            .map(|(name, (_, value))| (name.clone(), value.raw().to_owned()))
-            .collect::<std::collections::BTreeMap<_, _>>();
+            .map(|(name, (_, value))| (*name, value.raw()))
+            .collect();
+        own.sort_unstable();
         style.variables = if own.is_empty() {
             parent.variables.clone()
         } else {
-            std::sync::Arc::new(crate::css_variables::compute(&parent.variables, &own))
+            self.variables.compute(&parent.variables, &own)
         };
         let values = values
             .into_iter()
             .filter(|(name, _)| !name.starts_with("--"))
-            .filter_map(|(name, (_, value))| Some((name, value.compute(&style.variables)?)))
+            .filter_map(|(name, (_, value))| {
+                Some((name.to_owned(), value.compute(&style.variables)?))
+            })
             .collect::<HashMap<_, _>>();
         // The "visually hidden" idiom (absolute, 1px by 1px, clipped) keeps text for
         // screen readers. Cells cannot clip, so a 1px width would stack the label one

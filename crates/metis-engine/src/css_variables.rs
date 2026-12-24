@@ -1,6 +1,11 @@
 //! Bounded custom-property computation. Inherited values are already substituted.
 use cssparser::{ParseError, Parser, ToCss, Token};
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    cell::{Cell, RefCell},
+    collections::{hash_map::DefaultHasher, BTreeMap, BTreeSet, HashMap},
+    hash::{Hash, Hasher},
+    sync::Arc,
+};
 pub type Computed = BTreeMap<String, Option<String>>;
 const MAX_PROPERTIES: usize = 1024;
 const MAX_VALUE: usize = 4096;
@@ -204,6 +209,71 @@ pub fn compute(inherited: &Computed, own: &BTreeMap<String, String>) -> Computed
     }
     result
 }
+/// Tables kept for reuse.
+const MAX_MEMO: usize = 2048;
+
+/// A parent table, the declarations applied to it, and what came out.
+#[derive(Clone)]
+struct Entry {
+    inherited: Arc<Computed>,
+    own: Vec<(String, String)>,
+    result: Arc<Computed>,
+}
+
+/// Utility stylesheets declare the same few dozen variables on every element, so most
+/// elements compute a table that another one already has.
+#[derive(Clone, Default)]
+pub(crate) struct Memo(RefCell<HashMap<u64, Vec<Entry>>>, Cell<usize>);
+
+impl Memo {
+    /// What `compute` gives for `own` over `inherited`. `own` is sorted by name.
+    pub(crate) fn compute(&self, inherited: &Arc<Computed>, own: &[(&str, &str)]) -> Arc<Computed> {
+        let mut hasher = DefaultHasher::new();
+        (Arc::as_ptr(inherited) as usize, own).hash(&mut hasher);
+        let key = hasher.finish();
+        // The entry holds its parent table, so an address cannot be reused while it is here.
+        let found = self.0.borrow().get(&key).and_then(|entries| {
+            entries
+                .iter()
+                .find(|entry| {
+                    Arc::ptr_eq(&entry.inherited, inherited)
+                        && entry
+                            .own
+                            .iter()
+                            .map(|(name, value)| (name.as_str(), value.as_str()))
+                            .eq(own.iter().copied())
+                })
+                .map(|entry| entry.result.clone())
+        });
+        if let Some(result) = found {
+            return result;
+        }
+        let own: Vec<(String, String)> = own
+            .iter()
+            .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+            .collect();
+        let computed = compute(inherited, &own.iter().cloned().collect());
+        let result = if computed == **inherited {
+            inherited.clone()
+        } else {
+            Arc::new(computed)
+        };
+        if self.1.get() < MAX_MEMO {
+            self.1.set(self.1.get() + 1);
+            self.0.borrow_mut().entry(key).or_default().push(Entry {
+                inherited: inherited.clone(),
+                own,
+                result: result.clone(),
+            });
+        }
+        result
+    }
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.1.get()
+    }
+}
+
 pub fn valid(value: &str) -> bool {
     dependencies(value).is_ok()
 }
@@ -274,6 +344,38 @@ mod tests {
             resolve("'var(--missing)'", &vars).unwrap(),
             "\"var(--missing)\""
         );
+    }
+    #[test]
+    fn elements_that_compute_the_same_share_one_table() {
+        let memo = Memo::default();
+        let root = memo.compute(
+            &Default::default(),
+            &[("--gap", "2px"), ("--ink", "red"), ("--line", "var(--ink)")],
+        );
+        let reset: &[(&str, &str)] = &[("--x", "0"), ("--y", " ")];
+        let child = memo.compute(&root, reset);
+        assert!(!Arc::ptr_eq(&root, &child));
+        assert_eq!(
+            *child,
+            compute(&root, &values(&[("--x", "0"), ("--y", " ")]))
+        );
+        // A sibling gets the same table, and a child that repeats it keeps its parent's.
+        assert!(Arc::ptr_eq(&child, &memo.compute(&root, reset)));
+        assert!(Arc::ptr_eq(&child, &memo.compute(&child, reset)));
+        // The same declarations under another parent are another table.
+        let other = memo.compute(&Default::default(), &[("--ink", "blue")]);
+        let under_other = memo.compute(&other, reset);
+        assert!(resolve("var(--ink)", &under_other)
+            .unwrap()
+            .contains("blue"));
+        assert!(resolve("var(--line)", &child).unwrap().contains("red"));
+        // Past its bound the memo still computes, without keeping anything.
+        for step in 0..MAX_MEMO + 8 {
+            let value = step.to_string();
+            let table = memo.compute(&root, &[("--n", value.as_str())]);
+            assert!(resolve("var(--n)", &table).unwrap().contains(&value));
+        }
+        assert_eq!(memo.len(), MAX_MEMO);
     }
     #[test]
     fn expansion_bombs_and_property_counts_are_bounded() {
