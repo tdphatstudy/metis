@@ -210,7 +210,7 @@ Tối đa 2 luồng viết code cùng lúc, mỗi luồng một git worktree. Kh
 - Chạy `--trace` 3 lần cho uctalent, vnexpress, dantri, Hacker News, thegioididong, nytimes; lấy trung vị; lập bảng "bước nào tốn nhất".
 - Sửa 3 bước tốn nhất, mỗi bước một commit có số trước/sau. Chỗ cần xem trước: HTML bị phân tích lại nhiều lần (discover, preview, run), tick lặp khi trang đã yên, `style_unfiltered` tính lại cho nút giống nhau.
 
-**[ ] 1.3 Thông báo lỗi đúng nguyên nhân**
+**[x] 1.3 Thông báo lỗi đúng nguyên nhân**
 - Hàm `diagnose(status, headers, page, console)` ở broker trả về một trong: bị chặn bot (403/503 kèm `cf-mitigated`, hoặc trang kiểm tra), mạng không tới được (DNS, hết giờ), cần đăng nhập, script lỗi (kèm lỗi đầu tiên), hết ngân sách (gợi ý phím `E`).
 - Dùng chung cho TUI và `--dump`. *Test:* mỗi loại một fixture, và một trang 403 bình thường không bị gọi nhầm là chặn bot.
 

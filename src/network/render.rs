@@ -63,6 +63,7 @@ impl Broker {
             headers,
             final_url,
             status,
+            mitigated,
             challenge,
             method,
             redirected,
@@ -71,6 +72,7 @@ impl Broker {
             response_start_ms,
             response_end_ms,
         } = *text;
+        let wall = super::diagnose::challenged(status.as_u16(), mitigated, &html);
         let elapsed_ms = || navigation_start.elapsed().as_millis().min(120_000) as u32;
         crate::trace::line(|| {
             format!(
@@ -176,7 +178,7 @@ impl Broker {
         let allowed_origin = final_url.origin();
         let start = std::time::Instant::now();
         let mut total = 0;
-        let mut warnings = Vec::new();
+        let mut warnings: Vec<String> = wall.into_iter().collect();
         if status.is_client_error() || status.is_server_error() {
             warnings.push(format!("HTTP {}", status.as_u16()));
         }

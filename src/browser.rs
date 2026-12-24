@@ -70,6 +70,9 @@ impl Widget for NativeNotice<'_> {
     }
 }
 fn empty_page_notice(page: &Page) -> String {
+    if let Some(why) = crate::network::diagnose::reason(page) {
+        return format!("No visible page content.\nWhy: {why}.\nF8 shows page/script diagnostics · r reloads · Ctrl+L opens another address.");
+    }
     let cause = page
         .warnings
         .iter()

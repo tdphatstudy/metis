@@ -42,8 +42,9 @@ pub(super) struct Transfers {
     abandoned: Arc<AtomicBool>,
     /// One more reference per live transfer thread.
     threads: Arc<()>,
-    sender: mpsc::Sender<(Realm, ScriptHttpResult)>,
-    finished: mpsc::Receiver<(Realm, ScriptHttpResult)>,
+    /// Each answer with whether its script was refused for where it came from.
+    sender: mpsc::Sender<(Realm, ScriptHttpResult, bool)>,
+    finished: mpsc::Receiver<(Realm, ScriptHttpResult, bool)>,
     /// Dropped with the transfers, except that a paused page is told when it resumes.
     pub(super) sockets: super::sockets::Sockets,
 }
@@ -113,6 +114,15 @@ struct Job {
     embedding: bool,
     allowance: Allowance,
     abandoned: Arc<AtomicBool>,
+}
+
+const EMBEDDING_REFUSED: &str = "Script response did not grant cross-origin embedding";
+
+/// Why a script request failed, when the reader should hear about it.
+fn refused_embedding(result: &Result<ScriptHttpResult>) -> bool {
+    result
+        .as_ref()
+        .is_err_and(|error| error.chain().any(|c| c.to_string() == EMBEDDING_REFUSED))
 }
 
 fn failed(id: u32, error: &anyhow::Error) -> ScriptHttpResult {
@@ -195,15 +205,16 @@ impl Broker {
                                 }
                             });
                         }
+                        let refused = refused_embedding(&result);
                         let result = result.unwrap_or_else(|error| failed(id, &error));
-                        let _ = sender.send((realm, result));
+                        let _ = sender.send((realm, result, refused));
                         drop(thread);
                     })
                     .context("Cannot start a script HTTP transfer")
             });
             if let Err(error) = started {
                 crate::trace::line(|| format!("request {id} refused: {error:#}"));
-                let _ = sender.send((realm, failed(id, &error)));
+                let _ = sender.send((realm, failed(id, &error), false));
             }
         }
     }
@@ -221,13 +232,20 @@ impl Broker {
             && !reply.page.as_ref().is_some_and(|page| page.focus.is_some())
         {
             let remaining = until.saturating_duration_since(Instant::now());
-            let Ok((realm, result)) = self.transfers.finished.recv_timeout(remaining) else {
+            let Ok((realm, result, refused)) = self.transfers.finished.recv_timeout(remaining)
+            else {
                 break;
             };
             if realm != self.transfers.realm || realm != self.realm() {
                 continue;
             }
             self.transfers.running -= 1;
+            if let Some(cached) = self.cache.get_mut(&self.key).filter(|_| refused) {
+                let warning = super::diagnose::SCRIPT_REFUSED;
+                if cached.warnings.len() < 100 && !cached.warnings.iter().any(|w| w == warning) {
+                    cached.warnings.push(warning.into());
+                }
+            }
             let completed = self
                 .worker_command(crate::protocol::Command::CompleteScriptHttp { result, width })?;
             self.start_script_http(completed.script_http);
@@ -445,7 +463,7 @@ impl Job {
             if !policy.next().is_some_and(|value| value == "cross-origin")
                 || policy.next().is_some()
             {
-                bail!("Script response did not grant cross-origin embedding");
+                bail!(EMBEDDING_REFUSED);
             }
         }
         let status = response.status();

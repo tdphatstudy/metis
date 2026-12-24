@@ -1,0 +1,92 @@
+"""A page with nothing to read says why, in the terminal and in --dump."""
+import os
+import subprocess
+import tempfile
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from startup import BINARY, Session
+
+WALL = '<title>Wait</title><script src="/cdn-cgi/challenge-platform/check.js"></script>'
+
+
+def site(other_port):
+    """Pages by path: status, headers, body."""
+    refused = ('<title>App</title><script>const s = document.createElement("script");'
+               f's.src = "http://127.0.0.1:{other_port}/app.js"; document.body.append(s);</script>')
+    return {
+        '/forbidden': (403, {}, ''),
+        '/wall': (403, {}, WALL),
+        '/mitigated': (403, {'cf-mitigated': 'challenge'}, '<p>Checking your browser before you go on</p>'),
+        '/missing': (404, {}, ''),
+        '/broken': (200, {}, '<title>Broken</title><script>start_the_app()</script>'),
+        '/refused': (200, {}, refused),
+        '/ordinary': (403, {}, '<h1>Forbidden</h1><p>Members only</p>'),
+    }
+
+
+class Handler(BaseHTTPRequestHandler):
+    pages = {}
+
+    def do_GET(self):
+        status, headers, body = self.pages.get(self.path, (200, {}, ''))
+        data = body.encode()
+        kind = 'text/javascript' if self.path.endswith('.js') else 'text/html'
+        if self.path == '/app.js':
+            data = b'document.body.textContent = "the app ran"'
+        self.send_response(status)
+        self.send_header('Content-Type', kind)
+        self.send_header('Content-Length', str(len(data)))
+        for name, value in headers.items():
+            self.send_header(name, value)
+        self.end_headers()
+        self.wfile.write(data)
+
+    def log_message(self, *_):
+        pass
+
+
+def dump(url, home):
+    environment = {**os.environ, 'XDG_DATA_HOME': home, 'XDG_CONFIG_HOME': home}
+    return subprocess.run([BINARY, '--dump', url], capture_output=True, text=True,
+                          timeout=60, env=environment)
+
+
+with tempfile.TemporaryDirectory(prefix='metis-why-') as data, \
+        ThreadingHTTPServer(('127.0.0.1', 0), Handler) as server, \
+        ThreadingHTTPServer(('127.0.0.1', 0), Handler) as other:
+    for each in (server, other):
+        threading.Thread(target=each.serve_forever, daemon=True).start()
+    Handler.pages = site(other.server_port)
+    base = f'http://127.0.0.1:{server.server_port}'
+    try:
+        for path, expected in [
+            ('/forbidden', 'the server refused the request (HTTP 403)'),
+            ('/wall', 'only a regular browser passes (HTTP 403)'),
+            ('/missing', 'no such page (HTTP 404)'),
+            ('/broken', 'a script of the page failed'),
+            ('/refused', "the site's scripts were refused"),
+        ]:
+            result = dump(base + path, data)
+            assert result.returncode != 0 and expected in result.stderr, (path, result.stderr)
+        # A refusal with something to read is shown, and is not called a check.
+        result = dump(base + '/ordinary', data)
+        assert result.returncode == 0 and 'Members only' in result.stdout, result
+        assert 'regular browser' not in result.stderr
+        # A name that does not resolve is said in words.
+        result = dump('http://no-such-host.invalid/', data)
+        assert 'could not be looked up' in result.stderr, result.stderr
+
+        session = Session(data, extra_args=['--profile', 'why', base + '/wall'])
+        try:
+            session.wait_for('only a regular browser passes')
+            session.send(b'\x0c' + (base + '/mitigated').encode() + b'\r')
+            session.wait_for('Checking your browser before you go on')
+            session.wait_for('Why: the site asks for a check')
+            session.send(b'q')
+            assert session.wait_exit() == 0
+        finally:
+            session.close()
+    finally:
+        server.shutdown()
+        other.shutdown()
+print('PASS: refusals, checks, missing pages, script failures and refused scripts each say why')

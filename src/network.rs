@@ -1,4 +1,5 @@
 //! Network broker: workers never receive sockets or cookie/database access.
+pub(crate) mod diagnose;
 mod document;
 pub(crate) mod upload;
 pub use document::{Document, Load};

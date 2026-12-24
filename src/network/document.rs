@@ -39,6 +39,8 @@ pub struct Text {
     pub(super) headers: Vec<String>,
     pub(super) final_url: Url,
     pub(super) status: reqwest::StatusCode,
+    /// A service in front of the site says it answered in the site's place.
+    pub(super) mitigated: bool,
     pub(super) challenge: Option<super::auth::Challenge>,
     pub(super) method: reqwest::Method,
     pub(super) redirected: bool,
@@ -214,6 +216,9 @@ impl Transfer {
         } = self.exchange.send()?;
         let response_start_ms = elapsed_ms();
         let status = response.status();
+        let mitigated = ["cf-mitigated", "x-amzn-waf-action"]
+            .iter()
+            .any(|name| response.headers().contains_key(*name));
         let mut challenge = self.logins.challenge(&response);
         if response
             .headers()
@@ -297,6 +302,7 @@ impl Transfer {
             headers,
             final_url,
             status,
+            mitigated,
             challenge,
             method,
             redirected,

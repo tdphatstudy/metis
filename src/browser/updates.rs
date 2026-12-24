@@ -289,6 +289,10 @@ impl<'a> App<'a> {
                                     .find(|warning| warning.starts_with("Navigation blocked:"))
                                 {
                                     warning.clone()
+                                } else if let Some(why) =
+                                    page.warnings.iter().find(|w| w.starts_with("Why: "))
+                                {
+                                    format!("{why} · F8 details")
                                 } else if let Some(status) = r.document_error {
                                     format!("HTTP {status} · F8 details")
                                 } else if view::player_refused(&page.lines) {

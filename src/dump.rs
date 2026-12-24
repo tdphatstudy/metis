@@ -82,7 +82,13 @@ pub fn run(address: &str, width: usize, mode: Option<ResourceMode>) -> Result<()
     broker.select((1, 1));
     let outcome = match broker.begin_load(&url, width, 24, None, None, None)? {
         network::Load::Fetch(transfer) => {
-            broker.finish_load(transfer.run(None), width, 24, true)?
+            let answer = transfer.run(None).map_err(|error| {
+                match network::diagnose::explain(&format!("{error:#}")) {
+                    Some(plain) => error.context(plain),
+                    None => error,
+                }
+            });
+            broker.finish_load(answer, width, 24, true)?
         }
         network::Load::Fragment(page) => network::Outcome::Page(page),
     };
@@ -94,7 +100,12 @@ pub fn run(address: &str, width: usize, mode: Option<ResourceMode>) -> Result<()
         report(&page);
     }
     if page.lines.iter().all(|line| line.trim().is_empty()) {
-        bail!("The page has no readable content; it may need web features Metis does not run");
+        match network::diagnose::reason(&page) {
+            Some(why) => bail!("The page has no readable content: {why}"),
+            None => bail!(
+                "The page has no readable content; it may need web features Metis does not run"
+            ),
+        }
     }
     let base = if page.base_url.is_empty() {
         &page.url

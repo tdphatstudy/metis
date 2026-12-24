@@ -228,34 +228,7 @@ pub(super) fn tab_at(strip: &Strip, column: usize) -> Option<usize> {
 /// A plain sentence for a failed connection, or `None` when the error is not one the reader can act
 /// on (the raw text is then shown unchanged). Only the HTTP client's own "error sending request"
 /// wrapper is translated, so messages that the browser itself wrote are never rewritten.
-pub(super) fn explain(error: &str) -> Option<&'static str> {
-    if !error.starts_with("error sending request") {
-        return None;
-    }
-    let error = error.to_lowercase();
-    Some(
-        if error.contains("dns error")
-            || error.contains("failed to lookup")
-            || error.contains("name resolution")
-        {
-            "The server name could not be looked up. Check the address for typos."
-        } else if error.contains("refused") {
-            "The server refused the connection."
-        } else if error.contains("certificate")
-            || error.contains("tls")
-            || error.contains("ssl")
-            || error.contains("handshake")
-        {
-            "A secure connection could not be set up."
-        } else if error.contains("timed out") || error.contains("timeout") {
-            "The server took too long to answer."
-        } else if error.contains("connect") || error.contains("unreachable") {
-            "Could not connect to the server."
-        } else {
-            return None;
-        },
-    )
-}
+pub(super) use crate::network::diagnose::explain;
 /// The page shown in place of a document that failed to load.
 pub(super) fn load_failure(error: &str) -> String {
     match explain(error) {
