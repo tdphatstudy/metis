@@ -74,6 +74,25 @@ The metrics catch symptoms, not whether text sits in the right place. This is su
 
 The following checks cover development builds. The alpha requirements above retain their original status.
 
+### 2026-12-25
+
+Review of `c19985c` on x86_64 WSL2. The cached 41-site corpus passed at `4e5a589` in both modes. With the same inputs and baseline, `tests/render_quality.py run` and `run --js` both flagged the same five sites on the new build.
+
+| Priority | Observed behavior | Next acceptance check |
+|---|---|---|
+| P0 | A loopback form returned a confirmation from `POST /saved`. A timer from a 300 KB external script exceeded its deadline. The TUI then sent `GET /saved` and replaced the confirmation. With `auto_expand = false` the confirmation stayed. | Preserve the final HTTP method from `Exchange::send` through the broker. In [the TUI retry path](../src/browser/updates.rs#L199-L210), keep POST results on screen when a page outgrows its budget. Check the request log for a direct POST, a 307 and a 303. Never resend a form automatically. |
+| P1 | With a fresh profile and `--resource-mode standard`, Metis requested a script over 2 MB twice and executed it. The Standard case in `tests/capacity.py` explicitly disables automatic expansion. | Test the flag with an untouched profile, show the effective per-site mode and give an explicit Standard choice precedence over automatic expansion. Check available memory inside a constrained cgroup. |
+| P1 | A loopback gallery of 16 padded PNGs of 3 MiB each served 11 full responses (33 MiB). The broker [checks the 32 MiB limit before the read and charges bytes afterwards](../src/network/pictures.rs#L139-L171). Switching picture jobs between tabs also resets the counter. | Reserve bytes across concurrent reads per document, bound the job queue and cancel stale work. Verify the cap with parallel transfers, unknown lengths and tab switches. Measure both the document and picture workers. |
+| P1 | At 120×24, Y Combinator, Bootstrap, Stripe, GitLab and DEV regressed. Without external scripts, Stripe's blank rows rose from 28% to 45%. Y Combinator fell from 1,499 to 1,117 words and DEV from 1,843 to 1,635 compared with `4e5a589`. | Compare the actual content and link targets, including narrow terminals. Keep the existing baseline until the differences are understood. |
+
+The first three observations used temporary local PTY fixtures. The POST and Standard cases reproduced on both debug and optimized builds. Permanent regression tests are still needed.
+
+- The optimized development binary passed `tests/console_vm.py` on a 1,024 MiB Debian guest with kernel 6.1.0-54-cloud-amd64 and serial console ttyS0. Five tabs and 25 navigations peaked at 53,920 KiB total RSS with one worker and a clean exit. Packaging and the full distro matrix remain separate release checks.
+- The five-tab workload in `tests/memory.py` peaked at 82,852 KiB total RSS in debug and 51,296 KiB in the optimized build over 25 navigations with one worker. The separate debug gallery reached 137,880 KiB with two workers. The five-tab fixture contains no pictures.
+- Formatting, Clippy and 736 Rust tests passed. The ignored codec test and `tests/videos.py` passed with the cached Debian FFmpeg runtime. The host lacked FFmpeg and the video test failed without that runtime. Startup, browsing, security, pictures, terminal modes, real tmux and authenticated loopback SSH passed on the debug build.
+- Live search through DuckDuckGo to Wikipedia, find and Back passed, as did the GitHub repository → directory → source → find workflow. Google redirected to a traffic challenge. YouTube search returned a numbered result in Expanded. Watch navigation, playback and live sign-in remain unverified on this build.
+- Expanded TodoMVC passed 6 of 8 workflows. In Svelte and Backbone, filter links separated `1 item` from `left` in reading order. A diagnostic run accepting the intervening controls completed the remaining actions on both sites. The original checks still fail.
+
 ### 2026-12-24
 
 - Development multipart POST. `tests/uploads.py` checks the native review prompt, cancellation, refusal of a symlink and cross-origin destination, hidden form fields, basename privacy and the exact confirmed bytes after the source file changes. Multi-file selection, script file access and live-service uploads remain open.
