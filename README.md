@@ -58,6 +58,8 @@ cargo run --locked -- --resource-mode expanded
 
 This still opens the profile picker and browser TUI. The flag applies only to this session. To save a preset, open Settings (`s`), select Resource preset, press Enter and reopen the profile.
 
+With the default profile settings, Metis can give a site the Expanded budget when a GET page's resources exceed Standard and the system and its cgroup have enough memory. It can retry resource discovery before page scripts start. Later script failures can mark a GET site for Expanded on its next visit. F8 shows the current document's budget. Use `--resource-mode standard` to keep that session on Standard, or turn off Larger budget when needed in Settings to keep automatic expansion off for the profile.
+
 | Default budget | Standard | Expanded |
 |---|---:|---:|
 | HTML / shared scripts and CSS | 2 MB / 2 MB | 4 MB / 24 MB |

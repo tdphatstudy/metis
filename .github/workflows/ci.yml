@@ -53,6 +53,7 @@ jobs:
           python3 tests/sso.py
           python3 tests/websocket.py
           python3 tests/downloads.py
+          python3 tests/pictures.py
           python3 tests/images.py
           python3 tests/graphics.py
           python3 tests/videos.py

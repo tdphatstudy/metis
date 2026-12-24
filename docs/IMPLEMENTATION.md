@@ -76,6 +76,16 @@ The following checks cover development builds. The alpha requirements above reta
 
 ### 2026-12-25
 
+Development fixes following the review:
+
+- The broker keeps the final HTTP method after redirects. Automatic capacity retries can reuse an unopened GET response before page scripts run. A later script budget failure can mark a GET site for the next visit. The browser preserves the page already shown. `tests/continuity.py` checks request logs and the visible confirmation for direct POST, 307 and 303 when a script timer hits its deadline. Session restore protections for POST responses remain open.
+- An explicit Standard session and custom resource limits take precedence over per-site expansion. Automatic expansion checks host memory and cgroup v2 ancestors. It stays disabled when a v1 memory controller is detected and available memory cannot be established. The address bar and F8 report the effective document budget. `tests/notices.py` and the broker unit test cover this policy. A real constrained cgroup run remains open.
+- Inline images use a bounded queue, reserve bytes before concurrent reads and retain the charge across tab activation and same-document fragment navigation. Switching away signals cancellation. The foreground uses a shared 24 MiB allowance for retained RGBA samples. `tests/pictures.py` checks concurrent image delivery, policies and terminal output. The Rust test checks the document budget across tab switches and fragment navigation.
+- Intrinsic width includes a leading breakable space after inline markup. The new engine fixture checks `<strong>1</strong> item left` beside a link. The existing live workflow reported 8 of 8 TodoMVC examples passing. The 41-site corpus and release artifact still require passing evidence.
+- Hosted CI now includes the inline-picture PTY check. The shared release test manifest adds pictures, session restore, continuity, recovery, SSO, WebSocket, IndexedDB and uploads. Distro and package acceptance for this change remain open.
+
+The original review below describes `c19985c`.
+
 Review of `c19985c` on x86_64 WSL2. The cached 41-site corpus passed at `4e5a589` in both modes. With the same inputs and baseline, `tests/render_quality.py run` and `run --js` both flagged the same five sites on the new build.
 
 | Priority | Observed behavior | Next acceptance check |
