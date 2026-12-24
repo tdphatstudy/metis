@@ -140,6 +140,34 @@ fn run_cells(run: &[Item]) -> usize {
 }
 
 /// Padding keeps two buttons apart on a screen. In running text it does not separate words.
+/// A second showing of a neighbour, hidden from readers: what a looping carousel or a
+/// scrolling strip of notices adds so that it never runs out.
+fn copies_a_sibling(element: ElementRef<'_>) -> bool {
+    let words = |element: ElementRef<'_>| {
+        let mut words = String::new();
+        for part in element.text().flat_map(str::split_whitespace) {
+            words.push_str(part);
+            if words.len() > 512 {
+                break;
+            }
+        }
+        words
+    };
+    let hidden = |element: ElementRef<'_>| element.value().attr("aria-hidden") == Some("true");
+    if !hidden(element) {
+        return false;
+    }
+    let text = words(element);
+    !text.is_empty()
+        && element
+            .parent()
+            .into_iter()
+            .flat_map(|parent| parent.children())
+            .filter_map(ElementRef::wrap)
+            .take(64)
+            .any(|other| other.id() != element.id() && !hidden(other) && words(other) == text)
+}
+
 fn action_padding(element: ElementRef<'_>, css: &Style, side: usize) -> bool {
     match element.value().name() {
         "button" => true,
@@ -536,7 +564,7 @@ impl<'a> Builder<'a> {
         if tag == "iframe" {
             return self.frame(element, parent, flow);
         }
-        if skips_layout(element) {
+        if skips_layout(element) || copies_a_sibling(element) {
             return Ok(());
         }
         // A label that only repeats the name its menu toggle already shows.

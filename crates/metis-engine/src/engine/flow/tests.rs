@@ -488,3 +488,19 @@ fn a_grid_column_is_as_wide_as_the_row_that_fills_it() {
     );
     assert!(page[0].contains("[3]Tutorial"), "{page:?}");
 }
+
+#[test]
+fn hidden_copies_that_keep_a_strip_scrolling_are_shown_once() {
+    let page = rows(
+        "<div><span>Free delivery</span> <span aria-hidden=true>Free delivery</span> \
+         <span aria-hidden=true> Free  delivery </span></div>\
+         <div><span aria-hidden=true>Shown though hidden from readers</span></div>",
+        60,
+    );
+    assert_eq!(
+        page.join(" ").matches("Free delivery").count(),
+        1,
+        "{page:?}"
+    );
+    assert!(page.join(" ").contains("Shown though"), "{page:?}");
+}
