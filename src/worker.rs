@@ -797,16 +797,24 @@ pub fn run(memory_mb: usize, mode: crate::limits::ResourceMode) -> Result<()> {
                 }
                 Command::Discover { request } => {
                     validate_worker_request(&request, mode, memory_mb)?;
-                    let other = parked.last().context("No parked document")?;
                     if document.is_some()
                         || request.javascript
                         || !request.storage.is_empty()
-                        || !can_pair(&other.request, &request)
+                        || parked
+                            .iter()
+                            .any(|other| !can_pair(&other.request, &request))
                     {
                         bail!("Invalid document discovery");
                     }
-                    let width = request.width;
-                    Ok((Document::new(*request)?.page(width, false)?, false))
+                    // Only what the head asks for is needed: nothing is laid out here.
+                    let page = engine::discover(
+                        request.html.as_bytes(),
+                        metis_engine::Viewport::new(request.width, request.rows),
+                        &request.base_url,
+                        &request.csp,
+                        request.limits.mode,
+                    )?;
+                    Ok((Some(page), false))
                 }
                 Command::Prepare { limits } => {
                     if document.is_some()

@@ -687,7 +687,7 @@ pub enum Command<R = Box<RenderRequest>, S = String> {
     ForgetParked {
         slot: usize,
     },
-    /// Static discovery while the spare slot is occupied. No active document is installed.
+    /// Reads what a document asks for before it is laid out. No active document is installed.
     Discover {
         request: R,
     },

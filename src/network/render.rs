@@ -124,9 +124,16 @@ impl Broker {
             Vec::new()
         };
         self.suspend();
+        // With no tab to pair, the renderer that reads the head goes on to render the page.
+        let mut spare = None;
         let mut page = match &mut paired {
             Some((_, worker)) => worker.discover(&request)?,
-            None => crate::render_request(&request)?,
+            None => {
+                let mut worker = crate::worker::Worker::spawn(&limits)?;
+                let page = worker.discover(&request)?;
+                spare = Some(worker);
+                page
+            }
         };
         crate::trace::line(|| format!("discovered {} resources", page.resources.len()));
         // A page whose scripts will run can be read before they have. That render uses a
@@ -140,8 +147,8 @@ impl Broker {
             && challenge.is_none()
             && crate::worker::may_run_script(&request.html);
         // Standard mode only: start the script worker now and let it compile its libraries
-        // while the subresources download. The discovery worker has already exited, so at
-        // most one renderer is alive. Expanded mode keeps its memory peak as it was. Any
+        // while the subresources download. That is the discovery worker where there is one, so
+        // at most one renderer is alive. Expanded mode keeps its memory peak as it was. Any
         // failure here only means the worker is started later, as before. The process is
         // started on this thread: the sandbox ends it when the thread that started it exits,
         // so only the compiling, which waits for the worker, runs on another thread.
@@ -150,8 +157,12 @@ impl Broker {
             && is_html
             && limits.mode == crate::limits::ResourceMode::Standard
             && crate::worker::may_run_script(&request.html);
+        // The preview needs a renderer of its own, and only one may be alive.
+        if preview {
+            spare = None;
+        }
         let mut prewarm = (may_prewarm && !preview)
-            .then(|| start_prewarm(&limits))
+            .then(|| start_prewarm(&limits, spare.take()))
             .flatten();
         append_document_policies(&mut request.csp, &page.policies)?;
         let policy = crate::csp::Policy::new(final_url.as_str(), &request.csp);
@@ -210,7 +221,7 @@ impl Broker {
                 }
             }
             if may_prewarm {
-                prewarm = start_prewarm(&limits);
+                prewarm = start_prewarm(&limits, None);
             }
         };
         let outputs = subresources::download_all(
@@ -245,11 +256,12 @@ impl Broker {
             drop(prewarm.map(std::thread::JoinHandle::join));
             bail!("Load abandoned");
         }
-        let mut worker = match paired.map(|(_, worker)| worker).or_else(|| {
+        let ready = paired.map(|(_, worker)| worker).or_else(|| {
             prewarm
                 .and_then(|thread| thread.join().ok())
                 .and_then(Result::ok)
-        }) {
+        });
+        let mut worker = match ready.or(spare) {
             Some(worker) => worker,
             None => crate::worker::Worker::spawn(&request.limits)?,
         };
@@ -392,11 +404,15 @@ const PREVIEW_WORDS: usize = 40;
 /// preview would delay it by about as much as it brings the first text forward.
 const PREVIEW_DEADLINE_MS: u64 = 700;
 
-/// Start a renderer and have it compile its built-in libraries on another thread.
+/// Have a renderer compile its built-in libraries on another thread, starting one if needed.
 fn start_prewarm(
     limits: &crate::limits::Limits,
+    worker: Option<crate::worker::Worker>,
 ) -> Option<std::thread::JoinHandle<Result<crate::worker::Worker>>> {
-    let mut worker = crate::worker::Worker::spawn(limits).ok()?;
+    let mut worker = match worker {
+        Some(worker) => worker,
+        None => crate::worker::Worker::spawn(limits).ok()?,
+    };
     let limits = limits.clone();
     Some(std::thread::spawn(move || {
         worker.prepare(&limits)?;

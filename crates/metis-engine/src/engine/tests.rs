@@ -2447,3 +2447,50 @@ fn console_output_from_the_worker_is_checked() {
         .is_err());
     assert!(page(vec!["\u{1b}[2J".into()]).validate().is_err());
 }
+
+#[test]
+fn discovery_asks_for_what_a_full_render_asks_for() {
+    let html = br#"<title>Survey</title><base href="https://cdn.invalid/assets/">
+        <meta http-equiv="content-security-policy" content="script-src https://cdn.invalid">
+        <link rel=stylesheet href=site.css><link rel=stylesheet media=print href=print.css>
+        <link rel=modulepreload href=dep.js><style>p{color:red}</style>
+        <script src=app.js type=module></script><script src=old.js></script>
+        <script src="bad
+address.js"></script><p>Body text</p>"#;
+    let url = "https://site.invalid/page";
+    let headers = vec!["img-src 'none'".to_owned()];
+    let full = render_with_policy(html, 80, &Default::default(), url, &headers).unwrap();
+    let survey = discover(
+        html,
+        crate::Viewport::new(80, 24),
+        url,
+        &headers,
+        crate::limits::ResourceMode::Standard,
+    )
+    .unwrap();
+    let wanted = |page: &Page| {
+        serde_json::to_string(&(
+            &page.title,
+            &page.base_url,
+            &page.policies,
+            &page.resources,
+            &page.warnings,
+        ))
+        .unwrap()
+    };
+    assert_eq!(wanted(&survey), wanted(&full));
+    assert_eq!(survey.resources.len(), 5, "{:?}", survey.resources);
+    // Nothing is laid out: that is the whole point.
+    assert!(survey.lines.is_empty() && survey.links.is_empty());
+    assert!(!full.lines.is_empty());
+    // A document over the node limit is refused here as it is by a render.
+    let huge = "<p></p>".repeat(crate::engine::MAX_NODES + 1);
+    assert!(discover(
+        huge.as_bytes(),
+        crate::Viewport::new(80, 24),
+        url,
+        &[],
+        crate::limits::ResourceMode::Standard,
+    )
+    .is_err());
+}

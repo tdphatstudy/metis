@@ -148,15 +148,40 @@ pub fn render_parsed(
     )
 }
 
-pub fn render_parsed_view(
+/// What the head of a document says and what it asks for, before anything is laid out.
+struct Survey {
+    page: Page,
+    sheet: scopes::Sheets,
+    policy: crate::csp::Policy,
+}
+
+/// The policies, base address and resources of a document, without laying it out: what the
+/// broker needs to know before it can fetch anything.
+pub fn discover(
+    html: &[u8],
+    viewport: crate::Viewport,
+    document_url: &str,
+    headers: &[String],
+    mode: crate::limits::ResourceMode,
+) -> Result<Page> {
+    let parsed = ParsedDocument::parse(html, mode)?;
+    let none = Default::default();
+    let sources = crate::css_import::Sources {
+        raw: &none,
+        expanded: &none,
+    };
+    let page = survey(&parsed, viewport, sources, document_url, headers)?.page;
+    page.validate()?;
+    Ok(page)
+}
+
+fn survey(
     parsed: &ParsedDocument,
     viewport: crate::Viewport,
     sources: crate::css_import::Sources<'_>,
     document_url: &str,
     headers: &[String],
-    reader: bool,
-) -> Result<Page> {
-    let width = viewport.columns;
+) -> Result<Box<Survey>> {
     let document = &parsed.document;
     let resources = sources.raw;
     let policies = crate::csp::combined(document, headers)?;
@@ -305,24 +330,44 @@ pub fn render_parsed_view(
             requested.push(hint);
         }
     }
+    let page = Page {
+        version: 1,
+        title,
+        resources: requested,
+        csp: false,
+        policies,
+        base_url,
+        url: document_url.into(),
+        warnings: has_script
+            .then(|| "JavaScript not executed yet".into())
+            .into_iter()
+            .chain((skipped > 0).then(|| {
+                format!("Skipped {skipped} script or style links with an unusable address")
+            }))
+            .collect(),
+        ..Page::default()
+    };
+    // On the heap: the layout that follows recurses, and its caller's frame stays small.
+    Ok(Box::new(Survey {
+        page,
+        sheet,
+        policy,
+    }))
+}
+
+pub fn render_parsed_view(
+    parsed: &ParsedDocument,
+    viewport: crate::Viewport,
+    sources: crate::css_import::Sources<'_>,
+    document_url: &str,
+    headers: &[String],
+    reader: bool,
+) -> Result<Page> {
+    let width = viewport.columns;
+    let document = &parsed.document;
+    let survey = survey(parsed, viewport, sources, document_url, headers)?;
     let mut layout = Layout {
-        page: Page {
-            version: 1,
-            title,
-            resources: requested,
-            csp: false,
-            policies,
-            base_url,
-            url: document_url.into(),
-            warnings: has_script
-                .then(|| "JavaScript not executed yet".into())
-                .into_iter()
-                .chain((skipped > 0).then(|| {
-                    format!("Skipped {skipped} script or style links with an unusable address")
-                }))
-                .collect(),
-            ..Page::default()
-        },
+        page: survey.page,
         line: String::new(),
         cells: 0,
         width: width.clamp(10, 240),
@@ -338,9 +383,9 @@ pub fn render_parsed_view(
         written_frames: 0,
         labels: None,
         painting: true,
-        sheet: std::rc::Rc::new(sheet),
+        sheet: std::rc::Rc::new(survey.sheet),
         style: TextStyle::default(),
-        policy,
+        policy: survey.policy,
         fill_items: Vec::new(),
         hoisted: Vec::new(),
         header_rows: 0,
