@@ -119,11 +119,32 @@ impl<'a> App<'a> {
                         t.horizontal = t.horizontal.saturating_sub(4)
                     }
                     MouseEventKind::Down(MouseButton::Left) if inside => {
-                        let Some(line) = viewport.line_at(pointer.row - page_area.y) else {
+                        let Some((line, mut column)) =
+                            viewport.hit(pointer.row - page_area.y, pointer.column)
+                        else {
                             return Ok(Flow::Next);
                         };
-                        let column = usize::from(pointer.column) + usize::from(t.horizontal);
-                        if let Some(index) = view::link_at(&t.page, line, column) {
+                        if t.popup.is_none() {
+                            column += usize::from(t.horizontal);
+                        }
+                        let video = t.page.videos.iter().position(|video| {
+                            (video.line..video.line + video.height).contains(&line)
+                                && (video.column..video.column + video.width).contains(&column)
+                        });
+                        if let Some(video) = video {
+                            self.play_in_page(terminal, video)?;
+                        } else if let Some(index) = pictures::image_at(&t.page, line, column) {
+                            // The link it belongs to has its number right before the picture.
+                            let image = &t.page.images[index];
+                            let link = view::link_before(&t.page, image.line, image.column);
+                            if let Some(link) = link {
+                                t.link = link;
+                                self.intent.activation = Some(link);
+                            } else {
+                                self.panels.image_selected = index;
+                                self.open_image(terminal, Mode::Browse)?;
+                            }
+                        } else if let Some(index) = view::link_at(&t.page, line, column) {
                             t.link = index;
                             self.intent.activation = Some(index);
                         }

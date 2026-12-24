@@ -2,7 +2,7 @@
 import tempfile
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from startup import Session
+from startup import STRICT, Session, configure
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -72,13 +72,20 @@ try:
                 session.send(b'q'); assert session.wait_exit() == 0
             finally:
                 session.close()
-    for mode in ['standard', 'expanded']:
+    for mode in ['standard', 'expanded', 'automatic', 'custom']:
         with tempfile.TemporaryDirectory(prefix='metis-capacity-notice-') as data:
-            session = Session(data, extra_args=['--resource-mode', mode])
+            # The larger budget is for a page that needs it, unless the reader said otherwise:
+            # by switching it off or by choosing limits.
+            if mode == 'standard': configure(data, 'capacity', STRICT)
+            if mode == 'custom': configure(data, 'capacity', '[limits]\nresource_bytes = 1900000\n')
+            session = Session(data, extra_args=['--resource-mode', mode] if mode in ('standard', 'expanded') else [])
             try:
                 session.wait_for('Create profile'); session.send(b'capacity\r'); session.wait_for('Welcome to Metis')
                 session.send(f'\x0chttp://127.0.0.1:{server.server_port}/large\r'.encode())
-                if mode == 'standard':
+                if mode == 'custom':
+                    session.wait_for('No visible page content.')
+                    session.wait_for('shared limit: 1900000 bytes; mode: standard')
+                elif mode == 'standard':
                     session.wait_for('No visible page content.')
                     session.wait_for('remaining: 2000000 bytes; shared limit: 2000000 bytes; mode: standard')
                     session.wait_for('metis --resource-mode expanded')
@@ -86,9 +93,12 @@ try:
                 else:
                     session.wait_for('Large resource rendered')
                     assert 'No visible page content.' not in session.screen_text()
+                    if mode == 'automatic':
+                        # Only this site: the session itself stays Standard.
+                        assert '· Expanded ›' not in session.screen_text()
                 session.send(b'q'); assert session.wait_exit() == 0
             finally:
                 session.close()
-    print('PASS: native notices, document vs resource HTTP errors, budget diagnostics, standard rejection with restart guidance and expanded script execution')
+    print('PASS: native notices, document vs resource HTTP errors, budget diagnostics, standard rejection with restart guidance, the larger budget when needed and expanded script execution')
 finally:
     server.shutdown(); server.server_close()

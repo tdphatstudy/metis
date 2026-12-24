@@ -1,22 +1,72 @@
 //! One mapping from document lines to terminal rows for drawing, paging and clicks.
 use super::{view, Page};
 
+/// Rows of the document on consecutive rows of the screen.
+#[derive(Clone, Copy, Default, Debug, PartialEq)]
+pub(super) struct Region {
+    /// First screen row, counted from the top of the page area.
+    pub top: u16,
+    pub height: u16,
+    /// First document line.
+    pub start: usize,
+    /// Where a window over the page has its columns: on screen, in the document, and how many.
+    pub window: Option<(u16, usize, u16)>,
+}
+
+/// What scrolls: the page, or the window that is open over it.
 #[derive(Clone, Copy, Default)]
 pub(super) struct Viewport {
     pub scroll: u16,
+    /// First document line of what scrolls.
+    base: usize,
     flow_lines: usize,
     flow_height: u16,
-    dock: u16,
+    top: u16,
+    dock: Region,
+    /// The page under an open window.
+    behind: Region,
+    window: Option<(u16, usize, u16)>,
 }
 
 impl Viewport {
     pub fn new(page: &Page, height: u16, scroll: u16) -> Self {
         let dock = view::dock_rows(page, usize::from(height)) as u16;
+        let flow_lines = page.lines.len() - usize::from(dock);
+        let flow_height = height - dock;
         let mut viewport = Self {
-            scroll: 0,
-            flow_lines: page.lines.len() - usize::from(dock),
-            flow_height: height - dock,
-            dock,
+            flow_lines,
+            flow_height,
+            dock: Region {
+                top: flow_height,
+                height: dock,
+                start: flow_lines,
+                window: None,
+            },
+            ..Self::default()
+        };
+        viewport.scroll = viewport.clamp(usize::from(scroll));
+        viewport
+    }
+    /// The open window of a page, scrolled by itself, over the page as it was left.
+    pub fn over(page: &Page, (width, height): (u16, u16), scroll: u16, left_at: u16) -> Self {
+        let mut under = Self::new(page, height, 0);
+        let Some(popup) = &page.popup else {
+            return Self::new(page, height, scroll);
+        };
+        under.flow_lines = popup.line;
+        under.scroll = under.clamp(usize::from(left_at));
+        let rows = popup.height.min(usize::from(under.flow_height)) as u16;
+        let columns = popup.width.min(usize::from(width)) as u16;
+        let column = popup.column.min(usize::from(width - columns)) as u16;
+        let mut viewport = Self {
+            base: popup.line,
+            flow_lines: popup.height,
+            flow_height: rows,
+            top: (under.flow_height - rows) / 2,
+            dock: under.dock,
+            behind: under.regions()[0],
+            window: Some((column, popup.column, columns)),
+            ..Self::default()
         };
         viewport.scroll = viewport.clamp(usize::from(scroll));
         viewport
@@ -29,22 +79,49 @@ impl Viewport {
         line.min(last).min(usize::from(u16::MAX)) as u16
     }
 
-    /// Each region gives the start row on screen, height and first document line.
-    /// A short page leaves an unpainted, unclickable gap before a pinned dock.
-    pub fn regions(self) -> [(u16, u16, usize); 2] {
+    /// From back to front. A short page leaves an unpainted, unclickable gap before a pinned
+    /// dock.
+    pub fn regions(self) -> [Region; 3] {
         let start = usize::from(self.scroll);
         let visible = (self.flow_lines - start).min(usize::from(self.flow_height));
-        [
-            (0, visible as u16, start),
-            (self.flow_height, self.dock, self.flow_lines),
-        ]
+        let flow = Region {
+            top: self.top,
+            height: visible as u16,
+            start: self.base + start,
+            window: self.window,
+        };
+        if self.window.is_some() {
+            [self.behind, self.dock, flow]
+        } else {
+            [flow, self.dock, Region::default()]
+        }
     }
 
-    pub fn line_at(self, row: u16) -> Option<usize> {
-        self.regions().into_iter().find_map(|(top, height, start)| {
-            let offset = row.checked_sub(top)?;
-            (offset < height).then(|| start + usize::from(offset))
+    /// The document line and column under a cell. Under an open window nothing reacts.
+    pub fn hit(self, row: u16, column: u16) -> Option<(usize, usize)> {
+        self.regions().into_iter().rev().find_map(|region| {
+            let offset = row
+                .checked_sub(region.top)
+                .filter(|offset| *offset < region.height)?;
+            let line = region.start + usize::from(offset);
+            match (region.window, self.window) {
+                (Some((left, from, width)), _) => {
+                    let across = column.checked_sub(left).filter(|across| *across < width)?;
+                    Some((line, from + usize::from(across)))
+                }
+                (None, Some(_)) => None,
+                (None, None) => Some((line, usize::from(column))),
+            }
         })
+    }
+    /// The document lines the reader can act on.
+    pub fn holds(self, line: usize) -> bool {
+        self.window.is_none() || (self.base..self.base + self.flow_lines).contains(&line)
+    }
+
+    #[cfg(test)]
+    pub fn line_at(self, row: u16) -> Option<usize> {
+        self.hit(row, 0).map(|(line, _)| line)
     }
 
     pub fn page_rows(self, half: bool) -> isize {
@@ -60,22 +137,21 @@ impl Viewport {
     }
 
     pub fn focus_scroll(self, line: usize, context: usize) -> u16 {
-        if line >= self.flow_lines {
-            return self.scroll;
+        match line.checked_sub(self.base) {
+            Some(line) if line < self.flow_lines => link_scroll(
+                self.scroll,
+                line.saturating_add(context),
+                self.flow_height,
+                self.flow_lines,
+            ),
+            _ => self.scroll,
         }
-        link_scroll(
-            self.scroll,
-            line.saturating_add(context),
-            self.flow_height,
-            self.flow_lines,
-        )
     }
 
     pub fn search_scroll(self, line: usize) -> u16 {
-        if line >= self.flow_lines {
-            self.scroll
-        } else {
-            self.clamp(line)
+        match line.checked_sub(self.base) {
+            Some(line) if line < self.flow_lines => self.clamp(line),
+            _ => self.scroll,
         }
     }
 }
@@ -188,6 +264,35 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn an_open_window_scrolls_alone_and_takes_every_click() {
+        let page = Page {
+            lines: vec![String::new(); 130],
+            popup: Some(crate::engine::Popup {
+                line: 100,
+                height: 30,
+                column: 20,
+                width: 40,
+            }),
+            ..Page::default()
+        };
+        let v = Viewport::over(&page, (80, 20), 5, 50);
+        let [behind, _, window] = v.regions();
+        assert_eq!((behind.top, behind.height, behind.start), (0, 20, 50));
+        assert_eq!((window.top, window.height, window.start), (0, 20, 105));
+        assert_eq!(v.hit(0, 25), Some((105, 25)));
+        assert_eq!(v.hit(0, 5), None, "the page under it does not react");
+        assert_eq!(v.focus_scroll(129, 0), 10);
+        assert_eq!(v.focus_scroll(3, 0), 5, "a line of the page moves nothing");
+        assert!(v.holds(100) && !v.holds(99));
+        // Small ones are centred; a narrow screen keeps them on it.
+        let mut small = page.clone();
+        small.popup.as_mut().unwrap().height = 6;
+        let v = Viewport::over(&small, (30, 20), 9, 0);
+        assert_eq!((v.scroll, v.regions()[2].top), (0, 7));
+        assert_eq!(v.regions()[2].window, Some((0, 20, 30)));
     }
 
     #[test]

@@ -11,6 +11,7 @@ mod media;
 mod modes;
 mod paint;
 mod palette;
+mod pictures;
 mod reading;
 mod search;
 mod session;
@@ -124,11 +125,21 @@ enum LinkTab {
 }
 enum Task {
     Load(loader::Progress, Option<i8>),
-    PreviewImage { token: u64 },
-    PreviewVideo { token: u64 },
-    ResizeImage { preview: Option<u64> },
+    PreviewImage {
+        token: u64,
+    },
+    PreviewVideo {
+        token: u64,
+    },
+    ResizeImage {
+        preview: Option<u64>,
+    },
+    /// Load pictures of the page in front. Each comes back in a response of its own.
+    Pictures(Vec<crate::network::pictures::Wanted>),
     Worker(crate::protocol::Command),
-    Activate { closed: Option<u64> },
+    Activate {
+        closed: Option<u64>,
+    },
     Loaded(Box<Result<crate::network::Document>>, loader::Progress),
 }
 /// A queued navigation owns all its context. Consuming or rejecting the target
@@ -200,6 +211,8 @@ struct Request {
     javascript: bool,
     /// Render a new document in reader view (back, forward and reload).
     reader: bool,
+    /// Leave room for the pictures of a new document.
+    pictures: bool,
     initiator: Option<String>,
     submission: Option<crate::network::Submission>,
 }
@@ -213,6 +226,7 @@ impl Request {
             height: 0,
             javascript: false,
             reader: false,
+            pictures: false,
             initiator: None,
             submission: None,
             task,
@@ -221,7 +235,10 @@ impl Request {
     }
 }
 struct Response {
+    picture: Option<crate::network::pictures::Delivery>,
     resumed: bool,
+    /// The page did not fit its budget; loading it again gives it the larger one.
+    outgrown: bool,
     challenge: Option<crate::network::auth::Challenge>,
     document_error: Option<reqwest::StatusCode>,
     video_preview: bool,
@@ -234,6 +251,27 @@ struct Response {
     navigation: bool,
     acknowledged: Vec<crate::protocol::FieldUpdate>,
     after: Option<After>,
+}
+impl Response {
+    fn picture(delivery: crate::network::pictures::Delivery) -> Self {
+        Self {
+            id: delivery.key.0,
+            generation: delivery.key.1,
+            picture: Some(delivery),
+            resumed: false,
+            outgrown: false,
+            challenge: None,
+            document_error: None,
+            video_preview: false,
+            video: None,
+            download: None,
+            preview: None,
+            result: Ok(image_reply_none()),
+            navigation: false,
+            acknowledged: Vec::new(),
+            after: None,
+        }
+    }
 }
 /// One label per tab: its number, the page title (or address) and a spinner while it loads.
 fn tab_labels(tabs: &[Tab], active: usize, spinner: &str) -> Vec<String> {

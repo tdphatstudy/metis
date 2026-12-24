@@ -126,12 +126,72 @@ pub fn set_expanded_sites(sites: &[String]) {
     }
 }
 
-/// The budget for a document at `url`: the session's, or Expanded for a listed site.
+/// Hosts whose pages outgrew the Standard budget in this session; `None` while that is off.
+static RAISED_SITES: RwLock<Option<Vec<String>>> = RwLock::new(None);
+/// An Expanded page may use this much more memory than a Standard one.
+const RAISE_NEEDS_KB: u64 = 640 * 1024;
+
+pub fn set_auto_expand(on: bool) {
+    if let Ok(mut raised) = RAISED_SITES.write() {
+        match (on, raised.is_some()) {
+            (true, false) => *raised = Some(Vec::new()),
+            (false, _) => *raised = None,
+            _ => {}
+        }
+    }
+}
+
+fn available_memory_kb() -> Option<u64> {
+    std::fs::read_to_string("/proc/meminfo")
+        .ok()?
+        .lines()
+        .find_map(|line| line.strip_prefix("MemAvailable:"))?
+        .split_whitespace()
+        .next()?
+        .parse()
+        .ok()
+}
+
+/// Let the site of `url` use the Expanded budget from now on, because its page did not fit.
+/// False when it already does, when the reader chose other limits, or on a small machine.
+pub fn raise(url: &url::Url, session: &crate::limits::Limits) -> bool {
+    let default = crate::limits::Limits {
+        max_tabs: session.max_tabs,
+        ..Default::default()
+    };
+    let (Some(host), Ok(mut raised)) = (url.host_str(), RAISED_SITES.write()) else {
+        return false;
+    };
+    let Some(sites) = raised.as_mut() else {
+        return false;
+    };
+    if *session != default
+        || sites.len() >= 256
+        || sites.iter().any(|site| site == host)
+        || limits_listed(host)
+        || available_memory_kb().is_none_or(|free| free < RAISE_NEEDS_KB)
+    {
+        return false;
+    }
+    sites.push(host.to_owned());
+    true
+}
+
+fn limits_listed(host: &str) -> bool {
+    EXPANDED_SITES
+        .read()
+        .is_ok_and(|sites| sites.iter().any(|site| site == host))
+}
+
+/// The budget for a document at `url`: the session's, or Expanded for a listed or raised site.
 pub fn limits_for(url: &url::Url, session: &crate::limits::Limits) -> crate::limits::Limits {
     let listed = url.host_str().is_some_and(|host| {
-        EXPANDED_SITES
-            .read()
-            .is_ok_and(|sites| sites.iter().any(|site| site == host))
+        limits_listed(host)
+            || RAISED_SITES.read().is_ok_and(|raised| {
+                raised
+                    .as_ref()
+                    .is_some_and(|sites| sites.iter().any(|site| site == host))
+            })
     });
     if listed && session.mode == crate::limits::ResourceMode::Standard {
         let mut limits = crate::limits::Limits::for_mode(crate::limits::ResourceMode::Expanded);

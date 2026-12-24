@@ -17,6 +17,9 @@ pub(super) struct Ctx<'v> {
     pub(super) viewport: &'v Viewport,
 }
 
+/// Whatever changes when the page moves on the screen: tab, scrolling, window, mode and size.
+pub(super) type InView = ((u64, u64), (u16, u16), bool, Mode, Option<(u16, u16)>);
+
 /// The media opened from a page's image or video list.
 #[derive(Default)]
 pub(super) struct Preview {
@@ -26,6 +29,10 @@ pub(super) struct Preview {
     pub(super) token: u64,
     pub(super) frame: Option<metis_engine::media::Frame>,
     pub(super) loading: bool,
+    /// It plays inside a page instead of in a view of its own.
+    pub(super) place: Option<pictures::Place>,
+    /// Where Esc leads from a picture.
+    pub(super) back: Option<Mode>,
 }
 
 /// What is offered under the address being typed.
@@ -150,6 +157,8 @@ pub(super) struct App<'a> {
     pub(super) animation_clock: std::time::Instant,
     pub(super) last_size: Option<(u16, u16)>,
     /// When a typed character was last dropped because the page was loading.
+    /// What was in view, and since when.
+    pub(super) still: (InView, std::time::Instant),
     pub(super) dropped_typing: Option<super::browse::Dropped>,
     pub(super) db: &'a Connection,
     pub(super) profile: &'a str,
@@ -172,6 +181,7 @@ impl<'a> App<'a> {
         crate::terminal::set_mouse(settings.mouse);
         crate::i18n::set(settings.language);
         crate::admin::set_expanded_sites(&settings.expanded_sites);
+        crate::admin::set_auto_expand(settings.auto_expand);
         let mut limits = resource_mode
             .map(crate::limits::Limits::for_mode)
             .unwrap_or_else(|| settings.limits.clone());
@@ -192,7 +202,7 @@ impl<'a> App<'a> {
             logins.clone(),
         )?;
         let handle = manager.handle.clone();
-        let (tx, responses) = loader::start(broker, handle.clone())?;
+        let (tx, responses) = loader::start(broker, limits.clone(), handle.clone())?;
         let session = session::Session::open(db)?;
         let status = session.offer();
         let pending = initial
@@ -258,6 +268,10 @@ impl<'a> App<'a> {
             animation_clock: std::time::Instant::now(),
             last_size: crossterm::terminal::size().ok(),
             dropped_typing: None,
+            still: (
+                ((0, 0), (0, 0), false, Mode::Address, None),
+                std::time::Instant::now(),
+            ),
             db,
             profile,
         })
@@ -287,6 +301,8 @@ impl<'a> App<'a> {
             phase!(self.drain_responses(terminal));
             phase!(self.advance(terminal));
             phase!(self.update_suggestions());
+            self.load_pictures(terminal)?;
+            self.note_movement();
             let shown = self.fingerprint();
             if frame.as_ref().is_none_or(|(_, old)| *old != shown) {
                 frame = Some((self.draw(terminal)?, shown));
@@ -326,7 +342,7 @@ impl<'a> App<'a> {
                 .as_ref()
                 .or(self.preview.video.as_ref())
                 .map(|video| video.index()),
-            self.net.page_changes,
+            (self.net.page_changes, self.at_rest(), t.popup),
             (self.mode, self.tabs.active, t.id, t.generation),
             self.status.clone(),
             self.downloads.confirm_quit,
@@ -384,6 +400,8 @@ impl<'a> App<'a> {
             || self.suggest.due.is_some()
             || self.preview.loading
             || self.preview.video.is_some()
+            || self.tabs.list[self.tabs.active].gallery.waiting()
+            || !self.at_rest()
             || self.tabs.list[self.tabs.active].page.has_timers
             || self
                 .tabs

@@ -1394,12 +1394,12 @@ fn flex_items_size_by_content_grow_and_basis_not_equal_tracks() {
     );
     assert_eq!(lines.len(), 1);
     assert_eq!(lines[0].find("Side"), Some(40), "{lines:?}");
-    // Without grow, items stay content-sized and left-aligned.
+    // Without grow, items stay content-sized and left-aligned, but their words apart.
     let lines = flex_columns(
         "<div style='display:flex'><span>One</span><span>Two</span></div>",
         60,
     );
-    assert_eq!(lines[0].trim_end(), "OneTwo");
+    assert_eq!(lines[0].trim_end(), "One Two");
 }
 #[test]
 fn a_flex_shorthand_resets_an_earlier_flex_basis() {
@@ -1655,9 +1655,9 @@ fn grid_and_flex_do_not_place_non_rendered_children_in_tracks() {
             .collect();
         if display == "flex" {
             assert_eq!(lines.len(), 1, "{}", page.text());
-            // Content-sized items: Left (4) + Invisible (9) precede Next row. Hidden,
-            // template, script and CSS-hidden children contribute no cells.
-            assert_eq!(lines[0].find("Next row"), Some(13), "{}", page.text());
+            // Content-sized items: Left (4) and Invisible (9), each with a cell after it, precede
+            // Next row. Hidden, template, script and CSS-hidden children contribute no cells.
+            assert_eq!(lines[0].find("Next row"), Some(15), "{}", page.text());
         } else {
             assert_eq!(lines.len(), 2, "{}", page.text());
             assert_eq!(lines[0].trim(), "Left");

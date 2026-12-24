@@ -19,10 +19,22 @@ impl<'a> App<'a> {
         if let Some(message) = self.player.failure() {
             self.status = message;
         }
-        if self.mode != Mode::VideoView {
+        if self.preview.place.is_some() && self.page_player().is_none() {
+            self.stop_page_player();
+        }
+        let in_page = self.preview.place.is_some();
+        if in_page && self.mode != Mode::Browse {
+            if let Some(video) = &mut self.preview.video {
+                video.pause();
+            }
+        }
+        if self.mode != Mode::VideoView && !in_page {
             self.preview.video = None;
         }
-        if self.preview.loading && !matches!(self.mode, Mode::VideoView | Mode::ImageView) {
+        if self.preview.loading
+            && !in_page
+            && !matches!(self.mode, Mode::VideoView | Mode::ImageView)
+        {
             self.preview.token = self.preview.token.wrapping_add(1);
             self.preview.loading = false;
         }
@@ -81,11 +93,22 @@ impl<'a> App<'a> {
                     }
                 }
             }
+            if let Some(delivery) = r.picture {
+                let (id, generation) = delivery.key;
+                if let Some(tab) =
+                    (self.tabs.list.iter_mut()).find(|t| (t.id, t.generation) == (id, generation))
+                {
+                    tab.gallery.arrive(delivery);
+                }
+                continue;
+            }
             // Request accounting spans navigation generations. A stale reply must
             // still release its slot, while its page/state remains ignored.
             if let Some(tab) = self.tabs.list.iter_mut().find(|tab| tab.id == r.id) {
                 if !r.resumed {
                     tab.outstanding = tab.outstanding.saturating_sub(1);
+                } else {
+                    tab.gallery.retell();
                 }
                 tab.busy = tab.outstanding > 0;
             }
@@ -127,8 +150,13 @@ impl<'a> App<'a> {
                                 self.preview.loading = false;
                                 if let Some(clip) = r.video {
                                     self.preview.video = Some(crate::video::Playback::new(clip));
-                                    self.mode = Mode::VideoView;
-                                    self.status = "Video ready · Esc returns".into();
+                                    self.status = if self.preview.place.is_some() {
+                                        "Playing the first 30 s, silent · Space pauses · p with sound in mpv"
+                                    } else {
+                                        self.mode = Mode::VideoView;
+                                        "Video ready · Esc returns"
+                                    }
+                                    .into();
                                 } else if let Some(frame) = returned_frame {
                                     self.preview.frame = Some(frame);
                                     self.mode = Mode::ImageView;
@@ -167,6 +195,18 @@ impl<'a> App<'a> {
                             if t.dirty_fields.get(&field.target) == Some(&field) {
                                 t.dirty_fields.remove(&field.target);
                             }
+                        }
+                        if r.outgrown
+                            && r.after.is_none()
+                            && t.dirty_fields.is_empty()
+                            && t.loading.is_none()
+                            && t.id == self.tabs.focused_id
+                            && self.intent.pending.is_none()
+                            && self.mode == Mode::Browse
+                        {
+                            self.intent.pending =
+                                Some(PendingNavigation::history(t.url.clone(), t.position));
+                            self.status = "Loading again with a larger budget".into();
                         }
                         let mut after = r.after;
                         if let Some(mut page) = reply.page {
@@ -308,12 +348,11 @@ impl<'a> App<'a> {
                                 }) {
                                     t.link = index;
                                     // Keep the field below its form entry on screen too.
-                                    t.scroll = Viewport::new(
-                                        &t.page,
-                                        terminal.size()?.height.saturating_sub(draw::CHROME_ROWS),
-                                        t.scroll,
-                                    )
-                                    .focus_scroll(line, FOCUS_CONTEXT);
+                                    let size = terminal.size()?;
+                                    let height = size.height.saturating_sub(draw::CHROME_ROWS);
+                                    t.scroll = t
+                                        .viewport((size.width, height))
+                                        .focus_scroll(line, FOCUS_CONTEXT);
                                 }
                             }
                         }
@@ -330,11 +369,13 @@ impl<'a> App<'a> {
                                     "{} preview failed: {error}",
                                     if r.video_preview { "Video" } else { "Image" }
                                 );
-                                self.mode = if r.video_preview {
-                                    Mode::Videos
-                                } else {
-                                    Mode::Images
-                                };
+                                if self.preview.place.take().is_none() {
+                                    self.mode = if r.video_preview {
+                                        Mode::Videos
+                                    } else {
+                                        self.preview.back.take().unwrap_or(Mode::Images)
+                                    };
+                                }
                             }
                             continue;
                         }
@@ -406,6 +447,15 @@ impl<'a> App<'a> {
                 Some(_) => self.status = "Only plain links open in a new tab.".into(),
                 None => self.status = "Link number is not on this page".into(),
             }
+        }
+        let video = self.intent.activation.and_then(|index| {
+            let links = &self.tabs.list[self.tabs.active].page.links;
+            links.get(index)?.video.map(|video| (index, video))
+        });
+        if let Some((index, video)) = video {
+            self.intent.activation = None;
+            self.tabs.list[self.tabs.active].link = index;
+            self.play_in_page(terminal, video)?;
         }
         if let Some(index) = self.intent.activation.take() {
             let t = &mut self.tabs.list[self.tabs.active];
@@ -549,6 +599,7 @@ impl<'a> App<'a> {
                 shown.position,
             ));
         }
+        let pictures = self.shows_pictures();
         if let Some(pending) = self.intent.pending.take() {
             match pending.destination(&self.config.settings) {
                 Ok(url) => {
@@ -581,6 +632,7 @@ impl<'a> App<'a> {
                             as usize,
                         javascript: self.config.settings.javascript,
                         reader: t.wants_reader(&url, pending.history_index),
+                        pictures,
                         initiator,
                         submission: pending.submission,
                     }) {

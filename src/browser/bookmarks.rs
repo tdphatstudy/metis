@@ -33,6 +33,7 @@ pub(super) fn page(db: &Connection) -> Result<Page> {
             node_id: None,
             click_only: false,
             download: None,
+            video: None,
             line: page.lines.len(),
         });
         let index = page.links.len();

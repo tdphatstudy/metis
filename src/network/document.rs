@@ -32,6 +32,7 @@ pub enum Document {
     Download(reqwest::blocking::Response),
 }
 
+#[derive(Clone)]
 pub struct Text {
     pub(super) html: String,
     pub(super) is_html: bool,

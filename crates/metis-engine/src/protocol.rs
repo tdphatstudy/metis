@@ -179,6 +179,9 @@ pub struct RenderRequest {
     pub javascript: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub reader: bool,
+    /// The terminal can draw pictures: reserve room for them instead of printing alt text alone.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pictures: bool,
     /// Linked stylesheets only. A URL can also name a script, whose
     /// response must independently pass its own MIME and policy checks.
     pub resources: BTreeMap<String, String>,
@@ -692,6 +695,11 @@ pub enum Command<R = Box<RenderRequest>, S = String> {
     Image {
         request: crate::media::ImageRequest,
     },
+    /// Natural sizes of pictures by their `src`, zero for the ones that cannot be shown.
+    Pictures {
+        sizes: Vec<(String, u32, u32)>,
+        width: usize,
+    },
     Render {
         request: R,
     },
@@ -970,6 +978,7 @@ mod tests {
             rows: 24,
             javascript: false,
             reader: false,
+            pictures: false,
             script_sources: Default::default(),
             style_imports: Default::default(),
             resources: BTreeMap::from([("/large.js".into(), "x".repeat(3_000_000))]),
@@ -1035,6 +1044,7 @@ mod tests {
             rows: 24,
             javascript: true,
             reader: false,
+            pictures: false,
             script_sources: Default::default(),
             style_imports: Default::default(),
             resources: BTreeMap::from([("/large.js".into(), "x".repeat(1_210_000))]),
@@ -1326,6 +1336,7 @@ mod tests {
             rows: 24,
             javascript: false,
             reader: false,
+            pictures: false,
             script_sources: Default::default(),
             style_imports: Default::default(),
             resources: Default::default(),

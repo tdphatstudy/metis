@@ -16,6 +16,7 @@ fn cached(url: &str) -> Cached {
             rows: 24,
             javascript: true,
             reader: false,
+            pictures: false,
             script_sources: Default::default(),
             style_imports: Default::default(),
             resources: Default::default(),
@@ -32,6 +33,7 @@ fn cached(url: &str) -> Cached {
         script_http_bytes: Default::default(),
         dynamic_script_bytes: Default::default(),
         document: 7,
+        outgrown: false,
         script_realm: 3,
         script_posts: Default::default(),
     }

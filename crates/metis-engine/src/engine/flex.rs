@@ -29,7 +29,7 @@ impl Layout {
         /// Below this many cells a column of prose reads as a stack of words.
         const SQUEEZED: usize = 30;
         let available = self.width.saturating_sub(self.left).max(1);
-        let gap = style.column_gap.min(available / 4);
+        let mut gap = style.column_gap.min(available / 4);
         let mut items = Vec::with_capacity(children.len());
         for (child, child_style) in children.iter().zip(styles) {
             let mut budget = 2000;
@@ -103,7 +103,7 @@ impl Layout {
             |i: &Item| i.picture.is_none() && i.basis < i.natural.min(i.max).min(SQUEEZED);
         if items.iter().any(squeezed) {
             for (item, child) in items.iter_mut().zip(children) {
-                item.picture = picture_cells(*child).map(|cells| cells + item.extras);
+                item.picture = self.picture_cells(*child).map(|cells| cells + item.extras);
             }
         }
         if items.iter().any(squeezed) {
@@ -124,6 +124,20 @@ impl Layout {
                     freed -= add;
                 }
             }
+        }
+        // Padding under half a cell, or a gap left to `justify-content`, would run the words of
+        // two neighbours together. Boxes with an edge or a fill are apart already.
+        let bare = |style: &crate::css::Style| {
+            style.margin[1] + style.margin[3] + style.padding[1] + style.padding[3] == 0
+                && style.borders.iter().all(|side| side.cells() == 0)
+        };
+        if gap == 0
+            && items.len() > 1
+            && styles.iter().filter(|style| bare(style)).count() > 1
+            && items.iter().all(|item| item.natural > 1)
+            && items.iter().map(|item| item.basis + 1).sum::<usize>() <= available + 1
+        {
+            gap = 1;
         }
         // Group into lines. Terminals cannot scroll horizontally, so a row that
         // cannot fit even at minimum sizes wraps like `flex-wrap: wrap`.
@@ -353,6 +367,7 @@ impl Layout {
         if !has_run {
             return Ok(false);
         }
+        let first_float = self.floats.len();
         let mut index = 0;
         while index < kids.len() {
             if !floated(&kids[index].1) {
@@ -364,8 +379,10 @@ impl Layout {
                 .find(|&i| !floated(&kids[i].1))
                 .unwrap_or(kids.len());
             let run = &kids[index..end];
-            if run.len() == 1 {
-                self.walk(*run[0].0, depth, style)?;
+            if run.len() == 1 || self.floats_beside_text(run, kids.get(end), style, depth) {
+                for (element, _) in run {
+                    self.walk(**element, depth, style)?;
+                }
             } else {
                 let elements: Vec<_> = run.iter().map(|(e, _)| *e).collect();
                 let styles: Vec<_> = run.iter().map(|(_, s)| s.clone()).collect();
@@ -379,40 +396,56 @@ impl Layout {
                 } else {
                     crate::css::Justify::Start
                 };
-                self.flex_row(&elements, &styles, &row, depth)?;
+                let (left, width) = (self.left, self.width);
+                (self.left, self.width) = self.room_beside_floats()?;
+                let result = self.flex_row(&elements, &styles, &row, depth);
+                (self.left, self.width) = (left, width);
+                result?;
             }
             index = end;
         }
+        self.clear_own(first_float, false)?;
         Ok(true)
     }
 }
 
-/// The cells an element paints when it holds pictures and nothing else: each
-/// image's alt text (cut short) behind a link marker.
-fn picture_cells(element: ElementRef<'_>) -> Option<usize> {
-    if !crate::html_tree::text(element).trim().is_empty() {
-        return None;
+impl Layout {
+    /// The cells an element paints when it holds pictures and nothing else: each
+    /// image's alt text (cut short) behind a link marker.
+    fn picture_cells(&self, element: ElementRef<'_>) -> Option<usize> {
+        if !crate::html_tree::text(element).trim().is_empty() {
+            return None;
+        }
+        // A search box has no words either; a control needs its full width.
+        let control = element
+            .descendants()
+            .filter_map(ElementRef::wrap)
+            .any(|child| {
+                matches!(
+                    child.value().name(),
+                    "input" | "select" | "textarea" | "button" | "form" | "video" | "table"
+                )
+            });
+        if control {
+            return None;
+        }
+        element
+            .descendants()
+            .filter_map(ElementRef::wrap)
+            .filter(|child| child.value().name() == "img")
+            .map(|image| {
+                if let (Some(source), true) = (
+                    super::fragment::picture_source(image),
+                    self.pictures.is_some(),
+                ) {
+                    let style = self.element_style(image, &crate::css::Style::default());
+                    if let Some((columns, _)) = self.picture_box(&source, &style, None) {
+                        return columns + 5;
+                    }
+                }
+                let alt = image.value().attr("alt").unwrap_or("").trim();
+                UnicodeWidthStr::width(alt).clamp(1, 12) + 5
+            })
+            .max()
     }
-    // A search box has no words either; a control needs its full width.
-    let control = element
-        .descendants()
-        .filter_map(ElementRef::wrap)
-        .any(|child| {
-            matches!(
-                child.value().name(),
-                "input" | "select" | "textarea" | "button" | "form" | "video" | "table"
-            )
-        });
-    if control {
-        return None;
-    }
-    element
-        .descendants()
-        .filter_map(ElementRef::wrap)
-        .filter(|child| child.value().name() == "img")
-        .map(|image| {
-            let alt = image.value().attr("alt").unwrap_or("").trim();
-            UnicodeWidthStr::width(alt).clamp(1, 12) + 5
-        })
-        .max()
 }

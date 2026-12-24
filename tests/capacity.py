@@ -22,7 +22,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from process_memory import pss as rss
-from startup import BINARY, Session
+from startup import BINARY, STRICT, Session, configure
 
 # A distro run points METIS_TEST_BINARY at a launcher script that re-enters a userspace image.
 # The worker admission probe launches the worker itself in a host sandbox, so it needs the ELF the
@@ -163,6 +163,7 @@ def worker_mode_admission():
 
 def saved_profile_mode(base):
     with tempfile.TemporaryDirectory(prefix='metis-capacity-preset-') as data:
+        configure(data, 'saved', STRICT)
         session=Session(data)
         try:
             session.wait_for('Create profile');session.send(b'saved\r');session.wait_for('Welcome to Metis')
@@ -208,6 +209,7 @@ def main():
     try:
         for mode in ['standard', 'expanded']:
             with tempfile.TemporaryDirectory(prefix='metis-capacity-') as data:
+                configure(data, 'capacity', STRICT)
                 session = Session(data, extra_args=['--resource-mode', mode])
                 samples = []
                 stop = threading.Event()

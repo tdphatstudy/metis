@@ -96,6 +96,73 @@ impl ImageRequest {
         Ok(())
     }
 }
+/// Drawings are far larger once parsed than as text.
+const MAX_SVG: usize = 512 * 1024;
+fn is_svg(bytes: &[u8]) -> bool {
+    let start = String::from_utf8_lossy(&bytes[..bytes.len().min(2048)]);
+    let start = start.trim_start_matches('\u{feff}').trim_start();
+    start.starts_with("<svg")
+        || (start.starts_with("<?xml") || start.starts_with("<!")) && start.contains("<svg")
+}
+/// Shapes only: text needs fonts, which the sandbox does not have, and a drawing may load
+/// nothing, neither files nor other pictures.
+fn draw_svg(bytes: &[u8], width: u32, height: u32) -> Result<Frame> {
+    use resvg::{tiny_skia, usvg};
+    if bytes.len() > MAX_SVG {
+        bail!("Drawing exceeds byte limit");
+    }
+    // The library's own resolvers would open files.
+    let nothing = usvg::Resolvers {
+        image_href: usvg::ImageHrefResolver {
+            resolve_data: Box::new(|_, _, _, _| None),
+            resolve_string: Box::new(|_, _, _| None),
+        },
+    };
+    let options = usvg::Options {
+        max_depth: 64,
+        ..Default::default()
+    };
+    let tree = usvg::Tree::from_data(bytes, &options, &nothing).context("Invalid drawing")?;
+    let size = tree.size();
+    let scale = (width as f32 / size.width()).min(height as f32 / size.height());
+    let side = |length: f32, most: u32| ((length * scale).round() as u32).clamp(1, most);
+    let (width, height) = (side(size.width(), width), side(size.height(), height));
+    let mut canvas = tiny_skia::Pixmap::new(width, height).context("Invalid drawing size")?;
+    resvg::render(
+        &tree,
+        tiny_skia::Transform::from_scale(
+            width as f32 / size.width(),
+            height as f32 / size.height(),
+        ),
+        &mut canvas.as_mut(),
+    );
+    let original = |length: f32| (length.round() as u32).clamp(1, 4096);
+    let frame = Frame {
+        original_width: original(size.width()),
+        original_height: original(size.height()),
+        width,
+        height,
+        rgba: canvas
+            .pixels()
+            .iter()
+            .flat_map(|pixel| {
+                let color = pixel.demultiply();
+                [color.red(), color.green(), color.blue(), color.alpha()]
+            })
+            .collect(),
+    };
+    if frame
+        .rgba
+        .iter()
+        .skip(3)
+        .step_by(4)
+        .all(|alpha| *alpha == 0)
+    {
+        bail!("Nothing to show in this drawing");
+    }
+    frame.validate()?;
+    Ok(frame)
+}
 pub fn decode(request: ImageRequest) -> Result<Frame> {
     request.validate()?;
     let bytes = STANDARD
@@ -103,6 +170,9 @@ pub fn decode(request: ImageRequest) -> Result<Frame> {
         .context("Invalid image encoding")?;
     if bytes.len() > MAX_ENCODED {
         bail!("Image exceeds byte limit");
+    }
+    if is_svg(&bytes) {
+        return draw_svg(&bytes, request.width, request.height);
     }
     let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format()?;
     let mut limits = image::Limits::default();
@@ -155,6 +225,24 @@ mod tests {
         bmp[22..26].copy_from_slice(&4u32.to_le_bytes());
         assert!(decode(ImageRequest::new(&bmp, 40, 20).unwrap()).is_err());
         assert!(ImageRequest::new(&vec![0; MAX_ENCODED + 1], 40, 20).is_err());
+    }
+    #[test]
+    fn drawings_scale_to_their_box_and_load_nothing() {
+        let draw = |svg: &str| decode(ImageRequest::new(svg.as_bytes(), 80, 80).unwrap());
+        let logo = "<?xml version='1.0'?><svg xmlns='http://www.w3.org/2000/svg' width='20' height='10'><rect width='10' height='10' fill='#f00'/></svg>";
+        let frame = draw(logo).unwrap();
+        assert_eq!((frame.width, frame.height), (80, 40));
+        assert_eq!((frame.original_width, frame.original_height), (20, 10));
+        assert_eq!(frame.pixel(5, 5), [255, 0, 0, 255]);
+        assert_eq!(frame.pixel(75, 5)[3], 0);
+        for bad in [
+            "<svg",
+            "<svg xmlns='http://www.w3.org/2000/svg' width='9' height='9'><text>words</text></svg>",
+            "<svg xmlns='http://www.w3.org/2000/svg' width='9' height='9'><image href='/etc/hostname' width='9' height='9'/></svg>",
+            &format!("<svg xmlns='http://www.w3.org/2000/svg'>{}</svg>", " ".repeat(MAX_SVG)),
+        ] {
+            assert!(draw(bad).is_err(), "{}", &bad[..bad.len().min(90)]);
+        }
     }
     #[test]
     fn decoding_preserves_aspect_and_rgba_without_files() {

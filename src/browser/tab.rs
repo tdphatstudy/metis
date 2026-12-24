@@ -9,6 +9,11 @@ pub(super) struct Tab {
     pub(super) image: Option<metis_engine::media::Frame>,
     pub(super) video: Option<crate::video::Playback>,
     pub(super) scroll: u16,
+    /// A window of the page is open; `scroll` is the window's, this is the page's.
+    pub(super) popup: Option<u16>,
+    /// The one the reader closed here, by its first line.
+    pub(super) dismissed: Option<String>,
+    pub(super) gallery: pictures::Gallery,
     pub(super) horizontal: u16,
     pub(super) content_width: Option<usize>,
     pub(super) search: Search,
@@ -61,8 +66,68 @@ impl Tab {
         if page.url != self.page.url || page.headings != self.page.headings {
             self.heading = None;
         }
+        if std::mem::take(&mut self.gallery.resized) && self.popup.is_none() {
+            self.keep_place(&page);
+        }
+        let had = self.popup.is_some();
         self.page = page;
         self.content_width = None;
+        let name = self.popup_name();
+        if name.is_none() {
+            self.dismissed = None;
+        }
+        let open = name.is_some() && name != self.dismissed;
+        if open && !had {
+            self.popup = Some(std::mem::take(&mut self.scroll));
+            let inside = self.page.links.iter().position(|link| {
+                (self.page.popup.as_ref())
+                    .is_some_and(|p| (p.line..p.line + p.height).contains(&link.line))
+            });
+            self.link = inside.unwrap_or(self.link);
+        } else if had && !open {
+            self.close_popup();
+        }
+    }
+    /// Pictures above got their room: stay with the text that was at the top.
+    fn keep_place(&mut self, page: &Page) {
+        let top = usize::from(self.scroll);
+        if top == 0 || page.images.len() != self.page.images.len() {
+            return;
+        }
+        let pair = self.page.images.iter().zip(&page.images);
+        let moved = match pair.clone().find(|(old, _)| old.line >= top) {
+            Some((old, new)) => new.line as isize - old.line as isize,
+            None => page.lines.len() as isize - self.page.lines.len() as isize,
+        };
+        self.scroll = view::scrolled(self.scroll, moved, page.lines.len());
+    }
+    fn popup_name(&self) -> Option<String> {
+        let popup = self.page.popup.as_ref()?;
+        self.page
+            .lines
+            .get(popup.line..popup.line + popup.height)?
+            .iter()
+            .map(|line| line.trim())
+            .find(|line| !line.is_empty())
+            .map(|line| line.chars().take(80).collect())
+    }
+    pub(super) fn close_popup(&mut self) {
+        if let Some(scroll) = self.popup.take() {
+            self.scroll = scroll;
+        }
+    }
+    /// Put an open window away without telling the page. Its text stays after the page's.
+    pub(super) fn dismiss_popup(&mut self) {
+        self.dismissed = self.popup_name();
+        self.close_popup();
+        let row = usize::from(self.scroll);
+        self.link = first_link_from(&self.page, row).unwrap_or(0);
+    }
+    pub(super) fn viewport(&self, (width, height): (u16, u16)) -> Viewport {
+        match self.popup {
+            Some(left_at) => Viewport::over(&self.page, (width, height), self.scroll, left_at),
+            None => Viewport::new(&self.page, height, self.scroll),
+        }
     }
     pub(super) fn clamp_horizontal(&mut self, width: u16) {
         if self.horizontal == 0 {
@@ -98,7 +163,7 @@ impl Tab {
                 self.left_at.clear();
             }
             let place = Place {
-                row: self.scroll,
+                row: self.popup.unwrap_or(self.scroll),
                 full_view: self.page.reader.then(|| self.full_view.unwrap_or_default()),
             };
             self.left_at.insert(self.url.clone(), place);
@@ -160,6 +225,8 @@ impl Tab {
         }
         self.url = commit.url.clone();
         if !commit.same_document {
+            self.popup = None;
+            self.dismissed = None;
             self.search.reset_cursor();
             self.scroll = 0;
             self.horizontal = 0;
@@ -201,6 +268,7 @@ impl Tab {
         }
         self.asleep = false;
         self.generation += 1;
+        self.gallery = Default::default();
         self.loading = Some(progress);
     }
     pub(super) fn accept(
@@ -217,6 +285,9 @@ impl Tab {
         self.heading = None;
         self.image = None;
         self.video = None;
+        self.popup = None;
+        self.dismissed = None;
+        self.gallery = Default::default();
         self.search.reset_cursor();
         self.scroll = 0;
         self.horizontal = 0;

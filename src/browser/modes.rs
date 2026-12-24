@@ -11,7 +11,7 @@ impl<'a> App<'a> {
             if matches!(k.key.code, KeyCode::Esc | KeyCode::Char('q')) {
                 self.preview.token = self.preview.token.wrapping_add(1);
                 self.preview.loading = false;
-                self.mode = Mode::Images;
+                self.mode = self.preview.back.take().unwrap_or(Mode::Images);
                 if !self.tabs.list[self.tabs.active].page.url.is_empty() {
                     self.tabs.list[self.tabs.active].reflow = Some(terminal.size()?.width as usize);
                 }
@@ -42,42 +42,55 @@ impl<'a> App<'a> {
                     )
                 }
                 KeyCode::Enter => {
-                    let tab = &mut self.tabs.list[self.tabs.active];
-                    if let Some(image) = tab.page.images.get(self.panels.image_selected) {
-                        let target = url::Url::parse(if tab.page.base_url.is_empty() {
-                            &tab.url
-                        } else {
-                            &tab.page.base_url
-                        })
-                        .and_then(|base| base.join(&image.target));
-                        match target {
-                            Ok(target) => {
-                                self.preview.token = self.preview.token.wrapping_add(1);
-                                let size = terminal.size()?;
-                                if request_media(
-                                    &self.net.tx,
-                                    tab,
-                                    Task::PreviewImage {
-                                        token: self.preview.token,
-                                    },
-                                    target.to_string(),
-                                    size.width as usize,
-                                    size.height.saturating_sub(draw::CHROME_ROWS + 1) as usize,
-                                ) {
-                                    self.preview.loading = true;
-                                    self.preview.frame = None;
-                                    self.mode = Mode::ImageView;
-                                }
-                            }
-                            Err(error) => self.status = format!("Invalid image URL: {error}"),
-                        }
-                    }
+                    self.open_image(terminal, Mode::Images)?;
                 }
                 _ => {}
             }
             return Ok(Flow::Next);
         }
         Ok(Flow::Proceed)
+    }
+
+    /// Look at the selected picture of the page by itself.
+    pub(super) fn open_image<B: Backend<Error = std::io::Error>>(
+        &mut self,
+        terminal: &mut Terminal<B>,
+        back: Mode,
+    ) -> Result<()> {
+        let tab = &mut self.tabs.list[self.tabs.active];
+        if let Some(image) = tab.page.images.get(self.panels.image_selected) {
+            let target = url::Url::parse(if tab.page.base_url.is_empty() {
+                &tab.url
+            } else {
+                &tab.page.base_url
+            })
+            .and_then(|base| base.join(&image.target));
+            match target {
+                Ok(target) => {
+                    self.preview.token = self.preview.token.wrapping_add(1);
+                    let size = terminal.size()?;
+                    if request_media(
+                        &self.net.tx,
+                        tab,
+                        Task::PreviewImage {
+                            token: self.preview.token,
+                        },
+                        target.to_string(),
+                        size.width as usize,
+                        size.height.saturating_sub(draw::CHROME_ROWS + 1) as usize,
+                    ) {
+                        self.preview.loading = true;
+                        self.preview.frame = None;
+                        self.preview.place = None;
+                        self.preview.video = None;
+                        self.preview.back = Some(back);
+                        self.mode = Mode::ImageView;
+                    }
+                }
+                Err(error) => self.status = format!("Invalid image URL: {error}"),
+            }
+        }
+        Ok(())
     }
 
     pub(super) fn videos_keys<B: Backend<Error = std::io::Error>>(
@@ -135,6 +148,7 @@ impl<'a> App<'a> {
                                     size.height.saturating_sub(draw::CHROME_ROWS + 1) as usize,
                                 ) {
                                     self.preview.loading = true;
+                                    self.preview.place = None;
                                     self.preview.video = None;
                                     self.preview.video_url = target.to_string();
                                     self.mode = Mode::VideoView;

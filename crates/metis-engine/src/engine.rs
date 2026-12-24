@@ -2,6 +2,8 @@
 mod document;
 mod fixed;
 mod flex;
+mod fragment;
+mod generated;
 mod grid;
 mod incremental;
 mod links;
@@ -16,6 +18,8 @@ mod scopes;
 mod sizing;
 mod table;
 use table::Cells;
+#[cfg(test)]
+mod box_tests;
 #[cfg(test)]
 mod tests;
 mod text;
@@ -261,6 +265,20 @@ struct Layout {
     header_rows: usize,
     /// Bottom-pinned fixed elements, laid out after the rest of the page.
     sunk: Vec<(ego_tree::NodeId, crate::css::Style, usize, bool)>,
+    /// The dialog to show in front of the page, laid out after everything else.
+    dialog: Option<(ego_tree::NodeId, crate::css::Style, usize)>,
+    floats: Vec<fragment::Float>,
+    /// The list item numbered last.
+    last_item: Option<(ego_tree::NodeId, i32)>,
+    /// The marker of the item that starts on a row.
+    item_row: Option<(usize, String)>,
+    /// `text-align` of the block whose lines are being built.
+    align: u8,
+    overlays: Vec<fragment::Overlay>,
+    /// The element that the next `walk` lays out where it stands, float or not.
+    anchored: Option<ego_tree::NodeId>,
+    /// Sizes of the pictures that are here already; `None` when the terminal shows none.
+    pictures: Option<std::rc::Rc<Pictures>>,
     hoisting: Option<ego_tree::NodeId>,
     live: bool,
 }
@@ -336,6 +354,19 @@ impl Layout {
         Some(parent.value().attr("open").is_some())
     }
 
+    /// Styles are large: they live outside the stack frame of each nested element.
+    #[inline(never)]
+    fn own_style(
+        &self,
+        node: NodeRef<'_, Node>,
+        inherited: &crate::css::Style,
+    ) -> Box<crate::css::Style> {
+        Box::new(match ElementRef::wrap(node) {
+            Some(element) if !skips_layout(element) => self.element_style(element, inherited),
+            _ if matches!(node.value(), Node::Text(_)) => crate::css::Style::default(),
+            _ => inherited.clone(),
+        })
+    }
     fn element_style(
         &self,
         element: ElementRef<'_>,
@@ -385,6 +416,7 @@ impl Layout {
                 node_id: None,
                 click_only: false,
                 download: None,
+                video: None,
             });
             self.normal(&format!("[{}: open form]", self.page.links.len()))?;
             self.boundary()?;
@@ -394,7 +426,7 @@ impl Layout {
         }
         // Only `display:list-item` has a marker: a flex/grid `li` (a tile, a card) has none.
         if tag == "li" && !style.no_marker && !style.flex && !style.grid {
-            self.normal("• ")?;
+            self.item_marker(element, style)?;
         }
         if matches!(tag, "td" | "th") && !self.line.is_empty() {
             self.normal(" | ")?;
@@ -426,47 +458,36 @@ impl Layout {
                     .take(4)
                     .collect()
             };
-            for source in sources {
-                if style.invisible || self.page.videos.len() >= 32 {
-                    break;
-                }
-                if !source.trim().is_empty() && source.len() <= 8192 {
-                    self.page.videos.push(Video {
-                        target: safe_text(source).replace(['\n', '\t'], ""),
-                        label: safe_text(
-                            el.attr("title")
-                                .or_else(|| el.attr("aria-label"))
-                                .unwrap_or("Video"),
-                        )
-                        .replace(['\n', '\t'], " ")
-                        .chars()
-                        .take(512)
-                        .collect(),
-                        line: self.page.lines.len(),
-                    });
-                }
-            }
-            self.normal(
-                el.attr("title")
-                    .filter(|text| !text.trim().is_empty())
-                    .unwrap_or("[video]"),
-            )?;
+            self.paint_video(element, sources, style)?;
         }
         if tag == "img" {
+            let mut drawn = false;
             if !style.invisible && self.page.images.len() < 128 {
-                if let Some(source) = el.attr("src").filter(|s| s.len() <= 131072) {
+                if let Some(source) = fragment::picture_source(element) {
+                    let target = safe_text(&source).replace(['\n', '\t'], "");
+                    let place = self.picture(&target, el.attr("alt").unwrap_or(""), style)?;
+                    drawn = place.is_some();
+                    let (line, column, width, height) =
+                        place.unwrap_or((self.page.lines.len(), 0, 0, 0));
+                    let ask = !drawn && self.unmeasured(&target, style);
                     self.page.images.push(Image {
-                        target: safe_text(source).replace(['\n', '\t'], ""),
+                        target,
+                        ask,
                         label: safe_text(el.attr("alt").unwrap_or("Image"))
                             .replace(['\n', '\t'], " ")
                             .chars()
                             .take(512)
                             .collect(),
-                        line: self.page.lines.len(),
+                        line,
+                        column,
+                        width,
+                        height,
                     });
                 }
             }
-            self.normal(&self.image_text(el, style))?;
+            if !drawn {
+                self.normal(&self.image_text(el, style))?;
+            }
         }
         if self.live
             && !style.invisible
@@ -496,6 +517,7 @@ impl Layout {
                     node_id: field.node_id,
                     click_only: true,
                     download: None,
+                    video: None,
                 });
                 self.normal(&format!("[{}]", self.page.links.len()))?;
                 if tag == "textarea" && field.value.is_empty() {
@@ -530,6 +552,7 @@ impl Layout {
                     node_id: Some(id),
                     click_only: true,
                     download: None,
+                    video: None,
                 });
                 self.normal(&format!("[{}]{marker}", self.page.links.len()))?;
                 action_label = action_label_for(element)
@@ -556,6 +579,7 @@ impl Layout {
                             .take(160)
                             .collect()
                     }),
+                    video: None,
                 });
                 self.normal(&format!("[{}]", self.page.links.len()))?;
                 // An empty label marks "fall back to the address" when nothing else names it.
@@ -568,6 +592,86 @@ impl Layout {
             }
         }
         Ok(action_label)
+    }
+    /// A player: its title, and where pictures can be drawn a box with a number to start it.
+    #[inline(never)]
+    fn paint_video(
+        &mut self,
+        element: ElementRef<'_>,
+        sources: Vec<&str>,
+        style: &crate::css::Style,
+    ) -> Result<()> {
+        let el = element.value();
+        let title = el.attr("title").filter(|text| !text.trim().is_empty());
+        let label: String = safe_text(
+            el.attr("title")
+                .or_else(|| el.attr("aria-label"))
+                .unwrap_or("Video"),
+        )
+        .replace(['\n', '\t'], " ")
+        .chars()
+        .take(512)
+        .collect();
+        let sources: Vec<String> = sources
+            .into_iter()
+            .filter(|source| !source.trim().is_empty() && source.len() <= 8192)
+            .take(32usize.saturating_sub(self.page.videos.len()))
+            .map(|source| safe_text(source).replace(['\n', '\t'], ""))
+            .collect();
+        let sources = if style.invisible { Vec::new() } else { sources };
+        let mut place = None;
+        if self.pictures.is_some() && !sources.is_empty() {
+            self.page.links.push(Link {
+                target: "Play video".into(),
+                line: self.page.lines.len(),
+                form: None,
+                node_id: None,
+                click_only: true,
+                download: None,
+                video: Some(self.page.videos.len()),
+            });
+            self.normal(&format!("[{}]", self.page.links.len()))?;
+            let mut style = style.clone();
+            style.picture.ratio.get_or_insert(16.0 / 9.0);
+            if style.picture.width.flatten().is_none() && style.picture.height.flatten().is_none() {
+                style.picture.width = Some(Some(crate::css::Length::Cells(32)));
+            }
+            let poster = el
+                .attr("poster")
+                .filter(|poster| !poster.trim().is_empty() && poster.len() <= 131072)
+                .map(|poster| safe_text(poster).replace(['\n', '\t'], ""));
+            // The player keeps its own proportions whatever the poster has.
+            place = self.picture("", &format!("▶ {}", title.unwrap_or("Video")), &style)?;
+            if let (Some(target), Some((line, column, width, height)), true) =
+                (poster, place, self.page.images.len() < 128)
+            {
+                self.page.images.push(Image {
+                    target,
+                    ask: false,
+                    label: label.clone(),
+                    line,
+                    column,
+                    width,
+                    // The controls have the last row.
+                    height: height.saturating_sub(1).max(1),
+                });
+            }
+        }
+        for target in sources {
+            let (line, column, width, height) = place.unwrap_or((self.page.lines.len(), 0, 0, 0));
+            self.page.videos.push(Video {
+                target,
+                label: label.clone(),
+                line,
+                column,
+                width,
+                height,
+            });
+        }
+        if place.is_none() {
+            self.normal(title.unwrap_or("[video]"))?;
+        }
+        Ok(())
     }
     /// The toggle already shows its name beside its number; its label would
     /// repeat it some rows away. Pages often hide the checkbox and draw only the
@@ -638,6 +742,7 @@ impl Layout {
             node_id: None,
             click_only: false,
             download: None,
+            video: None,
         });
         self.normal(&format!(
             "[{}]Open frame: {name}{}",
@@ -700,30 +805,27 @@ impl Layout {
         let mut marker_joined = false;
         let old_left = self.left;
         let old_width = self.width;
+        let old_align = self.align;
         let mut content_start = 0;
         let mut background = None;
         let mut border = None;
         let mut padding = [0usize; 4];
         let mut border_cells = [0usize; 4];
-        let mut style = inherited.clone();
+        let mut style = self.own_style(node, inherited);
         let mut action_label = None;
         let mut terminal_icon_action = false;
         let mut heading = None;
         let mut main_start = None;
+        let first_float = self.floats.len();
         match node.value() {
             Node::Text(t) => {
-                self.set_paint(inherited);
-                match inherited.white_space {
-                    crate::css::WhiteSpace::Normal => self.normal_node(node.id(), t)?,
-                    crate::css::WhiteSpace::Preserve => self.pre(t)?,
-                    crate::css::WhiteSpace::PreserveWrap => self.pre_wrap(t)?,
-                    crate::css::WhiteSpace::PreserveLines => self.flow(t, true)?,
-                }
+                self.paint_text(node.id(), t, inherited)?;
                 return Ok(());
             }
             Node::Element(el) => {
                 let tag = el.name();
                 let element = ElementRef::wrap(node).expect("element node");
+                let anchored = self.anchored.take() == Some(node.id());
                 if tag == "iframe" {
                     return self.frame(element, inherited);
                 }
@@ -733,17 +835,14 @@ impl Layout {
                 if self.hoisted.contains(&node.id()) && self.hoisting != Some(node.id()) {
                     return Ok(());
                 }
-                style = self.sheet.style_allowed(
-                    element,
-                    inherited,
-                    self.policy
-                        .inline(el.attr("style").unwrap_or(""), false, true, None),
-                );
                 if self.page.reader {
                     if reader::secondary(element) || style.fixed {
                         return Ok(());
                     }
                     reader::style(&mut style, tag);
+                }
+                if tag == "hr" {
+                    Self::rule(&mut style);
                 }
                 self.set_paint(&style);
                 if tag == "html" {
@@ -774,6 +873,18 @@ impl Layout {
                 {
                     return Ok(());
                 }
+                if !anchored
+                    && (style.positioned_outside_flow
+                        && self.popover(element, &style, inherited, depth)?
+                        || style.float_side != 0
+                            && !style.positioned_outside_flow
+                            && self.float(element, &style, inherited, depth)?)
+                {
+                    return Ok(());
+                }
+                if style.clear != 0 {
+                    self.clear_sides(style.clear)?;
+                }
                 main_start = self.main_start(el);
                 block = is_block_tag(tag);
                 block |=
@@ -793,7 +904,23 @@ impl Layout {
                         self.boundary()?;
                         self.blank(style.margin[0])?;
                     }
-                    let available = old_width.saturating_sub(old_left).max(1);
+                    // Pictures in the line before belong to that line.
+                    self.clear_own(0, false)?;
+                    let (mut base_left, mut base_width) = (old_left, old_width);
+                    if !self.floats.is_empty()
+                        && (style.flex
+                            || style.grid
+                            || style.contains_floats
+                            || tag == "table"
+                            || style.background != inherited.background
+                            || style.borders.iter().any(|side| side.cells() > 0))
+                    {
+                        (base_left, base_width) = self.room_beside_floats()?;
+                        self.left = base_left;
+                        self.width = base_width;
+                    }
+                    let available = base_width.saturating_sub(base_left).max(1);
+                    self.align = style.text_align;
                     border_cells = std::array::from_fn(|side| style.borders[side].cells());
                     border_cells[3] = border_cells[3].min(available.saturating_sub(1));
                     border_cells[1] =
@@ -866,6 +993,11 @@ impl Layout {
                         width = width.max(UnicodeWidthStr::width(label.as_str()) + marker.len());
                     }
                     width = self.word_floor(element, &style, depth, width);
+                    if matches!(tag, "img" | "video") {
+                        width = self
+                            .picture_width(element, &style, content)
+                            .unwrap_or(width);
+                    }
                     let width = width.clamp(1, content);
                     let spare = content - width;
                     let auto_left = if style.auto_margin_left {
@@ -873,7 +1005,7 @@ impl Layout {
                     } else {
                         0
                     };
-                    self.left = old_left + margin_left + auto_left + border_cells[3] + padding[3];
+                    self.left = base_left + margin_left + auto_left + border_cells[3] + padding[3];
                     self.width = self.left + width;
                     let box_column = self.left - padding[3] - border_cells[3];
                     let box_right = self.width + padding[1] + border_cells[1];
@@ -936,15 +1068,21 @@ impl Layout {
                 }
                 // A horizontal margin separates an inline element from its
                 // neighbour; without it "Issues" and its counter read as one word.
-                self.space |= style.margin[3] > 0;
+                self.space |= style.margin[3] > 0 || !block && action_padding(node, &style, 3);
                 action_label = self.paint_element(element, &style)?;
             }
             _ => {}
         }
         let name = ElementRef::wrap(node).map_or("", |e| e.value().name());
         let table = name == "table";
+        let element = ElementRef::wrap(node);
+        if let Some(element) = element {
+            self.paint_generated(element, &style, false)?;
+        }
         if let Some(summary) = self.closed_summary(node) {
             self.walk(summary, depth + 1, &style)?;
+        } else if element.map_or(Ok(false), |el| self.paint_whole(el, &style))? {
+            // Its children are painted too.
         } else if name != "select"
             && !(table && self.table(node, &style, depth + 1)?
                 || !table
@@ -956,6 +1094,9 @@ impl Layout {
                 self.walk(child, depth + 1, &style)?;
             }
         }
+        if let Some(element) = element {
+            self.paint_generated(element, &style, true)?;
+        }
         if let Some((label, _)) = action_label.filter(|(_, glyphs)| *glyphs == self.visible_glyphs)
         {
             let label = safe_text(&painted_label(label, node));
@@ -965,7 +1106,7 @@ impl Layout {
             }
         }
         if matches!(node.value(), Node::Element(_)) {
-            self.space |= style.margin[1] > 0;
+            self.space |= style.margin[1] > 0 || !block && action_padding(node, &style, 1);
         }
         if let Some((start, _)) = heading.filter(|(_, before)| *before != self.visible_glyphs) {
             // Descendant padding may precede the first word. Inline headings
@@ -980,6 +1121,10 @@ impl Layout {
         }
         if let Some(start) = main_start {
             self.close_main(start);
+        }
+        if block && self.floats.len() > first_float {
+            let whole = style.contains_floats || border.is_some() || background.is_some();
+            self.clear_own(first_float, whole)?;
         }
         if block {
             // A block that joined a link marker but printed nothing (an empty image wrapper)
@@ -1035,11 +1180,21 @@ impl Layout {
             }
             self.left = old_left;
             self.width = old_width;
+            self.align = old_align;
             if !(marker_joined && self.marker_only_line()) {
                 self.blank(style.margin[2])?;
             }
         }
         Ok(())
+    }
+}
+/// Padding keeps two buttons apart on a screen. In running text (code before a full stop) it does
+/// not separate words.
+fn action_padding(node: NodeRef<'_, Node>, style: &crate::css::Style, side: usize) -> bool {
+    match ElementRef::wrap(node).map_or("", |element| element.value().name()) {
+        "button" => true,
+        "a" => style.padding[side] > 0,
+        _ => false,
     }
 }
 /// What an image paints in a terminal: its alt text, or a placeholder. A small image with no alt

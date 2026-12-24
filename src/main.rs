@@ -99,6 +99,7 @@ fn render(html: Vec<u8>, width: usize) -> Result<engine::Page> {
         rows: 24,
         javascript: false,
         reader: false,
+        pictures: false,
         script_sources: Default::default(),
         style_imports: Default::default(),
         resources: Default::default(),

@@ -27,6 +27,7 @@ fn page_text(lines: &[String]) -> (String, bool) {
 
 impl Tab {
     pub(super) fn change_reading_view(&mut self, reader: bool) {
+        self.close_popup();
         if reader {
             self.full_view = Some((self.scroll, self.horizontal, self.link));
             (self.scroll, self.horizontal, self.link) = (0, 0, 0);

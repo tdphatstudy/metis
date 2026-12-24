@@ -295,6 +295,8 @@ struct Document {
     last_page_end: Option<Instant>,
     last_page_cost: Duration,
     interaction: Option<Interaction>,
+    /// Sizes of the pictures that arrived so far; `None` when none are shown.
+    pictures: Option<Rc<engine::Pictures>>,
 }
 /// How long after a user action a script may still move the view to what it opened,
 /// as long as browsers keep transient activation.
@@ -354,6 +356,7 @@ pub(crate) fn may_run_script(html: &str) -> bool {
 impl Document {
     fn new(mut request: RenderRequest) -> Result<Self> {
         request.validate()?;
+        let pictures = request.pictures.then(Rc::default);
         // A page with nothing that can run script has no use for a JavaScript realm. The static
         // path starts about 70 ms and 10 MiB sooner and can retain its tree across resizes.
         if request.javascript && !may_run_script(&request.html) {
@@ -415,6 +418,7 @@ impl Document {
             last_page_end: None,
             last_page_cost: Duration::ZERO,
             interaction: None,
+            pictures,
         })
     }
     fn set_suspended(&mut self, suspended: bool, now: Instant) {
@@ -479,6 +483,20 @@ impl Document {
         if page.focus.is_some() {
             self.interaction = None;
         }
+        Ok(())
+    }
+    fn add_pictures(&mut self, sizes: Vec<(String, u32, u32)>) -> Result<()> {
+        const MOST: usize = 512;
+        let known = self.pictures.as_mut().context("Pictures are off")?;
+        if sizes.len() > 128
+            || known.len() + sizes.len() > MOST
+            || sizes
+                .iter()
+                .any(|(source, w, h)| source.len() > 131_072 || *w > 16_384 || *h > 16_384)
+        {
+            bail!("Invalid picture sizes");
+        }
+        Rc::make_mut(known).extend(sizes.into_iter().map(|(source, w, h)| (source, (w, h))));
         Ok(())
     }
     /// An explicit toggle. A request this page cannot satisfy is dropped, so the
@@ -586,6 +604,7 @@ impl Document {
         if self.vm.is_none() {
             parsed.detach_runtime();
         }
+        parsed.pictures.clone_from(&self.pictures);
         let mut page = engine::render_parsed_view(
             &parsed,
             metis_engine::Viewport::new(width, self.request.rows),
@@ -813,6 +832,11 @@ pub fn run(memory_mb: usize, mode: crate::limits::ResourceMode) -> Result<()> {
                 Command::Image { request } => {
                     output_frame = Some(metis_engine::media::decode(request)?);
                     Ok((None, false))
+                }
+                Command::Pictures { sizes, width } => {
+                    let doc = document.as_mut().context("No active document")?;
+                    doc.add_pictures(sizes)?;
+                    Ok((doc.page(width, false)?, false))
                 }
                 Command::Render { request } => {
                     validate_worker_request(&request, mode, memory_mb)?;
@@ -1060,6 +1084,7 @@ fn operation_label(command: &Command) -> &'static str {
         Command::Discover { .. } => "document discovery",
         Command::CommitLocation { .. } => "location commit",
         Command::Image { .. } => "image",
+        Command::Pictures { .. } => "picture sizes",
         Command::Render { .. } => "render",
         Command::Event { .. } => "event",
         Command::Edit { .. } => "control edit",

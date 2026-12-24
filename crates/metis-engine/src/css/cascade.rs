@@ -69,6 +69,56 @@ impl Sheet {
         }
         style
     }
+    /// Rules whose rightmost compound could match, in source order.
+    fn candidates(&self, element: ElementRef<'_>) -> Vec<usize> {
+        let mut candidates: Vec<usize> = self.index.other.clone();
+        if let Some(id) = element.value().id() {
+            candidates.extend(self.index.ids.get(id).into_iter().flatten());
+        }
+        if !self.index.attributes.is_empty() {
+            for (name, _) in element.value().attrs() {
+                candidates.extend(
+                    self.index
+                        .attributes
+                        .get(&name.to_ascii_lowercase())
+                        .into_iter()
+                        .flatten(),
+                );
+            }
+        }
+        for class in element.value().classes() {
+            candidates.extend(self.index.classes.get(class).into_iter().flatten());
+        }
+        candidates.extend(
+            self.index
+                .tags
+                .get(&element.value().name().to_ascii_lowercase())
+                .into_iter()
+                .flatten(),
+        );
+        candidates.sort_unstable();
+        candidates.dedup();
+        candidates
+    }
+    /// The style of `::before` or `::after`, for an element whose rules give it some content.
+    pub(crate) fn generated(
+        &self,
+        element: ElementRef<'_>,
+        style: &Style,
+        after: bool,
+    ) -> Option<Style> {
+        let sheet = self.generated[usize::from(after)].as_deref()?;
+        // Resets name every element, so look for content before computing a whole style.
+        sheet
+            .candidates(element)
+            .into_iter()
+            .map(|order| &sheet.rules[order])
+            .any(|rule| {
+                rule.declarations.iter().any(|(name, ..)| name == "content")
+                    && rule.selector.matches(&element)
+            })
+            .then(|| sheet.style_unfiltered(element, style, false, &[]))
+    }
     pub(super) fn style_unfiltered(
         &self,
         element: ElementRef<'_>,
@@ -87,17 +137,50 @@ impl Sheet {
             color: parent.color.clone(),
             invisible: parent.invisible,
             no_marker: parent.no_marker,
+            list_style: match (element.value().name(), element.value().attr("type")) {
+                ("ol" | "ul" | "li", Some(kind)) => {
+                    ListStyle::from_attribute(kind).unwrap_or(parent.list_style)
+                }
+                ("ol", _) => ListStyle::Decimal,
+                ("ul" | "menu", _) => ListStyle::Bullet,
+                _ => parent.list_style,
+            },
+            transform: match element.value().name() {
+                "button" | "input" | "select" | "textarea" => Transform::None,
+                _ => parent.transform,
+            },
             bold: parent.bold
                 || matches!(
                     element.value().name(),
                     "b" | "strong" | "th" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6"
                 ),
+            italic: parent.italic
+                || matches!(element.value().name(), "em" | "i" | "cite" | "dfn" | "var"),
+            underline: parent.underline || matches!(element.value().name(), "u" | "ins"),
+            strike: parent.strike || matches!(element.value().name(), "s" | "del" | "strike"),
+            text_align: match (element.value().name(), element.value().attr("align")) {
+                ("center", _) => 1,
+                ("table", _) => 0,
+                ("p" | "div" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6", Some(align)) => {
+                    match align.to_ascii_lowercase().as_str() {
+                        "center" => 1,
+                        "right" => 2,
+                        _ => 0,
+                    }
+                }
+                _ => parent.text_align,
+            },
             white_space: if element.value().name() == "pre" {
                 WhiteSpace::Preserve
             } else {
                 parent.white_space
             },
             background: parent.background.clone(),
+            // The browser's own indents, at half their width.
+            margin: match element.value().name() {
+                "blockquote" | "dd" => [0, 0, 0, 2],
+                _ => [0; 4],
+            },
             ..Style::default()
         };
         let mut values = HashMap::<String, ((bool, u8, u8, u32, usize, usize), Value)>::new();
@@ -123,34 +206,7 @@ impl Sheet {
             }
         };
         if !self.rules.is_empty() {
-            let mut candidates: Vec<usize> = self.index.other.clone();
-            if let Some(id) = element.value().id() {
-                candidates.extend(self.index.ids.get(id).into_iter().flatten());
-            }
-            if !self.index.attributes.is_empty() {
-                for (name, _) in element.value().attrs() {
-                    candidates.extend(
-                        self.index
-                            .attributes
-                            .get(&name.to_ascii_lowercase())
-                            .into_iter()
-                            .flatten(),
-                    );
-                }
-            }
-            for class in element.value().classes() {
-                candidates.extend(self.index.classes.get(class).into_iter().flatten());
-            }
-            candidates.extend(
-                self.index
-                    .tags
-                    .get(&element.value().name().to_ascii_lowercase())
-                    .into_iter()
-                    .flatten(),
-            );
-            candidates.sort_unstable();
-            candidates.dedup();
-            for order in candidates {
+            for order in self.candidates(element) {
                 let rule = &self.rules[order];
                 if !rule.declarations.is_empty() && rule.selector.matches(&element) {
                     apply(&rule.declarations, rule.specificity, order, rule.layered, 1);
@@ -277,6 +333,14 @@ impl Sheet {
                     .next()
                     .is_some_and(|first| first == "column-reverse")
             });
+        // A closed dialog or menu that a page only fades out: nothing to see, nothing to click.
+        let faded = values
+            .get("opacity")
+            .is_some_and(|v| v.trim().trim_end_matches('%').parse::<f32>() == Ok(0.0))
+            && values.get("pointer-events").is_some_and(|v| v == "none")
+            && values
+                .get("position")
+                .is_some_and(|v| matches!(v.as_str(), "absolute" | "fixed"));
         let icons = values.get("font-family").is_some_and(|v| icon_font(v));
         let offscreen = is_offscreen(&values);
         // HashMap order differs per process; some declarations (display, float, width...)
@@ -286,7 +350,7 @@ impl Sheet {
         properties::apply_declarations(&mut style, ordered, parent, until_found);
         // Icon fonts (Material Icons, Font Awesome...) draw glyphs from ligature text such as
         // "arrow_drop_down" that a terminal would print literally.
-        if icons || offscreen {
+        if icons || offscreen || faded {
             style.hidden = true;
         }
         if column {
@@ -298,6 +362,20 @@ impl Sheet {
     }
 
     pub(super) fn finish_style(element: ElementRef<'_>, mut style: Style, hide: bool) -> Style {
+        if matches!(element.value().name(), "img" | "video") {
+            let pixels = |name: &str| {
+                let text = element.value().attr(name)?.trim().trim_end_matches("px");
+                text.parse::<f32>()
+                    .ok()
+                    .filter(|n| (1.0..=16384.0).contains(n))
+            };
+            let (width, height) = (pixels("width"), pixels("height"));
+            let cells = |n: f32| Length::Cells((n / 10.0).ceil() as usize);
+            let picture = &mut style.picture;
+            picture.ratio = picture.ratio.or(width.zip(height).map(|(w, h)| w / h));
+            picture.width.get_or_insert(width.map(cells));
+            picture.height.get_or_insert(height.map(cells));
+        }
         if style.width.is_none() {
             if let Some(value) = element.value().attr("width") {
                 style.width = length(value, false).or_else(|| {

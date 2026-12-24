@@ -69,6 +69,10 @@ pub struct ParsedDocument {
     pub(super) inline_position: bool,
     pub(super) has_scopes: bool,
     pub(super) live: bool,
+    /// Something in it may be a dialog.
+    pub(super) dialog: bool,
+    /// See `Layout::pictures`.
+    pub pictures: Option<std::rc::Rc<Pictures>>,
     pub(super) bytes: usize,
     pub(super) nodes: usize,
 }
@@ -102,6 +106,8 @@ impl ParsedDocument {
             document,
             has_scopes: false,
             live: false,
+            pictures: None,
+            dialog: text.contains("dialog"),
             // Limit both markup size and expansion from many small elements.
             bytes: html.len(),
             nodes,
@@ -341,6 +347,14 @@ pub fn render_parsed_view(
         sunk: Vec::new(),
         hoisting: None,
         live: parsed.live,
+        dialog: None,
+        floats: Vec::new(),
+        last_item: None,
+        item_row: None,
+        align: 0,
+        overlays: Vec::new(),
+        anchored: None,
+        pictures: parsed.pictures.clone(),
     };
     if let Some((root, parent, depth)) = reader.then(|| layout.reading_root(document)).flatten() {
         layout.page.reader = true;
@@ -353,19 +367,24 @@ pub fn render_parsed_view(
             return render_parsed(parsed, viewport, sources, document_url, headers);
         }
     } else {
-        if parsed.inline_position || layout.sheet.may_have_fixed() {
+        if parsed.inline_position || parsed.dialog || layout.sheet.may_have_fixed() {
             layout.hoist_top_fixed(document)?;
             layout.header_rows = layout.page.lines.len();
         }
         layout.walk(document.tree.root(), 0, &crate::css::Style::default())?;
     }
+    layout.finish_floats()?;
+    layout.finish_overlays()?;
     // Banners first, then the pinned launchers, so that the pinned rows are the last ones.
     let mut sunk = std::mem::take(&mut layout.sunk);
     sunk.sort_by_key(|item| item.3);
     let mut dock = None;
     for (id, parent, depth, pinned) in sunk {
         if let Some(node) = document.tree.get(id) {
-            layout.boundary()?;
+            layout.finish_floats()?;
+            if pinned && dock.is_none() {
+                layout.finish_dialog(document)?;
+            }
             if pinned && dock.is_none() {
                 dock = Some(layout.page.lines.len());
             }
@@ -374,7 +393,9 @@ pub fn render_parsed_view(
             layout.hoisting = None;
         }
     }
-    layout.boundary()?;
+    layout.finish_floats()?;
+    layout.finish_overlays()?;
+    layout.finish_dialog(document)?;
     // At most eight rows (a launcher with its invitation bubble), and only if something was laid out there.
     layout.page.dock = dock.filter(|&start| {
         start < layout.page.lines.len() && layout.page.lines.len() - start <= MAX_DOCK_ROWS

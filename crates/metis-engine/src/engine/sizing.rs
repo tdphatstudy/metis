@@ -35,6 +35,15 @@ impl Layout {
         let word_width = |text: &str| UnicodeWidthStr::width(text);
         let (mut min, mut max) = match tag {
             "br" | "hr" => (0, 0),
+            "img" | "video" if self.measured_picture(element, &style).is_some() => {
+                // It shrinks with its box, down to something that still shows what it is.
+                let columns = self.measured_picture(element, &style).unwrap_or(0);
+                return (
+                    columns.min(12) + outer_edges,
+                    columns + outer_edges,
+                    block && !style.inline_box,
+                );
+            }
             "img" | "video" | "canvas" => {
                 let alt = element.value().attr("alt").unwrap_or("").trim();
                 let longest = alt.split_whitespace().map(word_width).max().unwrap_or(0);
@@ -46,6 +55,7 @@ impl Layout {
                 (width.min(12), width)
             }
             "input" | "textarea" => (8, 24),
+            "progress" | "meter" if element.value().attr("value").is_some() => (12, 17),
             _ if style.flex || style.grid => {
                 let mut min = 0;
                 let mut max = 0;
@@ -119,6 +129,17 @@ impl Layout {
                 (min, max.max(line))
             }
         };
+        for after in [false, true] {
+            if let Some((text, own)) = self.generated(element, &style, after) {
+                let width = word_width(&text);
+                min = min.max(text.split_whitespace().map(word_width).max().unwrap_or(0));
+                max = if own.block == Some(true) {
+                    max.max(width)
+                } else {
+                    max + width
+                };
+            }
+        }
         if matches!(tag, "a" | "button") || self.summary_open(element).is_some() {
             // Numbered terminal actions add a `[n] ` marker.
             // The marker is glued to the first word: "[16]41" cannot be split.
@@ -172,6 +193,20 @@ impl Layout {
             max + outer_edges,
             block && !style.inline_box,
         )
+    }
+    /// The columns a picture wants by itself; without a source there is none to draw.
+    #[inline(never)]
+    fn measured_picture(
+        &self,
+        element: ElementRef<'_>,
+        style: &crate::css::Style,
+    ) -> Option<usize> {
+        let el = element.value();
+        if el.name() != "img" {
+            return None;
+        }
+        self.picture_box(&super::fragment::picture_source(element)?, style, None)
+            .map(|(columns, _)| columns)
     }
     /// Widens a narrow explicit block width so no word (or image alt text) is chopped.
     /// An icon's column is too narrow for its description, which would run down the screen a

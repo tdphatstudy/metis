@@ -126,6 +126,7 @@ pub fn home(profile: &str, saved: &[(String, String)]) -> Page {
                 node_id: None,
                 click_only: false,
                 download: None,
+                video: None,
             });
             let name = if name.is_empty() { url } else { name };
             page.lines

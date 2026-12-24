@@ -112,7 +112,8 @@ with tempfile.TemporaryDirectory(prefix='metis-player-') as data:
         assert launches()[3][2][-1] == base + '/clip.webm', launches()
         assert '/clip.webm' not in requests, 'the video was fetched for a preview that cannot work'
         s.send(b'\x1b'); s.wait_until(lambda: 'Videos in this page' not in s.screen_text(), label='list closed')
-        s.send(b'P'); s.wait_until(lambda: len(launches()) == 5, label='link')
+        # The first two are the page's own players.
+        s.send(b'\t\t'); s.wait_for('[3] '); s.send(b'P'); s.wait_until(lambda: len(launches()) == 5, label='link')
         assert launches()[4][2][-1] == base + '/watch?v=1&x=$(id)', launches()
         s.send(b'\tP'); s.wait_for('Cannot play')
         assert len(launches()) == 5

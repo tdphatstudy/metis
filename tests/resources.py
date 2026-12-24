@@ -3,7 +3,7 @@ import pathlib
 import tempfile
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from startup import Session
+from startup import STRICT, Session, configure
 
 
 def script(padding, result):
@@ -216,9 +216,7 @@ base = f'http://127.0.0.1:{server.server_port}'
 try:
     for limit in [2_000_000, 1_000_000]:
         with tempfile.TemporaryDirectory(prefix='metis-resources-') as data:
-            config = pathlib.Path(data, 'config/metis/profiles/resource/config.toml')
-            config.parent.mkdir(parents=True)
-            config.write_text(f'[limits]\nresource_bytes = {limit}\n')
+            configure(data, 'resource', STRICT + f'[limits]\nresource_bytes = {limit}\n')
             s = Session(data)
             try:
                 s.wait_for('Create profile')

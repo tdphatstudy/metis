@@ -13,6 +13,7 @@ mod imports;
 mod navigation;
 #[cfg(test)]
 mod navigation_tests;
+pub mod pictures;
 #[cfg(test)]
 mod private_tests;
 mod recovery;
@@ -132,6 +133,8 @@ struct Cached {
     dynamic_script_bytes: Arc<std::sync::atomic::AtomicUsize>,
     /// Tells documents apart when a tab or address is used again.
     document: u64,
+    /// A script it asked for later did not fit the budget.
+    outgrown: bool,
     script_realm: u64,
     script_posts: std::collections::BTreeMap<ScriptPost, u64>,
 }
@@ -185,6 +188,8 @@ pub struct Broker {
     recovery: Option<recovery::Route>,
     documents: u64,
     /// Reader view requested for the next document to be rendered.
+    /// New documents leave room for their pictures.
+    show_pictures: bool,
     reader_next: bool,
 }
 pub enum Outcome {
@@ -236,6 +241,7 @@ impl Broker {
             commits: Vec::new(),
             download: None,
             reader_next: false,
+            show_pictures: false,
             site_data: Default::default(),
             cookie_view: None,
             logins: Default::default(),

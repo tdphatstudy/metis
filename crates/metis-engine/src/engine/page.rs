@@ -49,6 +49,10 @@ pub struct Page {
     /// the screen, whatever the scroll position. `None` when nothing is pinned.
     #[serde(default)]
     pub dock: Option<usize>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub layers: Vec<Layer>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub popup: Option<Popup>,
 }
 impl Page {
     /// The link entry that opens or activates a DOM node, directly or through its form.
@@ -94,12 +98,55 @@ pub struct Video {
     pub target: String,
     pub label: String,
     pub line: usize,
+    /// The cells kept free for the player, as for a picture.
+    #[serde(default)]
+    pub column: usize,
+    #[serde(default)]
+    pub width: usize,
+    #[serde(default)]
+    pub height: usize,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Image {
     pub target: String,
     pub label: String,
     pub line: usize,
+    /// The cells kept free for it from `line` on; no width means that only its text is shown.
+    #[serde(default)]
+    pub column: usize,
+    #[serde(default)]
+    pub width: usize,
+    #[serde(default)]
+    pub height: usize,
+    /// Nothing says how large it is: the box waits for the file.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ask: bool,
+}
+/// Natural sizes in pixels by `src`; a zero size marks a file that cannot be shown.
+pub type Pictures = std::collections::HashMap<String, (u32, u32)>;
+/// Most cells one picture may reserve, and all of a page together.
+const MAX_PICTURE: (usize, usize) = (240, 64);
+/// An opaque rectangle over the page: nothing painted before it shows inside.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Layer {
+    pub line: usize,
+    pub column: usize,
+    pub width: usize,
+    pub height: usize,
+    /// How many of the page's rectangles and pictures lie below it.
+    pub backgrounds: usize,
+    pub borders: usize,
+    pub images: usize,
+}
+/// Rows after the page's own that belong in front of it: an open dialog.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Popup {
+    pub line: usize,
+    pub height: usize,
+    pub column: usize,
+    pub width: usize,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Resource {
@@ -132,12 +179,21 @@ pub struct Link {
     pub click_only: bool,
     #[serde(default)]
     pub download: Option<String>,
+    /// Starts this video of the page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub video: Option<usize>,
 }
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct TextStyle {
     pub color: Option<String>,
     pub background: Option<String>,
     pub bold: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub italic: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub underline: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub strike: bool,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TextRun {
@@ -207,6 +263,51 @@ impl Page {
         {
             bail!("Invalid background rectangle");
         }
+        let inside = |line: usize, column: usize, width: usize, height: usize| {
+            line < self.lines.len()
+                && height <= self.lines.len() - line
+                && column <= MAX_OUTPUT
+                && width <= MAX_OUTPUT
+        };
+        let fits = |line: usize, column: usize, width: usize, height: usize| {
+            (width == 0) == (height == 0)
+                && width <= MAX_PICTURE.0
+                && height <= MAX_PICTURE.1
+                && inside(line, column, width, height)
+        };
+        if self.layers.len() > 64
+            || self.layers.iter().any(|layer| {
+                layer.width == 0
+                    || layer.height == 0
+                    || !inside(layer.line, layer.column, layer.width, layer.height)
+                    || layer.backgrounds > self.backgrounds.len()
+                    || layer.borders > self.borders.len()
+                    || layer.images > self.images.len()
+            })
+        {
+            bail!("Invalid layer rectangle");
+        }
+        if self.popup.as_ref().is_some_and(|popup| {
+            popup.width == 0
+                || popup.width > MAX_PICTURE.0
+                || popup.height == 0
+                || !inside(popup.line, popup.column, popup.width, popup.height)
+                // Only the pinned rows come after it.
+                || popup.line + popup.height != self.dock.unwrap_or(self.lines.len())
+        }) {
+            bail!("Invalid popup rows");
+        }
+        if self
+            .videos
+            .iter()
+            .any(|v| !fits(v.line, v.column, v.width, v.height))
+            || self
+                .images
+                .iter()
+                .any(|i| !fits(i.line, i.column, i.width, i.height))
+        {
+            bail!("Invalid picture box");
+        }
         if self.videos.len() > 32
             || self.videos.iter().any(|video| {
                 video.target.len() > 8192
@@ -275,6 +376,7 @@ impl Page {
             || self.warnings.iter().any(|s| unsafe_text(s))
             || self.links.iter().any(|l| {
                 l.node_id.is_some_and(|id| id > MAX_NODES)
+                    || l.video.is_some_and(|i| i >= self.videos.len())
                     || l.line >= self.lines.len()
                     || l.target.len() > 8192
                     || unsafe_text(&l.target)

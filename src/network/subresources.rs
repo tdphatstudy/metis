@@ -112,8 +112,8 @@ pub(super) fn download_all(
     std::thread::scope(|scope| {
         // Each download may buffer up to the whole budget, so bound the bytes
         // that can be in flight: six workers at the 2 MB standard budget, but
-        // only two at the 24 MB expanded one.
-        let workers = (48_000_000 / resource_bytes.max(1)).clamp(1, 6);
+        // only four at the 24 MB expanded one.
+        let workers = (96_000_000 / resource_bytes.max(1)).clamp(1, 6);
         for _ in 0..jobs.len().min(workers) {
             scope.spawn(|| loop {
                 let slot = next_job.fetch_add(1, std::sync::atomic::Ordering::Relaxed);

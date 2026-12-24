@@ -1,5 +1,22 @@
 use super::*;
 
+/// The bytes of a `data:` address that is not in base64.
+fn unescape(data: &str) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(data.len());
+    let mut rest = data.as_bytes();
+    while let Some((&first, tail)) = rest.split_first() {
+        let digit = |at: usize| tail.get(at).and_then(|d| (*d as char).to_digit(16));
+        if let (b'%', Some(high), Some(low)) = (first, digit(0), digit(1)) {
+            bytes.push((high * 16 + low) as u8);
+            rest = &tail[2..];
+        } else {
+            bytes.push(first);
+            rest = tail;
+        }
+    }
+    bytes
+}
+
 impl Broker {
     pub(super) fn image_frame(
         &mut self,
@@ -52,6 +69,19 @@ impl Broker {
         columns: usize,
         rows: usize,
     ) -> Result<metis_engine::media::Frame> {
+        let bytes = match self.image_source(address)? {
+            pictures::Source::Bytes(bytes) => bytes,
+            pictures::Source::Fetch(exchange) => {
+                let result = exchange.send();
+                self.save_cookies(None);
+                read_image(result?.response.error_for_status()?, None)?
+            }
+        };
+        self.remember_image(bytes, address.into(), columns, rows)
+    }
+    /// Everything the current document's policy and the browser's own rules say about a picture
+    /// is decided here, before anything is asked for.
+    fn image_source(&self, address: &str) -> Result<pictures::Source> {
         use base64::Engine;
         let target = url::Url::parse(address)?;
         let cached = self
@@ -62,26 +92,30 @@ impl Broker {
         if !policy.image(&target) {
             bail!("Image blocked by document policy");
         }
-        let bytes = if target.scheme() == "data" {
+        if target.scheme() == "data" {
             if address.len() > 131072 {
                 bail!("Inline image exceeds byte limit");
             }
             let (header, data) = address.split_once(',').context("Invalid inline image")?;
-            if !header.starts_with("data:image/") || !header.ends_with(";base64") {
+            if !header.starts_with("data:image/") {
                 bail!("Unsupported inline image encoding");
             }
-            base64::engine::general_purpose::STANDARD.decode(data)?
-        } else {
-            http_url(&target)?;
-            let document = url::Url::parse(&cached.url)?;
-            if private_network_blocked(&document, &target) {
-                bail!("Image blocked: a public page cannot reach the local network");
+            if !header.ends_with(";base64") {
+                return Ok(pictures::Source::Bytes(unescape(data)));
             }
-            let jar = Arc::new(self.cookies.fork(Some(&cached.url), false));
-            let redirect_policy = policy.clone();
-            let redirect_document = document.clone();
-            let same_origin = document.origin() == target.origin();
-            let result = Exchange::new(
+            return Ok(pictures::Source::Bytes(
+                base64::engine::general_purpose::STANDARD.decode(data)?,
+            ));
+        }
+        http_url(&target)?;
+        let document = url::Url::parse(&cached.url)?;
+        if private_network_blocked(&document, &target) {
+            bail!("Image blocked: a public page cannot reach the local network");
+        }
+        let jar = Arc::new(self.cookies.fork(Some(&cached.url), false));
+        let same_origin = document.origin() == target.origin();
+        Ok(pictures::Source::Fetch(Box::new(
+            Exchange::new(
                 self.clients.for_document(&document, true),
                 reqwest::Method::GET,
                 target,
@@ -91,18 +125,29 @@ impl Broker {
             .logins(self.logins_for(same_origin))
             .follow(move |next| {
                 if http_url(next).is_err()
-                    || !redirect_policy.image(next)
-                    || private_network_blocked(&redirect_document, next)
+                    || !policy.image(next)
+                    || private_network_blocked(&document, next)
                 {
                     bail!("Image redirect blocked");
                 }
                 Ok(())
+            }),
+        )))
+    }
+    /// Check the pictures a page wants to show, and hand them over for loading elsewhere.
+    pub fn picture_jobs(&self, wanted: Vec<pictures::Wanted>) -> Vec<pictures::Job> {
+        wanted
+            .into_iter()
+            .take(pictures::MOST)
+            .map(|wanted| pictures::Job {
+                key: self.key,
+                source: self.image_source(&wanted.address).ok(),
+                wanted,
             })
-            .send();
-            self.save_cookies(None);
-            read_image(result?.response.error_for_status()?, None)?
-        };
-        self.remember_image(bytes, address.into(), columns, rows)
+            .collect()
+    }
+    pub fn prefer_pictures(&mut self, pictures: bool) {
+        self.show_pictures = pictures;
     }
     /// A picture on another origin never causes that origin's login to be sent.
     fn logins_for(&self, same_origin: bool) -> Arc<auth::Credentials> {
@@ -171,5 +216,14 @@ impl Broker {
         }
         let bytes = read_video(response, None)?;
         crate::video::decode(&bytes, columns, rows)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn inline_addresses_are_unescaped_without_failing_on_stray_signs() {
+        assert_eq!(super::unescape("%3Csvg a%3d1%3e"), b"<svg a=1>");
+        assert_eq!(super::unescape("50%, %4 %zz%"), b"50%, %4 %zz%");
     }
 }

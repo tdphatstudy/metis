@@ -90,7 +90,35 @@ impl<'a> App<'a> {
                 _ => {}
             }
         }
+        if self.page_player().is_some() && !k.ctrl && !k.alt {
+            let clip = self.preview.video.as_mut();
+            match (k.key.code, clip) {
+                (KeyCode::Esc, _) => {
+                    self.stop_page_player();
+                    self.status = "Video stopped".into();
+                    return Ok(Flow::Next);
+                }
+                (KeyCode::Char(' '), Some(clip)) => {
+                    clip.toggle();
+                    return Ok(Flow::Next);
+                }
+                (KeyCode::Left, Some(clip)) => {
+                    clip.seek(-5.);
+                    return Ok(Flow::Next);
+                }
+                (KeyCode::Right, Some(clip)) => {
+                    clip.seek(5.);
+                    return Ok(Flow::Next);
+                }
+                _ => {}
+            }
+        }
+        let t = &mut self.tabs.list[self.tabs.active];
         match k.key.code {
+            KeyCode::Esc if t.popup.is_some() => {
+                t.dismiss_popup();
+                self.status = "Window closed · its text is at the end of the page".into();
+            }
             KeyCode::Char('v') => {
                 self.panels.video_selected = 0;
                 self.mode = Mode::Videos;
@@ -99,12 +127,10 @@ impl<'a> App<'a> {
                 self.status = play(terminal, &mut self.player, place, t, None)?
             }
             KeyCode::Char('P') if !k.ctrl => {
-                let link = t
-                    .page
-                    .links
-                    .get(t.link)
-                    .filter(|link| link.form.is_none() && !link.click_only)
-                    .map(|link| link.target.clone());
+                let link = t.page.links.get(t.link).and_then(|link| match link.video {
+                    Some(video) => Some(t.page.videos.get(video)?.target.clone()),
+                    None => (link.form.is_none() && !link.click_only).then(|| link.target.clone()),
+                });
                 self.status = match link {
                     Some(link) => play(terminal, &mut self.player, place, t, Some(&link))?,
                     None => "Select a link with Tab before playing it in mpv".into(),
@@ -267,11 +293,17 @@ impl<'a> App<'a> {
                 t.scroll = t.page.lines.len().saturating_sub(1).min(u16::MAX as usize) as u16
             }
             KeyCode::Tab | KeyCode::BackTab if !t.page.links.is_empty() => {
-                t.link = if k.key.code == KeyCode::Tab {
-                    (t.link + 1) % t.page.links.len()
+                let count = t.page.links.len();
+                let step = if k.key.code == KeyCode::Tab {
+                    1
                 } else {
-                    (t.link + t.page.links.len() - 1) % t.page.links.len()
+                    count - 1
                 };
+                // Under an open window the page's own links are out of reach.
+                t.link = (1..=count)
+                    .map(|n| (t.link + n * step) % count)
+                    .find(|&index| k.viewport.holds(t.page.links[index].line))
+                    .unwrap_or(t.link);
                 t.scroll = k.viewport.focus_scroll(t.page.links[t.link].line, 0);
             }
             KeyCode::Enter if !t.page.links.is_empty() => self.intent.activation = Some(t.link),

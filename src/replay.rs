@@ -56,6 +56,7 @@ impl Job {
                 javascript: false,
                 resources: Default::default(),
                 reader: false,
+                pictures: false,
                 script_sources: Default::default(),
                 style_imports: Default::default(),
                 base_url: url.to_owned(),

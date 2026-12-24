@@ -22,6 +22,8 @@ pub(super) enum Row {
     ClearHistory,
     Mouse,
     Language,
+    AutoExpand,
+    Pictures,
 }
 
 /// The rows from top to bottom. A row with a group name starts that group.
@@ -38,6 +40,8 @@ const ROWS: &[(&str, Row)] = &[
     ("", Row::ClearHistory),
     ("", Row::Mouse),
     ("", Row::Language),
+    ("Heavy pages", Row::AutoExpand),
+    ("Pictures", Row::Pictures),
 ];
 
 impl Row {
@@ -55,6 +59,8 @@ impl Row {
             Self::ClearHistory => "Clear browsing history",
             Self::Mouse => "Mouse",
             Self::Language => "Language",
+            Self::AutoExpand => "Larger budget when needed",
+            Self::Pictures => "Pictures in pages",
         }
     }
     fn help(self) -> &'static str {
@@ -77,6 +83,10 @@ impl Row {
             }
             Self::Mouse => "Click and scroll. Hold Shift to select text while on.",
             Self::Language => "Language of menus and messages.",
+            Self::AutoExpand => "A page too large for Standard loads with the Expanded budget.",
+            Self::Pictures => {
+                "Off shows their descriptions and saves data. For pages opened from now on."
+            }
         }
     }
     /// The question before a row that deletes something does it.
@@ -102,6 +112,8 @@ impl Row {
             Self::SuggestionUrl => settings.suggestion_url.clone(),
             Self::Resources => format!("{} ({}: {active})", settings.limits.mode, tr("active")),
             Self::Mouse => on(settings.mouse),
+            Self::AutoExpand => on(settings.auto_expand),
+            Self::Pictures => on(settings.pictures),
             Self::Language => settings.language.name().to_owned(),
             Self::ClearSites | Self::ClearHistory => return None,
         })
@@ -130,6 +142,8 @@ impl Row {
             Self::JavaScript => settings.javascript = !settings.javascript,
             Self::Suggestions => settings.search_suggestions = !settings.search_suggestions,
             Self::Mouse => settings.mouse = !settings.mouse,
+            Self::AutoExpand => settings.auto_expand = !settings.auto_expand,
+            Self::Pictures => settings.pictures = !settings.pictures,
             Self::Language => {
                 settings.language = match settings.language {
                     Language::En => Language::Vi,
@@ -226,6 +240,7 @@ impl App<'_> {
                 crate::terminal::set_mouse(self.config.settings.mouse);
             }
             Row::Language => crate::i18n::set(self.config.settings.language),
+            Row::AutoExpand => crate::admin::set_auto_expand(self.config.settings.auto_expand),
             _ => {}
         }
         self.status = if row == Row::Resources {

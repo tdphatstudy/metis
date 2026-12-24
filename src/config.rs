@@ -33,6 +33,10 @@ pub struct Settings {
     /// Hosts rendered with the Expanded budget while the session is Standard.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub expanded_sites: Vec<String>,
+    /// Give a page that does not fit the Standard budget the Expanded one for this session.
+    pub auto_expand: bool,
+    /// Pictures are drawn in the page, where the terminal has colours for them.
+    pub pictures: bool,
     /// Search shortcuts: `w = "https://…?q={query}"` makes "w rust" in the address box search there.
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub search_keywords: std::collections::BTreeMap<String, String>,
@@ -54,6 +58,8 @@ impl Default for Settings {
             mouse: true,
             limits: Default::default(),
             expanded_sites: Vec::new(),
+            auto_expand: true,
+            pictures: true,
             search_keywords: Default::default(),
             keys: Default::default(),
         }

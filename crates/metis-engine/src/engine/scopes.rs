@@ -140,6 +140,24 @@ impl Sheets {
         self.document.style_allowed(element, parent, inline)
     }
 
+    /// Text that style sheets put before or after the content of an element.
+    pub(super) fn generated(
+        &self,
+        element: ElementRef<'_>,
+        style: &Style,
+        after: bool,
+    ) -> Option<Style> {
+        let Some(tree) = &self.selectors else {
+            return self.document.generated(element, style, after);
+        };
+        let sheet = match scope(element) {
+            Some(id) => self.components.get(&id)?,
+            None => &self.document,
+        };
+        let original = tree.tree.get(element.id()).and_then(ElementRef::wrap)?;
+        sheet.generated(original, style, after)
+    }
+
     fn compute(&self, element: ElementRef<'_>, parent: &Style, inline: bool) -> Style {
         let Some(tree) = &self.selectors else {
             return self.document.style_allowed(element, parent, inline);

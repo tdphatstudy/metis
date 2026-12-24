@@ -6,6 +6,8 @@ pub struct Image<'a> {
     pub frame: &'a Frame,
     pub depth: Depth,
     pub ascii: bool,
+    /// What shows through, or a checkerboard where nothing is known.
+    pub background: Option<[u8; 3]>,
 }
 pub fn blend(pixel: [u8; 4], x: u32, y: u32) -> [u8; 3] {
     let background = if (x / 4 + y / 4).is_multiple_of(2) {
@@ -15,6 +17,12 @@ pub fn blend(pixel: [u8; 4], x: u32, y: u32) -> [u8; 3] {
     };
     let alpha = u32::from(pixel[3]);
     [0, 1, 2].map(|i| ((u32::from(pixel[i]) * alpha + background * (255 - alpha)) / 255) as u8)
+}
+pub fn over(pixel: [u8; 4], background: [u8; 3]) -> [u8; 3] {
+    let alpha = u32::from(pixel[3]);
+    [0, 1, 2].map(|i| {
+        ((u32::from(pixel[i]) * alpha + u32::from(background[i]) * (255 - alpha)) / 255) as u8
+    })
 }
 /// The mean of a block of samples: a sharp picture may have many for one cell.
 fn average(frame: &Frame, columns: (u32, u32), rows: (u32, u32)) -> [u8; 4] {
@@ -67,6 +75,10 @@ impl Widget for Image<'_> {
                 ),
             )
         };
+        let blend = |pixel, x, y| match self.background {
+            Some(color) => over(pixel, color),
+            None => blend(pixel, x, y),
+        };
         let left = (u32::from(area.width).saturating_sub(width) / 2) as u16;
         for y in 0..height {
             for x in 0..width {
@@ -118,6 +130,7 @@ mod tests {
             frame: &frame,
             depth: Depth::TrueColor,
             ascii: false,
+            background: None,
         }
         .render(area, &mut buffer);
         assert_eq!(buffer[(0, 0)].symbol(), "▀");
@@ -138,6 +151,7 @@ mod tests {
             frame: &frame,
             depth: Depth::TrueColor,
             ascii: false,
+            background: None,
         }
         .render(area, &mut buffer);
         assert_eq!(buffer[(0, 0)].symbol(), "▀");
@@ -147,6 +161,7 @@ mod tests {
             frame: &frame,
             depth: Depth::Mono,
             ascii: true,
+            background: None,
         }
         .render(area, &mut buffer);
         assert_ne!(buffer[(0, 0)].symbol(), "▀");

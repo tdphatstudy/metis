@@ -263,20 +263,12 @@ impl Layout {
     {
         struct Cell {
             valign: crate::css::Align,
-            lines: Vec<String>,
-            headings: Vec<usize>,
-            runs: Vec<TextRun>,
-            links: Vec<(usize, usize)>,
-            images: Vec<(usize, usize)>,
-            videos: Vec<(usize, usize)>,
-            backgrounds: Vec<Background>,
-            borders: Vec<Border>,
             align: u8,
+            fragment: fragment::Fragment,
         }
         self.boundary()?;
         let table_base = self.page.lines.len();
         let left = self.left;
-        let limit = self.width;
         let mut rendered = Vec::new();
         let mut ordinal = 0;
         for (row, parent) in rows {
@@ -284,60 +276,17 @@ impl Layout {
             for (column, cell) in row.iter().enumerate() {
                 let place = extra.places.get(ordinal).copied().unwrap_or_default();
                 ordinal += 1;
-                let first_heading = self.page.headings.len();
-                let first_run = self.page.runs.len();
-                let first_link = self.page.links.len();
-                let first_image = self.page.images.len();
-                let first_video = self.page.videos.len();
-                let first_background = self.page.backgrounds.len();
-                let first_border = self.page.borders.len();
-                self.left = 0;
-                self.width = widths[column];
-                self.nested += 1;
-                let walked = self.walk(**cell, depth, parent);
-                self.nested -= 1;
-                walked?;
-                for more in extra.stacked.get(column).into_iter().flatten() {
-                    self.boundary()?;
-                    self.nested += 1;
-                    let walked = self.walk(**more, depth, parent);
-                    self.nested -= 1;
-                    walked?;
-                }
-                self.boundary()?;
-                let mut headings = self.page.headings.split_off(first_heading);
-                for row in &mut headings {
-                    *row -= table_base;
-                }
-                let mut lines = self.page.lines.split_off(table_base);
-                if lines.is_empty() {
-                    lines.push(String::new());
-                }
-                let mut runs = self.page.runs.split_off(first_run);
-                for run in &mut runs {
-                    run.line -= table_base;
-                }
-                let mut backgrounds = self.page.backgrounds.split_off(first_background);
-                for paint in &mut backgrounds {
-                    paint.line -= table_base;
-                }
-                let mut borders = self.page.borders.split_off(first_border);
-                for border in &mut borders {
-                    border.line -= table_base;
-                }
-                let links = (first_link..self.page.links.len())
-                    .map(|i| (i, self.page.links[i].line.saturating_sub(table_base)))
-                    .collect();
-                let images = (first_image..self.page.images.len())
-                    .map(|i| (i, self.page.images[i].line.saturating_sub(table_base)))
-                    .collect();
-                let videos = (first_video..self.page.videos.len())
-                    .map(|i| (i, self.page.videos[i].line.saturating_sub(table_base)))
-                    .collect();
-                for line in &lines {
-                    widths[column] =
-                        widths[column].max(unicode_width::UnicodeWidthStr::width(line.as_str()));
-                }
+                let fragment = self.capture(widths[column], |layout| {
+                    layout.anchored = Some(cell.id());
+                    layout.walk(**cell, depth, parent)?;
+                    for more in extra.stacked.get(column).into_iter().flatten() {
+                        layout.boundary()?;
+                        layout.anchored = Some(more.id());
+                        layout.walk(**more, depth, parent)?;
+                    }
+                    Ok(())
+                })?;
+                widths[column] = widths[column].max(fragment.width);
                 let align = place.halign.unwrap_or(match cell.value().attr("align") {
                     Some("center") => 1,
                     Some("right") => 2,
@@ -345,95 +294,51 @@ impl Layout {
                 });
                 cells.push(Cell {
                     valign: place.valign,
-                    lines,
-                    headings,
-                    runs,
-                    links,
-                    images,
-                    videos,
-                    backgrounds,
-                    borders,
                     align,
+                    fragment,
                 });
             }
             rendered.push(cells);
         }
-        self.left = left;
-        self.width = limit;
         self.style = TextStyle::default();
         for mut row in rendered {
-            let base =
-                self.page.lines.len() + usize::from(self.page.lines.len() > table_base) * row_gap;
-            let height = row.iter().map(|c| c.lines.len()).max().unwrap_or(1);
+            let gap = self.page.lines.len() > table_base;
+            let height = (row.iter().map(|c| c.fragment.lines.len()))
+                .max()
+                .unwrap_or(1);
             // `align-items`/`align-self`: shorter items sit at the centre or end of
             // the row. The default stretch (and start) keeps every cell on top.
             for cell in &mut row {
-                let spare = height - cell.lines.len();
-                let shift = match cell.valign {
+                let spare = height - cell.fragment.lines.len();
+                cell.fragment.shift_down(match cell.valign {
                     crate::css::Align::Center => spare / 2,
                     crate::css::Align::End => spare,
                     _ => 0,
-                };
-                if shift == 0 {
-                    continue;
-                }
-                cell.lines
-                    .splice(0..0, std::iter::repeat_n(String::new(), shift));
-                for line in &mut cell.headings {
-                    *line += shift;
-                }
-                for run in &mut cell.runs {
-                    run.line += shift;
-                }
-                for paint in &mut cell.backgrounds {
-                    paint.line += shift;
-                }
-                for border in &mut cell.borders {
-                    border.line += shift;
-                }
-                for entry in cell
-                    .links
-                    .iter_mut()
-                    .chain(&mut cell.images)
-                    .chain(&mut cell.videos)
-                {
-                    entry.1 += shift;
-                }
+                });
             }
-            for cell in &row {
-                self.page
-                    .headings
-                    .extend(cell.headings.iter().map(|line| base + line));
-                for &(index, relative) in &cell.links {
-                    self.page.links[index].line = base + relative;
-                }
-                for &(index, relative) in &cell.videos {
-                    self.page.videos[index].line = base + relative;
-                }
-                for &(index, relative) in &cell.images {
-                    self.page.images[index].line = base + relative;
-                }
-            }
-            if base > table_base {
+            if gap {
                 for _ in 0..row_gap {
                     self.flush()?;
                 }
             }
             let base = self.page.lines.len();
             let mut column = left;
-            for (index, cell) in row.iter().enumerate() {
-                for paint in &cell.backgrounds {
-                    let mut paint = paint.clone();
-                    paint.line += base;
-                    paint.column += column;
-                    self.page.backgrounds.push(paint);
+            for (index, cell) in row.iter_mut().enumerate() {
+                if cell.align != 0 {
+                    // Pictures keep the place of the text that stands for them.
+                    for &(image, _) in &cell.fragment.images {
+                        let image = &mut self.page.images[image];
+                        let spare = widths[index].saturating_sub(image.column + image.width);
+                        image.column += if cell.align == 1 { spare / 2 } else { spare };
+                    }
                 }
-                for border in &cell.borders {
-                    let mut border = border.clone();
-                    border.line += base;
-                    border.column += column;
-                    self.page.borders.push(border);
-                }
+                let aligned = (cell.fragment.borders.iter())
+                    .map(|border| border.column + border.width)
+                    .max()
+                    .unwrap_or(widths[index])
+                    .min(widths[index]);
+                self.place(&mut cell.fragment, base, column);
+                cell.fragment.width = aligned;
                 column += widths[index] + UnicodeWidthStr::width(separator);
             }
             for y in 0..height {
@@ -444,23 +349,20 @@ impl Layout {
                 // Keep its spacing and paint coordinates, but only draw column
                 // separators alongside content. Preserve byte offsets for runs.
                 let spacer = separator == " | "
-                    && row
-                        .iter()
-                        .all(|cell| cell.lines.get(y).is_none_or(|text| text.trim().is_empty()));
+                    && row.iter().all(|cell| {
+                        cell.fragment
+                            .lines
+                            .get(y)
+                            .is_none_or(|text| text.trim().is_empty())
+                    });
                 let mut line = " ".repeat(left);
                 for (col, cell) in row.iter().enumerate() {
                     if col > 0 {
                         line.push_str(if spacer { "   " } else { separator });
                     }
-                    let text = cell.lines.get(y).map(String::as_str).unwrap_or("");
+                    let text = cell.fragment.lines.get(y).map(String::as_str).unwrap_or("");
                     let width = UnicodeWidthStr::width(text);
-                    let alignment_width = cell
-                        .borders
-                        .iter()
-                        .map(|border| border.column + border.width)
-                        .max()
-                        .unwrap_or(widths[col])
-                        .min(widths[col]);
+                    let alignment_width = cell.fragment.width;
                     let leading = match cell.align {
                         1 => alignment_width.saturating_sub(width) / 2,
                         2 => alignment_width.saturating_sub(width),
@@ -469,7 +371,7 @@ impl Layout {
                     line.extend(std::iter::repeat_n(' ', leading));
                     let offset = line.len();
                     line.push_str(text);
-                    for run in cell.runs.iter().filter(|run| run.line == y) {
+                    for run in cell.fragment.runs.iter().filter(|run| run.line == y) {
                         let mut run = run.clone();
                         run.line = base + y;
                         run.start += offset;

@@ -247,6 +247,7 @@ impl Broker {
             }
         };
         if allowance.left() == 0 {
+            cached.outgrown |= request.script.is_some();
             bail!("Script HTTP response budget exceeded");
         }
         let document = url::Url::parse(&cached.url)?;

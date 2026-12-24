@@ -53,7 +53,7 @@ impl std::str::FromStr for ResourceMode {
     }
 }
 /// Configurable budgets may tighten the ceilings of the selected capacity mode.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Limits {
     #[serde(skip_serializing_if = "ResourceMode::is_standard")]

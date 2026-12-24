@@ -206,6 +206,7 @@ impl Layout {
         if !self.painting
             || !self.line.is_empty()
             || self.cells != 0
+            || !self.floats.is_empty()
             || !(8..=8192).contains(&value.len())
         {
             return self.normal(value);
@@ -324,6 +325,7 @@ impl Layout {
             && self.cells == 0
             && !self.space
             && self.hoisted.is_empty()
+            && self.floats.is_empty()
             && self.sheet.plain()
             && node.value().as_element().is_some_and(|el| {
                 matches!(el.name(), "div" | "section" | "article") && el.attr("style").is_none()

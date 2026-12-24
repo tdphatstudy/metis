@@ -32,6 +32,12 @@ pub struct Style {
     pub bold: bool,
     /// `list-style: none` (inherited): list items draw no marker.
     pub no_marker: bool,
+    /// `list-style-type` (inherited).
+    pub list_style: ListStyle,
+    /// `text-transform` (inherited).
+    pub transform: Transform,
+    /// `content`, used for `::before` and `::after` only.
+    pub content: Option<String>,
     pub margin: [usize; 4],
     pub auto_margin_left: bool,
     pub auto_margin_right: bool,
@@ -84,6 +90,18 @@ pub struct Style {
     pub float_side: u8,
     /// `inline-flex` or `inline-grid`: neighbours share a row while they fit.
     pub inline_box: bool,
+    /// `clear`: 1 left, 2 right, 3 both.
+    pub clear: u8,
+    /// `overflow` other than visible, or `flow-root`: the box is as tall as its floats.
+    pub contains_floats: bool,
+    /// `text-align`: 0 start, 1 centre, 2 end.
+    pub text_align: u8,
+    pub italic: bool,
+    pub underline: bool,
+    pub strike: bool,
+    pub z_index: i32,
+    /// The size a picture or a player asks for, before terminal limits.
+    pub picture: PictureSize,
     /// `position: fixed` pinned to the top edge (a `top` offset and no `bottom`).
     pub fixed: bool,
     pub has_top: bool,
@@ -93,6 +111,121 @@ pub struct Style {
     pub column_gap: usize,
     pub row_gap: usize,
     pub variables: std::sync::Arc<std::collections::BTreeMap<String, Option<String>>>,
+}
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Transform {
+    #[default]
+    None,
+    Upper,
+    Lower,
+    Capitalize,
+}
+impl Transform {
+    pub fn apply(self, text: &str) -> std::borrow::Cow<'_, str> {
+        match self {
+            Self::None => text.into(),
+            Self::Upper => text.to_uppercase().into(),
+            Self::Lower => text.to_lowercase().into(),
+            Self::Capitalize => {
+                let mut inside = false;
+                let mut result = String::with_capacity(text.len());
+                for c in text.chars() {
+                    if inside || !c.is_alphanumeric() {
+                        result.push(c);
+                    } else {
+                        result.extend(c.to_uppercase());
+                    }
+                    inside = c.is_alphanumeric() || inside && !c.is_whitespace();
+                }
+                result.into()
+            }
+        }
+    }
+}
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ListStyle {
+    #[default]
+    Bullet,
+    Decimal,
+    Alpha(bool),
+    Roman(bool),
+}
+impl ListStyle {
+    fn named(name: &str) -> Option<Self> {
+        Some(match name {
+            "disc" | "circle" | "square" | "initial" => Self::Bullet,
+            "decimal" | "decimal-leading-zero" => Self::Decimal,
+            "lower-alpha" | "lower-latin" => Self::Alpha(false),
+            "upper-alpha" | "upper-latin" => Self::Alpha(true),
+            "lower-roman" => Self::Roman(false),
+            "upper-roman" => Self::Roman(true),
+            _ => return None,
+        })
+    }
+    fn from_attribute(kind: &str) -> Option<Self> {
+        Some(match kind {
+            "1" => Self::Decimal,
+            "a" => Self::Alpha(false),
+            "A" => Self::Alpha(true),
+            "i" => Self::Roman(false),
+            "I" => Self::Roman(true),
+            _ => return Self::named(&kind.to_ascii_lowercase()),
+        })
+    }
+    /// The marker of item `number`; numbers a system cannot write are decimal.
+    pub fn marker(self, number: i32) -> String {
+        let text = match self {
+            Self::Bullet => return "•".into(),
+            Self::Alpha(_) if number > 0 => {
+                let (mut rest, mut letters) = (number, Vec::new());
+                while rest > 0 {
+                    rest -= 1;
+                    letters.push(char::from(b'a' + (rest % 26) as u8));
+                    rest /= 26;
+                }
+                letters.iter().rev().collect()
+            }
+            Self::Roman(_) if (1..4000).contains(&number) => {
+                let (mut rest, mut text) = (number, String::new());
+                for (value, digits) in [
+                    (1000, "m"),
+                    (900, "cm"),
+                    (500, "d"),
+                    (400, "cd"),
+                    (100, "c"),
+                    (90, "xc"),
+                    (50, "l"),
+                    (40, "xl"),
+                    (10, "x"),
+                    (9, "ix"),
+                    (5, "v"),
+                    (4, "iv"),
+                    (1, "i"),
+                ] {
+                    while rest >= value {
+                        text.push_str(digits);
+                        rest -= value;
+                    }
+                }
+                text
+            }
+            _ => number.to_string(),
+        };
+        match self {
+            Self::Alpha(true) | Self::Roman(true) => text.to_uppercase() + ".",
+            _ => text + ".",
+        }
+    }
+}
+/// Sizes in columns of ten pixels in both directions, so that they keep their proportions.
+/// The outer `None` means that no rule names the property, the inner one `auto`.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct PictureSize {
+    pub width: Option<Option<Length>>,
+    pub height: Option<Option<Length>>,
+    pub max_height: Option<Length>,
+    /// Width divided by height.
+    pub ratio: Option<f32>,
 }
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Align {
@@ -385,10 +518,58 @@ pub(crate) fn rule_key(selector: &str) -> Option<(char, String)> {
                 .map(|n| ('t', n.to_ascii_lowercase()))
         })
 }
+/// `a::before` as `a`, and whether it is the one after the element.
+fn generated_selector(selector: &str) -> Option<(String, bool)> {
+    let (owner, name) = selector.rsplit_once(':')?;
+    let after = match name.to_ascii_lowercase().as_str() {
+        "before" => false,
+        "after" => true,
+        _ => return None,
+    };
+    let owner = owner.strip_suffix(':').unwrap_or(owner);
+    Some(match owner.chars().next_back() {
+        Some(c) if !c.is_whitespace() && !matches!(c, '>' | '+' | '~') => (owner.into(), after),
+        _ => (format!("{owner}*"), after),
+    })
+}
+/// The text of a `content` value. Counters are not kept, so a value with one has none.
+pub(crate) fn content_text(value: &str, element: ElementRef<'_>) -> Option<String> {
+    let mut parser = cssparser::Parser::new(value);
+    let mut text = String::new();
+    while let Ok(token) = parser.next().cloned() {
+        use cssparser::Token;
+        match token {
+            Token::QuotedString(part) => text.push_str(&part),
+            Token::Function(name) if name.eq_ignore_ascii_case("attr") => {
+                let name = parser
+                    .parse_nested_block(|block| {
+                        let name = block.expect_ident_cloned()?;
+                        while block.next().is_ok() {}
+                        Ok::<_, cssparser::ParseError<()>>(name)
+                    })
+                    .ok()?;
+                text.push_str(
+                    element
+                        .value()
+                        .attr(&name.to_ascii_lowercase())
+                        .unwrap_or(""),
+                );
+            }
+            Token::Ident(name) if name.eq_ignore_ascii_case("open-quote") => text.push('“'),
+            Token::Ident(name) if name.eq_ignore_ascii_case("close-quote") => text.push('”'),
+            // What follows is for screen readers.
+            Token::Delim('/') => break,
+            _ => return None,
+        }
+    }
+    Some(text)
+}
 #[derive(Clone)]
 pub struct Sheet {
     rules: Vec<Rule>,
     index: RuleIndex,
+    /// Rules for `::before` and `::after`, with the pseudo-element taken off their selectors.
+    generated: [Option<Box<Sheet>>; 2],
     viewport: crate::Viewport,
 }
 impl Default for Sheet {
@@ -428,6 +609,7 @@ impl Sheet {
         Self {
             rules: Vec::new(),
             index: RuleIndex::default(),
+            generated: [None, None],
             viewport: viewport.into(),
         }
     }
@@ -445,12 +627,38 @@ impl Sheet {
     }
     /// Share one rule budget across the component stylesheets on a page.
     pub(crate) fn add_bounded(&mut self, text: &str, remaining: &mut usize) {
-        let before = self.rules.len();
+        let before = self.size();
         self.add_nested(text, 0, false, before + *remaining);
-        *remaining -= self.rules.len() - before;
+        *remaining -= self.size() - before;
+    }
+    fn size(&self) -> usize {
+        let generated = self.generated.iter().flatten();
+        self.rules.len() + generated.map(|sheet| sheet.rules.len()).sum::<usize>()
+    }
+    fn insert(
+        &mut self,
+        text: &str,
+        selector: Selector,
+        rule: &crate::css_rules::Rule,
+        layered: bool,
+    ) {
+        let at = self.rules.len();
+        match rule_key(text) {
+            Some(('[', name)) => self.index.attributes.entry(name).or_default().push(at),
+            Some(('#', name)) => self.index.ids.entry(name).or_default().push(at),
+            Some(('.', name)) => self.index.classes.entry(name).or_default().push(at),
+            Some((_, name)) => self.index.tags.entry(name).or_default().push(at),
+            None => self.index.other.push(at),
+        }
+        self.rules.push(Rule {
+            layered,
+            selector,
+            specificity: specificity(text),
+            declarations: declarations(&rule.body),
+        });
     }
     fn add_nested(&mut self, text: &str, depth: usize, layered: bool, limit: usize) {
-        if text.len() > MAX_SHEET_BYTES || depth >= 16 || self.rules.len() >= limit {
+        if text.len() > MAX_SHEET_BYTES || depth >= 16 || self.size() >= limit {
             return;
         }
         for rule in crate::css_rules::rules(text) {
@@ -461,10 +669,19 @@ impl Sheet {
                 continue;
             }
             for selector in crate::css_rules::selectors(&rule.prelude) {
-                if self.rules.len() >= limit {
+                if self.size() >= limit {
                     return;
                 }
                 let selector = static_selector(&selector);
+                if let Some((owner, after)) = generated_selector(selector.trim()) {
+                    if let Ok(parsed) = Selector::parse(&owner) {
+                        let viewport = self.viewport;
+                        self.generated[usize::from(after)]
+                            .get_or_insert_with(|| Box::new(Self::new(viewport)))
+                            .insert(&owner, parsed, &rule, layered);
+                    }
+                    continue;
+                }
                 if let Some((parsed, boundary)) = shadow::Boundary::parse(selector.trim()) {
                     self.index.boundary.push((self.rules.len(), boundary));
                     self.rules.push(Rule {
@@ -474,22 +691,7 @@ impl Sheet {
                         declarations: declarations(&rule.body),
                     });
                 } else if let Ok(parsed) = Selector::parse(selector.trim()) {
-                    let at = self.rules.len();
-                    match rule_key(selector.trim()) {
-                        Some(('[', name)) => {
-                            self.index.attributes.entry(name).or_default().push(at)
-                        }
-                        Some(('#', name)) => self.index.ids.entry(name).or_default().push(at),
-                        Some(('.', name)) => self.index.classes.entry(name).or_default().push(at),
-                        Some((_, name)) => self.index.tags.entry(name).or_default().push(at),
-                        None => self.index.other.push(at),
-                    }
-                    self.rules.push(Rule {
-                        layered,
-                        selector: parsed,
-                        specificity: specificity(&selector),
-                        declarations: declarations(&rule.body),
-                    });
+                    self.insert(selector.trim(), parsed, &rule, layered);
                 }
             }
         }

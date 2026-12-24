@@ -2,7 +2,7 @@
 //! owns at most one pending navigation. A background body waits for activation
 //! so that completing it cannot evict the foreground page's live JS realm.
 use super::{image_page, image_reply, image_reply_none, Page, Request, Response, Task};
-use crate::network::{Broker, Load, Outcome};
+use crate::network::{pictures::Pictures, Broker, Load, Outcome};
 use anyhow::{bail, Context, Result};
 use std::{
     collections::HashMap,
@@ -50,15 +50,23 @@ impl Progress {
 type Sender = mpsc::SyncSender<Request>;
 pub(super) fn start(
     broker: Broker,
+    limits: crate::limits::Limits,
     downloads: crate::downloads::Handle,
 ) -> Result<(Arc<Sender>, mpsc::Receiver<Response>)> {
     let (tx, rx) = mpsc::sync_channel(8);
     let tx = Arc::new(tx);
     let (results, responses) = mpsc::sync_channel(8);
     let sender = Arc::downgrade(&tx);
+    let deliveries = results.clone();
+    let pictures = Pictures::start(
+        limits,
+        Arc::new(move |delivery| {
+            let _ = deliveries.send(Response::picture(delivery));
+        }),
+    )?;
     std::thread::Builder::new()
         .name("metis-broker".into())
-        .spawn(move || run(broker, downloads, sender, rx, results))?;
+        .spawn(move || run(broker, downloads, pictures, sender, rx, results))?;
     Ok((tx, responses))
 }
 
@@ -89,7 +97,7 @@ impl Transfers {
         }
         let cancel = Arc::new(AtomicBool::new(false));
         let flag = cancel.clone();
-        let reader = request.reader;
+        let (reader, pictures) = (request.reader, request.pictures);
         let (id, generation, width, height, javascript) = (
             request.id,
             request.generation,
@@ -114,6 +122,7 @@ impl Transfers {
                         height,
                         javascript,
                         reader,
+                        pictures,
                         url: String::new(),
                         after: None,
                         initiator: None,
@@ -131,6 +140,7 @@ impl Transfers {
 fn run(
     mut broker: Broker,
     downloads: crate::downloads::Handle,
+    pictures: Pictures,
     sender: Weak<Sender>,
     rx: mpsc::Receiver<Request>,
     results: mpsc::SyncSender<Response>,
@@ -176,6 +186,13 @@ fn run(
         }
         broker.select((r.id, r.generation));
         broker.prefer_reader(r.reader);
+        if let Task::Pictures(wanted) = r.task {
+            pictures.load(broker.picture_jobs(wanted));
+            continue;
+        }
+        if matches!(r.task, Task::Load(..) | Task::Loaded(..)) {
+            broker.prefer_pictures(r.pictures);
+        }
         let acknowledged = match &r.task {
             Task::Worker(crate::protocol::Command::Fields { fields, .. }) => fields.clone(),
             _ => Vec::new(),
@@ -189,6 +206,7 @@ fn run(
         let mut download = None;
         let mut video = None;
         let navigation = matches!(r.task, Task::Load(..) | Task::Loaded(..));
+        let ticked = matches!(r.task, Task::Worker(crate::protocol::Command::Tick { .. }));
         let mut page_reply =
             |broker: &mut Broker, outcome: Outcome| -> Result<crate::protocol::Reply> {
                 let mut image = None;
@@ -262,7 +280,7 @@ fn run(
                     .finish_load(*document, r.width, r.height, r.javascript)
                     .and_then(|outcome| page_reply(&mut broker, outcome))
             }
-            Task::Activate { .. } => unreachable!("handled before dispatch"),
+            Task::Activate { .. } | Task::Pictures(_) => unreachable!("handled before dispatch"),
             Task::PreviewVideo { .. } => {
                 broker.preview_video(&r.url, r.width, r.height).map(|clip| {
                     video = Some(clip);
@@ -289,9 +307,13 @@ fn run(
         if let Some(response) = broker.take_download() {
             download = downloads.prepared(response).ok();
         }
+        let outgrown = ticked
+            && broker.raise_outgrown(result.as_ref().ok().and_then(|reply| reply.page.as_ref()));
         if results
             .send(Response {
                 resumed,
+                picture: None,
+                outgrown,
                 challenge: broker.take_challenge().filter(|_| navigation),
                 document_error: broker.document_error(),
                 video_preview,

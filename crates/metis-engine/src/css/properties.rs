@@ -22,6 +22,7 @@ pub(super) fn apply_declarations(
                     "none" => style.hidden = true,
                     "block" | "block flow" | "flow-root" | "block flow-root" | "list-item" => {
                         style.block = Some(true);
+                        style.contains_floats |= display.contains("flow-root");
                     }
                     "inline" | "inline flow" | "inline-block" | "inline flow-root" | "initial"
                     | "unset" => {
@@ -54,12 +55,15 @@ pub(super) fn apply_declarations(
                     _ => 0,
                 };
             }
-            "list-style" | "list-style-type" => {
+            "list-style-type" => {
                 let words = value.split_ascii_whitespace().collect::<Vec<_>>();
                 if words.contains(&"none") {
                     style.no_marker = true;
                 } else if !matches!(value.as_str(), "inherit" | "unset") {
                     style.no_marker = false;
+                    if let Some(kind) = words.iter().find_map(|word| ListStyle::named(word)) {
+                        style.list_style = kind;
+                    }
                 }
             }
             "white-space" => {
@@ -90,10 +94,72 @@ pub(super) fn apply_declarations(
                 style.positioned_outside_flow = matches!(value.as_str(), "absolute" | "fixed")
                     || value == "inherit" && parent.positioned_outside_flow;
             }
-            "width" => style.width = box_length(&value),
+            "width" => {
+                style.width = box_length(&value);
+                style.picture.width = Some(style.width);
+            }
             "min-width" => style.min_width = box_length(&value),
             "max-width" => style.max_width = box_length(&value),
-            "height" => style.height = spacing_capped(&value, true, 8),
+            "height" => {
+                style.height = spacing_capped(&value, true, 8);
+                style.picture.height = Some(box_length(&value));
+            }
+            "max-height" => style.picture.max_height = box_length(&value),
+            "aspect-ratio" => {
+                let (wide, high) = value.split_once('/').unwrap_or((&value, "1"));
+                let number = |text: &str| {
+                    let text = text.trim().trim_start_matches("auto").trim();
+                    text.parse::<f32>()
+                        .ok()
+                        .filter(|n| (0.001..=1e6).contains(n))
+                };
+                style.picture.ratio = number(wide).zip(number(high)).map(|(w, h)| w / h);
+            }
+            "text-align" => {
+                style.text_align = match value.as_str() {
+                    "center" | "-webkit-center" | "-moz-center" => 1,
+                    "right" | "end" | "-webkit-right" => 2,
+                    "inherit" | "unset" => parent.text_align,
+                    _ => 0,
+                }
+            }
+            "text-transform" => {
+                style.transform = match value.as_str() {
+                    "uppercase" => Transform::Upper,
+                    "lowercase" => Transform::Lower,
+                    "capitalize" => Transform::Capitalize,
+                    "inherit" | "unset" => parent.transform,
+                    _ => Transform::None,
+                }
+            }
+            "content" => style.content = Some(value),
+            "font-style" => {
+                style.italic = match value.split_whitespace().next() {
+                    Some("italic" | "oblique") => true,
+                    Some("normal" | "initial") => false,
+                    _ => parent.italic,
+                }
+            }
+            "text-decoration-line" => {
+                // Decorations go through to descendants: `none` only drops the element's own.
+                let has = |word| value.split_whitespace().any(|part| part == word);
+                style.underline = parent.underline || has("underline");
+                style.strike = parent.strike || has("line-through");
+            }
+            "clear" => {
+                style.clear = match value.as_str() {
+                    "left" | "inline-start" => 1,
+                    "right" | "inline-end" => 2,
+                    "both" => 3,
+                    _ => 0,
+                }
+            }
+            "overflow" | "overflow-x" | "overflow-y" => {
+                style.contains_floats |= value
+                    .split_whitespace()
+                    .any(|word| matches!(word, "hidden" | "clip" | "auto" | "scroll"));
+            }
+            "z-index" => style.z_index = value.trim().parse().unwrap_or(0),
             "grid-template-columns" => {
                 // An unsupported value keeps the one-column default instead
                 // of erasing it, so later grid layout stays deterministic.

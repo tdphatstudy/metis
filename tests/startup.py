@@ -35,6 +35,15 @@ def terminal_width(cluster):
 
 CSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 
+def configure(data, profile, text):
+    """Settings a profile starts with."""
+    config = pathlib.Path(data, f'config/metis/profiles/{profile}/config.toml')
+    config.parent.mkdir(parents=True)
+    config.write_text(text)
+
+# A page too large for Standard then stays in Standard instead of getting the larger budget.
+STRICT = 'auto_expand = false\n'
+
 class Session:
     def __init__(self, data, term="xterm-256color", no_color=False, extra_args=None, *, command=None):
         self.master, slave = pty.openpty()

@@ -14,10 +14,10 @@ pub(super) const CHROME_ROWS: u16 = 4;
 pub(super) struct Paint {
     base: Style,
     pub(super) depth: crate::terminal::Depth,
-    ascii: bool,
-    spinner: &'static str,
-    /// The picture of this frame, if the terminal can show one with real pixels.
-    picture: std::cell::RefCell<Option<(crate::graphics::Picture, Rect)>>,
+    pub(super) ascii: bool,
+    pub(super) spinner: &'static str,
+    /// The pictures of this frame, if the terminal can show them with real pixels.
+    pub(super) pictures: std::cell::RefCell<Vec<crate::graphics::Picture>>,
 }
 
 impl<'a> App<'a> {
@@ -54,18 +54,18 @@ impl<'a> App<'a> {
             },
             ascii,
             spinner: crate::chrome::spinner(self.animation_clock.elapsed().as_millis(), ascii),
-            picture: Default::default(),
+            pictures: Default::default(),
         };
         // A Sixel picture that goes away takes the text with it, which is then drawn again.
         while {
-            let picture = self.draw_frame(
+            let pictures = self.draw_frame(
                 terminal,
                 &paint,
                 &download_rows,
                 &mut page_area,
                 &mut viewport,
             )?;
-            crate::graphics::show(picture)? == crate::graphics::Outcome::Redraw
+            crate::graphics::show(pictures)? == crate::graphics::Outcome::Redraw
         } {
             // As after mpv: nothing drawn so far is on the screen any more.
             terminal.swap_buffers();
@@ -81,9 +81,9 @@ impl<'a> App<'a> {
         download_rows: &[crate::downloads::Download],
         page_area: &mut Rect,
         viewport: &mut Viewport,
-    ) -> Result<Option<crate::graphics::Picture>> {
+    ) -> Result<Vec<crate::graphics::Picture>> {
         let t = &self.tabs.list[self.tabs.active];
-        let mut picture = None;
+        let mut pictures = Vec::new();
         terminal.draw(|f| {
             f.render_widget(Block::default().style(paint.base), f.area());
             let [tabs, address, page, footer] = Layout::vertical([
@@ -94,22 +94,20 @@ impl<'a> App<'a> {
             ])
             .areas(f.area());
             *page_area = page;
-            *viewport = Viewport::new(
-                &self.tabs.list[self.tabs.active].page,
-                page.height,
-                t.scroll,
-            );
+            *viewport = t.viewport((page.width, page.height));
             self.draw_tabs(f, tabs, paint);
             self.draw_address(f, address, paint);
             self.draw_page(f, page, viewport, paint);
             self.draw_view(f, page, paint, download_rows);
             self.draw_footer(f, footer, viewport, paint, download_rows);
-            picture = paint
-                .picture
+            pictures = paint
+                .pictures
                 .take()
-                .and_then(|(picture, area)| picture.settle(area, f.buffer_mut(), paint.base));
+                .into_iter()
+                .filter_map(|picture| picture.settle(f.buffer_mut(), paint.base))
+                .collect();
         })?;
-        Ok(picture)
+        Ok(pictures)
     }
 
     fn draw_tabs(&self, f: &mut Frame, area: Rect, paint: &Paint) {
@@ -269,20 +267,26 @@ impl<'a> App<'a> {
         let mut foreground = canvas;
         foreground.bg = None;
         let reading = self.mode == Mode::Browse && t.image.is_none();
-        for (offset, height, scroll) in viewport.regions() {
-            let region = Rect {
-                y: area.y + offset,
-                height,
-                ..area
-            };
-            if region.height == 0 {
+        let regions = viewport.regions();
+        for part in regions {
+            if part.window.is_some() {
+                // The page rests while the window over it is open.
+                let dim = Style::default().add_modifier(Modifier::DIM);
+                f.buffer_mut().set_style(area, dim);
+            }
+            let (region, scroll, horizontal) = (on_screen(area, part), part.start, part.from(t));
+            if region.is_empty() {
                 continue;
+            }
+            if part.window.is_some() {
+                f.render_widget(Clear, region);
+                f.render_widget(Block::default().style(canvas), region);
             }
             f.render_widget(
                 crate::page_background::Backgrounds {
                     paints: &t.page.backgrounds,
                     scroll,
-                    horizontal: t.horizontal as usize,
+                    horizontal,
                     depth,
                 },
                 region,
@@ -301,14 +305,14 @@ impl<'a> App<'a> {
                     if reading { t.search.query.as_str() } else { "" },
                 ))
                 .style(foreground)
-                .scroll((0, t.horizontal)),
+                .scroll((0, horizontal as u16)),
                 region,
             );
             f.render_widget(
                 crate::page_background::Borders {
                     paints: &t.page.borders,
                     scroll,
-                    horizontal: t.horizontal as usize,
+                    horizontal,
                     depth,
                     ascii: paint.ascii,
                 },
@@ -316,6 +320,13 @@ impl<'a> App<'a> {
             );
         }
         paint.depth.settle(f.buffer_mut(), area);
+        for part in regions {
+            let region = on_screen(area, part);
+            if !region.is_empty() && t.image.is_none() && t.video.is_none() {
+                let from = (part.start, part.from(t));
+                self.draw_pictures(f.buffer_mut(), region, from, canvas_bg, paint);
+            }
+        }
         if let Some(frame) = &t.image {
             let label = format!(
                 "Image preview · {} × {} · D saves image",
@@ -744,6 +755,25 @@ impl<'a> App<'a> {
     }
 }
 
+fn on_screen(area: Rect, part: viewport::Region) -> Rect {
+    let (x, width) = part
+        .window
+        .map_or((0, area.width), |(x, _, width)| (x, width));
+    Rect {
+        x: area.x + x,
+        y: area.y + part.top,
+        width,
+        height: part.height,
+    }
+}
+impl viewport::Region {
+    /// The document column at the left edge.
+    fn from(self, tab: &Tab) -> usize {
+        self.window
+            .map_or(usize::from(tab.horizontal), |(_, from, _)| from)
+    }
+}
+
 /// A caption of `rows` rows above a picture drawn in the rest of `area`.
 fn draw_media(
     f: &mut Frame,
@@ -771,15 +801,14 @@ fn draw_media(
             frame,
             depth: paint.depth,
             ascii: paint.ascii,
+            background: None,
         },
         below,
     );
     if paint.depth != crate::terminal::Depth::Mono && !paint.ascii {
         let picture =
             crate::graphics::Picture::new(frame, below, f.buffer_mut(), crate::media_view::blend);
-        paint
-            .picture
-            .replace(picture.map(|picture| (picture, below)));
+        paint.pictures.replace(picture.into_iter().collect());
     }
 }
 

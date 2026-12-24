@@ -3,6 +3,8 @@ use super::*;
 #[derive(Clone)]
 pub(super) enum Value {
     Direct(String),
+    /// Text of `content`, which keeps its capitals.
+    Text(String),
     Side(String, usize),
     Gap(String, usize),
     Flex(String, usize),
@@ -14,6 +16,7 @@ impl Value {
     pub(super) fn raw(&self) -> &str {
         match self {
             Self::Direct(v)
+            | Self::Text(v)
             | Self::Side(v, _)
             | Self::Gap(v, _)
             | Self::Flex(v, _)
@@ -23,6 +26,13 @@ impl Value {
         }
     }
     pub(super) fn compute(&self, variables: &crate::css_variables::Computed) -> Option<String> {
+        if let Self::Text(text) = self {
+            if !text.to_ascii_lowercase().contains("var(") {
+                return Some(text.clone());
+            }
+            let substituted = crate::css_variables::resolve(text, variables)?;
+            return crate::css_rules::value(&substituted);
+        }
         let value = if self.raw().to_ascii_lowercase().contains("var(") {
             let substituted = crate::css_variables::resolve(self.raw(), variables)?;
             crate::css_rules::value(&substituted)?.to_ascii_lowercase()
@@ -30,7 +40,7 @@ impl Value {
             self.raw().to_ascii_lowercase()
         };
         match self {
-            Self::Direct(_) => Some(value),
+            Self::Direct(_) | Self::Text(_) => Some(value),
             Self::Border(_, component) => Some(border_shorthand(&value)?[*component].clone()),
             Self::BorderSides(_, side, component) => {
                 let words = border_words(&value);
@@ -236,7 +246,17 @@ pub(super) fn declarations(text: &str) -> Vec<(String, Value, bool)> {
             }
             continue;
         }
-        if name == "background" {
+        if name == "content" {
+            result.push((name, Value::Text(value), important));
+        } else if matches!(name.as_str(), "list-style" | "text-decoration") {
+            // One name with the longhand, so that the stronger rule wins between the two.
+            let longhand = if name == "list-style" {
+                "list-style-type"
+            } else {
+                "text-decoration-line"
+            };
+            result.push((longhand.into(), Value::Direct(value), important));
+        } else if name == "background" {
             result.push((
                 "background-color".into(),
                 Value::Background(value),
@@ -259,14 +279,26 @@ pub(super) fn declarations(text: &str) -> Vec<(String, Value, bool)> {
         } else if name == "gap" {
             result.push(("row-gap".into(), Value::Gap(value.clone(), 0), important));
             result.push(("column-gap".into(), Value::Gap(value, 1), important));
-        } else if matches!(name.as_str(), "margin-inline-start" | "margin-inline-end") {
-            // Layout is left to right, so the logical edges are the physical ones.
-            let side = if name.ends_with("start") {
-                "margin-left"
-            } else {
-                "margin-right"
-            };
-            result.push((side.into(), Value::Direct(value), important));
+        } else if let Some((base, sides)) = logical(&name) {
+            // Layout is left to right and top to bottom, so logical edges are physical ones.
+            for (index, side) in sides.iter().enumerate() {
+                let name = if base == "inset" {
+                    (*side).to_owned()
+                } else {
+                    format!("{base}-{side}")
+                };
+                // `a b` sets the start and the end; one value sets both.
+                let value = if sides.len() == 1 {
+                    Value::Direct(value.clone())
+                } else {
+                    Value::Side(value.clone(), if index == 0 { 0 } else { 1 })
+                };
+                result.push((name, value, important));
+            }
+        } else if name == "inset" {
+            for (index, side) in ["top", "right", "bottom", "left"].iter().enumerate() {
+                result.push(((*side).into(), Value::Side(value.clone(), index), important));
+            }
         } else if matches!(name.as_str(), "margin" | "padding") {
             for (index, side) in ["top", "right", "bottom", "left"].iter().enumerate() {
                 result.push((
@@ -300,10 +332,19 @@ pub(super) fn declarations(text: &str) -> Vec<(String, Value, bool)> {
                 | "right"
                 | "transform"
                 | "white-space"
-                | "list-style"
+                | "text-transform"
                 | "list-style-type"
                 | "overflow"
+                | "overflow-x"
                 | "overflow-y"
+                | "clear"
+                | "opacity"
+                | "pointer-events"
+                | "aspect-ratio"
+                | "z-index"
+                | "text-align"
+                | "font-style"
+                | "text-decoration-line"
                 | "float"
                 | "color"
                 | "background-color"
@@ -341,6 +382,7 @@ pub(super) fn declarations(text: &str) -> Vec<(String, Value, bool)> {
                 | "min-width"
                 | "max-width"
                 | "height"
+                | "max-height"
                 | "margin-top"
                 | "margin-right"
                 | "margin-bottom"
@@ -354,4 +396,21 @@ pub(super) fn declarations(text: &str) -> Vec<(String, Value, bool)> {
         }
     }
     result
+}
+
+/// The physical sides that a logical margin, padding or inset property names.
+fn logical(name: &str) -> Option<(&'static str, &'static [&'static str])> {
+    let (base, rest) = ["margin", "padding", "inset"]
+        .into_iter()
+        .find_map(|base| Some((base, name.strip_prefix(base)?)))?;
+    let sides: &[&str] = match rest {
+        "-inline" => &["left", "right"],
+        "-inline-start" => &["left"],
+        "-inline-end" => &["right"],
+        "-block" => &["top", "bottom"],
+        "-block-start" => &["top"],
+        "-block-end" => &["bottom"],
+        _ => return None,
+    };
+    Some((base, sides))
 }

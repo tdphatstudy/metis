@@ -22,7 +22,11 @@ struct Support {
     cell: Option<(u16, u16)>,
 }
 static SUPPORT: OnceLock<Support> = OnceLock::new();
-static SHOWN: Mutex<Option<Shown>> = Mutex::new(None);
+static SCREEN: Mutex<Screen> = Mutex::new(Screen {
+    shown: Vec::new(),
+    held: Vec::new(),
+    size: Rect::ZERO,
+});
 
 /// Character grids sample at most this many pixels.
 const GRID: (u32, u32) = (240, 160);
@@ -212,13 +216,19 @@ pub struct Shown {
     pub area: Rect,
     pub screen: Rect,
     key: u64,
+    /// The part of the sample inside `area` (x, y, width, height), when it is not all of it.
+    crop: Option<[u32; 4]>,
+    /// The terminal keeps it for when it scrolls back into view.
+    keep: bool,
 }
 /// A picture the frame being drawn wants to show.
 pub struct Picture {
     shown: Shown,
     /// Half blocks drawn in its place. Whatever covers one of them hides the picture.
     cells: Vec<Cell>,
-    /// Missing when this very picture is on the screen already.
+    /// Where those are.
+    region: Rect,
+    /// Missing when the terminal has this very picture already.
     pixels: Option<Pixels>,
 }
 struct Pixels {
@@ -277,18 +287,11 @@ impl Picture {
             area: place,
             screen: buffer.area,
             key: hasher.finish(),
+            crop: None,
+            keep: false,
         };
-        let pixels = (current() != Some(shown)).then(|| {
-            let mut rgb = Vec::with_capacity(frame.rgba.len() / 4 * 3);
-            for (index, pixel) in frame.rgba.as_chunks::<4>().0.iter().enumerate() {
-                let index = index as u32;
-                rgb.extend(background(*pixel, index % frame.width, index / frame.width));
-            }
-            let pixels = Pixels {
-                width: frame.width,
-                height: frame.height,
-                rgb,
-            };
+        let pixels = (!state().shown.contains(&shown)).then(|| {
+            let pixels = Pixels::of(frame, background);
             // Kitty scales to the cells by itself.
             if protocol == Protocol::Sixel {
                 pixels.resized(wide, high)
@@ -299,16 +302,92 @@ impl Picture {
         Some(Self {
             shown,
             cells: area.positions().map(|at| buffer[at].clone()).collect(),
+            region: area,
+            pixels,
+        })
+    }
+    /// The visible part of a picture in a page. `corner` is the screen cell of the top left of
+    /// its box, which may be outside; `region` is what can be seen of the box, already drawn
+    /// in half blocks. `key` stands for the sample on this background.
+    pub fn in_page(
+        frame: &Frame,
+        key: u64,
+        (corner, size): ((i32, i32), (u16, u16)),
+        region: Rect,
+        buffer: &ratatui::buffer::Buffer,
+        background: [u8; 3],
+        keep: bool,
+    ) -> Option<Self> {
+        let protocol = protocol()?;
+        let cell = cell();
+        let (wide, high, place) = fit(frame, Rect::new(0, 0, size.0, size.1), cell);
+        let left = corner.0 + i32::from(place.x);
+        let top = corner.1 + i32::from(place.y);
+        let (x0, y0) = (left.max(region.x.into()), top.max(region.y.into()));
+        let x1 = (left + i32::from(place.width)).min(region.right().into());
+        let y1 = (top + i32::from(place.height)).min(region.bottom().into());
+        if x1 <= x0 || y1 <= y0 {
+            return None;
+        }
+        let area = Rect::new(x0 as u16, y0 as u16, (x1 - x0) as u16, (y1 - y0) as u16);
+        // The part of the sample, or for Sixel of the enlarged one, that lies in the area.
+        let (across, down) = match protocol {
+            Protocol::Kitty => (frame.width, frame.height),
+            Protocol::Sixel => (wide, high),
+        };
+        let part = |from: i32, cells: u16, of: u16, pixels: u32, side: u32| {
+            let at = |cells: u32| match protocol {
+                Protocol::Sixel => (cells * side).min(pixels),
+                Protocol::Kitty => cells * pixels / u32::from(of),
+            };
+            let start = at(from as u32);
+            (
+                start,
+                at(from as u32 + u32::from(cells)).max(start + 1) - start,
+            )
+        };
+        let whole = (area.width, area.height) == (place.width, place.height);
+        let crop = (!whole).then(|| {
+            let (x, w) = part(x0 - left, area.width, place.width, across, cell.0);
+            let (y, h) = part(y0 - top, area.height, place.height, down, cell.1);
+            [x.min(across - 1), y.min(down - 1), w, h]
+        });
+        let shown = Shown {
+            area,
+            screen: buffer.area,
+            key,
+            crop,
+            keep,
+        };
+        let has = {
+            let state = state();
+            state.shown.contains(&shown)
+                || protocol == Protocol::Kitty && state.has(id(key), buffer.area)
+        };
+        let pixels = (!has).then(|| {
+            let pixels = Pixels::of(frame, |pixel, _, _| {
+                crate::media_view::over(pixel, background)
+            });
+            match (protocol, crop) {
+                (Protocol::Kitty, _) => pixels,
+                (_, None) => pixels.resized(wide, high),
+                (_, Some(crop)) => pixels.resized(wide, high).cropped(crop),
+            }
+        });
+        Some(Self {
+            shown,
+            cells: region.positions().map(|at| buffer[at].clone()).collect(),
+            region,
             pixels,
         })
     }
     /// Once everything is drawn: make room for the picture, unless something lies over it.
     pub fn settle(
         self,
-        area: Rect,
         buffer: &mut ratatui::buffer::Buffer,
         base: ratatui::style::Style,
     ) -> Option<Self> {
+        let area = self.region;
         if area
             .positions()
             .zip(&self.cells)
@@ -324,6 +403,28 @@ impl Picture {
     }
 }
 impl Pixels {
+    fn of(frame: &Frame, background: impl Fn([u8; 4], u32, u32) -> [u8; 3]) -> Self {
+        let mut rgb = Vec::with_capacity(frame.rgba.len() / 4 * 3);
+        for (index, pixel) in frame.rgba.as_chunks::<4>().0.iter().enumerate() {
+            let index = index as u32;
+            rgb.extend(background(*pixel, index % frame.width, index / frame.width));
+        }
+        Self {
+            width: frame.width,
+            height: frame.height,
+            rgb,
+        }
+    }
+    fn cropped(self, [x, y, width, height]: [u32; 4]) -> Self {
+        let (width, height) = (width.min(self.width - x), height.min(self.height - y));
+        let rgb = (y..y + height)
+            .flat_map(|row| {
+                let start = ((row * self.width + x) * 3) as usize;
+                self.rgb[start..start + width as usize * 3].iter().copied()
+            })
+            .collect();
+        Self { width, height, rgb }
+    }
     /// Bilinear, in 8-bit fixed point.
     fn resized(self, width: u32, height: u32) -> Self {
         if (width, height) == (self.width, self.height) {
@@ -360,11 +461,23 @@ impl Pixels {
     }
 }
 
-fn state() -> std::sync::MutexGuard<'static, Option<Shown>> {
-    SHOWN.lock().unwrap_or_else(|error| error.into_inner())
+/// What the terminal shows and has.
+struct Screen {
+    shown: Vec<Shown>,
+    /// Kitty only: numbers of the pictures it holds, the latest used last.
+    held: Vec<u32>,
+    /// The screen they were sent for.
+    size: Rect,
 }
-fn current() -> Option<Shown> {
-    *state()
+impl Screen {
+    fn has(&self, id: u32, screen: Rect) -> bool {
+        self.size == screen && self.held.contains(&id)
+    }
+}
+/// Pictures out of view that the terminal still keeps.
+const HELD: usize = 64;
+fn state() -> std::sync::MutexGuard<'static, Screen> {
+    SCREEN.lock().unwrap_or_else(|error| error.into_inner())
 }
 #[derive(Debug, PartialEq)]
 pub enum Outcome {
@@ -373,64 +486,156 @@ pub enum Outcome {
     Redraw,
 }
 /// Bring the screen in line with what the last frame wanted.
-pub fn show(wanted: Option<Picture>) -> std::io::Result<Outcome> {
+pub fn show(wanted: Vec<Picture>) -> std::io::Result<Outcome> {
     let Some(protocol) = protocol() else {
         return Ok(Outcome::Done);
     };
-    let mut out = std::io::stdout();
-    let mut shown = state();
-    let new = wanted.as_ref().map(|picture| picture.shown);
-    if *shown == new {
+    let mut screen = state();
+    let new: Vec<Shown> = wanted.iter().map(|picture| picture.shown).collect();
+    if screen.shown == new {
         return Ok(Outcome::Done);
     }
-    if protocol == Protocol::Sixel {
-        if let Some(old) = shown.take() {
+    let mut out = std::io::stdout();
+    let mut bytes = Vec::new();
+    match protocol {
+        Protocol::Sixel => {
             // Sixels stay until text or pixels replace them. A picture in the same place does.
-            if new.is_none_or(|new| (new.area, new.screen) != (old.area, old.screen)) {
+            let stays = |old: &Shown| {
+                new.iter()
+                    .any(|new| (new.area, new.screen) == (old.area, old.screen))
+            };
+            if !screen.shown.iter().all(stays) {
+                screen.shown.clear();
                 out.write_all(b"\x1b[m\x1b[2J")?;
                 out.flush()?;
                 return Ok(Outcome::Redraw);
             }
+            for picture in &wanted {
+                if let Some(pixels) = picture
+                    .pixels
+                    .as_ref()
+                    .filter(|_| !screen.shown.contains(&picture.shown))
+                {
+                    let area = picture.shown.area;
+                    write!(bytes, "\x1b7\x1b[{};{}H", area.y + 1, area.x + 1)?;
+                    sixel(&mut bytes, pixels)?;
+                    bytes.extend(b"\x1b8");
+                }
+            }
         }
+        Protocol::Kitty => kitty_screen(&mut bytes, &mut screen, &wanted)?,
     }
-    let mut bytes = Vec::new();
-    if let Some((picture, pixels)) =
-        wanted.and_then(|mut picture| picture.pixels.take().map(|pixels| (picture, pixels)))
-    {
-        let area = picture.shown.area;
-        write!(bytes, "\x1b7\x1b[{};{}H", area.y + 1, area.x + 1)?;
-        match protocol {
-            Protocol::Kitty => kitty(&mut bytes, &pixels, area, id(picture.shown.key))?,
-            Protocol::Sixel => sixel(&mut bytes, &pixels)?,
-        }
-        bytes.extend(b"\x1b8");
-    }
-    if protocol == Protocol::Kitty {
-        // Only after its replacement is up, so that a video does not flicker.
-        if let Some(old) = shown.filter(|old| new.is_none_or(|new| id(new.key) != id(old.key))) {
-            write!(bytes, "\x1b_Ga=d,d=I,i={},q=2\x1b\\", id(old.key))?;
-        }
-    }
-    *shown = new;
+    screen.shown = new;
     out.write_all(&bytes)?;
     out.flush()?;
     Ok(Outcome::Done)
 }
-/// Take the picture away before another program, or the shell, gets the screen.
-pub fn hide() {
-    if let Some(old) = state().take() {
-        if protocol() == Some(Protocol::Kitty) {
-            let mut out = std::io::stdout();
-            let _ = write!(out, "\x1b_Ga=d,d=I,i={},q=2\x1b\\", id(old.key));
-            let _ = out.flush();
+fn kitty_screen(out: &mut Vec<u8>, screen: &mut Screen, wanted: &[Picture]) -> std::io::Result<()> {
+    let forget = |out: &mut Vec<u8>, id: u32| write!(out, "\x1b_Ga=d,d=I,i={id},q=2\x1b\\");
+    let size = wanted.first().map_or(screen.size, |p| p.shown.screen);
+    if size != screen.size {
+        // The terminal was cleared; what it still holds is anyone's guess.
+        for id in screen.held.drain(..) {
+            forget(out, id)?;
         }
+        screen.shown.clear();
+        screen.size = size;
+    }
+    let of = |list: &[Shown], number: u32| -> Vec<Shown> {
+        list.iter()
+            .filter(|shown| id(shown.key) == number)
+            .copied()
+            .collect()
+    };
+    let mut done: Vec<u32> = Vec::new();
+    let new: Vec<Shown> = wanted.iter().map(|picture| picture.shown).collect();
+    for picture in wanted {
+        let number = id(picture.shown.key);
+        if done.contains(&number) {
+            continue;
+        }
+        done.push(number);
+        let places = of(&new, number);
+        let old = of(&screen.shown, number);
+        let held = screen.held.contains(&number);
+        screen.held.retain(|held| *held != number);
+        screen.held.push(number);
+        if held && places == old {
+            continue;
+        }
+        let mut rest = places.as_slice();
+        if held {
+            if !old.is_empty() {
+                write!(out, "\x1b_Ga=d,d=i,i={number},q=2\x1b\\")?;
+            }
+        } else if let Some(pixels) = &picture.pixels {
+            if let ([only], None) = (rest, rest[0].crop) {
+                write!(out, "\x1b7\x1b[{};{}H", only.area.y + 1, only.area.x + 1)?;
+                kitty(out, pixels, Some(only.area), number)?;
+                out.extend(b"\x1b8");
+                rest = &[];
+            } else {
+                kitty(out, pixels, None, number)?;
+            }
+        }
+        for place in rest {
+            let area = place.area;
+            write!(
+                out,
+                "\x1b7\x1b[{};{}H\x1b_Ga=p,i={number}",
+                area.y + 1,
+                area.x + 1
+            )?;
+            if let Some([x, y, w, h]) = place.crop {
+                write!(out, ",x={x},y={y},w={w},h={h}")?;
+            }
+            write!(
+                out,
+                ",c={},r={},C=1,q=2\x1b\\\x1b8",
+                area.width, area.height
+            )?;
+        }
+    }
+    // Only after its replacement is up, so that a video does not flicker.
+    let mut gone: Vec<u32> = Vec::new();
+    for old in &screen.shown {
+        let number = id(old.key);
+        if done.contains(&number) || gone.contains(&number) {
+            continue;
+        }
+        gone.push(number);
+        if old.keep {
+            write!(out, "\x1b_Ga=d,d=i,i={number},q=2\x1b\\")?;
+        } else {
+            forget(out, number)?;
+            screen.held.retain(|held| *held != number);
+        }
+    }
+    while screen.held.len() > HELD.max(done.len()) {
+        let oldest = screen.held.remove(0);
+        forget(out, oldest)?;
+    }
+    Ok(())
+}
+/// Take the pictures away before another program, or the shell, gets the screen.
+pub fn hide() {
+    let mut screen = state();
+    screen.shown.clear();
+    let held = std::mem::take(&mut screen.held);
+    if protocol() == Some(Protocol::Kitty) && !held.is_empty() {
+        let mut out = std::io::stdout();
+        for id in held {
+            let _ = write!(out, "\x1b_Ga=d,d=I,i={id},q=2\x1b\\");
+        }
+        let _ = out.flush();
     }
 }
 /// Image numbers are shared with other programs in the same window; zero is not one.
 fn id(key: u64) -> u32 {
     (key as u32 & 0x7fff_ffff) | 0x4000_0000
 }
-fn kitty(out: &mut Vec<u8>, pixels: &Pixels, area: Rect, id: u32) -> std::io::Result<()> {
+/// Sends a picture, and shows all of it in an area if one is given.
+fn kitty(out: &mut Vec<u8>, pixels: &Pixels, area: Option<Rect>, id: u32) -> std::io::Result<()> {
     use base64::Engine;
     let png = metis_engine::media::png(pixels.width, pixels.height, &pixels.rgb)
         .map_err(std::io::Error::other)?;
@@ -440,11 +645,14 @@ fn kitty(out: &mut Vec<u8>, pixels: &Pixels, area: Rect, id: u32) -> std::io::Re
     while let Some(chunk) = chunks.next() {
         let more = u8::from(chunks.peek().is_some());
         if first {
-            write!(
-                out,
-                "\x1b_Ga=T,f=100,i={id},c={},r={},C=1,q=2,m={more};",
-                area.width, area.height
-            )?;
+            match area {
+                Some(area) => write!(
+                    out,
+                    "\x1b_Ga=T,f=100,i={id},c={},r={},C=1,q=2,m={more};",
+                    area.width, area.height
+                )?,
+                None => write!(out, "\x1b_Ga=t,f=100,i={id},q=2,m={more};")?,
+            }
         } else {
             write!(out, "\x1b_Gm={more},q=2;")?;
         }
@@ -738,7 +946,7 @@ mod tests {
                 .map(|n| (n.wrapping_mul(2_654_435_761) >> 13) as u8)
                 .collect(),
         };
-        kitty(&mut out, &noise, Rect::new(3, 4, 5, 6), id(0)).unwrap();
+        kitty(&mut out, &noise, Some(Rect::new(3, 4, 5, 6)), id(0)).unwrap();
         let text = String::from_utf8(out).unwrap();
         let chunks: Vec<_> = text.split_terminator("\x1b\\").collect();
         assert!(chunks.len() > 1);

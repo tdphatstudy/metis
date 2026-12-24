@@ -55,6 +55,9 @@ impl Layout {
                 color: style.color.clone(),
                 background: style.background.clone(),
                 bold: style.bold,
+                italic: style.italic,
+                underline: style.underline,
+                strike: style.strike,
             }
         } else {
             TextStyle::default()
@@ -62,10 +65,14 @@ impl Layout {
     }
     pub(super) fn indent(&mut self) -> Result<()> {
         if self.line.is_empty() {
-            for _ in 0..self.left {
+            if !self.floats.is_empty() {
+                self.skip_narrow_rows()?;
+            }
+            let left = self.line_left();
+            for _ in 0..left {
                 self.push(' ')?;
             }
-            self.cells = self.left;
+            self.cells = left;
         }
         Ok(())
     }
@@ -87,10 +94,33 @@ impl Layout {
         if self.page.lines.len() >= MAX_LINES {
             bail!("Page exceeds line limit");
         }
+        if self.align != 0 && !self.line.is_empty() {
+            self.align_line();
+        }
         self.page.lines.push(std::mem::take(&mut self.line));
         self.cells = 0;
         self.space = false;
         Ok(())
+    }
+    /// `text-align`: move a finished line, with its colours, to the middle or the end of its box.
+    #[inline(never)]
+    fn align_line(&mut self) {
+        let text = self.line.trim_start_matches(' ');
+        // Lines cut from preformatted text or made of cells already fill their box.
+        let used = UnicodeWidthStr::width(text.trim_end());
+        let left = self.line_left();
+        let spare = self.line_right().saturating_sub(left + used);
+        let indent = self.line.len() - text.len();
+        if used == 0 || spare == 0 || indent != left {
+            return;
+        }
+        let shift = if self.align == 1 { spare / 2 } else { spare };
+        self.line.insert_str(0, &" ".repeat(shift));
+        let row = self.page.lines.len();
+        for run in (self.page.runs.iter_mut().rev()).take_while(|run| run.line == row) {
+            run.start += shift;
+            run.end += shift;
+        }
     }
     /// Kept out of `walk` so deep documents do not pay for it in stack per level.
     #[inline(never)]
@@ -152,9 +182,13 @@ impl Layout {
     pub(super) fn marker_only_line(&self) -> bool {
         let line = self.line.trim();
         !line.is_empty()
-            && line
-                .split_whitespace()
-                .all(|token| token == "•" || action_marker(token))
+            && line.split_whitespace().enumerate().all(|(at, token)| {
+                at == 0
+                    && self.item_row.as_ref().is_some_and(|(row, marker)| {
+                        *row == self.page.lines.len() && marker == token
+                    })
+                    || action_marker(token)
+            })
     }
     pub(super) fn boundary(&mut self) -> Result<()> {
         if !self.line.is_empty() {
@@ -195,8 +229,9 @@ impl Layout {
         // A token wider than the whole box, or one that would push a link marker onto a row of its
         // own, is cut after `/`, `-`, `_` or `.` (the break points UAX #14 allows) instead of
         // inside a word. Only its first piece may be preceded by a space.
-        let room = self.width.saturating_sub(self.left);
-        let overflows = self.cells + usize::from(self.space) + width > self.width;
+        let right = self.line_right();
+        let room = right.saturating_sub(self.line_left());
+        let overflows = self.cells + usize::from(self.space) + width > right;
         if (width > room || overflows && self.marker_only_line()) && has_break_point(word) {
             for piece in break_pieces(word) {
                 self.whole_word(piece)?;
@@ -208,17 +243,19 @@ impl Layout {
     pub(super) fn whole_word(&mut self, word: &str) -> Result<()> {
         self.indent()?;
         let width = UnicodeWidthStr::width(word);
-        if self.cells > self.left && self.cells + usize::from(self.space) + width > self.width {
+        if self.cells > self.line_left()
+            && self.cells + usize::from(self.space) + width > self.line_right()
+        {
             self.flush()?;
             self.indent()?;
         }
-        if self.space && self.cells > self.left {
+        if self.space && self.cells > self.line_left() {
             self.push(' ')?;
             self.cells += 1;
         }
         for grapheme in word.graphemes(true) {
             let cw = UnicodeWidthStr::width(grapheme);
-            if self.cells > self.left && self.cells + cw > self.width {
+            if self.cells > self.line_left() && self.cells + cw > self.line_right() {
                 self.flush()?;
                 self.indent()?;
             }
@@ -239,7 +276,7 @@ impl Layout {
                 continue;
             }
             self.kept_word(&mut word)?;
-            if !space || self.cells < self.width {
+            if !space || self.cells < self.line_right() {
                 self.pre(grapheme)?;
             }
         }
@@ -259,7 +296,7 @@ impl Layout {
                 "\n" | "\r\n" => self.flush()?,
                 "\t" => {
                     self.indent()?;
-                    let n = 4 - (self.cells - self.left) % 4;
+                    let n = 4 - self.cells.saturating_sub(self.left) % 4;
                     for _ in 0..n {
                         self.push(' ')?;
                     }

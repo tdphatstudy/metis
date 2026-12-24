@@ -50,6 +50,12 @@ impl Broker {
             }
             Document::Text(text) => text,
         };
+        // Kept only while the page may turn out too large for the Standard budget.
+        let mut again = (javascript
+            && text.is_html
+            && crate::admin::limits_for(&text.final_url, &self.limits).mode
+                == crate::limits::ResourceMode::Standard)
+            .then(|| text.clone());
         let document::Text {
             html,
             is_html,
@@ -84,6 +90,7 @@ impl Broker {
             rows: height.saturating_add(1).clamp(1, 240),
             javascript: false,
             reader: false,
+            pictures: self.show_pictures,
             script_sources: Default::default(),
             style_imports: Default::default(),
             resources: Default::default(),
@@ -183,6 +190,15 @@ impl Broker {
             total,
         );
 
+        if outgrown(&warnings) && crate::admin::raise(&final_url, &self.limits) {
+            if let Some(text) = again.take() {
+                // Nothing of this page has run yet. What was downloaded is in the cache.
+                drop(paired);
+                drop(prewarm.map(std::thread::JoinHandle::join));
+                self.reader_next = reader;
+                return self.render_document(Document::Text(text), width, height, javascript);
+            }
+        }
         let mut worker = match paired.map(|(_, worker)| worker).or_else(|| {
             prewarm
                 .and_then(|thread| thread.join().ok())
@@ -268,6 +284,17 @@ impl Broker {
             }
             Err(error) => return Err(error),
         };
+        let scripts: usize = request.script_sources.values().map(String::len).sum();
+        if (reply.page.as_ref().is_some_and(|page| page.script_failed) || outgrown(&warnings))
+            && scripts >= LARGE_SITE
+            && crate::admin::raise(&final_url, &self.limits)
+        {
+            if let Some(text) = again.take() {
+                drop(worker);
+                self.reader_next = reader;
+                return self.render_document(Document::Text(text), width, height, javascript);
+            }
+        }
         // Read again from the store when this document is rebuilt.
         request.storage = Default::default();
 
@@ -302,6 +329,7 @@ impl Broker {
                 script_http_bytes: Default::default(),
                 dynamic_script_bytes: Default::default(),
                 document: self.documents,
+                outgrown: false,
                 script_realm: 0,
                 script_posts: Default::default(),
             },
@@ -313,5 +341,39 @@ impl Broker {
         page.url = final_url.into();
         page.validate()?;
         Ok(Outcome::Page(Box::new(page)))
+    }
+}
+
+/// Script bytes from which a script failure says more about the budget than about the page.
+const LARGE_SITE: usize = 256 * 1024;
+
+/// The page lost a script or stylesheet to the byte budget.
+fn outgrown(warnings: &[String]) -> bool {
+    warnings.iter().any(|warning| {
+        warning == "Resource budget reached"
+            || warning.contains("exceeds byte limit") && warning.contains("mode: standard")
+    })
+}
+
+impl Broker {
+    /// The selected page needed more than its Standard budget after it was shown, and the next
+    /// load of its site gets the Expanded one. True at most once per site.
+    pub fn raise_outgrown(&mut self, page: Option<&Page>) -> bool {
+        let Some(cached) = self.cache.get(&self.key) else {
+            return false;
+        };
+        let request = &cached.request;
+        let scripts = request
+            .script_sources
+            .values()
+            .map(String::len)
+            .sum::<usize>()
+            + cached
+                .dynamic_script_bytes
+                .load(std::sync::atomic::Ordering::Relaxed);
+        let failed = page.is_some_and(|page| page.script_failed) && scripts >= LARGE_SITE;
+        request.limits.mode == crate::limits::ResourceMode::Standard
+            && (failed || cached.outgrown || scripts > request.limits.resource_bytes)
+            && url::Url::parse(&cached.url).is_ok_and(|url| crate::admin::raise(&url, &self.limits))
     }
 }

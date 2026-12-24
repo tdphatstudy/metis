@@ -72,8 +72,15 @@ pub(super) fn visible_lines<'a>(
                 if let Some(c) = color(&run.style.background).and_then(|c| depth.color(c)) {
                     style = style.bg(c);
                 }
-                if run.style.bold {
-                    style = style.add_modifier(Modifier::BOLD);
+                for (on, modifier) in [
+                    (run.style.bold, Modifier::BOLD),
+                    (run.style.italic, Modifier::ITALIC),
+                    (run.style.underline, Modifier::UNDERLINED),
+                    (run.style.strike, Modifier::CROSSED_OUT),
+                ] {
+                    if on {
+                        style = style.add_modifier(modifier);
+                    }
                 }
                 segments.push((run.start, run.end, style));
                 offset = run.end;

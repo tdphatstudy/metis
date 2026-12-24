@@ -50,10 +50,16 @@ pub(super) fn compact_blank_runs(page: &mut Page) {
         pin(link.line);
     }
     for image in &page.images {
-        pin(image.line);
+        (image.line..image.line + image.height.max(1)).for_each(&mut pin);
     }
     for video in &page.videos {
-        pin(video.line);
+        (video.line..video.line + video.height.max(1)).for_each(&mut pin);
+    }
+    for layer in &page.layers {
+        (layer.line..layer.line + layer.height).for_each(&mut pin);
+    }
+    if let Some(popup) = &page.popup {
+        (popup.line..popup.line + popup.height).for_each(&mut pin);
     }
     for run in &page.runs {
         pin(run.line);
@@ -99,8 +105,8 @@ pub(super) fn drop_empty_bullets(page: &mut Page) {
             .is_some_and(|next| keep[row + 1] && !next.trim().is_empty());
         let covers = |line: usize, height: usize| (line..line + height.max(1)).contains(&row);
         let used = page.links.iter().any(|l| l.line == row)
-            || page.images.iter().any(|i| i.line == row)
-            || page.videos.iter().any(|v| v.line == row)
+            || page.images.iter().any(|i| covers(i.line, i.height))
+            || page.videos.iter().any(|v| covers(v.line, v.height))
             || page.borders.iter().any(|b| covers(b.line, b.height))
             || page.backgrounds.iter().any(|b| covers(b.line, b.height));
         keep[row] = content_follows || used;
@@ -108,6 +114,13 @@ pub(super) fn drop_empty_bullets(page: &mut Page) {
     page.runs
         .retain(|run| keep.get(run.line).copied().unwrap_or(true));
     drop_rows(page, &keep);
+}
+/// The bullet or number of a list item.
+fn list_marker(token: &str) -> bool {
+    token == "•"
+        || token.strip_suffix('.').is_some_and(|number| {
+            (1..=5).contains(&number.len()) && number.bytes().all(|b| b.is_ascii_digit())
+        })
 }
 pub(super) fn action_marker(token: &str) -> bool {
     token
@@ -124,11 +137,18 @@ pub(super) fn join_stranded_markers(page: &mut Page) {
     let count = page.lines.len();
     let mut keep = vec![true; count];
     let marker = |line: &str| {
-        let text = line.trim().trim_start_matches('•').trim();
-        action_marker(text)
+        let mut words = line.split_whitespace().peekable();
+        words.next_if(|word| list_marker(word));
+        words.next().is_some_and(action_marker) && words.next().is_none()
     };
     let column_bound = |page: &Page, line: usize| {
-        page.videos.iter().any(|v| v.line == line)
+        let within = |from: usize, height: usize| (from..from + height.max(1)).contains(&line);
+        page.videos.iter().any(|v| within(v.line, v.height))
+            || page
+                .images
+                .iter()
+                .any(|i| i.height > 0 && within(i.line, i.height))
+            || page.layers.iter().any(|l| within(l.line, l.height))
             || page
                 .borders
                 .iter()
@@ -248,6 +268,24 @@ pub(super) fn drop_rows(page: &mut Page, keep: &[bool]) {
         border.line = at(border.line);
         border.height = end - border.line;
     }
+    for layer in &mut page.layers {
+        let end = at(layer.line + layer.height);
+        layer.line = at(layer.line);
+        layer.height = end - layer.line;
+        let count = |heights: &mut dyn Iterator<Item = usize>| heights.filter(|h| *h > 0).count();
+        layer.backgrounds = count(
+            &mut page.backgrounds[..layer.backgrounds]
+                .iter()
+                .map(|b| b.height),
+        );
+        layer.borders = count(&mut page.borders[..layer.borders].iter().map(|b| b.height));
+    }
+    if let Some(popup) = &mut page.popup {
+        let end = at(popup.line + popup.height);
+        popup.line = at(popup.line);
+        popup.height = end - popup.line;
+    }
+    page.layers.retain(|layer| layer.height > 0);
     page.backgrounds.retain(|paint| paint.height > 0);
     page.borders.retain(|border| border.height > 0);
     page.dock = page.dock.map(at).filter(|start| *start < page.lines.len());

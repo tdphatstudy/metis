@@ -108,6 +108,15 @@ pub(super) fn link_at(page: &Page, line: usize, column: usize) -> Option<usize> 
     best.or(leftmost).map(|(index, _)| index)
 }
 
+/// The link whose number ends right where something at `column` starts.
+pub(super) fn link_before(page: &Page, line: usize, column: usize) -> Option<usize> {
+    let index = link_at(page, line, column)?;
+    let (row, start, _) = marker(page, index)?;
+    let text = &page.lines[row];
+    let end = start + text[start..].find(']')? + 1;
+    (row == line && UnicodeWidthStr::width(&text[..end]) == column).then_some(index)
+}
+
 /// Longest tab title, in cells, before it is cut with an ellipsis.
 const TAB_CELLS: usize = 24;
 
@@ -493,6 +502,7 @@ mod tests {
             node_id: None,
             click_only: false,
             download: None,
+            video: None,
         }
     }
     fn page(lines: &[&str], links: &[usize]) -> Page {

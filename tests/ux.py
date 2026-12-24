@@ -6,7 +6,7 @@ import tomllib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from startup import Session
+from startup import STRICT, Session, configure
 
 PARAGRAPHS = 70
 
@@ -91,6 +91,7 @@ def main():
     threading.Thread(target=server.serve_forever, daemon=True).start()
     url = f'http://127.0.0.1:{server.server_port}/'
     with tempfile.TemporaryDirectory(prefix='metis-ux-') as data:
+        configure(data, 'ux', STRICT)
         session = Session(data)
         try:
             session.wait_for('Create profile')

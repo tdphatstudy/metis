@@ -2,7 +2,7 @@
 Run after cargo build."""
 import fcntl, pathlib, select, signal, struct, subprocess, tempfile, termios, threading, os, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from startup import BINARY, Session
+from startup import BINARY, STRICT, Session, configure
 
 MENU = ''.join(f'<li><a href="/m{i}">Menu {i}</a></li>' for i in range(40))
 PAGE = (f'<title>Fixture page</title><nav><ul>{MENU}</ul></nav>'
@@ -57,9 +57,7 @@ def main():
     base = f'http://127.0.0.1:{server.server_port}'
     try:
         with tempfile.TemporaryDirectory(prefix='metis-commands-') as data:
-            config = pathlib.Path(data, 'config/metis/profiles/cmd/config.toml')
-            config.parent.mkdir(parents=True)
-            config.write_text('[keys]\nJ = "G"\n')
+            configure(data, 'cmd', STRICT + '[keys]\nJ = "G"\n')
             session = Session(data)
             try:
                 session.wait_for('Create profile')
