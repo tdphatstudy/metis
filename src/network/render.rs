@@ -51,7 +51,7 @@ impl Broker {
             Document::Text(text) => text,
         };
         // Kept only while the page may turn out too large for the Standard budget.
-        let mut again = (javascript
+        let mut again = (text.method == reqwest::Method::GET
             && text.is_html
             && crate::admin::limits_for(&text.final_url, &self.limits).mode
                 == crate::limits::ResourceMode::Standard)
@@ -63,6 +63,7 @@ impl Broker {
             final_url,
             status,
             challenge,
+            method,
             redirected,
             navigation_start,
             time_origin_ms,
@@ -190,14 +191,15 @@ impl Broker {
             total,
         );
 
-        if outgrown(&warnings) && crate::admin::raise(&final_url, &self.limits) {
-            if let Some(text) = again.take() {
-                // Nothing of this page has run yet. What was downloaded is in the cache.
-                drop(paired);
-                drop(prewarm.map(std::thread::JoinHandle::join));
-                self.reader_next = reader;
-                return self.render_document(Document::Text(text), width, height, javascript);
-            }
+        if let Some(text) = again
+            .take()
+            .filter(|_| outgrown(&warnings) && crate::admin::raise(&final_url, &self.limits))
+        {
+            // Nothing of this page has run yet. What was downloaded is in the cache.
+            drop(paired);
+            drop(prewarm.map(std::thread::JoinHandle::join));
+            self.reader_next = reader;
+            return self.render_document(Document::Text(text), width, height, javascript);
         }
         let mut worker = match paired.map(|(_, worker)| worker).or_else(|| {
             prewarm
@@ -284,17 +286,6 @@ impl Broker {
             }
             Err(error) => return Err(error),
         };
-        let scripts: usize = request.script_sources.values().map(String::len).sum();
-        if (reply.page.as_ref().is_some_and(|page| page.script_failed) || outgrown(&warnings))
-            && scripts >= LARGE_SITE
-            && crate::admin::raise(&final_url, &self.limits)
-        {
-            if let Some(text) = again.take() {
-                drop(worker);
-                self.reader_next = reader;
-                return self.render_document(Document::Text(text), width, height, javascript);
-            }
-        }
         // Read again from the store when this document is rebuilt.
         request.storage = Default::default();
 
@@ -319,6 +310,7 @@ impl Broker {
             self.key,
             Cached {
                 history: Default::default(),
+                method,
                 status,
                 challenge,
                 request,
@@ -372,7 +364,8 @@ impl Broker {
                 .dynamic_script_bytes
                 .load(std::sync::atomic::Ordering::Relaxed);
         let failed = page.is_some_and(|page| page.script_failed) && scripts >= LARGE_SITE;
-        request.limits.mode == crate::limits::ResourceMode::Standard
+        cached.method == reqwest::Method::GET
+            && request.limits.mode == crate::limits::ResourceMode::Standard
             && (failed || cached.outgrown || scripts > request.limits.resource_bytes)
             && url::Url::parse(&cached.url).is_ok_and(|url| crate::admin::raise(&url, &self.limits))
     }

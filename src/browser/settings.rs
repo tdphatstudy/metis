@@ -155,6 +155,10 @@ impl Row {
                     ResourceMode::Standard => ResourceMode::Expanded,
                     ResourceMode::Expanded => ResourceMode::Standard,
                 };
+                // An explicit Standard preset keeps its limits on the next profile open.
+                if next == ResourceMode::Standard {
+                    settings.auto_expand = false;
+                }
                 settings.limits = Limits {
                     max_tabs: settings.limits.max_tabs,
                     ..Limits::for_mode(next)

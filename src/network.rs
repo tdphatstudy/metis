@@ -122,6 +122,7 @@ struct ScriptPost {
 #[derive(Clone)]
 struct Cached {
     history: history::DocumentHistory,
+    method: reqwest::Method,
     status: reqwest::StatusCode,
     challenge: Option<auth::Challenge>,
     request: RenderRequest,
@@ -268,6 +269,10 @@ impl Broker {
     /// The selected document is a server's request to sign in.
     pub fn take_challenge(&mut self) -> Option<auth::Challenge> {
         self.cache.get_mut(&self.key)?.challenge.take()
+    }
+    pub fn document_budget(&self) -> Option<(crate::limits::ResourceMode, usize)> {
+        let limits = &self.cache.get(&self.key)?.request.limits;
+        Some((limits.mode, limits.resource_bytes))
     }
     pub fn document_error(&self) -> Option<reqwest::StatusCode> {
         let status = self.cache.get(&self.key)?.status;

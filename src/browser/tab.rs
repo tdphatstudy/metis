@@ -28,6 +28,7 @@ pub(super) struct Tab {
     pub(super) asleep: bool,
     /// The page is Metis's notice that the address could not be loaded.
     pub(super) failed: bool,
+    pub(super) document_budget: Option<(crate::limits::ResourceMode, usize)>,
     pub(super) busy: bool,
     pub(super) outstanding: usize,
     pub(super) reflow: Option<usize>,

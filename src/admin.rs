@@ -117,6 +117,16 @@ pub fn policy() -> &'static Policy {
     POLICY.get_or_init(Policy::default)
 }
 
+static STRICT_STANDARD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn lock_standard() {
+    STRICT_STANDARD.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn strict_standard() -> bool {
+    STRICT_STANDARD.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 static EXPANDED_SITES: RwLock<Vec<String>> = RwLock::new(Vec::new());
 
 /// The hosts of this profile that are rendered with the Expanded budget.
@@ -142,30 +152,83 @@ pub fn set_auto_expand(on: bool) {
 }
 
 fn available_memory_kb() -> Option<u64> {
-    std::fs::read_to_string("/proc/meminfo")
+    let host: u64 = std::fs::read_to_string("/proc/meminfo")
         .ok()?
         .lines()
         .find_map(|line| line.strip_prefix("MemAvailable:"))?
         .split_whitespace()
         .next()?
         .parse()
-        .ok()
+        .ok()?;
+    let membership = std::fs::read_to_string("/proc/self/cgroup").ok()?;
+    if let Some(group) = membership.lines().find_map(|line| line.strip_prefix("0::")) {
+        let root = std::path::Path::new("/sys/fs/cgroup");
+        let group = root.join(group.strip_prefix('/')?);
+        // A container may mount its own cgroup at the root of the hierarchy.
+        let group = if group.is_dir() {
+            group.as_path()
+        } else {
+            root
+        };
+        cgroup_headroom(root, group, host)
+    } else if membership.lines().any(|line| {
+        line.split(':')
+            .nth(1)
+            .is_some_and(|controllers| controllers.split(',').any(|c| c == "memory"))
+    }) {
+        // Keep automatic expansion off when the effective v1 limit is unknown.
+        None
+    } else {
+        Some(host)
+    }
+}
+
+fn cgroup_headroom(root: &std::path::Path, group: &std::path::Path, host_kb: u64) -> Option<u64> {
+    let mut available = host_kb;
+    for directory in group.ancestors() {
+        let limit = match std::fs::read_to_string(directory.join("memory.max")) {
+            Ok(value) => value,
+            // The unified hierarchy root can omit the memory controller files.
+            Err(error) if directory == root && error.kind() == std::io::ErrorKind::NotFound => {
+                break
+            }
+            Err(_) => return None,
+        };
+        if limit.trim() != "max" {
+            let limit: u64 = limit.trim().parse().ok()?;
+            let used: u64 = std::fs::read_to_string(directory.join("memory.current"))
+                .ok()?
+                .trim()
+                .parse()
+                .ok()?;
+            available = available.min(limit.saturating_sub(used) / 1024);
+        }
+        if directory == root {
+            break;
+        }
+    }
+    Some(available)
+}
+
+fn allows_expansion(session: &crate::limits::Limits) -> bool {
+    !strict_standard()
+        && *session
+            == crate::limits::Limits {
+                max_tabs: session.max_tabs,
+                ..Default::default()
+            }
 }
 
 /// Let the site of `url` use the Expanded budget from now on, because its page did not fit.
 /// False when it already does, when the reader chose other limits, or on a small machine.
 pub fn raise(url: &url::Url, session: &crate::limits::Limits) -> bool {
-    let default = crate::limits::Limits {
-        max_tabs: session.max_tabs,
-        ..Default::default()
-    };
     let (Some(host), Ok(mut raised)) = (url.host_str(), RAISED_SITES.write()) else {
         return false;
     };
     let Some(sites) = raised.as_mut() else {
         return false;
     };
-    if *session != default
+    if !allows_expansion(session)
         || sites.len() >= 256
         || sites.iter().any(|site| site == host)
         || limits_listed(host)
@@ -185,12 +248,16 @@ fn limits_listed(host: &str) -> bool {
 
 /// The budget for a document at `url`: the session's, or Expanded for a listed or raised site.
 pub fn limits_for(url: &url::Url, session: &crate::limits::Limits) -> crate::limits::Limits {
+    if !allows_expansion(session) {
+        return session.clone();
+    }
     let listed = url.host_str().is_some_and(|host| {
         limits_listed(host)
             || RAISED_SITES.read().is_ok_and(|raised| {
                 raised
                     .as_ref()
                     .is_some_and(|sites| sites.iter().any(|site| site == host))
+                    && available_memory_kb().is_some_and(|free| free >= RAISE_NEEDS_KB)
             })
     });
     if listed && session.mode == crate::limits::ResourceMode::Standard {
@@ -205,6 +272,23 @@ pub fn limits_for(url: &url::Url, session: &crate::limits::Limits) -> crate::lim
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn memory_headroom_uses_the_lowest_ancestor_limit() {
+        let temp = crate::scratch::Scratch::new("cgroup-test").unwrap();
+        let parent = temp.path().join("parent");
+        let child = parent.join("child");
+        std::fs::create_dir_all(&child).unwrap();
+        std::fs::write(child.join("memory.max"), "max").unwrap();
+        std::fs::write(parent.join("memory.max"), "1048576").unwrap();
+        std::fs::write(parent.join("memory.current"), "524288").unwrap();
+        assert_eq!(cgroup_headroom(temp.path(), &child, 4096), Some(512));
+        assert_eq!(cgroup_headroom(temp.path(), &child, 256), Some(256));
+        std::fs::write(parent.join("memory.current"), "2097152").unwrap();
+        assert_eq!(cgroup_headroom(temp.path(), &child, 4096), Some(0));
+        std::fs::remove_file(parent.join("memory.current")).unwrap();
+        assert_eq!(cgroup_headroom(temp.path(), &child, 4096), None);
+    }
 
     fn url(value: &str) -> url::Url {
         url::Url::parse(value).unwrap()

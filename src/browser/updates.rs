@@ -94,12 +94,7 @@ impl<'a> App<'a> {
                 }
             }
             if let Some(delivery) = r.picture {
-                let (id, generation) = delivery.key;
-                if let Some(tab) =
-                    (self.tabs.list.iter_mut()).find(|t| (t.id, t.generation) == (id, generation))
-                {
-                    tab.gallery.arrive(delivery);
-                }
+                self.accept_picture(delivery);
                 continue;
             }
             // Request accounting spans navigation generations. A stale reply must
@@ -191,25 +186,20 @@ impl<'a> App<'a> {
                             }
                             continue;
                         }
+                        t.document_budget = r.document_budget;
                         for field in r.acknowledged {
                             if t.dirty_fields.get(&field.target) == Some(&field) {
                                 t.dirty_fields.remove(&field.target);
                             }
                         }
-                        if r.outgrown
-                            && r.after.is_none()
-                            && t.dirty_fields.is_empty()
-                            && t.loading.is_none()
-                            && t.id == self.tabs.focused_id
-                            && self.intent.pending.is_none()
-                            && self.mode == Mode::Browse
-                        {
-                            self.intent.pending =
-                                Some(PendingNavigation::history(t.url.clone(), t.position));
-                            self.status = "Loading again with a larger budget".into();
-                        }
                         let mut after = r.after;
                         if let Some(mut page) = reply.page {
+                            if r.outgrown {
+                                page.warnings.push(
+                                    "A larger budget is available the next time this site opens"
+                                        .into(),
+                                );
+                            }
                             let mut blocked_submit = false;
                             if let Some(After::Submit(target, submission, Some(from))) = &mut after
                             {

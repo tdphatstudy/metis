@@ -142,7 +142,10 @@ impl<'a> App<'a> {
         let t = &self.tabs.list[self.tabs.active];
         let editing = self.mode == Mode::Address;
         let arrow = if paint.ascii { ">" } else { "›" };
-        let prefix = if self.config.capacity_label.is_empty() {
+        let expanded = !self.config.capacity_label.is_empty()
+            || t.document_budget
+                .is_some_and(|(mode, _)| mode == crate::limits::ResourceMode::Expanded);
+        let prefix = if !expanded {
             format!("{} {arrow} ", self.profile)
         } else {
             format!("{} · Expanded {arrow} ", self.profile)
@@ -484,6 +487,9 @@ impl<'a> App<'a> {
         let text = if t.loading.is_some() {
             "Page diagnostics\nWaiting for the new page. Esc returns".to_owned()
         } else {
+            let (mode, resource_bytes) = t
+                .document_budget
+                .unwrap_or((self.config.limits.mode, self.config.limits.resource_bytes));
             let mut lines = vec![
                 "Page diagnostics".to_string(),
                 t.url.clone(),
@@ -495,7 +501,7 @@ impl<'a> App<'a> {
                 ),
                 format!(
                     "Resource mode: {} · script/style budget {} bytes",
-                    self.config.limits.mode, self.config.limits.resource_bytes
+                    mode, resource_bytes
                 ),
                 "Esc returns · Up/Down scroll".into(),
                 String::new(),

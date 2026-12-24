@@ -6,6 +6,7 @@ const SOURCE: &str = "https://app.invalid/results";
 
 fn cached(url: &str) -> Cached {
     Cached {
+        method: reqwest::Method::GET,
         history: Default::default(),
         status: reqwest::StatusCode::OK,
         challenge: None,

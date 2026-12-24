@@ -24,6 +24,7 @@ def picture(width, height):
 
 
 PNG = picture(160, 160)
+LARGE_PNG = PNG + b'\0' * (3 * 1024 * 1024 - len(PNG))
 PLACE = re.compile(rb'\x1b_Ga=p,i=(\d+)(?:,x=(\d+),y=(\d+),w=(\d+),h=(\d+))?,c=(\d+),r=(\d+),C=1,q=2\x1b\\')
 SENT = re.compile(rb'\x1b_Ga=([Tt]),f=100,i=(\d+)')
 FILLER = ''.join(f'<p>Row {n}</p>' for n in range(60))
@@ -31,6 +32,8 @@ PAGES = {
     '/': '<title>Pictures</title><h1>Jobs</h1><div style="display:flex;gap:10px"><img src=/logo.png alt="Company name" width=80 height=80>'
          '<div><p>Sales lead</p><p>Hanoi</p></div></div><p><img src=/gone.png alt="Missing picture" width=80 height=80></p>'
          '<p><img src=/unsized.png alt="No size given"></p><img src=/pixel.png width=1 height=1 alt="">' + FILLER + '<img src=/far.png width=80 height=80><p>End</p>',
+    '/budget': '<title>Photo budget</title><h1>Photo gallery</h1>'
+               + ''.join(f'<img src=/large-{n}.png width=80 height=80>' for n in range(16)),
     '/again': '<title>Again</title><h1>Same twice</h1>' + '<p><a href=/><img src=/logo.png width=80 height=80></a></p>' * 2 + FILLER,
     '/blocked': '<title>Blocked</title><h1>Policy</h1><img src=/secret.png width=80 height=80 alt="Blocked picture"><img src=/moved.png width=80 height=80 alt="Moved picture">',
     '/window': '<title>Window</title><h1>Article</h1><p><a href=/>Behind</a></p>' + FILLER
@@ -48,6 +51,8 @@ class Handler(BaseHTTPRequestHandler):
             self.send_response(302); self.send_header('Location', f'http://localhost:{self.server.server_port}/elsewhere.png'); self.end_headers(); return
         if self.path.endswith('.png'):
             body, mime = PNG, 'image/png'
+        if self.path.startswith('/large-'):
+            body = LARGE_PNG
         if self.path == '/gone.png':
             body, status = b'no', 404
         if self.path == '/film.webm':
@@ -57,7 +62,12 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == '/blocked':
             self.send_header('Content-Security-Policy', "img-src 'self'")
         self.end_headers()
-        self.wfile.write(body)
+        try:
+            self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError):
+            return
+        if self.path.startswith('/large-'):
+            self.server.complete.append(self.path)
 
     def log_message(self, *_):
         pass
@@ -92,6 +102,7 @@ def blocks(s, line):
 
 server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
 server.requests = []
+server.complete = []
 threading.Thread(target=server.serve_forever, daemon=True).start()
 base = f'http://127.0.0.1:{server.server_port}'
 asked = server.requests
@@ -155,6 +166,16 @@ try:
                 assert '▀' not in s.screen_text()
             finally:
                 s.close()
+    # Four concurrent transfers must share the document budget.
+    with tempfile.TemporaryDirectory(prefix='metis-pictures-budget-') as data:
+        s = start(data)
+        try:
+            open_page(s, base, '/budget', 'Photo gallery')
+            s.wait_until(lambda: len(server.complete) >= 8, timeout=15, label='photos transferred')
+            read(s, .8)
+            assert len(server.complete) <= 10, server.complete
+        finally:
+            s.close()
     # Real pixels. Kitty keeps a picture and only gets told where it goes.
     os.environ['METIS_GRAPHICS'] = 'kitty'
     with tempfile.TemporaryDirectory(prefix='metis-pictures-kitty-') as data:

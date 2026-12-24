@@ -155,9 +155,11 @@ fn run(
                 let wake = broker.resume_tab(r.id);
                 if let Some(tab) = closed {
                     transfers.cancel(tab);
+                    pictures.forget(tab);
                     broker.close(tab);
                 }
                 active = r.id;
+                pictures.focus((r.id, r.generation));
                 if let Some(ready) = transfers.waiting.remove(&active) {
                     r = ready;
                 } else if let Some((_, width)) = wake.filter(|(g, _)| *g == r.generation) {
@@ -259,6 +261,10 @@ fn run(
                     traversal,
                 ) {
                     Ok(Load::Fetch(transfer)) => {
+                        pictures.forget(r.id);
+                        if r.id == active {
+                            pictures.focus((r.id, r.generation));
+                        }
                         match transfers.dispatch(
                             &r,
                             progress.clone(),
@@ -269,7 +275,14 @@ fn run(
                             Err(error) => Err(error),
                         }
                     }
-                    Ok(Load::Fragment(page)) => Ok(Outcome::Page(page)),
+                    Ok(Load::Fragment(page)) => {
+                        let key = (r.id, r.generation);
+                        pictures.carry_document_budget(key);
+                        if r.id == active {
+                            pictures.focus(key);
+                        }
+                        Ok(Outcome::Page(page))
+                    }
                     Err(error) => Err(error),
                 }
             }
@@ -316,6 +329,7 @@ fn run(
                 outgrown,
                 challenge: broker.take_challenge().filter(|_| navigation),
                 document_error: broker.document_error(),
+                document_budget: broker.document_budget(),
                 video_preview,
                 video,
                 download,

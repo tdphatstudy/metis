@@ -181,6 +181,9 @@ impl<'a> App<'a> {
         crate::terminal::set_mouse(settings.mouse);
         crate::i18n::set(settings.language);
         crate::admin::set_expanded_sites(&settings.expanded_sites);
+        if resource_mode == Some(crate::limits::ResourceMode::Standard) {
+            crate::admin::lock_standard();
+        }
         crate::admin::set_auto_expand(settings.auto_expand);
         let mut limits = resource_mode
             .map(crate::limits::Limits::for_mode)

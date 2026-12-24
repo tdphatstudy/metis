@@ -34,6 +34,18 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         self.server.gets.append(self.path)
+        if self.path == '/late-capacity.js':
+            data = b'/*' + b'x' * 300_000 + b'*/setTimeout(()=>{for(;;);},100)'
+            self.send_response(200)
+            self.send_header('Content-Type', 'text/javascript')
+            self.send_header('Content-Length', str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+            return
+        if self.path == '/saved':
+            return self.reply('<p>GET replaced the confirmation</p>')
+        if self.path == '/after-303':
+            return self.reply('<p>Saved through 303</p><script src="/late-capacity.js"></script>')
         if self.path.startswith('/shared'):
             return self.reply("""<button id=go>Check</button><p id=result></p><p id=notice></p><script>
               const saved=localStorage, page=location.pathname;
@@ -70,6 +82,11 @@ class Handler(BaseHTTPRequestHandler):
         self.server.posts.append((self.path, data, self.headers['Origin']))
         if self.path in ('/303', '/307'):
             return self.reply('', int(self.path[1:]), Location='/login')
+        if self.path in ('/save-303', '/save-307'):
+            status = int(self.path.rsplit('-', 1)[1])
+            return self.reply('', status, Location='/after-303' if status == 303 else '/saved')
+        if self.path == '/saved':
+            return self.reply('<p>Saved by POST</p><script src="/late-capacity.js"></script>')
         self.protected()
 
     def protected(self):
@@ -109,6 +126,33 @@ class Continuity(unittest.TestCase):
         s.wait_for('Sign in to')
         s.send(b'u\rp\r')
         return s
+
+    def test_capacity_failure_keeps_post_confirmation(self):
+        for route, expected, posts, get_count in (
+            ('saved', 'Saved by POST', ['/saved'], 0),
+            ('save-307', 'Saved by POST', ['/save-307', '/saved'], 0),
+            ('save-303', 'Saved through 303', ['/save-303'], 1),
+        ):
+            with self.subTest(route=route):
+                self.server.gets.clear()
+                self.server.posts.clear()
+                # Each case gets its own profile and auto-expansion state.
+                with tempfile.TemporaryDirectory() as profile:
+                    s = Session(profile, extra_args=['--profile', 'work', self.base + '/form/' + route])
+                    try:
+                        s.wait_for('Draft form')
+                        s.send(b'f\x1b[B\r')
+                        s.wait_for(expected)
+                        s.wait_for('warnings')
+                        s.send(b'\x1b[19~')
+                        s.wait_for('deadline')
+                        s.send(b'\x1b')
+                        s.wait_for(expected)
+                        self.assertNotIn('/saved', self.server.gets)
+                        self.assertEqual(self.server.gets.count('/after-303'), get_count)
+                        self.assertEqual([post[0] for post in self.server.posts], posts)
+                    finally:
+                        s.close()
 
     def test_post(self):
         s = self.login('login')

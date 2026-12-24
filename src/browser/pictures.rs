@@ -16,7 +16,7 @@ use std::{
 
 /// Pictures asked for at once; the next ones follow when these are here.
 const BATCH: usize = 24;
-/// Decoded samples one tab keeps.
+/// Decoded samples retained across all tabs.
 const KEPT_BYTES: usize = 24 * 1024 * 1024;
 /// How long to collect sizes before the page is laid out again for them.
 const GATHER: Duration = Duration::from_millis(400);
@@ -162,28 +162,19 @@ impl Gallery {
             _ => None,
         }
     }
-    /// Let go of samples far from view once there are too many.
-    fn trim(&mut self, page: &Page, near: &[std::ops::Range<usize>]) {
-        let bytes = |entry: &Entry| match &entry.state {
-            State::Ready(drawn) => drawn.sample.rgba.len(),
-            _ => 0,
-        };
-        let mut total: usize = self.entries.values().map(bytes).sum();
-        if total <= KEPT_BYTES {
-            return;
-        }
-        let close: HashSet<&str> = page
-            .images
-            .iter()
-            .filter(|image| near.iter().any(|rows| rows.contains(&image.line)))
-            .map(|image| image.target.as_str())
-            .collect();
-        self.entries.retain(|source, entry| {
-            let size = bytes(entry);
-            let keep = total <= KEPT_BYTES || size == 0 || close.contains(source.as_str());
-            total -= if keep { 0 } else { size };
-            keep
-        });
+    fn decoded_bytes(&self) -> usize {
+        self.entries
+            .values()
+            .map(|entry| match &entry.state {
+                State::Ready(drawn) => drawn.sample.rgba.len(),
+                _ => 0,
+            })
+            .sum()
+    }
+
+    fn drop_samples(&mut self) {
+        self.entries
+            .retain(|_, entry| !matches!(entry.state, State::Ready(_)));
     }
 }
 
@@ -196,6 +187,41 @@ pub(super) struct Place {
 }
 
 impl<'a> App<'a> {
+    pub(super) fn accept_picture(&mut self, mut delivery: Delivery) {
+        let Some(index) = self
+            .tabs
+            .list
+            .iter()
+            .position(|tab| (tab.id, tab.generation) == delivery.key)
+        else {
+            return;
+        };
+        if let Outcome::Ready(sample) = &delivery.outcome {
+            let incoming = sample.rgba.len();
+            if index != self.tabs.active {
+                delivery.outcome = Outcome::Later;
+            } else if self
+                .tabs
+                .list
+                .iter()
+                .map(|tab| tab.gallery.decoded_bytes())
+                .sum::<usize>()
+                + incoming
+                > KEPT_BYTES
+            {
+                for (other, tab) in self.tabs.list.iter_mut().enumerate() {
+                    if other != index {
+                        tab.gallery.drop_samples();
+                    }
+                }
+                if self.tabs.list[index].gallery.decoded_bytes() + incoming > KEPT_BYTES {
+                    delivery.outcome = Outcome::Failed;
+                }
+            }
+        }
+        self.tabs.list[index].gallery.arrive(delivery);
+    }
+
     /// Whether this terminal has what pictures need.
     pub(super) fn shows_pictures(&self) -> bool {
         let settings = &self.config.settings;
@@ -274,7 +300,6 @@ impl<'a> App<'a> {
                 }
             }
         }
-        t.gallery.trim(&t.page, &near);
         let due = t.gallery.since.is_some_and(|since| {
             since.elapsed() >= GATHER
                 || !t

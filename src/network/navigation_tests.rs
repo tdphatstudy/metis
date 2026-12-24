@@ -2,6 +2,7 @@ use super::*;
 use crate::protocol::{NavigationKind, NavigationRequest};
 fn cached() -> Cached {
     Cached {
+        method: reqwest::Method::GET,
         history: Default::default(),
         status: reqwest::StatusCode::OK,
         challenge: None,
