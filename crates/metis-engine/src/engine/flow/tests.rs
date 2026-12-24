@@ -140,6 +140,28 @@ fn a_linked_picture_as_wide_as_its_box_keeps_its_number_beside_it() {
 }
 
 #[test]
+fn a_table_cell_is_never_narrower_than_its_longest_word() {
+    let page = rows(
+        "<style>body{margin:0}</style><table><tr><td style=width:20px>identification</td>\
+         <td>words here</td></tr></table>",
+        60,
+    );
+    assert_eq!(page.len(), 1, "{page:?}");
+    assert!(page[0].starts_with("identification"), "{page:?}");
+}
+
+#[test]
+fn a_linked_icon_in_a_narrow_table_cell_stays_on_one_row() {
+    let html = "<style>body{margin:0}</style><table width=100%><tr><td style=width:18px>\
+                <a href=/home><img src=/y.svg alt=Y></a></td><td>news</td></tr></table>";
+    let text = rows(html, 60);
+    assert!(text[0].starts_with("[1]Y"), "{text:?}");
+    let pictures = [("/y.svg".to_owned(), (18, 18))].into_iter().collect();
+    let page = lay_with(html, 60, Some(pictures));
+    assert_eq!(page.images[0].line, 0, "{:?}", page.lines);
+}
+
+#[test]
 fn a_picture_keeps_its_cells_and_is_listed_there() {
     let pictures = [("/logo.png".to_owned(), (100, 100))].into_iter().collect();
     let page = lay_with(

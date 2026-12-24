@@ -392,11 +392,16 @@ impl<'a> Builder<'a> {
                 if self.source.pictures.is_some() || !picture.label.trim().is_empty() =>
             {
                 if self.source.pictures.is_none() {
-                    for word in picture.label.split_whitespace() {
+                    for (index, word) in picture.label.split_whitespace().enumerate() {
                         let width = UnicodeWidthStr::width(word);
-                        flow.longest = flow.longest.max(width.min(12));
+                        let unit = width + if index == 0 { lead } else { 0 };
+                        flow.longest = flow.longest.max(unit.min(WORD_FLOOR.max(12)));
                         flow.chars += width + 1;
                     }
+                }
+                // A link's number and at least a little of its picture share a row.
+                if lead > 0 {
+                    flow.longest = flow.longest.max((lead + 2).min(WORD_FLOOR));
                 }
                 true
             }
@@ -1894,10 +1899,15 @@ impl<'a> Builder<'a> {
         );
         for (row, column, wide, high, style, inner) in cells {
             let mut cell_style = style.clone();
-            // The grid gives the width; only a narrow cell (a number, an icon) asks for its own.
-            cell_style.width = style
-                .width
-                .filter(|width| matches!(width, Length::Cells(1..=8)));
+            // The grid gives the width; only a narrow cell (a number, an icon) asks for its own,
+            // and, as in a browser, never one narrower than the longest word in it.
+            cell_style.width = style.width.and_then(|width| match width {
+                Length::Cells(cells @ 1..=8) => {
+                    let around = style.padding[1] + style.padding[3];
+                    Some(Length::Cells(cells.max(inner.longest + around.min(8))))
+                }
+                _ => None,
+            });
             cell_style.max_width = None;
             cell_style.min_width = None;
             cell_style.margin = [0; 4];

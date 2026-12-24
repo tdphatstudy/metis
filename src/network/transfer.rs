@@ -2,12 +2,26 @@ use super::*;
 
 /// MIME types are ASCII case-insensitive. Apply the same allowlist to
 /// initial script requests, cached responses and runtime module imports.
+/// These are the names the HTML standard reads as JavaScript; servers still
+/// send the old ones, and every browser runs them.
 pub(super) fn javascript_mime(mime: &str) -> bool {
     [
         "text/javascript",
         "application/javascript",
+        "application/x-javascript",
         "text/ecmascript",
         "application/ecmascript",
+        "application/x-ecmascript",
+        "text/javascript1.0",
+        "text/javascript1.1",
+        "text/javascript1.2",
+        "text/javascript1.3",
+        "text/javascript1.4",
+        "text/javascript1.5",
+        "text/jscript",
+        "text/livescript",
+        "text/x-javascript",
+        "text/x-ecmascript",
     ]
     .iter()
     .any(|known| mime.trim().eq_ignore_ascii_case(known))
@@ -289,4 +303,32 @@ pub(super) fn read_video(
         bail!("Video exceeds 16 MiB preview limit");
     }
     Ok(bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::javascript_mime;
+
+    #[test]
+    fn scripts_run_under_every_name_the_standard_gives_javascript() {
+        for mime in [
+            "text/javascript",
+            "Application/X-JavaScript",
+            " text/x-javascript ",
+            "text/javascript1.5",
+        ] {
+            assert!(javascript_mime(mime), "{mime}");
+        }
+        for mime in [
+            "",
+            "text/html",
+            "text/plain",
+            "application/json",
+            "application/octet-stream",
+            "text/javascript2.0",
+            "text/javascript; charset=utf-8",
+        ] {
+            assert!(!javascript_mime(mime), "{mime}");
+        }
+    }
 }
