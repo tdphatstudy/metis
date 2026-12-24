@@ -1,0 +1,185 @@
+# Acceptance sites of docs/PLAN-v0.2.md section 7, read by tests/live_sites.py.
+#
+# expect   what an anonymous client gets from the server: the page (`ok`), a
+#          sign-in form (`login`) or a bot challenge (`blocked`). It is not a
+#          record of what Metis manages today. Change it only on evidence.
+# text     regular expressions that must all occur, ignoring case, in the page
+#          text with runs of whitespace joined. Link targets are not searched.
+#          A blocked page passes when Metis says that it was blocked.
+# links    fewest numbered link targets
+# seconds  longest wall time for one load
+
+[[site]]
+name = "uctalent"
+url = "https://uctalent.io/jobs"
+expect = "ok"
+# The server sends the jobs with their pay. An empty list has 45 links and no amount.
+text = ['UCTalent', '[₫$] ?\d|\d ?(₫|VND\b|USD\b|triệu)']
+links = 55
+seconds = 30
+
+[[site]]
+name = "vnexpress"
+url = "https://vnexpress.net/"
+expect = "ok"
+text = ['VnExpress', 'Góc nhìn', 'Trang chủ']
+links = 50
+seconds = 30
+
+[[site]]
+name = "dantri"
+url = "https://dantri.com.vn/"
+expect = "ok"
+text = ['Dân trí', 'Kinh doanh', 'Thể thao']
+links = 50
+seconds = 30
+
+[[site]]
+name = "tuoitre"
+url = "https://tuoitre.vn/"
+expect = "ok"
+text = ['Tuổi Trẻ', 'Thời sự', 'Thể thao']
+links = 50
+seconds = 30
+
+[[site]]
+name = "wikipedia"
+url = "https://en.wikipedia.org/wiki/Rust_(programming_language)"
+expect = "ok"
+text = ['memory safety', 'Graydon Hoare']
+links = 500
+seconds = 30
+
+[[site]]
+name = "mdn"
+url = "https://developer.mozilla.org/en-US/docs/Web/CSS/flex"
+expect = "ok"
+text = ['flex-grow', 'flex-shrink', 'flex-basis']
+links = 100
+seconds = 30
+
+[[site]]
+name = "github"
+url = "https://github.com/rust-lang/mdBook"
+expect = "ok"
+text = ['Cargo\.toml', 'README\.md', 'Last commit']
+links = 40
+seconds = 30
+
+[[site]]
+name = "hackernews"
+url = "https://news.ycombinator.com/"
+expect = "ok"
+text = ['Hacker News', '\bpoints\b', '\bcomments?\b']
+links = 100
+seconds = 30
+
+[[site]]
+name = "reddit"
+url = "https://www.reddit.com/r/rust/"
+expect = "ok"
+text = ['r/rust', '\bcomments?\b']
+links = 30
+seconds = 30
+
+[[site]]
+name = "docsrs"
+url = "https://docs.rs/serde/latest/serde/"
+expect = "ok"
+text = ['Serialize', 'Deserialize']
+links = 30
+seconds = 30
+
+[[site]]
+name = "youtube"
+url = "https://www.youtube.com/results?search_query=rust+programming"
+expect = "ok"
+# The search box repeats the query, so only a view count shows that there are results.
+text = ['\bviews\b|lượt xem']
+links = 20
+seconds = 30
+
+[[site]]
+name = "facebook"
+url = "https://www.facebook.com/login"
+expect = "login"
+text = ['email|mobile number|số di động', 'log ?in|đăng nhập']
+links = 3
+seconds = 30
+
+[[site]]
+name = "x"
+url = "https://x.com/i/flow/login"
+expect = "login"
+text = ['email|username|phone|điện thoại', 'sign in|log ?in|đăng nhập']
+links = 2
+seconds = 30
+
+[[site]]
+name = "discord"
+url = "https://discord.com/login"
+expect = "login"
+text = ['password|mật khẩu', 'log ?in|đăng nhập']
+links = 2
+seconds = 30
+
+[[site]]
+name = "chatgpt"
+url = "https://chatgpt.com/"
+expect = "ok"
+# The message box. Sending a message is beyond a dump.
+text = ['Chat with ChatGPT|Ask anything|Message ChatGPT|Hỏi bất kỳ']
+links = 5
+seconds = 30
+
+[[site]]
+name = "tiki"
+url = "https://tiki.vn/"
+expect = "ok"
+# A price shows that the product grid is there, not only the menus.
+text = ['Tiki', '\d{1,3}(\.\d{3})+ ?(₫|đ\b)']
+links = 50
+seconds = 30
+
+[[site]]
+name = "thegioididong"
+url = "https://www.thegioididong.com/"
+expect = "ok"
+text = ['Điện thoại', '\d{1,3}(\.\d{3})+ ?(₫|đ\b)']
+links = 50
+seconds = 30
+
+[[site]]
+name = "shopee"
+url = "https://shopee.vn/"
+expect = "ok"
+text = ['Shopee', '₫ ?\d|\d{1,3}(\.\d{3})+ ?(₫|đ\b)']
+links = 30
+seconds = 30
+
+[[site]]
+name = "lazada"
+url = "https://www.lazada.vn/"
+# 2026-12-25: the server answers with its "punish" firewall page ("action": "block").
+expect = "blocked"
+text = ['blocked|captcha|challenge|unusual traffic|just a moment|bị chặn|chặn bot']
+links = 0
+seconds = 30
+
+[[site]]
+name = "stackoverflow"
+url = "https://stackoverflow.com/questions"
+# 2026-12-25: HTTP 403 with `cf-mitigated: challenge`.
+expect = "blocked"
+text = ['blocked|captcha|challenge|unusual traffic|just a moment|bị chặn|chặn bot']
+links = 0
+seconds = 30
+
+[[site]]
+name = "google"
+url = "https://www.google.com/search?q=rust+programming+language"
+# 2026-12-25: redirected to /sorry, "unusual traffic from your computer network".
+expect = "blocked"
+text = ['blocked|captcha|challenge|unusual traffic|just a moment|bị chặn|chặn bot']
+links = 0
+seconds = 30

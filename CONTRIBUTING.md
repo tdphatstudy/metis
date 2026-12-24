@@ -75,6 +75,8 @@ Use `python3 tests/live_pages.py search` for the Standard profile workflow from 
 
 Run `python3 tests/live_pages.py youtube-direct youtube-watch youtube-enter` to check the same-tab direct action, a new tab and the normal page click separately. Each requires a watch address and a visible video element. The direct case also checks Back in the same tab. These checks do not verify playback. Run `google` separately and stop if the network receives a traffic challenge.
 
+Run `python3 tests/live_sites.py` after `cargo build --locked` to load the sites of the v0.2 plan once each with `metis --dump`, three at a time. Name sites to run only those. `tests/sites.toml` holds the address, the required text, the fewest links, the time limit and what the server is expected to give: the page, a sign-in form or a bot challenge. The exit status is nonzero only when a site expected to load failed. It is not part of CI and does not gate a merge. It does not check layout or interaction.
+
 ## Worker measurements
 
 Run `python3 tests/benchmark.py` after building. Use `METIS_TEST_BINARY` to select a release ELF. The probe sends a synthetic 200-row document through Bubblewrap, checks the rendered output, and reports median sandbox CPU, wall time, frame sizes and settled process-tree PSS over five runs after warm-up. Each row is a complete request including IPC. The measurements exclude network and TUI work. For release memory checks use `tests/memory.py`.
