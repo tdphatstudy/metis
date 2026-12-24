@@ -206,7 +206,7 @@ Tối đa 2 luồng viết code cùng lúc, mỗi luồng một git worktree. Kh
 - *Bẫy:* chế độ Standard chỉ cho một renderer sống; phải đóng worker xem trước rồi mới tạo worker chính, và `tests/memory.py` phải đạt. Bỏ xem trước khi có `Refresh`, tải xuống hoặc đăng nhập HTTP.
 - *Test PTY:* máy chủ giả giữ script 3 giây, chữ phải hiện trước 1 giây; hủy giữa chừng; trang thật thay trang tạm mà không nhảy dòng; chỉ một mục history.
 
-**[ ] 1.2 Cắt thời gian theo số đo**
+**[x] 1.2 Cắt thời gian theo số đo**
 - Chạy `--trace` 3 lần cho uctalent, vnexpress, dantri, Hacker News, thegioididong, nytimes; lấy trung vị; lập bảng "bước nào tốn nhất".
 - Sửa 3 bước tốn nhất, mỗi bước một commit có số trước/sau. Chỗ cần xem trước: HTML bị phân tích lại nhiều lần (discover, preview, run), tick lặp khi trang đã yên, `style_unfiltered` tính lại cho nút giống nhau.
 

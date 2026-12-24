@@ -135,6 +135,33 @@ oldreddit, reddit, shopee, stackoverflow, x.
 
 The following checks cover development builds. The alpha requirements above retain their original status.
 
+### Where the time went (2026-12-25, task 1.2)
+
+`--dump --trace` showed layout ahead of everything else, and each page laid out
+two or three times. Three causes, each fixed in its own commit, none specific to
+a site. All 53 saved reference pages render byte for byte as before.
+
+| Cause | Fix | Saved dantri / thegioididong |
+|---|---|---|
+| Asking a document which files it needs laid the whole page out and threw the result away | The worker reads the head only, then renders the page | discovery 1.1 s to 0.05 s |
+| A rule with an escaped name (`.sm\:flex`) was tried against every element | Escapes are read when indexing rules | 1.4 s to 0.6 s, 2.8 s to 1.0 s |
+| Each element declaring variables copied its parent's whole table | Tables are shared between elements that compute the same | 0.6 s to 0.13 s, 1.0 s to 0.2 s |
+
+The last two times are the layout of the saved page alone. Real sites in the TUI,
+fast build, Standard mode, median of three loads; "before" is commit bfd32be,
+from before tasks 1.1 and 1.2:
+
+| Page | Before: page | Now: first text | Now: finished page |
+|---|---|---|---|
+| vnexpress.net | 0.4 s | 0.35 s | 0.5 s |
+| tuoitre.vn | 0.6 s | 0.4 s | 0.6 s |
+| uctalent.io/jobs | 1.7 s | 0.7 s | 1.7 s |
+| github.com/rust-lang/mdBook | 1.2 s | 0.75 s | 1.4 s |
+| dantri.com.vn | 2.3 s | 0.3 s | 0.6 s |
+| thegioididong.com | 3.4 s | 0.75 s | 1.2 s |
+| nytimes.com | 7.0 s | 1.5 s | 2.2 s |
+| news.ycombinator.com | 1.5 s | 1.45 s | 1.6 s |
+
 ### First text before scripts (2026-12-25, task 1.1)
 
 `tests/preview.py` holds the script back: the text is readable in about 0.45 s,
@@ -143,25 +170,10 @@ skips the old page's scripts, a page too slow to lay out twice gets no first
 view, and each visit is recorded once. The test was seen to fail with no first
 view, with the skip switched off and with no deadline.
 
-Real sites in the TUI, fast build, Standard mode, median of three loads.
-Before is commit bfd32be, measured alternately with the new build.
-
-| Page | Before: page | After: first text | After: finished page |
-|---|---|---|---|
-| vnexpress.net | 0.5 s | 0.3 s | 0.5 s |
-| tuoitre.vn | 0.6 s | 0.5 s | 0.7 s |
-| uctalent.io/jobs | 1.8 s | 0.7 s | 1.7 s |
-| github.com/rust-lang/mdBook | 1.3 s | 1.0 s | 1.9 s |
-| dantri.com.vn | 2.4 s | none | 3.2 s |
-| thegioididong.com | 3.2 s | none | 4.1 s |
-
-The first view is a second layout ahead of the real one. It took 23 to 70 ms on
-most pages measured, 150 to 380 ms on MDN, Wikipedia and mdBook, about 1.0 s on
-dantri.com.vn and 2.4 s on thegioididong.com. Without a deadline the last two
-finished 1.1 and 2.1 s later than before; with it they give the first view up
-and still finish 0.8 to 0.9 s later. Hacker News varied from 1.6 to 4.8 s with
-either build. For task 1.2: discovering resources in dantri.com.vn takes about
-1 s by itself.
+The first view is a second layout ahead of the real one, so it has a deadline of
+700 ms. When it was measured, before task 1.2, dantri.com.vn and
+thegioididong.com were too slow to lay out and got none; the numbers above are
+current.
 
 Not done: a followed link still waits for the old page's script downloads; no
 key stops a load; a slow site is tried again on every visit; nothing was
