@@ -270,3 +270,16 @@ fn a_skip_link_parked_outside_the_page_is_not_drawn() {
     assert!(!page.join("\n").contains("Skip"), "{page:?}");
     assert!(page.join("\n").contains("[1]Top"), "{page:?}");
 }
+
+#[test]
+fn a_closed_menu_out_of_the_flow_keeps_no_room() {
+    let page = lay(
+        "<style>body{margin:0}.row{display:flex}.d{position:relative}\
+         .m{position:absolute;opacity:0;pointer-events:none}</style><div class=row><div class=d><a href=/a>Docs</a>\
+         <div class=m><a href=/x>Hidden one</a><br><a href=/y>Hidden two</a></div></div>\
+         <a href=/b>Blog</a></div>",
+        60,
+    );
+    assert_eq!(page.lines.len(), 1, "{:?}", page.lines);
+    assert_eq!(page.links.len(), 2);
+}

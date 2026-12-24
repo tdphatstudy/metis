@@ -276,7 +276,7 @@ impl<'a> Builder<'a> {
                         let width = UnicodeWidthStr::width(word);
                         let unit = width + if index == 0 { lead } else { 0 };
                         flow.longest = flow.longest.max(unit.min(WORD_FLOOR));
-                        flow.chars += width + 1;
+                        flow.chars += unit + 1;
                     }
                 }
                 words || !matches!(space, WhiteSpace::Normal | WhiteSpace::PreserveLines)

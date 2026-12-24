@@ -15,7 +15,6 @@ const COMFORT: usize = 30;
 pub(super) fn make_readable(tree: &mut Tree) -> bool {
     let mut changed = false;
     for index in 0..tree.nodes.len() {
-        changed |= separate(tree, index);
         let node = &tree.nodes[index];
         let row = matches!(node.kind, Kind::Flex)
             && matches!(
@@ -57,6 +56,12 @@ pub(super) fn make_readable(tree: &mut Tree) -> bool {
         }
     }
     changed
+}
+
+/// Gives words that ended up touching a cell between them. Runs on a finished layout, so that
+/// rows which have just wrapped are seen too.
+pub(super) fn keep_apart(tree: &mut Tree) -> bool {
+    (0..tree.nodes.len()).fold(false, |changed, index| separate(tree, index) | changed)
 }
 
 /// Padding of a few pixels rounds to no cell at all, so neighbours in a row can end up as one
