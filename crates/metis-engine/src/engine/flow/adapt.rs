@@ -28,7 +28,8 @@ pub(super) fn make_readable(tree: &mut Tree) -> bool {
         let unreadable = node.children.iter().any(|&child| {
             let child = &tree.nodes[child];
             let size = child.layout.size.width;
-            let squeezed = child.decor.chars > PROSE && size < SQUEEZED;
+            let squeezed = child.decor.chars > PROSE && size < SQUEEZED
+                || child.decor.chars > 8 && size < SQUEEZED * 0.6;
             // Content pushed past either edge cannot be scrolled to.
             let outside = child.decor.chars > 0
                 && (child.layout.location.x + size > width + 1.0 || child.layout.location.x < -0.5);
@@ -68,16 +69,17 @@ pub(super) fn keep_apart(tree: &mut Tree) -> bool {
 /// word ("123456" for six page buttons). A row whose words touch is given a cell between items.
 fn separate(tree: &mut Tree, index: usize) -> bool {
     let node = &tree.nodes[index];
-    if !matches!(node.kind, Kind::Flex)
-        || !matches!(node.style.flex_direction, taffy::FlexDirection::Row)
-        || node.style.gap.width != taffy::LengthPercentage::length(0.0)
-    {
+    let row = matches!(node.kind, Kind::Flex)
+        && matches!(node.style.flex_direction, taffy::FlexDirection::Row)
+        || matches!(node.kind, Kind::Grid);
+    if !row || node.style.gap.width != taffy::LengthPercentage::length(0.0) {
         return false;
     }
     let touching = node.children.windows(2).any(|pair| {
         let [left, right] = [&tree.nodes[pair[0]], &tree.nodes[pair[1]]];
         let plain = |node: &super::tree::Node| {
-            node.decor.action
+            // Single letters are a word spelled out in boxes; anything longer is its own.
+            (node.decor.action || node.decor.chars > 2)
                 && node.decor.sides.is_none()
                 && node.decor.background.is_none()
                 && node.style.padding.left == taffy::LengthPercentage::length(0.0)
@@ -85,6 +87,8 @@ fn separate(tree: &mut Tree, index: usize) -> bool {
         };
         plain(left)
             && plain(right)
+            // Words that do not fill their box already have room after them.
+            && left.decor.chars as f32 >= left.layout.size.width
             && left.layout.location.y == right.layout.location.y
             && left.layout.location.x + left.layout.size.width >= right.layout.location.x
     });

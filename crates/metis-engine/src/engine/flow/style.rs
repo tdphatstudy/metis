@@ -68,8 +68,10 @@ fn distribution(justify: Justify) -> AlignContent {
 
 fn track(source: &Track, calc: &mut Calc) -> Vec<GridTemplateComponent<String>> {
     let fixed = |calc: &mut Calc, length: Length| match length {
+        // A terminal cannot be scrolled sideways: a stated width is as far as a track grows,
+        // and it gives way when the others need the room.
         Length::Cells(n) => minmax(
-            MinTrackSizingFunction::length(n as f32),
+            MinTrackSizingFunction::length(0.0),
             MaxTrackSizingFunction::length(n as f32),
         ),
         Length::Percent(p) => minmax(
@@ -259,10 +261,15 @@ pub(super) fn element(css: &Style, areas: &[Vec<String>], calc: &mut Calc) -> ta
         style.gap = gap;
     }
     if css.grid {
+        // Items that fill column by column make their own; the single default one would take
+        // all the room for the first.
+        let implicit =
+            css.grid_flow_column && matches!(css.columns.as_deref(), Some([Track::Fraction(1)]));
         style.grid_template_columns = css
             .columns
             .iter()
             .flatten()
+            .filter(|_| !implicit)
             .take(64)
             .flat_map(|source| track(source, calc))
             .collect();

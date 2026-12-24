@@ -32,6 +32,12 @@ pub(super) struct Decor {
     pub(super) chars: usize,
     /// It holds a link or a button: its words are an action of their own.
     pub(super) action: bool,
+    /// A table of data: a rule is drawn between its columns.
+    pub(super) divided: bool,
+    /// An inline box with blocks inside: it sits beside its neighbours as one piece.
+    pub(super) atomic: bool,
+    /// Placed by `position`, outside the flow a browser would give its neighbours.
+    pub(super) positioned: bool,
 }
 
 pub(super) struct Node {

@@ -94,6 +94,8 @@ pub struct Style {
     pub float_side: u8,
     /// `inline-flex` or `inline-grid`: neighbours share a row while they fit.
     pub inline_box: bool,
+    /// `inline-block`: laid out inside, but sitting in a line outside.
+    pub inline_block: bool,
     /// `clear`: 1 left, 2 right, 3 both.
     pub clear: u8,
     /// Newspaper columns the content flows into (`columns`, `column-count`).

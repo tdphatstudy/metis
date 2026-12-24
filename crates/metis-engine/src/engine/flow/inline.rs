@@ -36,6 +36,8 @@ pub(super) enum Item {
 pub(super) enum Anchor {
     Image(usize),
     Video(usize),
+    /// A heading that is part of a line of text.
+    Heading,
 }
 
 pub(super) struct Picture {
@@ -78,7 +80,7 @@ pub(super) struct Line {
 }
 
 /// Where text may go on one row, in cells from the box's left edge.
-pub(super) type Room<'a> = dyn FnMut(usize) -> (usize, usize) + 'a;
+pub(super) type Room<'a> = dyn FnMut(usize) -> (usize, usize, usize) + 'a;
 
 /// What is waiting to be placed as one unbreakable unit.
 #[derive(Default)]
@@ -123,7 +125,9 @@ struct Breaker<'a, 'r> {
 
 impl Breaker<'_, '_> {
     fn open(&mut self) {
-        let (left, right) = (self.room)(self.line.y);
+        // A row the floats leave no room on is passed over.
+        let (row, left, right) = (self.room)(self.line.y);
+        self.line.y = row;
         self.left = left;
         self.right = right.max(left + 1);
     }
@@ -491,13 +495,13 @@ pub(super) fn layout(
                 let slot = context.find_content_slot(y, 1.0, Clear::None, None);
                 let (left, room) = (slot.x.max(0.0) as usize, slot.width.max(0.0) as usize);
                 if room >= (width / 3).clamp(8, 16).min(width) {
-                    return (left, left + room);
+                    return (slot.y.max(y).round().max(0.0) as usize, left, left + room);
                 }
                 y += 1.0;
             }
-            (0, width)
+            (row, 0, width)
         }
-        None => (0, width),
+        None => (row, 0, width),
     };
     let (mut lines, longest) = break_lines(
         &inline.items,
@@ -540,7 +544,7 @@ mod tests {
     }
 
     fn rows(items: &[Item], width: usize) -> Vec<String> {
-        let (lines, _) = break_lines(items, None, width, &mut |_| (0, width));
+        let (lines, _) = break_lines(items, None, width, &mut |row| (row, 0, width));
         lines
             .iter()
             .map(|line| {
@@ -648,7 +652,7 @@ mod tests {
                 space: WhiteSpace::Normal,
             },
         ];
-        let (lines, _) = break_lines(&items, None, 5, &mut |_| (0, 5));
+        let (lines, _) = break_lines(&items, None, 5, &mut |row| (row, 0, 5));
         let text: Vec<_> = lines
             .iter()
             .map(|line| {

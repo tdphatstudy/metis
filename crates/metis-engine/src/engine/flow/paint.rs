@@ -20,6 +20,17 @@ struct Span {
 struct Canvas(Vec<Vec<Span>>);
 
 impl Canvas {
+    /// Whether anything but spaces and rules stands in these cells of a row.
+    fn says(&self, row: usize, from: usize, to: usize) -> bool {
+        self.0.get(row).is_some_and(|spans| {
+            spans.iter().any(|span| {
+                span.column < to
+                    && from < span.column + span.width
+                    && !span.text.trim_matches([' ', '|']).is_empty()
+            })
+        })
+    }
+
     /// Puts `text` at a cell; it covers whatever was painted there before.
     fn write(&mut self, row: usize, column: usize, text: &str, style: u16) -> Result<()> {
         let width = UnicodeWidthStr::width(text);
@@ -216,6 +227,28 @@ impl Painter<'_> {
         for &child in &node.children {
             self.paint(child, x, y, pinned)?;
         }
+        if node.decor.divided {
+            self.divide(index, x, y, width)?;
+        }
+        Ok(())
+    }
+
+    /// Rules the columns of a painted table on every row that says something.
+    fn divide(&mut self, table: usize, x: usize, y: usize, width: usize) -> Result<()> {
+        let tree = self.tree;
+        for &cell in &tree.nodes[table].children {
+            let layout = tree.nodes[cell].layout;
+            let column = layout.location.x.round().max(0.0) as usize;
+            if column < 2 {
+                continue;
+            }
+            let top = y + layout.location.y.round().max(0.0) as usize;
+            for row in top..top + layout.size.height.round().max(0.0) as usize {
+                if self.canvas.says(row, x, x + width) {
+                    self.canvas.write(row, x + column - 2, "|", 0)?;
+                }
+            }
+        }
         Ok(())
     }
 
@@ -291,6 +324,7 @@ impl Painter<'_> {
                         video.line = row;
                     }
                 }
+                Anchor::Heading => self.headings.push((row, row + 1)),
             }
         }
         for &(item, column, width, height) in &line.boxes {

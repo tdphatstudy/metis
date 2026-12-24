@@ -28,6 +28,7 @@ pub(super) fn apply_declarations(
                     "inline" | "inline flow" | "inline-block" | "inline flow-root" | "initial"
                     | "unset" => {
                         style.block = Some(false);
+                        style.inline_block = display == "inline-block";
                     }
                     "flex" | "inline-flex" | "block flex" | "inline flex" => {
                         style.flex = true;

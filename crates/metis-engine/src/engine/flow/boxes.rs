@@ -52,6 +52,8 @@ struct Flow {
     longest: usize,
     chars: usize,
     action: bool,
+    /// A video stands somewhere in it.
+    player: bool,
     /// A flex or grid container: every element child is a box of its own.
     items: bool,
     areas: Vec<Vec<String>>,
@@ -87,6 +89,9 @@ pub(super) struct Builder<'a> {
     /// Boxes a browser pins to the viewport, and the window in front of the page.
     top: Vec<usize>,
     banners: Vec<usize>,
+    /// Bars pinned to the bottom, waiting for the rest of the page; `late` while reading them.
+    later: Vec<(ego_tree::NodeId, std::boxed::Box<Style>, usize)>,
+    late: bool,
     pub(super) pinned: Vec<usize>,
     window: Option<usize>,
     has_main: bool,
@@ -205,6 +210,8 @@ impl<'a> Builder<'a> {
             last_item: None,
             top: Vec::new(),
             banners: Vec::new(),
+            later: Vec::new(),
+            late: false,
             pinned: Vec::new(),
             window: None,
             has_main: false,
@@ -224,6 +231,17 @@ impl<'a> Builder<'a> {
         }
         flow.run.append(&mut self.pending);
         self.close_run(&mut flow)?;
+        self.late = true;
+        let tree = root.tree();
+        for (id, parent, depth) in std::mem::take(&mut self.later) {
+            if let Some(node) = tree.get(id) {
+                let mut after = Flow::default();
+                self.walk(node, &parent, &mut after, depth)?;
+                after.run.append(&mut self.pending);
+                self.close_run(&mut after)?;
+                flow.children.append(&mut after.children);
+            }
+        }
         let mut children = std::mem::take(&mut self.top);
         children.append(&mut flow.children);
         children.append(&mut self.banners);
@@ -414,7 +432,7 @@ impl<'a> Builder<'a> {
     }
 
     fn own_style(&self, element: ElementRef<'_>, parent: &Style) -> std::boxed::Box<Style> {
-        std::boxed::Box::new(self.source.sheet.style_allowed(
+        let mut style = std::boxed::Box::new(self.source.sheet.style_allowed(
             element,
             parent,
             self.source.policy.inline(
@@ -423,7 +441,14 @@ impl<'a> Builder<'a> {
                 true,
                 None,
             ),
-        ))
+        ));
+        // A page cannot be scrolled sideways: space at one side never takes most of it.
+        let most = (self.width / 3).max(1);
+        for side in [1, 3] {
+            style.margin[side] = style.margin[side].min(most);
+            style.padding[side] = style.padding[side].min(most);
+        }
+        style
     }
 
     /// The summary that stands for a closed disclosure of a page that runs scripts.
@@ -519,6 +544,13 @@ impl<'a> Builder<'a> {
         if css.contents {
             return self.children(element, &css, flow, depth);
         }
+        // What is pinned to the bottom of the screen is read after the page, wherever the
+        // markup has it (a cookie banner is often the first child of the body).
+        if css.fixed && css.has_bottom && !css.has_top && !self.late && self.later.len() < 4 {
+            self.later
+                .push((element.id(), Box::new(parent.clone()), depth));
+            return Ok(());
+        }
         let covers = css.fixed
             && css.has_top
             && css.has_bottom
@@ -534,7 +566,16 @@ impl<'a> Builder<'a> {
             || self.backdrop && css.fixed && !corner;
         self.backdrop |= covers && crate::html_tree::text(element).trim().is_empty();
         let floated = css.float_side != 0 && !css.positioned_outside_flow;
-        let block = flow.items
+        // A card or chip that holds blocks cannot be part of a line of text.
+        let atomic = (css.inline_box || css.inline_block)
+            && element
+                .descendants()
+                .skip(1)
+                .take(64)
+                .filter_map(ElementRef::wrap)
+                .any(|inner| is_block_tag(inner.value().name()));
+        let block = atomic
+            || flow.items
             || floated
             || css.fixed
             || tag == "table"
@@ -543,6 +584,14 @@ impl<'a> Builder<'a> {
         if !block {
             if css.margin[3] > 0 || action_padding(element, &css, 3) {
                 flow.run.push(Item::Space);
+            }
+            if el
+                .attr("role")
+                .is_some_and(|role| role.eq_ignore_ascii_case("heading"))
+                && el.attr("aria-hidden") != Some("true")
+                && !css.invisible
+            {
+                flow.run.push(Item::Anchor(Anchor::Heading));
             }
             self.content(element, &css, flow, depth)?;
             if css.margin[1] > 0 || action_padding(element, &css, 1) {
@@ -567,7 +616,14 @@ impl<'a> Builder<'a> {
         self.nesting -= 1;
         self.covering = covering;
         self.close_run(&mut inner)?;
-        self.finish_box(element, &css, modal, inner, flow)
+        let before = flow.children.len();
+        self.finish_box(element, &css, modal, inner, flow)?;
+        if atomic && flow.children.len() > before {
+            if let Some(&node) = flow.children.last() {
+                self.tree.nodes[node].decor.atomic = true;
+            }
+        }
+        Ok(())
     }
 
     fn canvas(&self, css: &Style) -> TextStyle {
@@ -672,9 +728,14 @@ impl<'a> Builder<'a> {
             taffy::Display::Grid => Kind::Grid,
             _ => Kind::Block,
         };
+        // A player draws a row; the height its wrappers hold for it would be blank.
+        if inner.player {
+            taffy_style.min_size.height = taffy::LengthPercentageAuto::auto();
+        }
         let mut node = Box_::new(taffy_style, kind);
         node.decor.longest = inner.longest;
         node.decor.chars = inner.chars;
+        flow.player |= inner.player;
         node.decor.action = inner.action || matches!(element.value().name(), "a" | "button");
         flow.action |= node.decor.action;
         // A box narrower than its longest word would run into its neighbour.
@@ -684,10 +745,20 @@ impl<'a> Builder<'a> {
             && css.min_width.is_none()
             && inner.longest > 0
         {
-            node.style.min_size.width = taffy::LengthPercentageAuto::length(inner.longest as f32);
+            // A border box counts its padding and border as part of its width.
+            let around = if css.border_box {
+                css.padding[1] + css.padding[3] + css.borders[1].cells() + css.borders[3].cells()
+            } else {
+                0
+            };
+            let least = inner.longest + around.min(240);
+            node.style.min_size.width = taffy::LengthPercentageAuto::length(least as f32);
+            // A box of some size keeps the limit it states and breaks the word instead.
             if let Some(Length::Cells(n)) = css.max_width {
-                node.style.max_size.width =
-                    taffy::LengthPercentageAuto::length(n.max(inner.longest) as f32);
+                let limit = if n < 12 { n.max(least) } else { n };
+                node.style.max_size.width = taffy::LengthPercentageAuto::length(limit as f32);
+                node.style.min_size.width =
+                    taffy::LengthPercentageAuto::length(least.min(limit) as f32);
             }
         }
         if !css.invisible {
@@ -723,6 +794,30 @@ impl<'a> Builder<'a> {
             node.decor.main = true;
         }
         node.children = inner.children;
+        // A positioned button or link takes no track of a row: it gets a line to itself.
+        node.decor.positioned = css.positioned_outside_flow;
+        if node.style.display == taffy::Display::Flex {
+            for &child in &node.children {
+                let child = &mut self.tree.nodes[child];
+                if child.decor.positioned && child.decor.action {
+                    child.style.flex_basis = taffy::Dimension::percent(1.0);
+                    node.style.flex_wrap = taffy::FlexWrap::Wrap;
+                }
+            }
+        }
+        // Boxes that only sit in a line with each other are a row that wraps.
+        if node.style.display == taffy::Display::Block
+            && node.children.len() > 1
+            && node
+                .children
+                .iter()
+                .all(|&child| self.tree.nodes[child].decor.atomic)
+        {
+            node.style.display = taffy::Display::Flex;
+            node.style.flex_wrap = taffy::FlexWrap::Wrap;
+            node.style.align_items = taffy::AlignItems::FLEX_START;
+            node.kind = Kind::Flex;
+        }
         // `::after { clear: both }` is how a box is told to hold its floats.
         if node.style.display == taffy::Display::Block
             && self
@@ -794,7 +889,7 @@ impl<'a> Builder<'a> {
         }
         // A plain box around one box changes nothing and costs a level.
         // (An item of a row or grid is placed by its own box.)
-        if !window && !flow.items && node.is_wrapper() {
+        if !window && !css.fixed && !flow.items && node.is_wrapper() {
             flow.children.push(node.children[0]);
             return Ok(());
         }
@@ -1302,6 +1397,7 @@ impl<'a> Builder<'a> {
                 height: 0,
             });
         }
+        flow.player |= !css.invisible;
         let videos = first..self.page.videos.len();
         let text = title.unwrap_or("[video]").to_owned();
         if self.source.pictures.is_none() || sources.is_empty() {
@@ -1571,6 +1667,12 @@ impl<'a> Builder<'a> {
                 if style.background.is_none() {
                     style.background.clone_from(&row_style.background);
                 }
+                match cell.value().attr("align") {
+                    Some("center") => style.text_align = 1,
+                    Some("right") => style.text_align = 2,
+                    Some("left") => style.text_align = 0,
+                    _ => {}
+                }
                 let mut inner = Flow::new(&style);
                 self.content(cell, &style, &mut inner, depth + 1)?;
                 self.close_run(&mut inner)?;
@@ -1585,18 +1687,40 @@ impl<'a> Builder<'a> {
         if cells.is_empty() {
             return Ok(());
         }
+        // A table used to arrange a page has no columns worth ruling.
+        let presentation = table.value().attr("role") == Some("presentation")
+            || table.value().attr("border") == Some("0")
+            || table.value().attr("cellspacing") == Some("0")
+                && table.value().attr("cellpadding") == Some("0");
+        let divided = !presentation && columns > 1;
+        let mut shares = vec![None; columns];
+        for (_, column, wide, _, style, _) in &cells {
+            if let (1, Some(Length::Percent(share))) = (*wide, style.width) {
+                shares[*column] = Some(share.min(100) as f32 / 100.0);
+            }
+        }
+        let shared = shares.iter().any(Option::is_some);
         let mut grid = Box_::new(
             taffy::Style {
                 display: taffy::Display::Grid,
-                grid_template_columns: (0..columns)
-                    .map(|_| taffy::GridTemplateComponent::Single(taffy::prelude::auto()))
+                grid_template_columns: shares
+                    .iter()
+                    .map(|share| {
+                        taffy::GridTemplateComponent::Single(match share {
+                            Some(share) => taffy::prelude::minmax(
+                                taffy::MinTrackSizingFunction::auto(),
+                                taffy::MaxTrackSizingFunction::percent(*share),
+                            ),
+                            None => taffy::prelude::auto(),
+                        })
+                    })
                     .collect(),
                 gap: taffy::Size {
-                    width: taffy::LengthPercentage::length(1.0),
+                    width: taffy::LengthPercentage::length(if divided { 3.0 } else { 1.0 }),
                     height: taffy::LengthPercentage::length(0.0),
                 },
                 // A table is as wide as its content unless it says otherwise.
-                justify_content: if css.width.is_some() {
+                justify_content: if css.width.is_some() || shared {
                     taffy::AlignContent::STRETCH
                 } else {
                     taffy::AlignContent::START
@@ -1639,11 +1763,19 @@ impl<'a> Builder<'a> {
                 node.decor.sides = frame(style.borders.clone(), &style);
             }
             node.children = inner.children;
+            if let Some(&first) = node.children.first() {
+                self.tree.nodes[first].style.margin.top = taffy::LengthPercentageAuto::length(0.0);
+            }
+            if let Some(&last) = node.children.last() {
+                self.tree.nodes[last].style.margin.bottom =
+                    taffy::LengthPercentageAuto::length(0.0);
+            }
             flow.longest = flow.longest.max(inner.longest);
             flow.chars += inner.chars;
             let node = self.add(node)?;
             grid.children.push(node);
         }
+        grid.decor.divided = divided;
         let grid = self.add(grid)?;
         flow.children.push(grid);
         Ok(())
