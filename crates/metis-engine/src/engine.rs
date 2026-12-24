@@ -53,10 +53,16 @@ struct Place {
 /// Words up to this many cells are never split by a narrow CSS width.
 const WORD_FLOOR: usize = 18;
 fn skips_layout(element: ElementRef<'_>) -> bool {
-    matches!(
-        element.value().name(),
-        "head" | "script" | "style" | "template" | "iframe" | "noscript"
-    )
+    match element.value().name() {
+        "head" | "script" | "style" | "template" | "iframe" | "noscript" => true,
+        // A drawing's name and description are never drawn. A control that has no other name
+        // still takes it (`action_label_for`).
+        "title" | "desc" => element
+            .parent()
+            .and_then(ElementRef::wrap)
+            .is_some_and(|parent| matches!(parent.value().name(), "svg" | "g" | "path")),
+        _ => false,
+    }
 }
 
 /// The name of a checkbox that a page announces as a button: a menu toggle
@@ -99,6 +105,19 @@ fn action_label_for(element: ElementRef<'_>) -> Option<&str> {
         .attr("aria-label")
         .filter(|label| !label.trim().is_empty())
         .or_else(|| element.value().attr("title"))
+        .or_else(|| drawn_name(element))
+}
+
+/// The `<title>` of an icon that is all an action shows.
+fn drawn_name(element: ElementRef<'_>) -> Option<&str> {
+    element
+        .descendants()
+        .filter_map(ElementRef::wrap)
+        .take(64)
+        .find(|title| title.value().name() == "title" && skips_layout(*title))?
+        .text()
+        .map(str::trim)
+        .find(|text| !text.is_empty())
 }
 
 /// A readable stand-in for a link that paints no text at all (a bare thumbnail or icon): the last

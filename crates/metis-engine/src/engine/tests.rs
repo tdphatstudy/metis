@@ -810,6 +810,18 @@ fn text_only_a_screen_reader_needs_is_not_shown() {
     assert!(text.contains("Home"), "{text}");
 }
 #[test]
+fn an_icons_title_names_its_control_and_is_not_text_otherwise() {
+    let html = "<p><svg><title>Decoration</title><desc>Comment Icon</desc></svg>42 replies</p>\
+        <a href='/c'><svg><title>Comments</title><desc>Bubble</desc></svg></a>\
+        <a href='/d'><svg><title>Ignored</title></svg>7</a>";
+    let text = render(html.as_bytes(), 80).unwrap().text();
+    for gone in ["Decoration", "Comment Icon", "Bubble", "Ignored"] {
+        assert!(!text.contains(gone), "{gone}: {text}");
+    }
+    assert!(text.contains("[1] Comments"), "{text}");
+    assert!(text.contains("[2]7"), "{text}");
+}
+#[test]
 fn flex_buttons_keep_their_marker_on_the_label_line() {
     let html = "<style>.b{display:inline-flex;padding:4px 12px}.c{display:flex}</style>\
         <a class=b href='/a'><span class=c><span>Notifications</span></span></a> \
