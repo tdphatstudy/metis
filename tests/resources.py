@@ -152,6 +152,19 @@ class Handler(BaseHTTPRequestHandler):
             body=b'.open-hide {display:none}' if self.path == '/open.css' else b'h1 {display:none}'
         if self.path == '/template-inert':
             body += b'''<template id="inert"><base href="/wrong-base/"><meta http-equiv="Content-Security-Policy" content="script-src 'none'; style-src 'none'"><style>h1{display:none}</style><link rel="stylesheet" href="/inert-template.css"><script src="/inert-template.js"></script><script>throw new Error('Inert template script ran');</script><p>Invisible template content</p></template><script src="/template-active.js"></script>'''
+        if self.path == '/dynamic-style':
+            other = f'http://localhost:{self.server.server_port}'.encode()
+            body += b'''<p class="added-hide">A rule added later should hide this</p><script nonce="boot">
+                const seen={};
+                const add=(name,href)=>{const link=document.createElement('link');link.rel='stylesheet';
+                    const done=type=>{seen[name]=type;if(Object.keys(seen).length===3)
+                        document.getElementById('result').textContent='Added styles '+seen.same+' '+seen.kind+' '+seen.other;};
+                    link.onload=()=>done('load');link.onerror=()=>done('error');link.href=href;document.head.append(link);};
+                add('same','/added.css');add('kind','/added.txt');add('other','OTHER/never-added.css');
+                </script>'''.replace(b'OTHER', other)
+        if self.path in ['/added.css', '/added.txt']:
+            mime = 'text/css' if self.path == '/added.css' else 'text/plain'
+            body = b'.added-hide{display:none}' if self.path == '/added.css' else b'h1{display:none}'
         if self.path == '/huge.css':
             mime = 'text/css'
             body = b'/*' + b'x' * 2_000_001 + b'*/'
@@ -195,6 +208,8 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header('Content-Security-Policy', "script-src 'nonce-boot'; connect-src 'none'")
         if self.path == '/embeddable.js':
             self.send_header('Cross-Origin-Resource-Policy', 'cross-origin')
+        if self.path == '/dynamic-style':
+            self.send_header('Content-Security-Policy', "style-src 'self'; script-src 'nonce-boot'")
         if self.path == '/allowed-cross.js':
             self.send_header('Access-Control-Allow-Origin',origin)
         if self.path != '/unknown-length.js':
@@ -222,7 +237,7 @@ try:
                 s.wait_for('Create profile')
                 s.send(b'resource\r')
                 s.wait_for('Welcome to Metis')
-                for path in ['/repeat', '/large', '/aggregate', '/encoded', '/encoded-aggregate', '/bad-integrity', '/too-big', '/unknown-length', '/truncated', '/style-first', '/script-order', '/defer-order', '/script-events', '/dynamic-scripts', '/dynamic-cors', '/dynamic-embed', '/template-inert', '/other-origin', '/other-style-csp']:
+                for path in ['/repeat', '/large', '/aggregate', '/encoded', '/encoded-aggregate', '/bad-integrity', '/too-big', '/unknown-length', '/truncated', '/style-first', '/script-order', '/defer-order', '/script-events', '/dynamic-scripts', '/dynamic-cors', '/dynamic-embed', '/dynamic-style', '/template-inert', '/other-origin', '/other-style-csp']:
                     before = len(server.requests)
                     s.send(('\x0c' + base + path + '\r').encode())
                     s.wait_loaded(base + path)
@@ -249,6 +264,8 @@ try:
                         expected = 'Embedded classic script verified'
                     if path == '/template-inert':
                         expected = 'Template boundaries verified'
+                    if path == '/dynamic-style':
+                        expected = 'Added styles load error error'
                     s.wait_for(expected)
                     assert 'OVERBUDGET SCRIPT RAN' not in s.screen_text()
                     if path == '/repeat':
@@ -259,6 +276,9 @@ try:
                         assert server.requests[before:] == ['/dynamic-cors', '/allowed-cross.js', '/denied-cross.js'], server.requests[before:]
                     if path == '/dynamic-embed':
                         assert server.requests[before:] == ['/dynamic-embed', '/embeddable.js'], server.requests[before:]
+                    if path == '/dynamic-style':
+                        s.wait_until(lambda: 'A rule added later' not in s.screen_text(), label='the added rule applied')
+                        assert server.requests[before] == path and sorted(server.requests[before + 1:]) == ['/added.css', '/added.txt'], server.requests[before:]
                     if path == '/other-origin':
                         assert 'Cross-origin stylesheet should hide this' not in s.screen_text()
                         assert 'Ungranted stylesheet should hide this' not in s.screen_text()

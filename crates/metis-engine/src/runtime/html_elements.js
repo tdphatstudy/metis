@@ -324,16 +324,16 @@
     },
     set(value){check(this,'HTMLMediaElement');dom.set(this,'preload',dom.domString(value));},
   });
-  define(classes.HTMLScriptElement.prototype,'crossOrigin',{
+  for(const type of ['HTMLScriptElement','HTMLLinkElement'])define(classes[type].prototype,'crossOrigin',{
     enumerable:true,configurable:true,
     get(){
-      check(this,'HTMLScriptElement');
+      check(this,type);
       const value=dom.get(this,'crossorigin');
       if(value===null)return null;
       return apply(lower,value,[])==='use-credentials' ? 'use-credentials' : 'anonymous';
     },
     set(value){
-      check(this,'HTMLScriptElement');
+      check(this,type);
       if(value===null || value===undefined)dom.remove(this,'crossorigin');
       else dom.set(this,'crossorigin',dom.domString(value));
     },

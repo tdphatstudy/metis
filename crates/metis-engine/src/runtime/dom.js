@@ -149,6 +149,9 @@
   // Scripts being downloaded. They run as they arrive, except those a page
   // marked async=false: one of these is requested only after the previous one ran.
   const activeDynamicScripts=new PrivateMap(),orderedScripts=new PrivateWeakMap();
+  // Stylesheet links a script created: waiting to be connected, then waiting for their answer.
+  const createdSheets=new PrivateMap(),activeSheets=new PrivateMap();
+  let runningSheet=null,scannedSheetTree=-1,scannedSheetAttributes=-1,sheetCandidate=null;
   let scriptCandidate=null, orderedScript=null, runningDynamicScript=null;
   let scannedScriptTree=-1, scannedScriptAttributes=-1;
   const textValues=new PrivateWeakMap(), parents=new PrivateWeakMap(), childLists=new PrivateWeakMap();
@@ -2391,6 +2394,10 @@
       createdScripts.set(node,true);
       scannedScriptTree=-1;
     }
+    if(name.namespaceURI===HTML_NS && name.localName==='link' && createdSheets.size<64){
+      createdSheets.set(node,true);
+      scannedSheetTree=-1;
+    }
     return node;
   }
   function nextDynamicScript(){
@@ -2407,6 +2414,38 @@
       scriptCandidate=node;break;
     }
     return scriptCandidate;
+  }
+  function nextStylesheet(){
+    if(scannedSheetTree===treeVersion && scannedSheetAttributes===styleVersion)return sheetCandidate;
+    scannedSheetTree=treeVersion;scannedSheetAttributes=styleVersion;sheetCandidate=null;
+    for(const [node] of createdSheets){
+      const rel=apply(elementGetAttribute,node,['rel'])??'';
+      if(!apply(elementGetAttribute,node,['href']) || !/(^|[\t\n\f\r ])stylesheet([\t\n\f\r ]|$)/.test(selectors.lower(rel)))continue;
+      let root=node;
+      for(let depth=0;depth<=256 && parentOf(root);depth++)root=parentOf(root);
+      if(root!==document)continue;
+      sheetCandidate=node;break;
+    }
+    return sheetCandidate;
+  }
+  function takeStylesheet(){
+    const node=nextStylesheet();
+    if(!node)return null;
+    createdSheets.delete(node);scannedSheetTree=-1;
+    const id=xhr.reserveRequest();
+    if(id===null){
+      createdSheets.clear();
+      events.dispatchTrusted(node,new Event('error'));
+      return null;
+    }
+    const attr=name=>apply(elementGetAttribute,node,[name]);
+    const crossOrigin=attr('crossorigin'),href=attr('href');
+    activeSheets.set(id,{node,href});
+    const base=baseCandidate();
+    return {id,method:'GET',target:href,base,document_url:base===null?null:locations.location.href,headers:{},body:null,
+      timeout_ms:0,interactive:false,
+      allow_cors:crossOrigin!==null && selectors.lower(crossOrigin)!=='use-credentials',
+      stylesheet:{nonce:attr('nonce'),integrity:attr('integrity')}};
   }
   function takeDynamicScript(){
     const node=nextDynamicScript();
@@ -2580,10 +2619,18 @@
     focused(){return focusedElement && focusable(focusedElement)?ids.get(focusedElement):null;},
     importStub:imports.stub,settleImport:imports.settle,failImport:imports.fail,
     takeScriptHttp(){
-      outboundScriptHttp??=xhr.take()??takeDynamicScript()??takeMediaProbe();
+      outboundScriptHttp??=xhr.take()??takeDynamicScript()??takeStylesheet()??takeMediaProbe();
       return stringify(outboundScriptHttp);
     },
     acknowledgeScriptHttp(){outboundScriptHttp=null;},
+    startStylesheet(id){
+      const sheet=activeSheets.get(id);if(!sheet)return null;
+      activeSheets.delete(id);runningSheet=sheet.node;return sheet.href;
+    },
+    finishStylesheet(type){
+      const node=runningSheet;runningSheet=null;
+      events.dispatchTrusted(node,new Event(type));
+    },
     startDynamicScript(id){
       const node=activeDynamicScripts.get(id);if(!node)return false;
       runningDynamicScript=node;activeDynamicScripts.delete(id);return true;
@@ -2667,7 +2714,7 @@
     // Joined by hand: a page's `Array.prototype.toJSON` must not break diagnostics.
     takeErrors(){const list=events.takeErrors();let out='';for(let i=0;i<list.length;i++)out+=list[i]+'\u0000';return out;},
     takeConsole(){const lines=consoleLines;consoleLines='';return lines;},
-    pending(){return idb.pending() || storage.pending() || timers.size>0 || viewportObservers.pending() || mutations.pending() || locations.pending() || xhr.pending() || sockets.pending() || activeDynamicScripts.size>0 || !!nextDynamicScript() || pendingMedia.size>0 || !!activeMedia || sessionHistory.pending() || scheduling.pending() || messaging.pending();},
+    pending(){return idb.pending() || storage.pending() || timers.size>0 || viewportObservers.pending() || mutations.pending() || locations.pending() || xhr.pending() || sockets.pending() || activeDynamicScripts.size>0 || !!nextDynamicScript() || activeSheets.size>0 || !!nextStylesheet() || pendingMedia.size>0 || !!activeMedia || sessionHistory.pending() || scheduling.pending() || messaging.pending();},
     domVersion:()=>treeVersion+styleVersion+events.clickVersion(),
     serialize:serializeSnapshot
   };

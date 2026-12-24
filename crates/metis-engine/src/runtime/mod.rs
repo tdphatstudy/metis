@@ -172,6 +172,8 @@ pub struct Session {
     pub warnings: Vec<String>,
     /// What the page wrote to its console, bounded and safe to print.
     pub console: Vec<String>,
+    /// Stylesheets that arrived for links the page added, by the address as written.
+    pub loaded_styles: Vec<(String, String)>,
     budget: Duration,
     /// Allowance for evaluating a large script chunk, the same as the first
     /// scripts of a document get.
@@ -746,6 +748,7 @@ impl Session {
             deadline,
             warnings,
             console,
+            loaded_styles: Vec::new(),
             budget,
             large_script_budget,
             startup_tick_budget,

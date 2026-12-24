@@ -453,8 +453,17 @@ pub struct ScriptHttpRequest {
     pub include_credentials: bool,
     #[serde(default)]
     pub script: Option<ScriptLoad>,
+    /// A `<link rel=stylesheet>` a script added, loaded as one written in the page is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stylesheet: Option<StylesheetLoad>,
     #[serde(default)]
     pub media_probe: bool,
+}
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StylesheetLoad {
+    pub nonce: Option<String>,
+    pub integrity: Option<String>,
 }
 // Data URLs are decoded inside the broker. A larger local payload does not
 // expand the address budget for network requests, scripts or document bases.
@@ -527,6 +536,16 @@ impl ScriptHttpRequest {
                     || self.binary
                     || !self.omit_credentials
                     || !self.headers.is_empty()))
+            || self.stylesheet.as_ref().is_some_and(|sheet| {
+                self.method != "GET"
+                    || self.binary
+                    || self.media_probe
+                    || self.script.is_some()
+                    || !self.headers.is_empty()
+                    || [&sheet.nonce, &sheet.integrity]
+                        .iter()
+                        .any(|value| value.as_ref().is_some_and(|value| value.len() > 4096))
+            })
             || self.script.as_ref().is_some_and(|script| {
                 self.method != "GET"
                     || self.binary
@@ -1231,6 +1250,7 @@ mod tests {
             omit_credentials: false,
             include_credentials: false,
             script: None,
+            stylesheet: None,
             media_probe: false,
         };
         assert!(request.validate().is_ok());

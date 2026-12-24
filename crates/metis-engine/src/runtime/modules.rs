@@ -260,6 +260,7 @@ impl Graph {
                 allow_embedding: false,
                 module: true,
             }),
+            stylesheet: None,
             media_probe: false,
         })
     }

@@ -276,7 +276,7 @@ impl Broker {
             cached.script_http_requests += 1;
         }
         let body = request.validate_and_decode_body()?;
-        let allowance = if request.script.is_some() {
+        let allowance = if request.script.is_some() || request.stylesheet.is_some() {
             // Script chunks are bounded by the document's script budget
             // rather than the smaller fetch/XHR allowance.
             Allowance {
@@ -311,7 +311,9 @@ impl Broker {
         let data = target.scheme() == "data";
         let cross_origin = !data && target.origin() != origin;
         let credentials = !cross_origin && !request.omit_credentials;
-        if data && (request.method != "GET" || request.script.is_some()) {
+        if data
+            && (request.method != "GET" || request.script.is_some() || request.stylesheet.is_some())
+        {
             bail!("Script data URL blocked");
         }
         if !data {
@@ -324,6 +326,14 @@ impl Broker {
             && request.script.as_ref().is_some_and(|script| {
                 script.allow_embedding && script.integrity.is_none() && !request.allow_cors
             });
+        // As for one written in the page, a stylesheet from another origin needs no grant
+        // unless it asks to be checked.
+        let linked = cross_origin
+            && !request.allow_cors
+            && request
+                .stylesheet
+                .as_ref()
+                .is_some_and(|sheet| sheet.integrity.is_none());
         let admitted = match &request.script {
             Some(script) => policy.resource_integrity(
                 &target,
@@ -332,11 +342,19 @@ impl Broker {
                 script.integrity.as_deref(),
             ),
             None if request.media_probe => policy.media(&target),
-            None => policy.connect(&target),
+            None => match &request.stylesheet {
+                Some(sheet) => policy.resource_integrity(
+                    &target,
+                    false,
+                    sheet.nonce.as_deref(),
+                    sheet.integrity.as_deref(),
+                ),
+                None => policy.connect(&target),
+            },
         };
         if !admitted
             || (cross_origin
-                && ((!request.allow_cors && !embedding)
+                && ((!request.allow_cors && !embedding && !linked)
                     || (document.scheme() == "https" && target.scheme() != "https")
                     || private_network_blocked(&document, &target)))
         {
@@ -365,7 +383,7 @@ impl Broker {
             client: self.clients.for_document(&document, credentials).clone(),
             jar: credentials.then(|| Arc::new(self.cookies.fork(Some(&cached.url), false))),
             logins: self.logins.clone(),
-            cors: cross_origin && !embedding,
+            cors: cross_origin && !embedding && !linked,
             embedding,
             request,
             mode: cached.request.limits.mode,
@@ -382,13 +400,17 @@ impl Broker {
 impl Job {
     fn run(mut self) -> Result<ScriptHttpResult> {
         let loading_script = self.request.script.is_some();
-        let limit = self.allowance.left().min(if loading_script {
-            SCRIPT_LOAD_LIMIT
-        } else if self.target.origin() == self.origin && !self.request.media_probe {
-            crate::protocol::script_response_limit(self.mode)
-        } else {
-            SCRIPT_HTTP_RESPONSE_LIMIT
-        });
+        let loading_style = self.request.stylesheet.is_some();
+        let limit = self
+            .allowance
+            .left()
+            .min(if loading_script || loading_style {
+                SCRIPT_LOAD_LIMIT
+            } else if self.target.origin() == self.origin && !self.request.media_probe {
+                crate::protocol::script_response_limit(self.mode)
+            } else {
+                SCRIPT_HTTP_RESPONSE_LIMIT
+            });
         if self.target.scheme() == "data" {
             let mut consumed = 0;
             let result = script_data_response(&self.target, &self.request, limit, &mut consumed);
@@ -427,7 +449,10 @@ impl Job {
         if let Some(jar) = &self.jar {
             exchange = exchange.cookies(jar.clone()).logins(self.logins.clone());
         }
-        let follows = target_origin == self.origin && !loading_script && !self.request.media_probe;
+        let follows = target_origin == self.origin
+            && !loading_script
+            && !loading_style
+            && !self.request.media_probe;
         let (policy, allowed) = (self.policy.clone(), self.origin.clone());
         let answer = exchange
             .follow(move |next| {
@@ -492,6 +517,18 @@ impl Job {
                 .unwrap_or("");
             if !status.is_success() || !super::transfer::javascript_mime(mime) {
                 bail!("Dynamic script response rejected");
+            }
+        }
+        if loading_style {
+            let mime = response
+                .headers()
+                .get(reqwest::header::CONTENT_TYPE)
+                .and_then(|value| value.to_str().ok())
+                .and_then(|value| value.split(';').next())
+                .unwrap_or("")
+                .trim();
+            if !status.is_success() || !mime.eq_ignore_ascii_case("text/css") {
+                bail!("Dynamic stylesheet response rejected");
             }
         }
         let url = response.url().to_string();

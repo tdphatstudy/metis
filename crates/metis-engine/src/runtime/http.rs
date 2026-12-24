@@ -233,7 +233,16 @@ impl Session {
         let completed = self.context.with(|ctx| -> Result<()> {
             let bridge = self.bridge.clone().restore(&ctx)?;
             let start_script: rquickjs::Function = bridge.get("startDynamicScript")?;
-            let call = if start_script.call::<_, bool>((result.id,))? {
+            let start_style: rquickjs::Function = bridge.get("startStylesheet")?;
+            let stylesheet: Option<String> = start_style.call((result.id,))?;
+            let call = if let Some(href) = stylesheet {
+                let loaded = (200..=299).contains(&result.status);
+                if loaded {
+                    self.loaded_styles.push((href, result.text.clone()));
+                }
+                let finish: rquickjs::Function = bridge.get("finishStylesheet")?;
+                finish.call::<_, ()>((if loaded { "load" } else { "error" },))
+            } else if start_script.call::<_, bool>((result.id,))? {
                 // Only dynamic scripts run load/error handlers capable of bootstrapping
                 // an application. Use actual page ticks, not the shared HTTP id sequence.
                 if result.text.len() > LARGE_SCRIPT_BYTES || self.ticks_run < STARTUP_TICKS {

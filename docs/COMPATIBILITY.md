@@ -153,6 +153,8 @@ WebSocket connects to `ws:` and `wss:` addresses from the broker, with text, Blo
 
 A linked stylesheet from another origin loads without cookies or an Origin header when the link has neither `crossorigin` nor `integrity`, as in other browsers. It must be `text/css` and may not redirect. With either attribute the server's CORS grant is required.
 
+A stylesheet `<link>` that a script adds to the page is loaded under the same rules (`style-src`, no credentials to another origin, `text/css`, no redirect), shares the script resource budget and the 64 requests a document may make, and fires `load` when it is applied or `error` when it is refused. A `<link rel=preload as=style>` that a handler turns into a stylesheet is not followed.
+
 There are no Node.js, filesystem, shell or native networking bindings. Resource requests are handled by the broker under policy and byte limits.
 
 ## Forms and storage

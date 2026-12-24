@@ -445,6 +445,53 @@ fn background_heap_recovery_preserves_later_timers_without_repeating_a_callback(
 }
 
 #[test]
+fn a_stylesheet_a_script_adds_is_requested_and_answered_with_load_or_error() {
+    let mut session = Session::new(
+        br#"<title>-</title><script>
+        const add=(href,cross)=>{const link=document.createElement('link');link.rel='Preload StyleSheet';
+          if(cross)link.crossOrigin='';
+          link.onload=()=>{document.title+=' load '+href;};link.onerror=()=>{document.title+=' error '+href;};
+          link.href=href;document.head.appendChild(link);};
+        add('a.css');add('b.css',true);
+        const detached=document.createElement('link');detached.rel='stylesheet';detached.href='no.css';
+        const other=document.createElement('link');other.rel='icon';other.href='i.png';document.head.append(other);
+        </script>"#,
+        &Default::default(),
+    )
+    .unwrap();
+    for (target, status) in [("a.css", 200), ("b.css", 0)] {
+        let request = session.take_script_http().unwrap().unwrap();
+        assert_eq!(request.target, target);
+        assert!(request.stylesheet.is_some() && request.script.is_none());
+        assert_eq!(request.allow_cors, target == "b.css");
+        request.validate().unwrap();
+        let result = crate::protocol::ScriptHttpResult {
+            id: request.id,
+            status,
+            url: if status == 0 {
+                String::new()
+            } else {
+                "https://example.test/a.css".into()
+            },
+            text: if status == 0 {
+                String::new()
+            } else {
+                "p{display:none}".into()
+            },
+            ..Default::default()
+        };
+        session.complete_script_http(&result).unwrap();
+    }
+    assert!(session.take_script_http().unwrap().is_none());
+    let page = crate::engine::render(&session.snapshot().unwrap(), 80).unwrap();
+    assert_eq!(page.title, "- load a.css error b.css");
+    assert_eq!(
+        session.loaded_styles,
+        [("a.css".to_owned(), "p{display:none}".to_owned())]
+    );
+}
+
+#[test]
 fn requests_made_at_once_wait_their_turn_up_to_a_limit() {
     let mut session = Session::new(
         br#"<script>

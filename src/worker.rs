@@ -468,7 +468,15 @@ impl Document {
         let Some(vm) = &mut self.vm else {
             return Vec::new();
         };
-        match work(vm).and_then(|()| take_requests(vm).context("resource handoff")) {
+        let done = work(vm).and_then(|()| take_requests(vm).context("resource handoff"));
+        let styles = std::mem::take(&mut vm.loaded_styles);
+        if !styles.is_empty() {
+            self.request.resources.extend(styles);
+            // The markup may be unchanged: draw it again all the same.
+            self.parsed = None;
+            self.last_html = None;
+        }
+        match done {
             Ok(requests) => requests,
             Err(stage) => {
                 let view = self.stop_script();
