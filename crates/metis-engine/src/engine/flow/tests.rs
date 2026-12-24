@@ -445,3 +445,18 @@ fn random_box_trees_always_make_a_valid_page() {
             .unwrap_or_else(|error| panic!("{error} at width {width}: {html}"));
     }
 }
+
+#[test]
+fn menu_items_whose_link_fills_them_share_a_row() {
+    let page = rows(
+        "<style>body{margin:0}li{display:inline-block;margin-right:2ch}li a{display:block}\
+         li ul{position:absolute;top:-999em}</style><ul><li><a href=/a>About</a><ul><li><a href=/x>Apps</a></li></ul></li>\
+         <li><a href=/d>Downloads</a></li></ul>",
+        60,
+    );
+    assert!(
+        page.iter()
+            .any(|row| row.contains("About") && row.contains("Downloads")),
+        "{page:?}"
+    );
+}

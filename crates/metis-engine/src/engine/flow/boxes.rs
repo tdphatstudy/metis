@@ -456,6 +456,47 @@ impl<'a> Builder<'a> {
         style
     }
 
+    /// Whether an inline box has boxes of its own inside, and so cannot be part of a line.
+    /// Lists are not counted deeper down: a row of tags is one built of items made inline.
+    fn holds_blocks(&self, element: ElementRef<'_>, css: &Style) -> bool {
+        let structure = element
+            .descendants()
+            .skip(1)
+            .take(64)
+            .filter_map(ElementRef::wrap)
+            .any(|inner| {
+                matches!(
+                    inner.value().name(),
+                    "div"
+                        | "p"
+                        | "h1"
+                        | "h2"
+                        | "h3"
+                        | "h4"
+                        | "h5"
+                        | "h6"
+                        | "table"
+                        | "section"
+                        | "article"
+                        | "figure"
+                        | "blockquote"
+                )
+            });
+        // A menu item whose link fills it is such a box too.
+        structure
+            || element
+                .children()
+                .filter_map(ElementRef::wrap)
+                .take(8)
+                .any(|child| {
+                    let style = self.own_style(child, css);
+                    style.block == Some(true)
+                        && !style.inline_box
+                        && !style.hidden
+                        && !style.positioned_outside_flow
+                })
+    }
+
     /// The summary that stands for a closed disclosure of a page that runs scripts.
     fn closed_summary<'n>(&self, element: ElementRef<'n>) -> Option<ElementRef<'n>> {
         let el = element.value();
@@ -572,31 +613,7 @@ impl<'a> Builder<'a> {
         self.backdrop |= covers && crate::html_tree::text(element).trim().is_empty();
         let floated = css.float_side != 0 && !css.positioned_outside_flow;
         // A card or chip that holds blocks cannot be part of a line of text.
-        let atomic = (css.inline_box || css.inline_block)
-            && element
-                .descendants()
-                .skip(1)
-                .take(64)
-                .filter_map(ElementRef::wrap)
-                // Lists are not counted: a row of tags is one built of items made inline.
-                .any(|inner| {
-                    matches!(
-                        inner.value().name(),
-                        "div"
-                            | "p"
-                            | "h1"
-                            | "h2"
-                            | "h3"
-                            | "h4"
-                            | "h5"
-                            | "h6"
-                            | "table"
-                            | "section"
-                            | "article"
-                            | "figure"
-                            | "blockquote"
-                    )
-                });
+        let atomic = (css.inline_box || css.inline_block) && self.holds_blocks(element, &css);
         let block = atomic
             || flow.items
             || floated
