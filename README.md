@@ -83,7 +83,7 @@ Press `]` or `[` to jump between visible headings, including headings in tables.
 
 Settings (`s`) switches menus and messages between English and Vietnamese. Messages that carry details, such as network errors, stay in English. `X` renders the current site with the Expanded budget from then on (`expanded_sites` in the profile's `config.toml`) and reloads it; `X` again undoes it. If the renderer dies while loading a page with scripts, Metis loads it once more without them and says why under F8.
 
-Keys typed while a page is still loading are dropped together: after the first ignored character the rest of the word is ignored too.
+A page with scripts can usually be read and its ordinary links followed before the scripts finish. Keys typed while a page is still loading and nothing is shown yet are dropped together: after the first ignored character the rest of the word is ignored too.
 
 ### Private sessions
 

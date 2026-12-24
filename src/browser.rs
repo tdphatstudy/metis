@@ -235,6 +235,8 @@ impl Request {
     }
 }
 struct Response {
+    /// A first rendering of a page whose load is still running.
+    provisional: bool,
     picture: Option<crate::network::pictures::Delivery>,
     resumed: bool,
     /// The page did not fit its budget; loading it again gives it the larger one.
@@ -255,11 +257,36 @@ struct Response {
     after: Option<After>,
 }
 impl Response {
+    fn preview_of(id: u64, generation: u64, page: Page) -> Self {
+        let mut reply = image_reply_none();
+        reply.page = Some(page);
+        Self {
+            provisional: true,
+            picture: None,
+            resumed: false,
+            outgrown: false,
+            challenge: None,
+            document_error: None,
+            post_document: None,
+            document_budget: None,
+            video_preview: false,
+            video: None,
+            download: None,
+            preview: None,
+            id,
+            generation,
+            result: Ok(reply),
+            navigation: false,
+            acknowledged: Vec::new(),
+            after: None,
+        }
+    }
     fn picture(delivery: crate::network::pictures::Delivery) -> Self {
         Self {
             id: delivery.key.0,
             generation: delivery.key.1,
             picture: Some(delivery),
+            provisional: false,
             resumed: false,
             outgrown: false,
             challenge: None,
@@ -358,7 +385,9 @@ fn send_command(
     command: crate::protocol::Command,
     after: Option<After>,
 ) -> bool {
+    // A preview has no live document behind it.
     if tab.loading.is_some()
+        || tab.provisional
         || (tab.busy
             && matches!(
                 command,

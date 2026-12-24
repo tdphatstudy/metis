@@ -26,6 +26,12 @@ pub(super) struct Tab {
     pub(super) post_auth_challenge: bool,
     pub(super) position: usize,
     pub(super) loading: Option<loader::Progress>,
+    /// The page shown was rendered before its scripts ran: it can be read, not acted on.
+    pub(super) provisional: bool,
+    /// Keys or the mouse were used on the preview: the finished page keeps the place.
+    pub(super) preview_read: bool,
+    /// A page left before its load finished, still to be written into history.
+    pub(super) unrecorded: Option<(String, String)>,
     /// Restored from the last session and loaded when first shown.
     pub(super) asleep: bool,
     /// The page is Metis's notice that the address could not be loaded.
@@ -58,6 +64,7 @@ pub(super) struct Navigation {
     post_entries: std::collections::BTreeSet<usize>,
     post_auth_challenge: bool,
     pub(super) position: usize,
+    provisional: bool,
 }
 impl Tab {
     pub(super) fn home(id: u64, profile: &str) -> Self {
@@ -68,6 +75,7 @@ impl Tab {
         }
     }
     pub(super) fn set_page(&mut self, page: Page) {
+        self.provisional = false;
         if page.url != self.page.url || page.headings != self.page.headings {
             self.heading = None;
         }
@@ -222,12 +230,15 @@ impl Tab {
             self.post_entries = previous.post_entries;
             self.post_auth_challenge = previous.post_auth_challenge;
             self.position = previous.position;
+            self.provisional = previous.provisional;
         }
     }
     pub(super) fn show_builtin(&mut self, page: Page) {
+        self.abandon_load();
         self.rollback_navigation();
         self.remember_position();
         *self = Self {
+            unrecorded: self.unrecorded.take(),
             id: self.id,
             generation: self.generation + 1,
             page,
@@ -280,6 +291,15 @@ impl Tab {
         history_index: Option<usize>,
         progress: loader::Progress,
     ) {
+        self.abandon_load();
+        let preview = self.provisional;
+        if preview && self.loading.is_some() {
+            // A page that was read while arriving counts as visited: a download or a
+            // failure that follows returns to it, not to the page before it.
+            self.before_navigation = None;
+            self.unrecorded = Some((self.url.clone(), self.page.title.clone()));
+        }
+        self.provisional = false;
         if self.before_navigation.is_none() {
             self.remember_position();
             self.before_navigation = Some(Navigation {
@@ -288,6 +308,7 @@ impl Tab {
                 post_entries: self.post_entries.clone(),
                 post_auth_challenge: self.post_auth_challenge,
                 position: self.position,
+                provisional: preview,
             });
         }
         // Back, forward and reload restore the last reading position. A fresh
@@ -323,6 +344,8 @@ impl Tab {
         if self.generation != generation {
             return false;
         }
+        let read = (self.provisional && self.preview_read)
+            .then(|| Reading::of(&self.page, self.popup.unwrap_or(self.scroll), self.link));
         self.loading = None;
         self.before_navigation = None;
         self.full_view = None;
@@ -337,7 +360,90 @@ impl Tab {
         self.horizontal = 0;
         self.link = 0;
         let restore = self.restore.take();
-        if let (Ok(page), Some(place)) = (&result, restore) {
+        self.place(result.as_ref().ok(), restore);
+        if let (Some(read), Ok(page)) = (read, &result) {
+            (self.scroll, self.link) = read.find(page);
+        }
+        if let Ok(page) = &result {
+            self.arrive_at(page);
+        }
+        self.failed = result.is_err();
+        self.set_page(result.unwrap_or_else(|e| message(&view::load_failure(&e))));
+        true
+    }
+    /// Show a first rendering of the page still loading.
+    pub(super) fn show_preview(&mut self, page: Page) {
+        if self.loading.is_none() {
+            return;
+        }
+        // A load repeated with a larger budget previews again: the reader stays put.
+        if !self.provisional {
+            self.preview_read = false;
+            self.full_view = None;
+            self.heading = None;
+            self.image = None;
+            self.video = None;
+            self.popup = None;
+            self.dismissed = None;
+            self.gallery = Default::default();
+            self.search.reset_cursor();
+            self.scroll = 0;
+            self.horizontal = 0;
+            self.link = 0;
+            self.place(Some(&page), self.restore);
+        }
+        self.arrive_at(&page);
+        self.set_page(page);
+        self.provisional = true;
+    }
+    /// The finished page never came; what was read stays on screen.
+    pub(super) fn keep_preview(&mut self) {
+        self.loading = None;
+        self.before_navigation = None;
+        self.restore = None;
+        self.unrecorded = Some((self.url.clone(), self.page.title.clone()));
+    }
+    /// Whether a link on a preview can be followed: only an ordinary address
+    /// elsewhere means the same before and after the scripts have run.
+    pub(super) fn plain_link(&self, index: usize) -> bool {
+        self.page.links.get(index).is_some_and(|link| {
+            link.form.is_none()
+                && !link.click_only
+                && link.download.is_none()
+                && link.video.is_none()
+                && link.node_id.is_none()
+                && self.link_url(&link.target).is_ok_and(|mut target| {
+                    let fragment = target.fragment().is_some();
+                    target.set_fragment(None);
+                    crate::network::http_url(&target).is_ok()
+                        && !(fragment
+                            && url::Url::parse(&self.url).is_ok_and(|mut here| {
+                                here.set_fragment(None);
+                                here == target
+                            }))
+                })
+        })
+    }
+    pub(super) fn abandon_load(&self) {
+        if let Some(load) = &self.loading {
+            load.abandon();
+        }
+    }
+    /// Take the address the page actually came from.
+    fn arrive_at(&mut self, page: &Page) {
+        if !page.url.is_empty() {
+            self.url = page.url.clone();
+            if let Some(entry) = self.history.get_mut(self.position) {
+                *entry = self.url.clone();
+            }
+        }
+    }
+    /// Where a page that has just arrived opens.
+    fn place(&mut self, page: Option<&Page>, restore: Option<Place>) {
+        let Some(page) = page else {
+            return;
+        };
+        if let Some(place) = restore {
             // A reader row means nothing in the full layout: fall back to the full position.
             let row = match place.full_view {
                 Some(full) if !page.reader => full.0,
@@ -347,7 +453,7 @@ impl Tab {
             if page.reader {
                 self.full_view = place.full_view;
             }
-        } else if let Ok(page) = &result {
+        } else {
             // An address that names a place on the page keeps the reader's own choice.
             let anchored = page.url.contains('#') || self.url.contains('#');
             if let Some(row) = buried_main(page).filter(|_| !anchored) {
@@ -356,18 +462,88 @@ impl Tab {
                 self.link = first_link_from(page, row).unwrap_or(0);
             }
         }
-        if let Ok(page) = &result {
-            if !page.url.is_empty() {
-                self.url = page.url.clone();
-                if let Some(entry) = self.history.get_mut(self.position) {
-                    *entry = self.url.clone();
-                }
-            }
-        }
-        self.failed = result.is_err();
-        self.set_page(result.unwrap_or_else(|e| message(&view::load_failure(&e))));
-        true
     }
+}
+/// What the reader was looking at on a preview, to find it again on the finished page.
+struct Reading {
+    scroll: u16,
+    /// Rows near the top of the view, with their distance below it.
+    lines: Vec<(usize, String)>,
+    link: Option<(String, usize)>,
+}
+impl Reading {
+    fn of(page: &Page, scroll: u16, link: usize) -> Self {
+        let lines = page
+            .lines
+            .iter()
+            .skip(usize::from(scroll))
+            .take(20)
+            .enumerate()
+            .map(|(offset, line)| (offset, unnumbered(line)))
+            // Short rows repeat all over a page.
+            .filter(|(_, text)| text.chars().count() >= 8)
+            .take(5)
+            .collect();
+        Self {
+            scroll,
+            lines,
+            link: page
+                .links
+                .get(link)
+                .map(|link| (link.target.clone(), link.line)),
+        }
+    }
+    /// The row that shows the same text, and the same link near it.
+    fn find(&self, page: &Page) -> (u16, usize) {
+        let old = usize::from(self.scroll);
+        let top = self.lines.iter().find_map(|(offset, text)| {
+            page.lines
+                .iter()
+                .enumerate()
+                .filter(|(_, line)| unnumbered(line) == *text)
+                .map(|(row, _)| row.saturating_sub(*offset))
+                .min_by_key(|row| row.abs_diff(old))
+        });
+        // A reader who had not scrolled stays at the top, above what was added there.
+        let top = if old == 0 { 0 } else { top.unwrap_or(old) }
+            .min(page.lines.len().saturating_sub(1))
+            .min(u16::MAX as usize);
+        let link = self
+            .link
+            .as_ref()
+            .and_then(|(target, line)| {
+                let expected = (line + top).saturating_sub(old);
+                page.links
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, link)| link.target == *target)
+                    .min_by_key(|(_, link)| link.line.abs_diff(expected))
+                    .map(|(index, _)| index)
+            })
+            .or_else(|| first_link_from(page, top))
+            .unwrap_or(0);
+        (top as u16, link)
+    }
+}
+/// A row's text without link numbers, which shift when scripts add links.
+fn unnumbered(line: &str) -> String {
+    let mut text = String::with_capacity(line.len());
+    let mut rest = line;
+    while let Some(start) = rest.find('[') {
+        let digits = rest[start + 1..]
+            .bytes()
+            .take_while(u8::is_ascii_digit)
+            .count();
+        if digits > 0 && rest[start + 1 + digits..].starts_with(']') {
+            text.push_str(&rest[..start]);
+            rest = &rest[start + digits + 2..];
+        } else {
+            text.push_str(&rest[..=start]);
+            rest = &rest[start + 1..];
+        }
+    }
+    text.push_str(rest);
+    text.trim().to_owned()
 }
 /// Rows of menus above the content, about two screens, that are worth skipping on their own.
 const LONG_PREAMBLE: usize = 40;

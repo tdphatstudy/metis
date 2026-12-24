@@ -57,6 +57,10 @@ impl<'a> App<'a> {
         terminal: &mut Terminal<B>,
         back: Mode,
     ) -> Result<()> {
+        if self.tabs.list[self.tabs.active].provisional {
+            self.status = "Page still loading".into();
+            return Ok(());
+        }
         let tab = &mut self.tabs.list[self.tabs.active];
         if let Some(image) = tab.page.images.get(self.panels.image_selected) {
             let target = url::Url::parse(if tab.page.base_url.is_empty() {

@@ -555,6 +555,14 @@ type Fetched = Option<(Result<String>, usize)>;
 /// Discard bodies that cannot be admitted even if all outstanding requests
 /// cost zero. Recompute in admission order after each completion (at most 32).
 /// Keep charges and failure diagnostics for the final ordered pass.
+/// What a load hands to its reader before it has finished.
+pub struct Early<'a> {
+    /// A first rendering without scripts, to read while they download and run.
+    pub show: &'a mut dyn FnMut(Page),
+    /// The reader has gone elsewhere, so the scripts need not run.
+    pub abandoned: &'a dyn Fn() -> bool,
+}
+
 fn bound_completed_downloads(outputs: &mut [Fetched], mut remaining: usize) {
     for (result, used) in outputs.iter_mut().flatten() {
         if *used > remaining && result.is_ok() {

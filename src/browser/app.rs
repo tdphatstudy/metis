@@ -459,6 +459,11 @@ impl<'a> App<'a> {
     ) -> Result<Flow> {
         let previous = self.tabs.list[self.tabs.active].id;
         let editing = matches!(self.mode, Mode::Control | Mode::Form).then_some(self.mode);
+        // Someone who does anything with a preview keeps their place when it is replaced.
+        if matches!(event, Event::Key(_) | Event::Mouse(_)) {
+            let tab = &mut self.tabs.list[self.tabs.active];
+            tab.preview_read |= tab.provisional;
+        }
         let result = match event {
             Event::Resize(width, height) => self.on_resize(width, height),
             Event::Paste(text) => self.on_paste(&text),

@@ -129,6 +129,11 @@ const WORDS: &[(&str, &str)] = &[
     ("Playing the first 30 s, silent · Space pauses · p with sound in mpv", "Phát 30 giây đầu, không tiếng · Space tạm dừng · p mở mpv có tiếng"),
     ("Loading video… · Esc stops", "Đang tải video… · Esc để dừng"),
     ("Video stopped", "Đã dừng video"),
+    ("Page still loading", "Trang đang tải"),
+    (
+        "The page did not finish loading · r reloads",
+        "Trang chưa tải xong · r để tải lại",
+    ),
     ("Window closed · its text is at the end of the page", "Đã đóng cửa sổ · nội dung của nó nằm cuối trang"),
     ("Pictures in pages", "Ảnh ngay trong trang"),
     ("Data saver", "Tiết kiệm dữ liệu"),

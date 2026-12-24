@@ -218,7 +218,7 @@ impl<'a> App<'a> {
 
     fn draw_page(&self, f: &mut Frame, area: Rect, viewport: &Viewport, paint: &Paint) {
         let t = &self.tabs.list[self.tabs.active];
-        if t.loading.is_some() {
+        if t.loading.is_some() && !t.provisional {
             // The old document still backs a possible attachment rollback.
             // Do not paint it under a different address.
             let host = url::Url::parse(&t.url)
@@ -695,11 +695,13 @@ impl<'a> App<'a> {
             ..area
         };
         let loading = t.loading.as_ref().map(|p| p.status(paint.spinner));
+        // A preview is a page like any other to read: its keys and links are shown.
+        let waiting = loading.is_some() && !t.provisional;
         let link = t
             .page
             .links
             .get(t.link)
-            .filter(|_| self.mode == Mode::Browse && loading.is_none() && !t.failed)
+            .filter(|_| self.mode == Mode::Browse && !waiting && !t.failed)
             .map(|l| format!("[{}] {}", t.link + 1, l.target));
         // The selected link's address matters more than the hints: it takes the row first.
         let top = match (self.mode, &loading, link) {
@@ -707,7 +709,7 @@ impl<'a> App<'a> {
             (Mode::Find, ..) => format!("Find: {}", self.field.text),
             (Mode::Rename, ..) => format!("New name: {}", self.field.text),
             (Mode::ImportBookmarks, ..) => format!("{}: {}", tr("Bookmark file"), self.field.text),
-            (_, Some(_), _) => "Ctrl+L address | H home | F6 switch tab | ? help".into(),
+            (_, Some(_), _) if waiting => "Ctrl+L address | H home | F6 switch tab | ? help".into(),
             (_, _, Some(link)) => format!("{link}  ? help · : commands"),
             _ => tr(self.hints()).into(),
         };
@@ -722,12 +724,20 @@ impl<'a> App<'a> {
                 Some(load) if self.dropped_typing.is_some() && self.status == DROPPED_TYPING => {
                     format!("{load} · {}", tr(DROPPED_TYPING))
                 }
+                // What the reader did on a preview is answered beside the progress.
+                Some(load)
+                    if t.provisional
+                        && !self.status.is_empty()
+                        && !self.status.starts_with("Load") =>
+                {
+                    format!("{load} · {}", tr(&self.status))
+                }
                 Some(load) => load,
                 None => self.status.clone(),
             },
         };
         let place = (self.mode == Mode::Browse
-            && t.loading.is_none()
+            && !waiting
             && !t.failed
             && t.image.is_none()
             && t.video.is_none()

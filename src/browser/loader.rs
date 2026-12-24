@@ -18,18 +18,25 @@ use std::{
 pub(super) struct Progress {
     started: std::time::Instant,
     phase: Arc<AtomicU8>,
+    abandoned: Arc<AtomicBool>,
 }
 impl Progress {
     const QUEUED: u8 = 0;
     const FETCHING: u8 = 1;
     const WAITING: u8 = 2;
     const RENDERING: u8 = 3;
+    const SCRIPTS: u8 = 4;
 
     pub(super) fn new() -> Self {
         Self {
             started: std::time::Instant::now(),
             phase: Arc::new(AtomicU8::new(Self::QUEUED)),
+            abandoned: Default::default(),
         }
+    }
+    /// Its tab went elsewhere; the page's scripts need not run.
+    pub(super) fn abandon(&self) {
+        self.abandoned.store(true, Ordering::Release);
     }
     /// Downloaded and only waiting for its tab to be opened.
     pub(super) fn fetched(&self) -> bool {
@@ -40,6 +47,7 @@ impl Progress {
             Self::FETCHING => "Fetching page",
             Self::WAITING => "Waiting to render",
             Self::RENDERING => "Rendering page",
+            Self::SCRIPTS => "Running page scripts",
             _ => "Queued",
         };
         let seconds = self.started.elapsed().as_secs();
@@ -289,8 +297,19 @@ fn run(
             .and_then(|outcome| page_reply(&mut broker, outcome)),
             Task::Loaded(document, progress) => {
                 progress.phase.store(Progress::RENDERING, Ordering::Relaxed);
+                let (id, generation) = (r.id, r.generation);
+                let mut show = |page: Page| {
+                    progress.phase.store(Progress::SCRIPTS, Ordering::Relaxed);
+                    // A reader that has gone is noticed when the finished page is sent.
+                    let _ = results.send(Response::preview_of(id, generation, page));
+                };
+                let abandoned = || progress.abandoned.load(Ordering::Acquire);
+                let early = crate::network::Early {
+                    show: &mut show,
+                    abandoned: &abandoned,
+                };
                 broker
-                    .finish_load(*document, r.width, r.height, r.javascript)
+                    .finish_load_early(*document, r.width, r.height, r.javascript, Some(early))
                     .and_then(|outcome| page_reply(&mut broker, outcome))
             }
             Task::Activate { .. } | Task::Pictures(_) => unreachable!("handled before dispatch"),
@@ -324,6 +343,7 @@ fn run(
             && broker.raise_outgrown(result.as_ref().ok().and_then(|reply| reply.page.as_ref()));
         if results
             .send(Response {
+                provisional: false,
                 resumed,
                 picture: None,
                 outgrown,

@@ -108,8 +108,13 @@ impl Broker {
                     // A script reload keeps the view; a new address starts with the full page.
                     self.reader_next = navigation.kind == crate::protocol::NavigationKind::Reload
                         && cached.request.reader;
-                    let outcome =
-                        self.render_document(document, width, height, cached.request.javascript)?;
+                    let outcome = self.render_document(
+                        document,
+                        width,
+                        height,
+                        cached.request.javascript,
+                        None,
+                    )?;
                     match outcome {
                         Outcome::Page(page) => crate::protocol::Reply {
                             id: 0,
@@ -248,10 +253,22 @@ impl Broker {
         height: usize,
         javascript: bool,
     ) -> Result<Outcome> {
+        self.finish_load_early(document, width, height, javascript, None)
+    }
+
+    /// `finish_load` that can hand over the page before its scripts have run.
+    pub fn finish_load_early(
+        &mut self,
+        document: Result<Document>,
+        width: usize,
+        height: usize,
+        javascript: bool,
+        early: Option<Early<'_>>,
+    ) -> Result<Outcome> {
         self.commits.clear();
         self.download = None;
-        let result =
-            document.and_then(|document| self.render_document(document, width, height, javascript));
+        let result = document
+            .and_then(|document| self.render_document(document, width, height, javascript, early));
         if matches!(&result, Ok(Outcome::Download(_))) {
             // A download does not replace the current document or its VM.
             if let Some(old_key) = self.images.keys().copied().find(|key| key.0 == self.key.0) {

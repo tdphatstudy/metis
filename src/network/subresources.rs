@@ -90,11 +90,17 @@ pub(super) fn plan(
     Plan { steps, jobs }
 }
 
+/// Told the job index and body of every stylesheet that arrived.
+pub(super) type StylesReady<'a> = &'a mut dyn FnMut(Vec<(usize, String)>);
+
 /// Download every planned job on a few threads. Results come back by job index.
+/// `styles_ready` runs on this thread once every stylesheet has arrived, while
+/// scripts are still downloading.
 pub(super) fn download_all(
     env: &FetchEnv<'_>,
     resources: &[&crate::engine::Resource],
     jobs: &[Job],
+    styles_ready: Option<StylesReady<'_>>,
 ) -> Vec<Fetched> {
     let resource_bytes = env.resource_bytes;
     let next_job = std::sync::atomic::AtomicUsize::new(0);
@@ -114,8 +120,11 @@ pub(super) fn download_all(
         // that can be in flight: six workers at the 2 MB standard budget, but
         // only four at the 24 MB expanded one.
         let workers = (96_000_000 / resource_bytes.max(1)).clamp(1, 6);
+        let (style_done, styles_done) = std::sync::mpsc::channel();
+        let (next_job, dispatch, outputs) = (&next_job, &dispatch, &outputs);
         for _ in 0..jobs.len().min(workers) {
-            scope.spawn(|| loop {
+            let style_done = style_done.clone();
+            scope.spawn(move || loop {
                 let slot = next_job.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 let Some(&index) = dispatch.get(slot) else {
                     break;
@@ -138,8 +147,35 @@ pub(super) fn download_all(
                 let mut outputs = outputs.lock().expect("fetch results");
                 outputs[index] = Some((result, consumed));
                 bound_completed_downloads(&mut outputs, resource_bytes);
+                if !resource.script {
+                    // Nobody may be waiting.
+                    let _ = style_done.send(());
+                }
             });
         }
+        // A worker that died drops its sender, so this cannot wait forever.
+        drop(style_done);
+        let Some(styles_ready) = styles_ready else {
+            return;
+        };
+        let style_jobs = jobs.iter().filter(|job| !resources[job.0].script).count();
+        for _ in 0..style_jobs {
+            if styles_done.recv().is_err() {
+                return;
+            }
+        }
+        let styles = outputs
+            .lock()
+            .expect("fetch results")
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| !resources[jobs[*index].0].script)
+            .filter_map(|(index, output)| match output {
+                Some((Ok(body), _)) => Some((jobs[index].0, body.clone())),
+                _ => None,
+            })
+            .collect();
+        styles_ready(styles);
     });
     outputs.into_inner().expect("fetch results")
 }

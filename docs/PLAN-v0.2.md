@@ -198,7 +198,7 @@ Tối đa 2 luồng viết code cùng lúc, mỗi luồng một git worktree. Kh
 
 ### M1 – Nhanh và nói rõ lý do
 
-**[ ] 1.1 Hiện chữ trước, chạy script sau** (lợi ích lớn nhất)
+**[x] 1.1 Hiện chữ trước, chạy script sau** (lợi ích lớn nhất)
 - `src/network/subresources.rs`: tách `download_all` thành hai lượt, CSS trước, script chạy nền trong cùng `thread::scope`.
 - `src/network/render.rs`: khi CSS xong, render `javascript=false` trong một worker riêng. Nếu trang có ≥ 40 từ thì gọi `preview: &mut dyn FnMut(Page)`.
 - `src/browser/loader.rs`: thêm `Response.provisional: bool`. `updates.rs`: phản hồi tạm chỉ gọi `Tab::set_page`, giữ trạng thái "Loading", **không** ghi history và không kết thúc lượt tải.

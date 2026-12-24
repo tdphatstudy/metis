@@ -226,3 +226,121 @@ fn reader_view_and_its_row_return_with_back_and_reload() {
     assert!(t.accept(t.generation, Ok(long(false, "https://a.invalid/"))));
     assert_eq!(t.scroll, 40);
 }
+
+fn article(rows: usize, added_above: usize) -> Page {
+    let mut lines: Vec<String> = (0..added_above)
+        .map(|row| format!("Banner inserted by a script {row}"))
+        .collect();
+    lines.extend((0..rows).map(|row| format!("Paragraph number {row} of the article")));
+    Page {
+        url: "https://a.invalid/".into(),
+        lines,
+        ..Page::default()
+    }
+}
+
+fn loading_tab() -> Tab {
+    let mut tab = Tab::default();
+    tab.navigate("https://a.invalid/".into(), None, loader::Progress::new());
+    tab
+}
+
+#[test]
+fn the_finished_page_keeps_the_text_that_was_being_read() {
+    let mut tab = loading_tab();
+    tab.show_preview(article(100, 0));
+    assert!(tab.provisional && tab.loading.is_some());
+    tab.scroll = 40;
+    tab.preview_read = true;
+    assert!(tab.accept(tab.generation, Ok(article(100, 6))));
+    assert!(!tab.provisional && tab.loading.is_none());
+    assert_eq!(tab.scroll, 46);
+
+    // A reader who had not touched it sees the finished page as it opens by itself,
+    // even if the shorter preview had moved the scroll.
+    let mut tab = loading_tab();
+    tab.show_preview(article(100, 0));
+    tab.scroll = 11;
+    tab.accept(tab.generation, Ok(article(100, 6)));
+    assert_eq!(tab.scroll, 0);
+
+    // Text that is gone leaves the row; a shorter page ends the scroll inside it.
+    let mut tab = loading_tab();
+    tab.show_preview(article(100, 0));
+    tab.scroll = 90;
+    tab.preview_read = true;
+    tab.accept(tab.generation, Ok(message("Something else entirely")));
+    assert_eq!(tab.scroll, 0);
+
+    // A second preview of the same load does not pull the reader back to the top.
+    let mut tab = loading_tab();
+    tab.show_preview(article(100, 0));
+    tab.scroll = 30;
+    tab.show_preview(article(100, 0));
+    assert_eq!(tab.scroll, 30);
+}
+
+#[test]
+fn a_preview_that_is_left_or_never_finished_stays_what_it_is() {
+    // Leaving it records the visit, and a download returns to it, still inert.
+    let mut tab = loading_tab();
+    tab.show_preview(article(10, 0));
+    tab.navigate(
+        "https://a.invalid/file".into(),
+        None,
+        loader::Progress::new(),
+    );
+    assert!(!tab.provisional);
+    assert_eq!(tab.unrecorded.take().unwrap().0, "https://a.invalid/");
+    tab.loading = None;
+    tab.rollback_navigation();
+    assert!(tab.provisional && tab.url == "https://a.invalid/");
+
+    let mut tab = loading_tab();
+    tab.show_preview(article(10, 0));
+    tab.keep_preview();
+    assert!(tab.provisional && tab.loading.is_none() && tab.unrecorded.is_some());
+    assert!(tab.page.text().contains("Paragraph number 3"));
+    // Nothing that arrives late for it is shown as a preview again.
+    tab.show_preview(message("late"));
+    assert!(tab.page.text().contains("Paragraph number 3"));
+}
+
+#[test]
+fn a_preview_follows_only_ordinary_addresses() {
+    let link = |target: &str| crate::engine::Link {
+        target: target.into(),
+        line: 0,
+        form: None,
+        node_id: None,
+        click_only: false,
+        download: None,
+        video: None,
+    };
+    let mut page = article(10, 0);
+    page.links = vec![
+        link("/next"),
+        link("https://other.invalid/#part"),
+        link("#part"),
+        link("javascript:void(0)"),
+        crate::engine::Link {
+            form: Some(0),
+            ..link("/search")
+        },
+        crate::engine::Link {
+            click_only: true,
+            ..link("/menu")
+        },
+        crate::engine::Link {
+            download: Some("a.zip".into()),
+            ..link("/a.zip")
+        },
+    ];
+    let mut tab = loading_tab();
+    tab.show_preview(page);
+    let follows: Vec<bool> = (0..8).map(|index| tab.plain_link(index)).collect();
+    assert_eq!(
+        follows,
+        [true, true, false, false, false, false, false, false]
+    );
+}

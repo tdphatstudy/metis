@@ -25,6 +25,7 @@ impl Broker {
         width: usize,
         height: usize,
         javascript: bool,
+        mut early: Option<Early<'_>>,
     ) -> Result<Outcome> {
         let reader = std::mem::take(&mut self.reader_next);
         let text = match document {
@@ -128,26 +129,30 @@ impl Broker {
             None => crate::render_request(&request)?,
         };
         crate::trace::line(|| format!("discovered {} resources", page.resources.len()));
+        // A page whose scripts will run can be read before they have. That render uses a
+        // renderer of its own, which must be gone before the script worker starts.
+        let preview = early.is_some()
+            // The reader view is built by the finished load; a full page first would jump.
+            && !reader
+            && paired.is_none()
+            && javascript
+            && is_html
+            && challenge.is_none()
+            && crate::worker::may_run_script(&request.html);
         // Standard mode only: start the script worker now and let it compile its libraries
         // while the subresources download. The discovery worker has already exited, so at
         // most one renderer is alive. Expanded mode keeps its memory peak as it was. Any
         // failure here only means the worker is started later, as before. The process is
         // started on this thread: the sandbox ends it when the thread that started it exits,
         // so only the compiling, which waits for the worker, runs on another thread.
-        let prewarm = (paired.is_none()
+        let may_prewarm = paired.is_none()
             && javascript
             && is_html
             && limits.mode == crate::limits::ResourceMode::Standard
-            && crate::worker::may_run_script(&request.html))
-        .then(|| crate::worker::Worker::spawn(&limits).ok())
-        .flatten()
-        .map(|mut worker| {
-            let limits = limits.clone();
-            std::thread::spawn(move || -> Result<crate::worker::Worker> {
-                worker.prepare(&limits)?;
-                Ok(worker)
-            })
-        });
+            && crate::worker::may_run_script(&request.html);
+        let mut prewarm = (may_prewarm && !preview)
+            .then(|| start_prewarm(&limits))
+            .flatten();
         append_document_policies(&mut request.csp, &page.policies)?;
         let policy = crate::csp::Policy::new(final_url.as_str(), &request.csp);
         let resource_base = url::Url::parse(&page.base_url)?;
@@ -189,7 +194,31 @@ impl Broker {
             limit_mode: limits.mode,
         };
         // Stylesheets are small and block first paint; scripts start after them.
-        let outputs = subresources::download_all(&env, &resources, &plan.jobs);
+        let mut styles_ready = |styles: Vec<(usize, String)>| {
+            if let Some(early) = early.as_mut().filter(|early| !(early.abandoned)()) {
+                if let Some(mut shown) =
+                    render_preview(&request, &resources, styles, resource_bytes)
+                {
+                    if status.is_client_error() || status.is_server_error() {
+                        shown.warnings.push(format!("HTTP {}", status.as_u16()));
+                    }
+                    shown.url = final_url.to_string();
+                    if shown.validate().is_ok() {
+                        crate::trace::line(|| "preview shown; scripts follow".into());
+                        (early.show)(shown);
+                    }
+                }
+            }
+            if may_prewarm {
+                prewarm = start_prewarm(&limits);
+            }
+        };
+        let outputs = subresources::download_all(
+            &env,
+            &resources,
+            &plan.jobs,
+            preview.then_some(&mut styles_ready as &mut dyn FnMut(_)),
+        );
         total = subresources::charge(
             plan,
             &resources,
@@ -209,7 +238,12 @@ impl Broker {
             drop(paired);
             drop(prewarm.map(std::thread::JoinHandle::join));
             self.reader_next = reader;
-            return self.render_document(Document::Text(text), width, height, javascript);
+            return self.render_document(Document::Text(text), width, height, javascript, early);
+        }
+        // The reader followed a link on the preview: do not spend seconds on its scripts.
+        if paired.is_none() && early.as_ref().is_some_and(|early| (early.abandoned)()) {
+            drop(prewarm.map(std::thread::JoinHandle::join));
+            bail!("Load abandoned");
         }
         let mut worker = match paired.map(|(_, worker)| worker).or_else(|| {
             prewarm
@@ -349,6 +383,55 @@ impl Broker {
         page.validate()?;
         Ok(Outcome::Page(Box::new(page)))
     }
+}
+
+/// Words a page needs before it is worth showing ahead of its scripts.
+const PREVIEW_WORDS: usize = 40;
+
+/// Longest a preview may take. The finished page is laid out all over again, so a slow
+/// preview would delay it by about as much as it brings the first text forward.
+const PREVIEW_DEADLINE_MS: u64 = 700;
+
+/// Start a renderer and have it compile its built-in libraries on another thread.
+fn start_prewarm(
+    limits: &crate::limits::Limits,
+) -> Option<std::thread::JoinHandle<Result<crate::worker::Worker>>> {
+    let mut worker = crate::worker::Worker::spawn(limits).ok()?;
+    let limits = limits.clone();
+    Some(std::thread::spawn(move || {
+        worker.prepare(&limits)?;
+        Ok(worker)
+    }))
+}
+
+/// The document with its stylesheets and without scripts, if there is enough to read.
+/// Best effort: any failure leaves the reader waiting for the finished page, as before.
+fn render_preview(
+    request: &RenderRequest,
+    resources: &[&crate::engine::Resource],
+    styles: Vec<(usize, String)>,
+    mut room: usize,
+) -> Option<Page> {
+    let mut preview = request.clone();
+    preview.javascript = false;
+    preview.limits.worker_timeout_ms = PREVIEW_DEADLINE_MS;
+    for (index, body) in styles {
+        if let Some(left) = room.checked_sub(body.len()) {
+            room = left;
+            preview
+                .resources
+                .insert(resources[index].target.clone(), body);
+        }
+    }
+    let page = crate::render_request(&preview).ok()?;
+    let words = page
+        .lines
+        .iter()
+        .flat_map(|line| line.split_whitespace())
+        .filter(|word| word.chars().any(char::is_alphabetic))
+        .take(PREVIEW_WORDS)
+        .count();
+    (words == PREVIEW_WORDS).then_some(page)
 }
 
 /// Script bytes from which a script failure says more about the budget than about the page.

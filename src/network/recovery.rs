@@ -118,7 +118,7 @@ impl Broker {
         let prior_posts = cached.script_posts.clone();
         let realm = cached.script_realm;
         let Outcome::Page(mut page) =
-            self.render_document(Document::Text(text), width, height, true)?
+            self.render_document(Document::Text(text), width, height, true, None)?
         else {
             bail!("Expected a document during link recovery")
         };

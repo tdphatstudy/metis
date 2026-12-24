@@ -51,6 +51,10 @@ pub(super) fn request_media(
     width: usize,
     height: usize,
 ) -> bool {
+    // A preview has no document in the broker to fetch media for.
+    if tab.provisional {
+        return false;
+    }
     let mut request = Request::operation(tab, task, None);
     request.url = url;
     request.width = width;

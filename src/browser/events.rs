@@ -106,7 +106,9 @@ impl<'a> App<'a> {
                 self.panels.diagnostic_scroll =
                     view::scrolled(self.panels.diagnostic_scroll, wheel, usize::MAX)
             }
-            Mode::Browse if t.loading.is_some() && inside => return Ok(Flow::Next),
+            Mode::Browse if t.loading.is_some() && !t.provisional && inside => {
+                return Ok(Flow::Next)
+            }
             Mode::Browse if t.loading.is_some() || (t.image.is_none() && t.video.is_none()) => {
                 match pointer.kind {
                     MouseEventKind::ScrollDown | MouseEventKind::ScrollUp if inside => {
@@ -303,6 +305,7 @@ impl<'a> App<'a> {
                 if !activate_tab(&self.net.tx, &new_tab, closed, &mut self.status) {
                     return Ok(Flow::Next);
                 }
+                self.tabs.list[0].abandon_load();
                 self.tabs.list[0] = new_tab;
                 self.tabs.next_id += 1;
                 self.mode = Mode::Address;
@@ -323,6 +326,7 @@ impl<'a> App<'a> {
                 ) {
                     return Ok(Flow::Next);
                 }
+                self.tabs.list[self.tabs.active].abandon_load();
                 self.tabs.list.remove(self.tabs.active);
                 self.tabs.active = self.tabs.active.min(self.tabs.list.len() - 1);
                 self.mode = Mode::Browse;

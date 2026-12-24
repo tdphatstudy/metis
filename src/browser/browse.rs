@@ -59,7 +59,7 @@ impl<'a> App<'a> {
         let typing_on = typed
             .zip(self.dropped_typing)
             .is_some_and(|(c, last)| last.continues(c, now));
-        if typing_on || t.loading.is_some() && !browser_key {
+        if typing_on || t.loading.is_some() && !t.provisional && !browser_key {
             if let Some(c) = typed {
                 self.dropped_typing = Some(Dropped::then(self.dropped_typing, c, now));
                 self.status = DROPPED_TYPING.into();

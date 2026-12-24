@@ -46,6 +46,13 @@ impl<'a> App<'a> {
                 .saturating_sub(1),
         );
         self.tabs.focused_id = self.tabs.list[self.tabs.active].id;
+        for tab in &mut self.tabs.list {
+            if let Some((url, title)) = tab.unrecorded.take() {
+                self.db.execute("INSERT INTO page_metadata VALUES(?1,?2) ON CONFLICT(url) DO UPDATE SET title=excluded.title", params![url, title])?;
+                self.db
+                    .execute("INSERT INTO history VALUES(?1,unixepoch())", params![url])?;
+            }
+        }
         self.save_session();
         // The downloads that were in the way may have finished meanwhile.
         if self.downloads.confirm_quit
@@ -95,6 +102,21 @@ impl<'a> App<'a> {
             }
             if let Some(delivery) = r.picture {
                 self.accept_picture(delivery);
+                continue;
+            }
+            if r.provisional {
+                // The load is still running: nothing is recorded and no request is over.
+                if let (Some(tab), Ok(reply)) = (
+                    self.tabs
+                        .list
+                        .iter_mut()
+                        .find(|tab| tab.id == r.id && tab.generation == r.generation),
+                    r.result,
+                ) {
+                    if let Some(page) = reply.page {
+                        tab.show_preview(page);
+                    }
+                }
                 continue;
             }
             // Request accounting spans navigation generations. A stale reply must
@@ -378,6 +400,16 @@ impl<'a> App<'a> {
                         }
                         t.page.has_timers = false;
                         t.dirty_fields.clear();
+                        if r.navigation && t.provisional {
+                            // An error page would replace text that is being read.
+                            t.keep_preview();
+                            if t.id == self.tabs.focused_id {
+                                self.status = format!(
+                                    "The page did not finish loading · r reloads · {error}"
+                                );
+                            }
+                            continue;
+                        }
                         if r.navigation {
                             t.accept(r.generation, Err(error.clone()));
                         }
@@ -400,6 +432,22 @@ impl<'a> App<'a> {
         &mut self,
         terminal: &mut Terminal<B>,
     ) -> Result<Flow> {
+        // A preview can be read and left, not acted on.
+        let shown = &self.tabs.list[self.tabs.active];
+        if shown.provisional
+            && self
+                .intent
+                .activation
+                .is_some_and(|index| !shown.plain_link(index))
+        {
+            self.intent.activation = None;
+            self.status = if shown.loading.is_some() {
+                "Page still loading"
+            } else {
+                "The page did not finish loading · r reloads"
+            }
+            .into();
+        }
         if let Some((index, tab)) = self.intent.direct_link.take() {
             let t = &self.tabs.list[self.tabs.active];
             match t.page.links.get(index) {

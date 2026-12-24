@@ -243,6 +243,7 @@ impl<'a> App<'a> {
         }
         let t = &mut self.tabs.list[self.tabs.active];
         if t.loading.is_some()
+            || t.provisional
             || t.failed
             || t.page.images.is_empty()
             || t.page.url.is_empty()
@@ -362,6 +363,10 @@ impl<'a> App<'a> {
         terminal: &mut Terminal<B>,
         index: usize,
     ) -> Result<()> {
+        if self.tabs.list[self.tabs.active].provisional {
+            self.status = "Page still loading".into();
+            return Ok(());
+        }
         let running = self.page_player() == Some(index);
         if let Some(video) = self.preview.video.as_mut().filter(|_| running) {
             video.toggle();
