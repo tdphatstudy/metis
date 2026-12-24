@@ -144,6 +144,11 @@ task 3.9 and the user's agreement.
   [layout-test-review.md](layout-test-review.md).
 - A page of about 5,000 nodes: 38 ms for a whole `dump_dom` process (line layout
   23 ms), fast profile. Under the 60 ms of task 2.8.
+- Resize in the release build (`tests/reflow_benchmark.py`'s method, captured
+  DOMs without their stylesheets, CPU ms, line layout then box layout): github
+  7.2 and 9.4, vnexpress 142 and 68, wikipedia 78 and 48. The benchmark had
+  compared step timings since they were added to `Page`; it now leaves them out.
+- `tests/memory.py`, release build: peak 51.6 MiB with either layout.
 - All 51 terminal tests CI runs pass with `METIS_LAYOUT=new` on this host.
 - 1,000 pages of random boxes at widths 1 to 200 all make a page the broker accepts.
 - Not done: the block cache of the line layout has no counterpart, so a change of

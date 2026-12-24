@@ -9,6 +9,11 @@ from benchmark import measure, spawn
 from startup import BINARY
 
 
+def drawn(page):
+    """What two renders of one document must agree on: everything but how long they took."""
+    return {key: value for key, value in page.items() if key != 'timing'}
+
+
 def benchmark(folder, binary):
     request = dict(version=1, html=(folder / 'page.html').read_text(), javascript=False,
                    resources={}, base_url=(folder / 'url.txt').read_text().strip(), csp=[])
@@ -23,6 +28,7 @@ def benchmark(folder, binary):
             try:
                 expected[width], _ = measure(worker, 1, render(width))
                 assert expected[width] and expected[width]['lines']
+                expected[width] = drawn(expected[width])
             finally:
                 worker.kill()
     samples = []
@@ -31,7 +37,7 @@ def benchmark(folder, binary):
             measure(worker, 1, render(120))
             for index, width in enumerate([80, 120] * 6, 2):
                 page, row = measure(worker, index, dict(command='resize', width=width))
-                assert page == expected[width], (folder.name, width, 'resize differs from fresh render')
+                assert drawn(page) == expected[width], (folder.name, width, 'resize differs from fresh render')
                 if index > 3:
                     samples.append(row)
         finally:
