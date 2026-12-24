@@ -140,11 +140,12 @@ fn run(
     while let Ok(mut r) = rx.recv() {
         match r.task {
             Task::Activate { closed } => {
+                // A closed foreground tab may share a worker with the one being restored.
+                broker.activate_tab(r.id);
                 if let Some(tab) = closed {
                     transfers.cancel(tab);
                     broker.close(tab);
                 }
-                broker.activate_tab(r.id);
                 active = r.id;
                 let Some(ready) = transfers.waiting.remove(&active) else {
                     continue;
@@ -284,7 +285,7 @@ fn run(
         }
         if results
             .send(Response {
-                challenge: broker.challenge().filter(|_| navigation),
+                challenge: broker.take_challenge().filter(|_| navigation),
                 document_error: broker.document_error(),
                 video_preview,
                 video,

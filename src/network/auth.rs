@@ -18,8 +18,11 @@ pub struct Login {
 pub struct Credentials(Mutex<BTreeMap<String, Login>>);
 
 /// A server's request for a name and password, for the reader to answer.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone)]
 pub struct Challenge {
+    /// Only the challenged URL can be retried. Never store a form in history or in the worker.
+    pub url: String,
+    pub post: Option<super::Submission>,
     /// The origin that asks and that would receive the answer.
     pub origin: String,
     /// The server's own words, untrusted and shortened.
@@ -70,6 +73,8 @@ impl Credentials {
             .and_then(|mut known| known.remove(&origin))
             .is_some();
         Some(Challenge {
+            url: response.url().to_string(),
+            post: None,
             origin,
             realm,
             refused,

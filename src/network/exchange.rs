@@ -92,6 +92,8 @@ pub struct Exchange {
 }
 
 pub struct Answer {
+    /// The actual method on the last hop, after any redirect rewrites.
+    pub method: Method,
     pub response: Response,
     pub redirected: bool,
     /// A redirect's own fragment, or the one the request started with.
@@ -210,6 +212,7 @@ impl Exchange {
                 }
                 _ => {
                     return Ok(Answer {
+                        method: self.method,
                         response,
                         redirected: hop > 0,
                         fragment,

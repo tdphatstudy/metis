@@ -397,7 +397,7 @@ impl<'a> App<'a> {
                     f.set_cursor_position((area.x + 8 + tail.width() as u16, area.y + 1));
                 }
             }
-            Mode::Form => self.editor.draw(f, area, &t.page.forms),
+            Mode::Form => t.editor.draw(f, area, &t.page.forms),
             Mode::Settings | Mode::SettingValue => self.draw_settings(f, area, paint),
             Mode::SignIn => self.draw_sign_in(f, area, paint),
             Mode::Palette => self.draw_palette(f, area),
@@ -583,6 +583,9 @@ impl<'a> App<'a> {
             }
             Mode::Rename => "Enter saves (empty restores the title) | Esc cancels",
             Mode::ImportBookmarks => "Enter imports the HTML file | Ctrl+U clear | Esc cancels",
+            Mode::SignIn if self.sign_in.as_ref().is_some_and(|form| form.confirming) => {
+                "Enter resends form | Esc cancels"
+            }
             Mode::SignIn => "Tab next field | Enter signs in | Esc cancels",
             Mode::Settings => "Up/Down selects | Enter edits | Esc returns",
             Mode::SettingValue => "Enter saves | Ctrl+U clear | Esc cancels",
@@ -605,7 +608,7 @@ impl<'a> App<'a> {
     ) {
         if self.mode == Mode::Control {
             control::Control::draw(
-                self.control.as_ref(),
+                self.tabs.list[self.tabs.active].control.as_ref(),
                 &self.tabs.list[self.tabs.active].page,
                 f,
                 area,

@@ -83,10 +83,10 @@ Keys typed while a page is still loading are dropped together: after the first i
 
 ### Signing in, bookmarks and search keywords
 
-- A site that asks for HTTP Basic authentication opens a name and password form. The answer is kept in memory for that site only.
+- A site that asks for HTTP Basic authentication opens a name and password form. The answer is kept in memory for that site only. If a POST form needs authentication, Metis asks before sending the form again. Press Enter to confirm or Esc to cancel.
 - `W` writes all bookmarks to `bookmarks.html` in the profile's download directory, in the format other browsers import. `I` adds the links of such a file; the sandboxed renderer reads it.
 - `c` copies the selected link's address. Alt+1 to Alt+8 go to a tab, Alt+9 to the last one. `Not secure` marks pages loaded over plain HTTP.
-- Settings can clear cookies with stored site data, or the browsing history.
+- Settings can clear cookies with stored site data, or the browsing history. At the history prompt, Enter also forgets earlier sessions and `h` keeps them. Both choices keep open tabs and bookmarks.
 - A search keyword sends the words after it to a search of its own: with the lines below, `w rust` searches Wikipedia.
 
 ```toml
@@ -150,7 +150,7 @@ The usual `http_proxy`, `https_proxy`, `all_proxy` and `no_proxy` variables are 
 
 ## Web platform and limits
 
-- QuickJS runs classic inline and same-origin scripts, and ES modules with import maps, with a bounded DOM, live click/input/change/submit events, Promise jobs and monotonic timers. An idle tab can keep its VM while a second tab is at Home. Rendering another document reuses the single worker slot. Evicted tabs retain source and UI state and recreate their VM on activation. Scripts from another origin (module entries, module preloads and classic scripts marked `crossorigin=anonymous`) load without cookies and only with an explicit CORS grant; see [the compatibility contract](docs/COMPATIBILITY.md).
+- QuickJS runs classic inline and same-origin scripts, and ES modules with import maps, with a bounded DOM, live click/input/change/submit events, Promise jobs and monotonic timers. An idle tab can keep its VM while a second tab is at Home. In Standard mode two small pages from the same origin can share one worker with separate VMs. Switching tabs also keeps unfinished field edits in memory. Evicted tabs retain source and UI state and recreate their VM on activation. Scripts from another origin (module entries, module preloads and classic scripts marked `crossorigin=anonymous`) load without cookies and only with an explicit CORS grant; see [the compatibility contract](docs/COMPATIBILITY.md).
 - The development runtime exposes Metis's HTTP identity and Linux platform through `navigator`. HTTP and `navigator.languages` share an `en-US` default; configurable language preferences remain future work. Classic scripts opt into strict mode with their own `"use strict"` directive.
 - Basic CSS cascade, spacing/sizing, code and aligned tables are supported. Unsupported layouts fall back to readable document flow. Resize reflows the page.
 - Development block borders support solid/dashed/dotted/double lines, per-side colors/widths and live CSS variables, with terminal-cell limits and ASCII fallback. Inline borders and full CSS box sizing remain incomplete.

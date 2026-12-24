@@ -152,6 +152,8 @@ pub struct Broker {
     cookies: Arc<crate::cookies::Jar>,
     db: Connection,
     active: Option<((u64, u64), crate::worker::Worker)>,
+    /// The other paused document inside the active worker, never a second process.
+    parked: Option<(u64, u64)>,
     cache: std::collections::BTreeMap<(u64, u64), Cached>,
     key: (u64, u64),
     limits: crate::limits::Limits,
@@ -210,6 +212,7 @@ impl Broker {
             cookies: Arc::new(crate::cookies::Jar::new(store)),
             db,
             active: None,
+            parked: None,
             cache: Default::default(),
             key: (0, 0),
             limits,
@@ -241,8 +244,8 @@ impl Broker {
         self.logins.clone()
     }
     /// The selected document is a server's request to sign in.
-    pub fn challenge(&self) -> Option<auth::Challenge> {
-        self.cache.get(&self.key)?.challenge.clone()
+    pub fn take_challenge(&mut self) -> Option<auth::Challenge> {
+        self.cache.get_mut(&self.key)?.challenge.take()
     }
     pub fn document_error(&self) -> Option<reqwest::StatusCode> {
         let status = self.cache.get(&self.key)?.status;
@@ -251,13 +254,27 @@ impl Broker {
     pub fn prefer_reader(&mut self, reader: bool) {
         self.reader_next = reader;
     }
-    /// Keep the one idle worker until another document needs the slot. Never
-    /// continue an in-flight script transfer in a background tab.
+    /// Switch clocks before dispatching another command. An unfinished transfer
+    /// prevents keeping its VM and must never deliver to the other tab.
     pub fn activate_tab(&mut self, tab: u64) {
         self.recovery = None;
         let Some((key, worker)) = &mut self.active else {
             return;
         };
+        if let Some(other) = self.parked.filter(|other| other.0 == tab) {
+            let keep_current = self.transfers.idle();
+            self.transfers.abandon();
+            if worker
+                .request(crate::protocol::Command::RestoreParked { keep_current })
+                .is_err()
+            {
+                self.suspend();
+            } else {
+                self.parked = keep_current.then_some(*key);
+                *key = other;
+            }
+            return;
+        }
         let suspended = key.0 != tab;
         if (suspended && !self.transfers.idle())
             || worker
@@ -271,6 +288,7 @@ impl Broker {
         self.recovery = None;
         self.transfers.abandon();
         self.active = None;
+        self.parked = None;
     }
     pub fn close(&mut self, id: u64) {
         self.chains.remove(&id);
@@ -279,6 +297,16 @@ impl Broker {
         self.site_data.close_tab(id);
         if self.active.as_ref().is_some_and(|(key, _)| key.0 == id) {
             self.suspend();
+        } else if self.parked.is_some_and(|key| key.0 == id) {
+            self.parked = None;
+            if let Some((_, worker)) = &mut self.active {
+                if worker
+                    .request(crate::protocol::Command::ForgetParked)
+                    .is_err()
+                {
+                    self.suspend();
+                }
+            }
         }
     }
     pub fn take_commits(&mut self) -> Vec<crate::protocol::NavigationCommit> {
@@ -347,9 +375,8 @@ impl Broker {
         let csp = cached.request.csp.clone();
         let resumed = self.active.as_ref().is_none_or(|(key, _)| *key != self.key);
         if resumed {
-            self.transfers.abandon();
-            self.active = None;
             let mut request = cached.request.clone();
+            self.suspend();
             request.storage = self.stored_data(&address, &csp);
             let mut worker = crate::worker::Worker::spawn(&request.limits)?;
             let started = worker.render_reply(&request)?;
@@ -371,8 +398,7 @@ impl Broker {
             .as_ref()
             .is_some_and(|(_, worker)| !worker.healthy())
         {
-            self.transfers.abandon();
-            self.active = None;
+            self.suspend();
         }
         let mut reply = result?;
         let unsaved = self.record_storage(&address, &csp, &std::mem::take(&mut reply.storage));

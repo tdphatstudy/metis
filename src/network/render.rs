@@ -1,6 +1,24 @@
 use super::*;
 
 impl Broker {
+    /// Only reuse an idle, suspended tab's process within the same origin. Carry the
+    /// identity with the worker until render succeeds, so an error drops both.
+    fn park_for(&mut self, request: &RenderRequest) -> Option<((u64, u64), crate::worker::Worker)> {
+        let (key, _) = self.active.as_ref()?;
+        let previous = self.cache.get(key)?;
+        if key.0 == self.key.0
+            || !self.transfers.idle()
+            || !previous.request.javascript
+            || !crate::worker::may_run_script(&previous.request.html)
+            || !crate::worker::can_pair(&previous.request, request)
+        {
+            return None;
+        }
+        let (key, mut worker) = self.active.take()?;
+        worker.request(crate::protocol::Command::Park).ok()?;
+        Some((key, worker))
+    }
+
     pub(super) fn render_document(
         &mut self,
         document: Document,
@@ -75,19 +93,22 @@ impl Broker {
             navigation_timing: None,
             storage: Default::default(),
         };
-        // MIME admission and the bounded document read above preserve the old
-        // realm for rejected targets, attachments and failed network reads.
-        // Once a replacement document is admitted, reap its worker before the
-        // discovery pass so the broker never owns two live renderer processes.
+        // Only a successful navigation may replace a live document. Discovery
+        // stays in the same sandbox when it holds a compatible paused tab.
+        let mut paired = self.park_for(&request);
         self.suspend();
-        let mut page = crate::render_request(&request)?;
+        let mut page = match &mut paired {
+            Some((_, worker)) => worker.discover(&request)?,
+            None => crate::render_request(&request)?,
+        };
         // Standard mode only: start the script worker now and let it compile its libraries
         // while the subresources download. The discovery worker has already exited, so at
         // most one renderer is alive. Expanded mode keeps its memory peak as it was. Any
         // failure here only means the worker is started later, as before. The process is
         // started on this thread: the sandbox ends it when the thread that started it exits,
         // so only the compiling, which waits for the worker, runs on another thread.
-        let prewarm = (javascript
+        let prewarm = (paired.is_none()
+            && javascript
             && is_html
             && limits.mode == crate::limits::ResourceMode::Standard
             && crate::worker::may_run_script(&request.html))
@@ -151,12 +172,14 @@ impl Broker {
             &mut warnings,
             total,
         );
-        let mut worker = match prewarm
-            .and_then(|thread| thread.join().ok())
-            .and_then(Result::ok)
-        {
-            Some(worker) if worker.healthy() => worker,
-            _ => crate::worker::Worker::spawn(&request.limits)?,
+        let mut parked = paired.as_ref().map(|(key, _)| *key);
+        let mut worker = match paired.map(|(_, worker)| worker).or_else(|| {
+            prewarm
+                .and_then(|thread| thread.join().ok())
+                .and_then(Result::ok)
+        }) {
+            Some(worker) => worker,
+            None => crate::worker::Worker::spawn(&request.limits)?,
         };
         {
             let mut budget = resource_bytes.saturating_sub(total);
@@ -207,12 +230,20 @@ impl Broker {
         if request.javascript {
             request.storage = self.stored_data(final_url.as_str(), &request.csp);
         }
+        // Imported CSS and script bodies, and policies found during discovery,
+        // can change eligibility. Recheck before sending storage or running scripts.
+        if parked.is_some_and(|key| !crate::worker::can_pair(&self.cache[&key].request, &request)) {
+            drop(worker);
+            parked = None;
+            worker = crate::worker::Worker::spawn(&request.limits)?;
+        }
         let mut reply = match worker.render_reply(&request) {
             Ok(reply) => reply,
             // A renderer that died on a script-heavy page still owes the reader the text.
             // One more attempt in a fresh sandbox, without scripts.
             Err(error) if worker.crashed() && request.javascript => {
                 drop(worker);
+                parked = None;
                 request.javascript = false;
                 worker = crate::worker::Worker::spawn(&request.limits)?;
                 let Ok(reply) = worker.render_reply(&request) else {
@@ -238,6 +269,7 @@ impl Broker {
             }
         }
         self.active = Some((self.key, worker));
+        self.parked = parked;
         self.documents += 1;
         self.cache.retain(|(id, _), _| *id != self.key.0);
         self.images.retain(|(id, _), _| *id != self.key.0);

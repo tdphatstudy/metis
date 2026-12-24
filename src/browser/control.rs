@@ -149,23 +149,19 @@ impl App<'_> {
         if self.mode != Mode::Control {
             return Ok(Flow::Proceed);
         }
+        let tab = &mut self.tabs.list[self.tabs.active];
         if k.key.code == KeyCode::Esc {
-            self.control = None;
+            tab.control = None;
             self.mode = Mode::Browse;
             return Ok(Flow::Next);
         }
-        let tab = &mut self.tabs.list[self.tabs.active];
-        if let Some(edit) = self.control.as_mut() {
+        if let Some(edit) = tab.control.as_mut() {
             if let Some(field) = tab.page.controls.iter().find(|field| edit.matches(field)) {
                 if k.key.code == KeyCode::Enter {
-                    if send_command(
-                        &self.net.tx,
-                        tab,
-                        edit.command(terminal.size()?.width as usize),
-                        None,
-                    ) {
+                    let command = edit.command(terminal.size()?.width as usize);
+                    if send_command(&self.net.tx, tab, command, None) {
                         self.mode = Mode::Browse;
-                        self.control = None;
+                        tab.control = None;
                     } else {
                         self.status = "Request queue full; try again".into();
                     }

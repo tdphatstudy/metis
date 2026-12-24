@@ -144,7 +144,7 @@ impl<'a> App<'a> {
                 if t.page.csp {
                     self.status = "Form blocked by page security policy".into();
                 } else {
-                    self.editor = crate::forms::Editor::new(0);
+                    t.editor = crate::forms::Editor::new(0);
                     self.mode = Mode::Form;
                 }
             }

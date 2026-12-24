@@ -47,6 +47,35 @@ impl Session {
         }
         open
     }
+    /// Clear both the persisted restore list and the in-memory F9 offers only
+    /// after all writes succeed. Do not re-save tabs still waiting for room.
+    pub(super) fn clear_history(
+        &mut self,
+        db: &Connection,
+        tabs: &[Tab],
+        active: usize,
+        include_previous: bool,
+    ) -> Result<()> {
+        let transaction = db.unchecked_transaction()?;
+        transaction.execute_batch(
+            "DELETE FROM history;
+             DELETE FROM page_metadata WHERE url NOT IN (SELECT url FROM bookmarks);",
+        )?;
+        let open = open_tabs(tabs, active);
+        if include_previous {
+            transaction.execute("DELETE FROM session_older", [])?;
+            write(&transaction, "session_tabs", &open)?;
+        }
+        transaction.commit()?;
+        if include_previous {
+            self.previous = Tabs::default();
+            self.older = Tabs::default();
+            self.saved = open;
+            self.asked = false;
+        }
+        Ok(())
+    }
+
     /// Store nothing for the open tabs; tabs still waiting for room stay stored.
     pub(super) fn forget(&mut self, db: &Connection) -> Result<()> {
         let waiting = self.with_waiting(Tabs::default());
@@ -260,6 +289,32 @@ mod tests {
             last.older.urls,
             ["https://a.invalid/", "https://b.invalid/"]
         );
+    }
+
+    #[test]
+    fn clearing_history_preserves_restore_offers_on_opt_out_or_write_failure() {
+        let db = Connection::open_in_memory().unwrap();
+        let mut session = Session::open(&db).unwrap();
+        let tabs = [tab("https://first.invalid/")];
+        session.store(&db, open_tabs(&tabs, 0)).unwrap();
+        let mut session = Session::open(&db).unwrap();
+        db.execute_batch("CREATE TABLE history(url TEXT);
+            CREATE TABLE page_metadata(url TEXT); CREATE TABLE bookmarks(url TEXT);
+            INSERT INTO history VALUES('visit');
+            CREATE TRIGGER fail BEFORE DELETE ON session_tabs BEGIN SELECT RAISE(ABORT,'refused'); END;").unwrap();
+        assert!(session.clear_history(&db, &[], 0, true).is_err());
+        assert_eq!(
+            db.query_row("SELECT COUNT(*) FROM history", [], |r| r.get::<_, i64>(0))
+                .unwrap(),
+            1
+        );
+        assert_eq!(session.previous.urls, ["https://first.invalid/"]);
+        session.clear_history(&db, &[], 0, false).unwrap();
+        assert_eq!(Session::open(&db).unwrap().previous, session.previous);
+        db.execute_batch("DROP TRIGGER fail;").unwrap();
+        session.clear_history(&db, &[], 0, true).unwrap();
+        assert!(session.offer().is_empty());
+        assert!(Session::open(&db).unwrap().offer().is_empty());
     }
 
     #[test]

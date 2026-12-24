@@ -70,3 +70,36 @@ with spawn() as worker:
         print(f'PASS: 650 ms suspension, callback interrupted after {used:.1f} ms CPU')
     finally:
         worker.kill()
+
+# A paused document has one slot. Only compatible same-origin documents may
+# share the worker. Discovery cannot run script or disturb the paused clock.
+with spawn() as worker:
+    try:
+        request = dict(version=1, html='<p>Original</p>', javascript=True, width=80,
+                       resources={}, base_url='https://fixture.invalid/a', csp=[])
+        send(worker, 1, dict(command='render', request=request))
+        assert not receive(worker)['error']
+        send(worker, 2, dict(command='park'))
+        assert receive(worker)['error'], 'running document parked'
+        send(worker, 3, dict(command='set_suspended', suspended=True))
+        assert not receive(worker)['error']
+        send(worker, 4, dict(command='park'))
+        assert not receive(worker)['error']
+        send(worker, 5, dict(command='discover', request=request))
+        assert receive(worker)['error'], 'scripted discovery'
+        for number, changes in enumerate([
+            dict(base_url='https://other.invalid/'), dict(base_url='http://fixture.invalid/a'),
+            dict(base_url='https://fixture.invalid:8443/'), dict(csp=['sandbox allow-scripts']),
+            dict(html='x' * 262145),
+        ], 6):
+            send(worker, number, dict(command='render', request={**request, **changes}))
+            assert receive(worker)['error'], changes.keys()
+        send(worker, 11, dict(command='restore_parked', keep_current=False))
+        assert not receive(worker)['error']
+        send(worker, 12, dict(command='resize', width=100))
+        assert 'Original' in ' '.join(receive(worker)['page']['lines'])
+        send(worker, 13, dict(command='restore_parked', keep_current=False))
+        assert receive(worker)['error'], 'restored twice'
+        print('PASS: paused slot, origin boundaries, budget and scriptless discovery')
+    finally:
+        worker.kill()

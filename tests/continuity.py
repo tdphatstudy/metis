@@ -1,0 +1,197 @@
+"""PTY regression tests for keeping a form, a running tab and the intended session data."""
+import pathlib
+import sqlite3
+import tempfile
+import threading
+import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+from startup import Session
+
+F9 = b'\x1b[20~'
+COUNTER = """<p id=state></p><button id=inc>Increment</button>
+<script>
+const name=location.pathname;
+const starts=Number(sessionStorage.getItem('boots') || 0)+1;
+sessionStorage.setItem('boots',starts);
+let n=0;
+function show(){document.getElementById('state').textContent=name+' started '+starts+' clicks '+n;}
+document.getElementById('inc').addEventListener('click',()=>{n++;show()});
+show();
+</script>"""
+
+
+class Handler(BaseHTTPRequestHandler):
+    def reply(self, text, status=200, **headers):
+        data = text.encode()
+        self.send_response(status)
+        self.send_header('Content-Type', 'text/html; charset=utf-8')
+        self.send_header('Content-Length', str(len(data)))
+        for name, value in headers.items():
+            self.send_header(name.replace('_', '-'), value)
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_GET(self):
+        self.server.gets.append(self.path)
+        if self.path == '/edit':
+            return self.reply('<p>Write here</p><input placeholder="Notes"><form><input name=mail></form>'
+                              '<script>document.title="Notes"</script>')
+        if self.path.startswith('/form/'):
+            action = self.path[len('/form'):]
+            return self.reply(f'<p>Draft form</p><form method=post action="{action}">'
+                              '<input name=title value=draft><button name=action value=save>Save</button></form>')
+        if self.path == '/login':
+            return self.protected()
+        self.reply(COUNTER)
+
+    def do_POST(self):
+        data = self.rfile.read(int(self.headers['Content-Length']))
+        self.server.posts.append((self.path, data, self.headers['Origin']))
+        if self.path in ('/303', '/307'):
+            return self.reply('', int(self.path[1:]), Location='/login')
+        self.protected()
+
+    def protected(self):
+        if self.headers.get('Authorization') != 'Basic dTpw':
+            return self.reply('Not authorized', 401, WWW_Authenticate='Basic realm="Editors"')
+        self.reply('Accepted ' + self.command)
+
+    def log_message(self, *_):
+        pass
+
+
+class Continuity(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory(prefix='metis-continuity-')
+        self.addCleanup(folder.cleanup)
+        self.data = folder.name
+        self.db = pathlib.Path(self.data, 'metis/work/browser.sqlite')
+        self.server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+        self.server.gets, self.server.posts = [], []
+        self.addCleanup(self.server.server_close)
+        self.addCleanup(self.server.shutdown)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.base = f'http://127.0.0.1:{self.server.server_port}'
+
+    def open(self, path=None):
+        args = ['--profile', 'work']
+        if path:
+            args.append(self.base + path)
+        browser = Session(self.data, extra_args=args)
+        self.addCleanup(browser.close)
+        return browser
+
+    def login(self, action):
+        s = self.open('/form/' + action)
+        s.wait_for('Draft form')
+        s.send(b'f\x1b[B\r')
+        s.wait_for('Sign in to')
+        s.send(b'u\rp\r')
+        return s
+
+    def test_post(self):
+        s = self.login('login')
+        s.wait_for('Resend form')
+        self.assertEqual(len(self.server.posts), 1)
+        s.send(b'\r')
+        s.wait_for('Accepted POST')
+        self.assertEqual(self.server.posts, [('/login', b'title=draft&action=save', self.base)] * 2)
+        self.assertNotIn('/login', self.server.gets)
+
+    def test_redirects_and_cancel(self):
+        s = self.login('307')
+        s.wait_for('Resend form')
+        s.send(b'\x1b')
+        s.wait_for('Not signed in')
+        s.send(b'r')
+        s.wait_for('Sign in to')
+        self.assertEqual([p[0] for p in self.server.posts], ['/307', '/login'])
+        s.send(b'u\rp\r')
+        s.wait_for('Accepted GET')
+
+    def test_see_other(self):
+        s = self.login('303')
+        s.wait_for('Accepted GET')
+        self.assertEqual(len(self.server.posts), 1)
+
+    def test_switch_and_close(self):
+        s = self.open('/a')
+        s.wait_for('/a started 1 clicks 0')
+        s.send(b'\r')
+        s.wait_for('/a started 1 clicks 1')
+        s.send(b'\x14')
+        s.wait_for('Welcome to Metis')
+        s.send((self.base + '/b\r').encode())
+        s.wait_for('/b started 1 clicks 0')
+        s.send(b'\r')
+        s.wait_for('/b started 1 clicks 1')
+        for key, path, count in [(b'\x1b1', 'a', 2), (b'\x1b2', 'b', 2), (b'\x17', 'a', 3)]:
+            s.send(key)
+            s.wait_loaded(self.base + '/' + path)
+            s.send(b'\r')
+            s.wait_for(f'/{path} started 1 clicks {count}')
+        self.assertEqual(self.server.gets, ['/a', '/b'])
+
+    def test_two_drafts(self):
+        s = self.open('/edit')
+        s.wait_for('Write here')
+        s.send(b'f\rform draft')
+        s.wait_for('form draft')
+        s.send(b'\x14')
+        s.wait_for('Welcome to Metis')
+        s.send((self.base + '/edit\r').encode())
+        s.wait_for('Write here')
+        self.assertNotIn('form draft', s.screen_text())
+        s.send(b'1\r')
+        s.wait_for('Enter applies')
+        s.send(b'control draft')
+        s.wait_for('control draft')
+        s.send(b'\x1b1')
+        # The PTY can split the frame between the form body and the footer.
+        s.wait_until(lambda: 'form draft' in s.screen_text() and 'control draft' not in s.screen_text(),
+                     label='form editor and footer restored')
+        s.send(b'\x1b2')
+        s.wait_for('control draft')
+        s.send(b'\x17')
+        s.wait_for('form draft')
+        s.send(b' continued')
+        s.wait_for('form draft continued')
+        s.send(b'\x1b')
+        s.wait_until(lambda: 'form draft' not in s.screen_text())
+
+    def test_forget_previous(self):
+        s = self.open('/old')
+        s.wait_for('/old started')
+        s.send(b'q')
+        self.assertEqual(s.wait_exit(), 0)
+        s = self.open('/current')
+        s.wait_for('/current started')
+        s.send(b'bs')
+        s.wait_for('Clear browsing history')
+        s.send(b'j' * 9 + b'\r')
+        s.wait_for('Clear the whole history?')
+        s.send(b'\r')
+        s.wait_for('History cleared')
+        with sqlite3.connect(self.db) as db:
+            self.assertEqual(db.execute('SELECT url FROM history').fetchall(), [])
+            self.assertEqual(db.execute('SELECT url FROM session_older').fetchall(), [])
+            for table in ('session_tabs', 'bookmarks'):
+                self.assertEqual(db.execute(f'SELECT url FROM {table}').fetchall(), [(self.base + '/current',)])
+        s.send(b'\x1b')
+        s.wait_for('/current started')
+        s.send(F9)
+        s.wait_for('No earlier tabs to restore')
+        s.send(b'q')
+        self.assertEqual(s.wait_exit(), 0)
+        s = self.open()
+        s.wait_for('F9 restores')
+        s.send(F9)
+        s.wait_for('/current started')
+        s.send(F9)
+        s.wait_for('No earlier tabs to restore')
+        self.assertEqual(self.server.gets.count('/old'), 1)
+
+
+if __name__ == '__main__':
+    unittest.main()

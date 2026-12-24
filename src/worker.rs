@@ -105,6 +105,11 @@ impl Worker {
     pub fn request(&mut self, payload: Command) -> Result<Reply> {
         self.send(payload)
     }
+    pub fn discover(&mut self, request: &RenderRequest) -> Result<Page> {
+        self.send(Command::<&RenderRequest>::Discover { request })?
+            .page
+            .context("Missing discovery page")
+    }
     pub fn render_reply(&mut self, request: &RenderRequest) -> Result<Reply> {
         self.send(Command::<&RenderRequest>::Render { request })
     }
@@ -124,7 +129,7 @@ impl Worker {
         &mut self,
         payload: Command<R, S>,
     ) -> Result<Reply> {
-        if let Command::Render { request } = &payload {
+        if let Command::Render { request } | Command::Discover { request } = &payload {
             request.borrow().validate_for_mode(self.mode)?;
         }
         let scanning = matches!(&payload, Command::ScanStylesheet { .. });
@@ -614,6 +619,36 @@ fn validate_worker_request(
     }
     Ok(())
 }
+/// Keep the sandbox's existing lifetime CPU and address-space limits. Large sites,
+/// opaque origins and reduced worker budgets always get a fresh process.
+fn can_park(request: &RenderRequest) -> bool {
+    request.limits.mode == crate::limits::ResourceMode::Standard
+        && request.limits.worker_memory_mb >= crate::limits::Limits::default().worker_memory_mb
+        && request.html.len()
+            + request
+                .resources
+                .values()
+                .chain(request.script_sources.values())
+                .chain(request.style_imports.bodies.values())
+                .map(String::len)
+                .sum::<usize>()
+            <= 256 * 1024
+        && crate::csp::Policy::new(&request.base_url, &request.csp).keeps_origin()
+}
+
+pub(crate) fn can_pair(first: &RenderRequest, second: &RenderRequest) -> bool {
+    if !can_park(first) || !can_park(second) {
+        return false;
+    }
+    let origin = |url: &str| {
+        url::Url::parse(url)
+            .ok()
+            .filter(|u| matches!(u.scheme(), "https" | "http"))
+            .map(|u| u.origin())
+    };
+    origin(&first.base_url).is_some_and(|first| Some(first) == origin(&second.base_url))
+}
+
 /// Pages cheaper than this are always re-sent promptly.
 const HEAVY_PAGE: Duration = Duration::from_millis(50);
 
@@ -622,6 +657,7 @@ pub fn run(memory_mb: usize, mode: crate::limits::ResourceMode) -> Result<()> {
     let mut input = BufReader::new(io::stdin().lock());
     let mut output = io::stdout().lock();
     let mut document: Option<Document> = None;
+    let mut parked: Option<Document> = None;
     while let Some(frame) = protocol::frame(&mut input, protocol::request_limit(mode))? {
         let envelope: Envelope = serde_json::from_slice(&frame)?;
         // The envelope owns its decoded strings. Release the potentially
@@ -631,7 +667,13 @@ pub fn run(memory_mb: usize, mode: crate::limits::ResourceMode) -> Result<()> {
         let mut import_targets = Vec::new();
         let mut script_http = Vec::new();
         let operation = operation_label(&envelope.payload);
-        let clock_update = matches!(envelope.payload, Command::SetSuspended { .. });
+        let clock_update = matches!(
+            envelope.payload,
+            Command::SetSuspended { .. }
+                | Command::Park
+                | Command::RestoreParked { .. }
+                | Command::ForgetParked
+        );
         let result = (|| -> Result<(Option<Page>, bool)> {
             if !clock_update && document.as_ref().is_some_and(|doc| doc.paused_at.is_some()) {
                 bail!("Document is suspended");
@@ -644,8 +686,47 @@ pub fn run(memory_mb: usize, mode: crate::limits::ResourceMode) -> Result<()> {
                         .set_suspended(suspended, Instant::now());
                     Ok((None, false))
                 }
+                Command::Park => {
+                    let doc = document.as_ref().context("No active document")?;
+                    if doc.paused_at.is_none() || !can_park(&doc.request) {
+                        bail!("Document cannot be parked");
+                    }
+                    parked = document.take();
+                    Ok((None, false))
+                }
+                Command::RestoreParked { keep_current } => {
+                    let mut restored = parked.take().context("No parked document")?;
+                    let now = Instant::now();
+                    if keep_current {
+                        parked = document.take();
+                        if let Some(doc) = &mut parked {
+                            doc.set_suspended(true, now);
+                        }
+                    }
+                    restored.set_suspended(false, now);
+                    document = Some(restored);
+                    Ok((None, false))
+                }
+                Command::ForgetParked => {
+                    parked = None;
+                    Ok((None, false))
+                }
+                Command::Discover { request } => {
+                    validate_worker_request(&request, mode, memory_mb)?;
+                    let other = parked.as_ref().context("No parked document")?;
+                    if document.is_some()
+                        || request.javascript
+                        || !request.storage.is_empty()
+                        || !can_pair(&other.request, &request)
+                    {
+                        bail!("Invalid document discovery");
+                    }
+                    let width = request.width;
+                    Ok((Document::new(*request)?.page(width, false)?, false))
+                }
                 Command::Prepare { limits } => {
                     if document.is_some()
+                        || parked.is_some()
                         || limits.mode != mode
                         || limits.worker_memory_mb > memory_mb
                     {
@@ -691,8 +772,13 @@ pub fn run(memory_mb: usize, mode: crate::limits::ResourceMode) -> Result<()> {
                 Command::Render { request } => {
                     validate_worker_request(&request, mode, memory_mb)?;
                     let width = request.width;
-                    // A validated navigation replaces the old document. Do
-                    // not retain two script heaps during the bootstrap.
+                    if parked
+                        .as_ref()
+                        .is_some_and(|other| !can_pair(&other.request, &request))
+                    {
+                        bail!("Incompatible parked document");
+                    }
+                    // Only the explicitly paused slot may survive a navigation.
                     drop(document.take());
                     document = Some(Document::new(*request)?);
                     Ok((
@@ -902,7 +988,11 @@ fn operation_label(command: &Command) -> &'static str {
         Command::Prepare { .. } => "preparation",
         Command::ScanStylesheet { .. } => "stylesheet discovery",
         Command::CompleteScriptHttp { .. } => "script resource",
-        Command::SetSuspended { .. } => "document clock",
+        Command::SetSuspended { .. }
+        | Command::Park
+        | Command::RestoreParked { .. }
+        | Command::ForgetParked => "document clock",
+        Command::Discover { .. } => "document discovery",
         Command::CommitLocation { .. } => "location commit",
         Command::Image { .. } => "image",
         Command::Render { .. } => "render",

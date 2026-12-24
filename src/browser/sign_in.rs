@@ -12,15 +12,19 @@ const FIELD_BYTES: usize = 1024;
 
 pub(super) struct SignIn {
     tab: u64,
+    generation: u64,
+    pub(super) confirming: bool,
     challenge: Challenge,
     login: Login,
     on_password: bool,
 }
 
 impl SignIn {
-    pub(super) fn new(tab: u64, challenge: Challenge) -> Self {
+    pub(super) fn new(tab: &Tab, challenge: Challenge) -> Self {
         Self {
-            tab,
+            tab: tab.id,
+            generation: tab.generation,
+            confirming: false,
             challenge,
             login: Login {
                 user: String::new(),
@@ -37,7 +41,9 @@ impl SignIn {
         }
     }
     pub(super) fn paste(&mut self, text: &str) {
-        crate::input::append(self.field(), text, FIELD_BYTES);
+        if !self.confirming {
+            crate::input::append(self.field(), text, FIELD_BYTES);
+        }
     }
     /// A login over plain HTTP can be read on the way, except on this machine.
     fn exposed(&self) -> bool {
@@ -60,6 +66,7 @@ impl App<'_> {
                 self.mode = Mode::Browse;
                 self.status = "Not signed in · r asks again".into();
             }
+            _ if form.confirming && k.key.code != KeyCode::Enter => {}
             KeyCode::Tab | KeyCode::BackTab | KeyCode::Up | KeyCode::Down => {
                 form.on_password = !form.on_password
             }
@@ -75,13 +82,25 @@ impl App<'_> {
                     self.status = "A user name cannot contain a colon".into();
                     return Ok(Flow::Next);
                 }
+                if form.challenge.post.is_some() && !form.confirming {
+                    form.confirming = true;
+                    self.status.clear();
+                    return Ok(Flow::Next);
+                }
                 let tab = &self.tabs.list[self.tabs.active];
-                if tab.id == form.tab {
+                if tab.id == form.tab
+                    && tab.generation == form.generation
+                    && tab.url == form.challenge.url
+                    && tab.loading.is_none()
+                {
                     self.net
                         .logins
                         .set(&form.challenge.origin, form.login.clone());
-                    self.intent.pending =
-                        Some(PendingNavigation::history(tab.url.clone(), tab.position));
+                    let mut retry = PendingNavigation::history(tab.url.clone(), tab.position);
+                    retry.submission = form.challenge.post.take();
+                    self.intent.pending = Some(retry);
+                } else {
+                    self.status = tr("Page changed. Sign-in cancelled.").into();
                 }
                 self.sign_in = None;
                 self.mode = Mode::Browse;
@@ -97,6 +116,18 @@ impl App<'_> {
         };
         f.render_widget(Clear, area);
         let warning = theme::tone(paint.depth, theme::Tone::Warning);
+        if form.confirming {
+            let lines = vec![
+                Line::styled(tr("Resend form after sign-in?"), theme::strong()),
+                Line::raw(clean(&form.challenge.url)),
+                Line::styled(tr("This may repeat an action."), warning),
+            ];
+            f.render_widget(
+                Paragraph::new(lines).wrap(ratatui::widgets::Wrap { trim: false }),
+                area,
+            );
+            return;
+        }
         let mut lines = vec![
             Line::styled(
                 format!("{} {}", tr("Sign in to"), clean(&form.challenge.origin)),

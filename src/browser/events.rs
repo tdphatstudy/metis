@@ -36,7 +36,7 @@ impl<'a> App<'a> {
                 crate::input::append(&mut self.field.text, text, 8192);
             }
         } else if self.mode == Mode::Control {
-            if let Some(control) = &mut self.control {
+            if let Some(control) = &mut self.tabs.list[self.tabs.active].control {
                 control.paste(text);
             }
         } else if self.mode == Mode::SignIn {
@@ -44,7 +44,7 @@ impl<'a> App<'a> {
                 form.paste(text);
             }
         } else if self.mode == Mode::Form {
-            self.editor.paste(text);
+            self.tabs.list[self.tabs.active].editor.paste(text);
         } else if self.mode == Mode::History {
             crate::input::append(&mut self.panels.history.filter, text, 512);
             self.panels.history.refilter(self.db)?;
@@ -68,7 +68,7 @@ impl<'a> App<'a> {
             MouseEventKind::ScrollUp => -3,
             _ => 0,
         };
-        // Like F6, a tab click works from every mode and ends whatever was being edited.
+        // Like F6, a tab click works from every mode.
         if pointer.kind == MouseEventKind::Down(MouseButton::Left) && pointer.row == 0 {
             let width = terminal.size()?.width as usize;
             let strip = view::tab_strip(

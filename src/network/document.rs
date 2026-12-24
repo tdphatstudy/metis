@@ -17,6 +17,7 @@ pub enum Load {
 
 pub struct Transfer {
     exchange: Exchange,
+    post: Option<Submission>,
     logins: Arc<super::auth::Credentials>,
     /// The session's budget; the address that finally answers may be given a larger one.
     limits: crate::limits::Limits,
@@ -150,6 +151,7 @@ impl Broker {
         });
         Ok(Transfer {
             exchange,
+            post: submission.filter(|form| form.method == "POST"),
             logins: self.logins.clone(),
             limits: self.limits.clone(),
             script_navigation,
@@ -174,13 +176,14 @@ impl Transfer {
             .and_then(|duration| u64::try_from(duration.as_millis()).ok());
         let elapsed_ms = || navigation_start.elapsed().as_millis().min(120_000) as u32;
         let exchange::Answer {
+            method,
             response,
             redirected,
             fragment,
         } = self.exchange.send()?;
         let response_start_ms = elapsed_ms();
         let status = response.status();
-        let challenge = self.logins.challenge(&response);
+        let mut challenge = self.logins.challenge(&response);
         if response
             .headers()
             .get("content-disposition")
@@ -195,6 +198,13 @@ impl Transfer {
         let mut final_url = response.url().clone();
         final_url.set_fragment(fragment.as_deref());
         http_url(&final_url)?;
+        if let Some(prompt) = &mut challenge {
+            prompt.url = final_url.to_string();
+            // A 303 (or 301/302 following a POST) has discarded the body already.
+            if method == reqwest::Method::POST {
+                prompt.post = self.post;
+            }
+        }
         let headers: Vec<String> = response
             .headers()
             .get_all("content-security-policy")

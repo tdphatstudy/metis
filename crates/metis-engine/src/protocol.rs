@@ -608,6 +608,17 @@ pub enum Command<R = Box<RenderRequest>, S = String> {
     SetSuspended {
         suspended: bool,
     },
+    /// Move the paused document into the worker's single spare slot.
+    Park,
+    /// Resume the spare document and optionally pause the current one in its place.
+    RestoreParked {
+        keep_current: bool,
+    },
+    ForgetParked,
+    /// Static discovery while the spare slot is occupied. No active document is installed.
+    Discover {
+        request: R,
+    },
     CommitLocation {
         kind: NavigationKind,
         parts: Box<LocationParts>,

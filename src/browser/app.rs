@@ -136,8 +136,6 @@ pub(super) struct App<'a> {
     pub(super) field: TextField,
     pub(super) status: String,
     pub(super) intent: Intent,
-    pub(super) control: Option<control::Control>,
-    pub(super) editor: crate::forms::Editor,
     pub(super) sign_in: Option<sign_in::SignIn>,
     pub(super) downloads: Downloads,
     pub(super) config: Config,
@@ -217,8 +215,6 @@ impl<'a> App<'a> {
                 pending,
                 ..Intent::default()
             },
-            control: None,
-            editor: Default::default(),
             sign_in: None,
             downloads: Downloads {
                 handle,
@@ -410,13 +406,28 @@ impl<'a> App<'a> {
         page_area: ratatui::layout::Rect,
         viewport: &Viewport,
     ) -> Result<Flow> {
-        match event {
+        let previous = self.tabs.list[self.tabs.active].id;
+        let editing = matches!(self.mode, Mode::Control | Mode::Form).then_some(self.mode);
+        let result = match event {
             Event::Resize(width, height) => self.on_resize(width, height),
             Event::Paste(text) => self.on_paste(&text),
             Event::Mouse(pointer) => self.on_mouse(terminal, pointer, page_area, viewport),
             Event::Key(key) => self.on_key(terminal, key, viewport),
             _ => Ok(Flow::Next),
+        };
+        if previous != self.tabs.list[self.tabs.active].id {
+            // An unfinished edit belongs to its original tab, including when the user
+            // switches by mouse or closes a different tab. Never persist draft text.
+            if let Some(tab) = self.tabs.list.iter_mut().find(|tab| tab.id == previous) {
+                tab.resume_edit = editing;
+            }
+            if self.mode == Mode::Browse {
+                if let Some(mode) = self.tabs.list[self.tabs.active].resume_edit.take() {
+                    self.mode = mode;
+                }
+            }
         }
+        result
     }
 
     fn on_key<B: Backend<Error = std::io::Error>>(

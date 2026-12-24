@@ -322,26 +322,25 @@ impl<'a> App<'a> {
     ) -> Result<Flow> {
         if self.mode == Mode::Form {
             let t = &mut self.tabs.list[self.tabs.active];
-            let previous_form = self.editor.form;
+            let previous_form = t.editor.form;
             let before: std::collections::BTreeMap<_, _> = t
                 .page
                 .forms
-                .get(self.editor.form)
+                .get(t.editor.form)
                 .map(|f| f.updates())
                 .unwrap_or_default()
                 .into_iter()
                 .map(|f| (f.target, f))
                 .collect();
-            let outcome = self.editor.key(k.key, &mut t.page.forms);
+            let outcome = t.editor.key(k.key, &mut t.page.forms);
             for update in t
                 .page
                 .forms
-                .get(self.editor.form)
+                .get(t.editor.form)
                 .map(|f| f.updates())
                 .unwrap_or_default()
             {
-                if previous_form == self.editor.form && before.get(&update.target) != Some(&update)
-                {
+                if previous_form == t.editor.form && before.get(&update.target) != Some(&update) {
                     t.dirty_fields.insert(update.target, update);
                 }
             }
@@ -349,7 +348,7 @@ impl<'a> App<'a> {
                 crate::forms::Outcome::Cancel => self.mode = Mode::Browse,
                 crate::forms::Outcome::Continue => {}
                 crate::forms::Outcome::Submit(button) => {
-                    if let Some(form) = t.page.forms.get(self.editor.form) {
+                    if let Some(form) = t.page.forms.get(t.editor.form) {
                         let button = form.button(button);
                         let action = form.action_for(button);
                         match resolve_form(&t.url, &t.page, action) {
@@ -381,8 +380,7 @@ impl<'a> App<'a> {
                                     ) {
                                         self.mode = Mode::Browse;
                                     } else {
-                                        self.editor.message =
-                                            "Request queue full; try again".into();
+                                        t.editor.message = "Request queue full; try again".into();
                                     }
                                 } else {
                                     t.deferred =
@@ -390,7 +388,7 @@ impl<'a> App<'a> {
                                     self.mode = Mode::Browse;
                                 }
                             }
-                            Err(_) => self.editor.message = "Invalid form action URL".into(),
+                            Err(_) => t.editor.message = "Invalid form action URL".into(),
                         }
                     }
                 }

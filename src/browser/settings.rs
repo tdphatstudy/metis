@@ -72,7 +72,9 @@ impl Row {
                 "Expanded loads larger sites and uses more memory. Reopen the profile."
             }
             Self::ClearSites => "Removes cookies, stored site data and sign-ins of this profile.",
-            Self::ClearHistory => "Removes visited pages. Bookmarks and open tabs stay.",
+            Self::ClearHistory => {
+                "Keeps bookmarks and open tabs. You can also keep earlier sessions."
+            }
             Self::Mouse => "Click and scroll. Hold Shift to select text while on.",
             Self::Language => "Language of menus and messages.",
         }
@@ -81,7 +83,9 @@ impl Row {
     fn question(self) -> Option<&'static str> {
         match self {
             Self::ClearSites => Some("Clear all cookies: sites will sign you out. Enter confirms"),
-            Self::ClearHistory => Some("Clear the whole history? Enter confirms"),
+            Self::ClearHistory => {
+                Some("Clear the whole history? Enter includes past sessions, h keeps them")
+            }
             _ => None,
         }
     }
@@ -171,6 +175,11 @@ impl App<'_> {
             KeyCode::Down | KeyCode::Char('j') => {
                 self.config.row = (self.config.row + 1).min(ROWS.len() - 1)
             }
+            KeyCode::Char('h')
+                if row == Row::ClearHistory && confirmed == Some(row) && !k.ctrl && !k.alt =>
+            {
+                self.status = self.clear_history(false);
+            }
             KeyCode::Enter if row.question().is_some() => {
                 if confirmed == Some(row) {
                     self.status = self.clear(row);
@@ -228,20 +237,24 @@ impl App<'_> {
         true
     }
 
+    fn clear_history(&mut self, include_previous: bool) -> String {
+        match self.session.clear_history(
+            self.db,
+            &self.tabs.list,
+            self.tabs.active,
+            include_previous,
+        ) {
+            Ok(()) => {
+                self.tabs.closed.clear();
+                "History cleared".into()
+            }
+            Err(error) => format!("History was not cleared: {error}"),
+        }
+    }
+
     fn clear(&mut self, row: Row) -> String {
         if row == Row::ClearHistory {
-            // Titles name visited pages too; those of bookmarks are still needed.
-            let cleared = self.db.execute_batch(
-                "BEGIN; DELETE FROM history; DELETE FROM page_metadata WHERE url NOT IN (SELECT url FROM bookmarks); COMMIT;",
-            );
-            if cleared.is_err() {
-                let _ = self.db.execute_batch("ROLLBACK");
-            }
-            self.tabs.closed.clear();
-            return match cleared {
-                Ok(()) => "History cleared".into(),
-                Err(error) => format!("History was not cleared: {error}"),
-            };
+            return self.clear_history(true);
         }
         self.net.logins.clear();
         let cleared = crate::network::site_data::clear(self.db)

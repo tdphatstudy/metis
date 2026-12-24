@@ -3,6 +3,9 @@ use super::*;
 
 impl<'a> App<'a> {
     pub(super) fn housekeeping(&mut self) -> Result<Flow> {
+        if self.mode != Mode::SignIn {
+            self.sign_in = None;
+        }
         self.panels.video_selected = self.panels.video_selected.min(
             self.tabs.list[self.tabs.active]
                 .page
@@ -87,22 +90,23 @@ impl<'a> App<'a> {
                 .iter_mut()
                 .find(|t| t.id == r.id && t.generation == r.generation)
             {
-                // The editor may also be underneath the Downloads or History overlay.
-                if t.id == self.tabs.focused_id {
+                // Background replies must validate a paused edit against its own page too.
+                if t.id == self.tabs.focused_id || t.resume_edit.is_some() {
                     if r.navigation
                         || r.result
                             .as_ref()
                             .is_ok_and(|reply| reply.commits.iter().any(|c| !c.same_document))
                     {
-                        self.editor.invalidate();
-                        self.control = None;
+                        t.editor.invalidate();
+                        t.resume_edit = None;
+                        t.control = None;
                     } else if let Ok(reply) = &r.result {
                         if let Some(page) = &reply.page {
-                            self.editor.refresh(&t.page.forms, &page.forms);
-                            if self.control.as_ref().is_some_and(|edit| {
+                            t.editor.refresh(&t.page.forms, &page.forms);
+                            if t.control.as_ref().is_some_and(|edit| {
                                 !page.controls.iter().any(|field| edit.matches(field))
                             }) {
-                                self.control = None;
+                                t.control = None;
                             }
                         }
                     }
@@ -259,7 +263,7 @@ impl<'a> App<'a> {
                                 }
                                 if let Some(challenge) = r.challenge {
                                     if t.id == self.tabs.focused_id && self.mode == Mode::Browse {
-                                        self.sign_in = Some(sign_in::SignIn::new(t.id, challenge));
+                                        self.sign_in = Some(sign_in::SignIn::new(t, challenge));
                                         self.mode = Mode::SignIn;
                                         self.status.clear();
                                     }
@@ -410,14 +414,14 @@ impl<'a> App<'a> {
                             self.status = "Request queue full; try again".into();
                         }
                     } else {
-                        self.control = Some(edit);
+                        t.control = Some(edit);
                         self.mode = Mode::Control;
                     }
                 } else if let Some(form) = link.form {
                     if t.page.csp {
                         self.status = "Form blocked by page security policy".into();
                     } else {
-                        self.editor = crate::forms::Editor::new(form);
+                        t.editor = crate::forms::Editor::new(form);
                         self.mode = Mode::Form;
                     }
                 } else {
