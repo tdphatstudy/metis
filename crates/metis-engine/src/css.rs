@@ -444,9 +444,19 @@ fn static_selector(selector: &str) -> String {
     if !text.contains(':') {
         return text;
     }
+    // Negated first: the parser does not take a negation inside a negation.
+    for (state, attribute) in [
+        (":not(:enabled)", "[disabled]"),
+        (":not(:optional)", "[required]"),
+    ] {
+        text = text.replace(state, attribute);
+    }
     for (state, attribute) in [
         ("checked", "[checked]"),
         ("disabled", "[disabled]"),
+        ("enabled", ":not([disabled])"),
+        ("required", "[required]"),
+        ("optional", ":not([required])"),
         ("any-link", "[href]"),
         ("link", "[href]"),
         ("popover-open", "[data-metis-popover]"),

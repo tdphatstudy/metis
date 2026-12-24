@@ -504,3 +504,28 @@ fn hidden_copies_that_keep_a_strip_scrolling_are_shown_once() {
     );
     assert!(page.join(" ").contains("Shown though"), "{page:?}");
 }
+
+#[test]
+fn states_a_snapshot_shows_by_attributes_are_matched() {
+    let page = rows(
+        "<style>.a:enabled.b{display:none}.c:not(:enabled){display:none}\
+         .d:optional{display:none}.e:required{display:none}</style>\
+         <button class='a b'>gone1</button><button class='a b' disabled>kept1</button>\
+         <button class=c disabled>gone2</button><button class=c>kept2</button>\
+         <input class=d placeholder=gone3><input class=d required placeholder=kept3>\
+         <input class=e required placeholder=gone4>",
+        80,
+    )
+    .join(" ");
+    for (word, shown) in [
+        ("kept1", true),
+        ("kept2", true),
+        ("kept3", true),
+        ("gone1", false),
+        ("gone2", false),
+        ("gone3", false),
+        ("gone4", false),
+    ] {
+        assert_eq!(page.contains(word), shown, "{word}: {page}");
+    }
+}
