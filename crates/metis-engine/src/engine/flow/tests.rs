@@ -235,3 +235,16 @@ fn words_of_neighbouring_boxes_do_not_run_together() {
     );
     assert_eq!(page, ["1 2 3"]);
 }
+
+#[test]
+fn a_row_pushed_past_the_left_edge_wraps() {
+    let page = rows(
+        "<style>body,ul{margin:0;padding:0}ul{display:flex;justify-content:flex-end;list-style:none}\
+         li{flex:none}</style><ul><li>Alpha section</li><li>Beta section</li><li>Gamma section</li></ul>",
+        30,
+    );
+    let text = page.join("\n");
+    for name in ["Alpha section", "Beta section", "Gamma section"] {
+        assert!(text.contains(name), "{page:?}");
+    }
+}

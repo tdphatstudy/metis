@@ -30,7 +30,9 @@ pub(super) fn make_readable(tree: &mut Tree) -> bool {
             let child = &tree.nodes[child];
             let size = child.layout.size.width;
             let squeezed = child.decor.chars > PROSE && size < SQUEEZED;
-            let outside = child.decor.chars > 0 && child.layout.location.x + size > width + 1.0;
+            // Content pushed past either edge cannot be scrolled to.
+            let outside = child.decor.chars > 0
+                && (child.layout.location.x + size > width + 1.0 || child.layout.location.x < -0.5);
             squeezed || outside
         });
         // A table keeps its columns: rows that came apart could not be read at all.
