@@ -21,8 +21,11 @@ const CHALLENGES: [&str; 6] = [
 /// A check meant to let only a regular browser through. It is reported, never bypassed.
 /// `mitigated` is a response header by which the service says it answered in the site's place.
 pub(crate) fn challenged(status: u16, mitigated: bool, html: &str) -> Option<String> {
-    let marked =
-        matches!(status, 403 | 429 | 503) && CHALLENGES.iter().any(|mark| html.contains(mark));
+    let marked = matches!(status, 403 | 429 | 503)
+        && CHALLENGES.iter().any(|mark| html.contains(mark))
+        // AWS WAF answers "accepted" or "not allowed" while its script looks at the client.
+        || matches!(status, 202 | 405)
+            && ["awsWaf", ".awswaf.com/"].iter().any(|mark| html.contains(mark));
     (mitigated || marked).then(|| {
         format!(
             "{WHY}the site asks for a check that only a regular browser passes (HTTP {status}). \
@@ -127,6 +130,19 @@ mod tests {
                 "<form><div class=g-recaptcha></div></form>",
                 false,
             ),
+            (
+                202,
+                false,
+                "<script>window.awsWafCookieDomainList = []</script>",
+                true,
+            ),
+            (
+                405,
+                false,
+                "<script src=https://x.token.awswaf.com/c.js></script>",
+                true,
+            ),
+            (202, false, "<p>Accepted for processing</p>", false),
         ] {
             let found = challenged(status, mitigated, html);
             assert_eq!(found.is_some(), expected, "{status} {mitigated} {html}");
