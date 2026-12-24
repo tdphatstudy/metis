@@ -255,29 +255,11 @@ impl Layout {
         el: &'a scraper::node::Element,
         style: &crate::css::Style,
     ) -> std::borrow::Cow<'a, str> {
-        let label = image_label(el, style);
-        let repeats_link = el.attr("alt").is_some()
-            && self
-                .link_index
-                .texts
-                .contains(&label.split_whitespace().collect::<Vec<_>>().join(" "));
-        if repeats_link {
+        let label = picture_text(el, style, &self.link_index);
+        if self.squeezed(&label) {
             return "▪".into();
         }
-        if self.squeezed(label) {
-            return "▪".into();
-        }
-        // A long description (photo captions, accessibility prose) would fill the screen; the
-        // image preview shows it whole.
-        const LABEL_LIMIT: usize = 80;
-        if label.chars().count() > LABEL_LIMIT {
-            let end = label
-                .char_indices()
-                .nth(LABEL_LIMIT - 1)
-                .map_or(label.len(), |(i, _)| i);
-            return format!("{}…", label[..end].trim_end()).into();
-        }
-        label.into()
+        label
     }
     /// Kept out of `walk` so deep documents do not pay for it in stack per level.
     #[inline(never)]
@@ -339,4 +321,32 @@ impl Layout {
         }
         longest
     }
+}
+
+/// The text that stands for a picture: nothing new when a link beside it says the same, and
+/// only the start of a description long enough to fill the screen.
+pub(super) fn picture_text<'a>(
+    el: &'a scraper::node::Element,
+    style: &crate::css::Style,
+    links: &super::links::Index,
+) -> std::borrow::Cow<'a, str> {
+    let label = image_label(el, style);
+    let repeats_link = el.attr("alt").is_some()
+        && links
+            .texts
+            .contains(&label.split_whitespace().collect::<Vec<_>>().join(" "));
+    if repeats_link {
+        return "▪".into();
+    }
+    // A long description (photo captions, accessibility prose) would fill the screen; the
+    // image preview shows it whole.
+    const LABEL_LIMIT: usize = 80;
+    if label.chars().count() > LABEL_LIMIT {
+        let end = label
+            .char_indices()
+            .nth(LABEL_LIMIT - 1)
+            .map_or(label.len(), |(i, _)| i);
+        return format!("{}…", label[..end].trim_end()).into();
+    }
+    label.into()
 }

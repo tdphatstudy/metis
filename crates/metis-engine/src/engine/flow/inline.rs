@@ -405,7 +405,16 @@ pub(super) fn break_lines(
                     let anchors = &mut breaker.word.anchors;
                     anchors.extend(picture.image.map(Anchor::Image));
                     anchors.extend(picture.videos.clone().map(Anchor::Video));
-                    breaker.normal(&picture.label, picture.style, false);
+                    // An icon's column is too narrow for its description, which would run
+                    // down the screen a few letters at a time.
+                    let squeezed = width <= 8
+                        && picture.label.chars().count() > width * 2
+                        && picture
+                            .label
+                            .split_whitespace()
+                            .any(|word| UnicodeWidthStr::width(word) > width);
+                    let label = if squeezed { "▪" } else { &picture.label };
+                    breaker.normal(label, picture.style, false);
                 }
             },
             Item::Anchor(anchor) => breaker.word.anchors.push(*anchor),

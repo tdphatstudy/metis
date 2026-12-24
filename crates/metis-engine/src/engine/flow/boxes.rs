@@ -4,10 +4,11 @@ use super::super::fixed::{dialog, holds_dialog};
 use super::super::fragment::{picture_source, unmeasured};
 use super::super::generated::{generated_content, item_number};
 use super::super::links::{self, is_icon_twin, repeats_link};
+use super::super::sizing::picture_text;
 use super::super::{
-    action_label_for, image_label, is_block_tag, menu_toggle_name, painted_label, safe_text,
-    scopes, select_text, skips_layout, toggle_named_by, Image, Link, Page, Pictures, TextStyle,
-    Video, MAX_NODES, WORD_FLOOR,
+    action_label_for, is_block_tag, menu_toggle_name, painted_label, safe_text, scopes,
+    select_text, skips_layout, toggle_named_by, Image, Link, Page, Pictures, TextStyle, Video,
+    MAX_NODES, WORD_FLOOR,
 };
 use super::inline::{Anchor, Inline, Item, Picture};
 use super::style;
@@ -1002,7 +1003,7 @@ impl<'a> Builder<'a> {
 
     fn image(&mut self, element: ElementRef<'_>, css: &Style, flow: &mut Flow) {
         let el = element.value();
-        let label = image_label(el, css).to_owned();
+        let label = picture_text(el, css, self.source.links).into_owned();
         let style = self.paint(css);
         let source =
             picture_source(element).filter(|_| !css.invisible && self.page.images.len() < 128);
