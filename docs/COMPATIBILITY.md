@@ -135,6 +135,10 @@ A document may have eight script requests (fetch, XMLHttpRequest, dynamic script
 
 `white-space: pre-wrap` and `break-spaces` keep spaces and line breaks and wrap long lines; `pre` never wraps.
 
+Rules nested inside other rules apply (`&`, descendant and combinator forms, and `@media` inside a rule). `:enabled`, `:required` and `:optional` match by the element's attributes; a rule whose selector is not understood is dropped whole.
+
+The box layout (`METIS_LAYOUT=new`, not yet the default) also keeps `white-space: nowrap` text on its line where it fits, and wraps it where it does not. `text-overflow: ellipsis` is not supported.
+
 A same-origin HTTP(S) Fetch or XMLHttpRequest response can be up to 1 MiB in Standard and 4 MiB in Expanded. The cross-origin limit is 1 MiB in both modes. Fetch, XMLHttpRequest and media probes share 16 MiB per document.
 
 Fetch and XMLHttpRequest accept POST bodies as text, `URLSearchParams`, `ArrayBuffer` or an ArrayBuffer view. The broker allows at most 65,536 body bytes. The text path also limits the input to 32,768 UTF-16 units. A page supplying a binary body may explicitly declare gzip encoding. Metis passes those bytes through unchanged. File uploads and multipart bodies remain unsupported.

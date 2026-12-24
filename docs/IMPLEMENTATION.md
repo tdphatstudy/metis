@@ -137,8 +137,8 @@ The second layout builds a tree of boxes and places them with Taffy before anyth
 is drawn. It is behind `METIS_LAYOUT=new`; the line layout stays the default until
 task 3.9 and the user's agreement.
 
-- Mean score of the same 45 captures: 87.3 (line layout 85.3). One page is more than
-  3 points under its baseline: svelte 81.9 against 88.0.
+- Mean score of the same 45 captures: 87.6 (line layout 85.5). No page is more than
+  3 points under its baseline.
 - `METIS_LAYOUT=new cargo test -p metis-engine --locked engine::`: 161 pass, 12 fail.
   Each of the twelve describes what the line layout does; see
   [layout-test-review.md](layout-test-review.md).
