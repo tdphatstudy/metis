@@ -249,7 +249,9 @@ fn leaving_the_document_forgets_the_route() {
     broker.select((broker.key.0, broker.key.1 + 1));
     assert!(broker.recovery.is_none());
     for leave in [
-        |broker: &mut Broker| broker.activate_tab(9),
+        |broker: &mut Broker| {
+            broker.resume_tab(9);
+        },
         |broker: &mut Broker| broker.suspend(),
     ] {
         let mut broker = clicked("http://127.0.0.1:1", &directory);

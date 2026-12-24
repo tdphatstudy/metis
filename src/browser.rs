@@ -219,6 +219,7 @@ impl Request {
     }
 }
 struct Response {
+    resumed: bool,
     challenge: Option<crate::network::auth::Challenge>,
     document_error: Option<reqwest::StatusCode>,
     video_preview: bool,

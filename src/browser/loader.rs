@@ -138,19 +138,24 @@ fn run(
     let mut transfers = Transfers::default();
     let mut active = 1;
     while let Ok(mut r) = rx.recv() {
+        let mut resumed = false;
         match r.task {
             Task::Activate { closed } => {
                 // A closed foreground tab may share a worker with the one being restored.
-                broker.activate_tab(r.id);
+                let wake = broker.resume_tab(r.id);
                 if let Some(tab) = closed {
                     transfers.cancel(tab);
                     broker.close(tab);
                 }
                 active = r.id;
-                let Some(ready) = transfers.waiting.remove(&active) else {
+                if let Some(ready) = transfers.waiting.remove(&active) {
+                    r = ready;
+                } else if let Some((_, width)) = wake.filter(|(g, _)| *g == r.generation) {
+                    resumed = true;
+                    r.task = Task::Worker(crate::protocol::Command::Tick { width });
+                } else {
                     continue;
-                };
-                r = ready;
+                }
             }
             Task::Loaded(..) => {
                 transfers.running -= 1;
@@ -285,6 +290,7 @@ fn run(
         }
         if results
             .send(Response {
+                resumed,
                 challenge: broker.take_challenge().filter(|_| navigation),
                 document_error: broker.document_error(),
                 video_preview,

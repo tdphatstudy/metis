@@ -153,6 +153,7 @@ pub struct Broker {
     db: Connection,
     active: Option<((u64, u64), crate::worker::Worker)>,
     /// The other paused document inside the active worker, never a second process.
+    storage_writer: Option<(String, bool)>,
     parked: Option<(u64, u64)>,
     cache: std::collections::BTreeMap<(u64, u64), Cached>,
     key: (u64, u64),
@@ -212,6 +213,7 @@ impl Broker {
             cookies: Arc::new(crate::cookies::Jar::new(store)),
             db,
             active: None,
+            storage_writer: None,
             parked: None,
             cache: Default::default(),
             key: (0, 0),
@@ -256,7 +258,8 @@ impl Broker {
     }
     /// Switch clocks before dispatching another command. An unfinished transfer
     /// prevents keeping its VM and must never deliver to the other tab.
-    pub fn activate_tab(&mut self, tab: u64) {
+    /// Return the restored generation and width when storage listeners need a tick.
+    pub fn resume_tab(&mut self, tab: u64) -> Option<(u64, usize)> {
         self.recovery = None;
         let resume = self.parked.filter(|other| other.0 == tab);
         let snapshot = resume.and_then(|other| {
@@ -270,19 +273,32 @@ impl Broker {
                     .local,
             )
         });
-        let Some((key, worker)) = &mut self.active else {
-            return;
-        };
+        let (key, worker) = self.active.as_mut()?;
         if let Some(other) = resume {
             let Some(local) = snapshot else {
                 self.suspend();
-                return;
+                return None;
             };
+            let (source, cleared) = self
+                .storage_writer
+                .take()
+                .map_or((None, false), |(url, clear)| (Some(url), clear));
+            let source = source.filter(|url| {
+                site_data::origin(url).is_some_and(|origin| {
+                    self.cache
+                        .get(&other)
+                        .and_then(|c| site_data::origin(&c.url))
+                        == Some(origin)
+                })
+            });
+            let notify = source.is_some();
             let keep_current = self.transfers.idle();
             self.transfers.abandon();
             if worker
                 .request(crate::protocol::Command::RestoreParked {
                     keep_current,
+                    source,
+                    cleared,
                     local,
                 })
                 .is_err()
@@ -291,8 +307,11 @@ impl Broker {
             } else {
                 self.parked = keep_current.then_some(*key);
                 *key = other;
+                if notify {
+                    return Some((other.1, self.cache.get(&other)?.request.width));
+                }
             }
-            return;
+            return None;
         }
         let suspended = key.0 != tab;
         if (suspended && !self.transfers.idle())
@@ -302,6 +321,7 @@ impl Broker {
         {
             self.suspend();
         }
+        None
     }
     fn suspend(&mut self) {
         self.recovery = None;

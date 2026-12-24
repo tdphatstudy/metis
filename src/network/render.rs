@@ -256,6 +256,7 @@ impl Broker {
         };
         // Read again from the store when this document is rebuilt.
         request.storage = Default::default();
+        self.storage_writer = None;
         warnings.extend(self.record_storage(final_url.as_str(), &request.csp, &reply.storage));
         self.navigation = reply.navigation.take();
         page = reply.page.context("Missing rendered page")?;

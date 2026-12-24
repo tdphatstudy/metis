@@ -696,6 +696,8 @@ pub fn run(memory_mb: usize, mode: crate::limits::ResourceMode) -> Result<()> {
                 }
                 Command::RestoreParked {
                     keep_current,
+                    source,
+                    cleared,
                     local,
                 } => {
                     if !crate::protocol::storable(&local) {
@@ -710,7 +712,7 @@ pub fn run(memory_mb: usize, mode: crate::limits::ResourceMode) -> Result<()> {
                         }
                     }
                     if let Some(vm) = &restored.vm {
-                        vm.refresh_local(&local)?;
+                        vm.refresh_local(&local, source.as_deref(), cleared)?;
                     }
                     restored.set_suspended(false, now);
                     document = Some(restored);

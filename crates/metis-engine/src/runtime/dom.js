@@ -2005,7 +2005,7 @@
   globalThis.CharacterData=CharacterData;globalThis.Text=Text;globalThis.CDATASection=CDATASection;globalThis.Comment=Comment;globalThis.ProcessingInstruction=ProcessingInstruction;
   globalThis.DocumentFragment=DocumentFragment;globalThis.DOMException=DOMException;
   Object.assign(globalThis,events.bind(globalThis));
-  events.defineHandlers(globalThis,[...handlerTypes,'unhandledrejection','rejectionhandled']);
+  events.defineHandlers(globalThis,[...handlerTypes,'unhandledrejection','rejectionhandled','storage']);
   globalThis.NodeFilter=traversal.NodeFilter;globalThis.TreeWalker=traversal.TreeWalker;
   globalThis.MutationObserver=mutations.MutationObserver;globalThis.MutationRecord=mutations.MutationRecord;
   globalThis.EventTarget=EventTarget;globalThis.CustomEvent=CustomEvent;
@@ -2116,7 +2116,7 @@
     frameWindows.set(frame,view);
     return view;
   }
-  const storage=installStorage({PrivateMap,PrivateWeakMap,domString,DOMException,initial:storedData});
+  const storage=installStorage({Event,dispatch:events.dispatchTrusted,PrivateMap,PrivateWeakMap,domString,DOMException,initial:storedData});
   globalThis.requestAnimationFrame=scheduling.requestAnimationFrame;
   globalThis.cancelAnimationFrame=scheduling.cancelAnimationFrame;
   globalThis.queueMicrotask=scheduling.queueMicrotask;
@@ -2338,7 +2338,8 @@
       events.dispatchTrusted(node,new Event(type));
     },
     completeScriptHttp(encoded){const result=JSON.parse(encoded);if(!completeMediaProbe(result))xhr.complete(result);},
-    refreshLocal(entries){storage.refresh(entries);},
+    refreshLocal(entries,source,cleared){storage.refresh(entries,source,cleared);},
+    runStorageTask:storage.tick,
     takeStorage(){const changes=storage.take();return changes===null?null:stringify(changes);},
     takeNavigation(){return stringify(sessionHistory.takeNavigation() ?? locations.takeNavigation());},
     addFrameRealm(view){spareFrames[spareFrameCount++]=view;},
@@ -2397,7 +2398,7 @@
     promiseRejection:events.promiseRejection,
     emitScriptError(error,message){return events.emitError(error,message);},
     takeErrors(){return stringify(events.takeErrors());},
-    pending(){return timers.size>0 || viewportObservers.pending() || mutations.pending() || locations.pending() || xhr.pending() || activeDynamicScripts.size>0 || !!nextDynamicScript() || pendingMedia.size>0 || !!activeMedia || sessionHistory.pending() || scheduling.pending() || messaging.pending();},
+    pending(){return storage.pending() || timers.size>0 || viewportObservers.pending() || mutations.pending() || locations.pending() || xhr.pending() || activeDynamicScripts.size>0 || !!nextDynamicScript() || pendingMedia.size>0 || !!activeMedia || sessionHistory.pending() || scheduling.pending() || messaging.pending();},
     domVersion:()=>treeVersion+styleVersion+events.clickVersion(),
     serialize:serializeSnapshot
   };

@@ -31,7 +31,7 @@ pub(crate) fn clear(db: &Connection) -> Result<()> {
     Ok(())
 }
 
-fn origin(address: &str) -> Option<String> {
+pub(super) fn origin(address: &str) -> Option<String> {
     let origin = url::Url::parse(address).ok()?.origin();
     origin.is_tuple().then(|| origin.ascii_serialization())
 }
@@ -166,7 +166,14 @@ impl Broker {
             changes,
         );
         match saved {
-            Ok(true) => Vec::new(),
+            Ok(true) => {
+                if !changes.local.is_empty() {
+                    let cleared = changes.local.cleared
+                        || self.storage_writer.as_ref().is_some_and(|(_, c)| *c);
+                    self.storage_writer = Some((address.to_owned(), cleared));
+                }
+                Vec::new()
+            }
             Ok(false) => vec!["Site data over the storage limit was not saved".into()],
             Err(error) => vec![format!(
                 "Site data was not saved: {}",

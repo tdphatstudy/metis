@@ -2,7 +2,7 @@
 // changed; there is no disk access or profile binding here.
 ((adapters)=>{
   'use strict';
-  const {PrivateMap,PrivateWeakMap,domString,DOMException,initial}=adapters;
+  const {Event,dispatch,PrivateMap,PrivateWeakMap,domString,DOMException,initial}=adapters;
   const wellFormed=String.prototype.toWellFormed,createObject=Object.create,defineProperty=Object.defineProperty,objectKeys=Object.keys;
   const apply=Reflect.apply,arrayPush=Array.prototype.push;
   const STORAGE_KEY_LIMIT=1024,STORAGE_CHAR_LIMIT=1048576;
@@ -73,6 +73,18 @@
     return proxy;
   }
   const localStorageObject=makeStorage(initial.local),sessionStorageObject=makeStorage(initial.session);
+  class StorageEvent extends Event {
+    constructor(type,init={}){
+      super(type,init);
+      const nullable=v=>v==null?null:domString(v);
+      defineProperty(this,'key',{value:nullable(init.key),enumerable:true});
+      defineProperty(this,'oldValue',{value:nullable(init.oldValue),enumerable:true});
+      defineProperty(this,'newValue',{value:nullable(init.newValue),enumerable:true});
+      defineProperty(this,'url',{value:init.url===undefined?'':domString(init.url),enumerable:true});
+      defineProperty(this,'storageArea',{value:init.storageArea??null,enumerable:true});
+    }
+  }
+  globalThis.StorageEvent=StorageEvent;
   globalThis.Storage=Storage;
   Object.defineProperty(globalThis,'localStorage',{get:()=>localStorageObject,enumerable:true,configurable:true});
   Object.defineProperty(globalThis,'sessionStorage',{get:()=>sessionStorageObject,enumerable:true,configurable:true});
@@ -87,9 +99,19 @@
     state.changed.clear();state.cleared=false;
     return report;
   }
+  const queue=createObject(null);
+  let cursor=0,end=0;
   return {
+    pending(){return cursor<end;},
+    tick(){
+      if(cursor>=end)return;
+      const init=queue[cursor];
+      delete queue[cursor++];
+      if(cursor===end)cursor=end=0;
+      dispatch(globalThis,new StorageEvent('storage',init));
+    },
     // Preserve references held by the page. A broker refresh is never a page write.
-    refresh(entries){
+    refresh(entries,source,cleared){
       const state=storageStates.get(localStorageObject);
       if(state.cleared || state.changed.size)throw new Error('Pending storage changes');
       const names=objectKeys(entries),data=PrivateMap();
@@ -98,6 +120,22 @@
         const name=names[i],value=entries[name];
         data.set(name,value);
         chars+=name.length+value.length;
+      }
+      // A paused realm observes the net difference at resume, not intermediate writes.
+      if(source){
+        const add=(key,oldValue,newValue)=>{
+          if(end>=2*STORAGE_KEY_LIMIT+1)return;
+          const init=createObject(null);
+          init.key=key;init.oldValue=oldValue;init.newValue=newValue;
+          init.storageArea=localStorageObject;init.url=source;
+          queue[end++]=init;
+        };
+        if(cleared && state.data.size)add(null,null,null);
+        if(!cleared)state.data.forEach((old,key)=>{if(!data.has(key))add(key,old,null);});
+        data.forEach((value,key)=>{
+          const old=cleared?null:(state.data.get(key)??null);
+          if(old!==value)add(key,old,value);
+        });
       }
       state.data=data;
       state.chars=chars;

@@ -613,6 +613,9 @@ pub enum Command<R = Box<RenderRequest>, S = String> {
     /// Resume the spare document and optionally pause the current one in its place.
     RestoreParked {
         keep_current: bool,
+        source: Option<String>,
+        #[serde(default)]
+        cleared: bool,
         local: BTreeMap<String, String>,
     },
     ForgetParked,

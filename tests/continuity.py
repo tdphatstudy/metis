@@ -35,14 +35,23 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         self.server.gets.append(self.path)
         if self.path.startswith('/shared'):
-            return self.reply("""<button id=go>Check</button><p id=result></p><script>
+            return self.reply("""<button id=go>Check</button><p id=result></p><p id=notice></p><script>
               const saved=localStorage, page=location.pathname;
+              let calls=0;
+              function changed(e){
+                if(e instanceof StorageEvent && e.storageArea===saved && e.target===window &&
+                   e.url===location.origin+(page==='/shared-a'?'/shared-b':'/shared-a'))
+                  document.getElementById('notice').textContent='change '+(++calls)+' '+e.key+' '+e.oldValue+' '+e.newValue;
+              }
+              if(page==='/shared-a') window.onstorage=changed;
+              else window.addEventListener('storage',changed);
               sessionStorage.page=page;
               if(page==='/shared-a') saved.value='first';
               document.getElementById('go').onclick=()=>{
                 document.getElementById('result').textContent=sessionStorage.page+' saw '+saved.getItem('value');
                 if(page==='/shared-b') saved.value='second';
-                else saved.clear();
+                else if(calls===1) saved.clear();
+                else saved.removeItem('value');
               };
             </script>""")
         if self.path == '/edit':
@@ -155,8 +164,18 @@ class Continuity(unittest.TestCase):
                 s.send(key)
             path = '/shared-' + tab
             s.wait_loaded(self.base + path)
+            if key:
+                s.wait_for('change 1 ' + ('value first second' if tab == 'a' else 'null null null'))
+            else:
+                self.assertNotIn('change 1', s.screen_text())
             s.send(b'\r')
             s.wait_for(path + ' saw ' + value)
+        s.send(b'\x1b1')
+        s.wait_for('change 2 value null second')
+        s.send(b'\r')
+        s.wait_for('/shared-a saw second')
+        s.send(b'\x1b2')
+        s.wait_for('change 2 value second null')
         self.assertEqual(self.server.gets, ['/shared-a', '/shared-b'])
 
     def test_two_drafts(self):

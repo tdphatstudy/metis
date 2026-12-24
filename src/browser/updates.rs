@@ -81,7 +81,9 @@ impl<'a> App<'a> {
             // Request accounting spans navigation generations. A stale reply must
             // still release its slot, while its page/state remains ignored.
             if let Some(tab) = self.tabs.list.iter_mut().find(|tab| tab.id == r.id) {
-                tab.outstanding = tab.outstanding.saturating_sub(1);
+                if !r.resumed {
+                    tab.outstanding = tab.outstanding.saturating_sub(1);
+                }
                 tab.busy = tab.outstanding > 0;
             }
             if let Some(t) = self

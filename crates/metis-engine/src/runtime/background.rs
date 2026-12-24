@@ -62,7 +62,11 @@ impl Session {
                 }
             }
         }
-        for (name, phase) in [("runMessageTask", "message"), ("runHistoryTask", "history")] {
+        for (name, phase) in [
+            ("runStorageTask", "storage"),
+            ("runMessageTask", "message"),
+            ("runHistoryTask", "history"),
+        ] {
             if Instant::now() >= yield_at {
                 break;
             }
