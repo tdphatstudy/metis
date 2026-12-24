@@ -1,5 +1,7 @@
 """Native history filtering/deletion through the real TUI and per-profile SQLite."""
+import os
 import pathlib
+import time
 import sqlite3
 import tempfile
 import threading
@@ -64,19 +66,23 @@ try:
             assert count(database, '/alpha') == 2 and count(database, '/beta') == 2
             # Populate enough older sites to prove filtering precedes the 200-result cap.
             with sqlite3.connect(database) as db:
-                for index in range(210):
+                for index in range(int(os.getenv("METIS_HISTORY_ROWS", "210"))):
                     url = base + f'/seed/{index:03d}'
                     db.execute('INSERT INTO history VALUES(?,?)', (url, 1_700_000_000 + index))
                     db.execute('INSERT INTO page_metadata VALUES(?,?)', (url, f'Seeded site {index:03d}'))
                 db.execute('INSERT INTO history VALUES(?,?)', (base + '/archive', 1_000_000_000))
                 db.execute('INSERT INTO page_metadata VALUES(?,?)', (base + '/archive', TITLES['/archive']))
+            started = time.monotonic()
             open_history(session); session.wait_for('History — 200 sites')
+            print(f'History first screen in {time.monotonic()-started:.3f} s', flush=True)
             session.send(b'\x1b[F'); session.wait_until(lambda: '> [200]' in selected(session), label='last capped history result')
             session.send(b'\x1b[H'); session.wait_until(lambda: '> [1]' in selected(session), label='first history result')
             session.send(b'\t'); session.wait_until(lambda: '> [2]' in selected(session), label='Tab selects second')
             session.send(b'\x1b[Z'); session.wait_until(lambda: '> [1]' in selected(session), label='BackTab selects first')
             session.send(b'\x1b[6~'); session.wait_until(lambda: '> [1]' not in selected(session), label='page down selection')
+            started = time.monotonic()
             filter_history(session, 'tiếng việt 日本語', 'History — 1 site')
+            print(f'Unicode filter in {time.monotonic()-started:.3f} s', flush=True)
             session.wait_for('TIẾNG VIỆT 日本語'); session.wait_for('· 2 visits')
             filter_history(session, '/alpha', 'Alpha archive'); session.wait_for('History — 1 site')
             session.send(b'\x1b[3~'); session.wait_for('Removed 2 history visits')
