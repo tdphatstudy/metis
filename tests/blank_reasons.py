@@ -20,6 +20,8 @@ def site(other_port):
         '/missing': (404, {}, ''),
         '/broken': (200, {}, '<title>Broken</title><script>start_the_app()</script>'),
         '/refused': (200, {}, refused),
+        # Blank until a script over the 2 MB Standard budget has run.
+        '/big': (200, {}, '<title>Big</title><p id=r></p><script src="/big.js"></script>'),
         '/ordinary': (403, {}, '<h1>Forbidden</h1><p>Members only</p>'),
     }
 
@@ -31,6 +33,9 @@ class Handler(BaseHTTPRequestHandler):
         status, headers, body = self.pages.get(self.path, (200, {}, ''))
         data = body.encode()
         kind = 'text/javascript' if self.path.endswith('.js') else 'text/html'
+        if self.path == '/big.js':
+            data = (b'document.getElementById("r").textContent="big script ran";\n'
+                    + (b'//' + b'x' * 78 + b'\n') * 30000)
         if self.path == '/app.js':
             data = b'document.body.textContent = "the app ran"'
         self.send_response(status)
@@ -86,7 +91,18 @@ with tempfile.TemporaryDirectory(prefix='metis-why-') as data, \
             assert session.wait_exit() == 0
         finally:
             session.close()
+
+        # A page that only fits the larger budget gets it without being asked, once.
+        session = Session(data, extra_args=['--profile', 'auto', base + '/big'])
+        try:
+            session.wait_for('big script ran', 40)
+            session.wait_for('· Expanded ›')
+            session.send(b'q')
+            assert session.wait_exit() == 0
+        finally:
+            session.close()
     finally:
         server.shutdown()
         other.shutdown()
-print('PASS: refusals, checks, missing pages, script failures and refused scripts each say why')
+print('PASS: refusals, checks, missing pages, script failures and refused scripts each say why, '
+      'and an over-budget page is reopened with the larger one')

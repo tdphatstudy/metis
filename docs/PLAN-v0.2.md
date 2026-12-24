@@ -214,7 +214,7 @@ Tối đa 2 luồng viết code cùng lúc, mỗi luồng một git worktree. Kh
 - Hàm `diagnose(status, headers, page, console)` ở broker trả về một trong: bị chặn bot (403/503 kèm `cf-mitigated`, hoặc trang kiểm tra), mạng không tới được (DNS, hết giờ), cần đăng nhập, script lỗi (kèm lỗi đầu tiên), hết ngân sách (gợi ý phím `E`).
 - Dùng chung cho TUI và `--dump`. *Test:* mỗi loại một fixture, và một trang 403 bình thường không bị gọi nhầm là chặn bot.
 
-**[ ] 1.4 Tự chuyển Expanded** khi trang trắng do vượt ngân sách: thử lại đúng một lần, có dòng báo. Tái dùng `outgrown` và `admin::raise`. Không tự thử lại POST.
+**[x] 1.4 Tự chuyển Expanded** khi trang trắng do vượt ngân sách: thử lại đúng một lần, có dòng báo. Tái dùng `outgrown` và `admin::raise`. Không tự thử lại POST.
 
 **Cổng M1:** chữ đầu tiên trung vị ≤ 1,5 giây trên các trang tin trả HTML dưới 0,5 giây; không trang nào trắng mà thiếu lý do; bộ nhớ dưới giới hạn cũ.
 
