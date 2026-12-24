@@ -156,3 +156,46 @@ fn cascade_specificity_inheritance_and_important() {
     assert!(result.bold);
     assert_eq!(result.white_space, WhiteSpace::Preserve);
 }
+
+/// Utility frameworks escape nearly every class name. Such a rule must be filed under the
+/// name elements really carry, or each of them is tried against every element.
+#[test]
+fn escaped_names_are_indexed_as_the_element_spells_them() {
+    let class = |name: &str| Some(('.', name.to_owned()));
+    for (selector, key) in [
+        (r".sm\:flex", class("sm:flex")),
+        (r".w-1\/2", class("w-1/2")),
+        (r".\!g-z-\[1002\]", class("!g-z-[1002]")),
+        (r".bottom-\[24\%\]:hover", class("bottom-[24%]")),
+        (r"div.a\ b", class("a b")),
+        (r".\31 0px", class("10px")),
+        (r".x\2d y", class("x-y")),
+        (r"ul .b\.c:not(.d)", class("b.c")),
+        (r".a\>b > .e\+f", class("e+f")),
+        (r#"[title="a\"b"] .g"#, class("g")),
+        (r"#x\:y", Some(('#', "x:y".to_owned()))),
+        (".a—b", class("a—b")),
+        (".tiếng-việt", class("tiếng-việt")),
+        // Nothing reliable to key on: every element is tried, as before.
+        (r"svg|a", None),
+        (r"[data\-x]", None),
+        (r"* > :root", None),
+        ("\\", None),
+    ] {
+        assert_eq!(rule_key(selector), key, "{selector}");
+    }
+}
+
+#[test]
+fn rules_with_escaped_class_names_still_apply() {
+    let html = scraper::Html::parse_document(
+        "<p class='sm:hidden'>a</p><p class='10px'>b</p><p class='w-1/2 x-y'>c</p><p class='kept'>d</p>",
+    );
+    let mut sheet = Sheet::default();
+    sheet.add(r".sm\:hidden{display:none} .\31 0px{display:none} .w-1\/2.x\2d y{display:none}");
+    let hidden: Vec<bool> = html
+        .select(&Selector::parse("p").unwrap())
+        .map(|node| sheet.style(node, &Style::default()).hidden)
+        .collect();
+    assert_eq!(hidden, [true, true, true, false]);
+}

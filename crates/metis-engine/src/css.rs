@@ -473,23 +473,78 @@ fn state_as_attribute(text: &str, state: &str, attribute: &str) -> String {
     }
     out
 }
-pub(crate) fn rule_key(selector: &str) -> Option<(char, String)> {
-    // Skip ambiguous escapes and ignore punctuation inside quoted values.
-    if selector.contains('\\') {
-        return None;
+/// The character an escape stands for, and how much of the text after its `\` it takes.
+fn unescape(after: &str) -> Option<(char, usize)> {
+    let hex = after
+        .bytes()
+        .take(6)
+        .take_while(u8::is_ascii_hexdigit)
+        .count();
+    if hex == 0 {
+        let c = after.chars().next()?;
+        return (!matches!(c, '\n' | '\r' | '\x0c')).then_some((c, c.len_utf8()));
     }
+    let code = u32::from_str_radix(&after[..hex], 16).ok()?;
+    let c = char::from_u32(code)
+        .filter(|&c| c != '\0')
+        .unwrap_or('\u{fffd}');
+    // One space after a hexadecimal escape ends it and is not part of the name.
+    let space = after[hex..].starts_with([' ', '\t', '\n', '\r', '\x0c']);
+    Some((c, hex + usize::from(space)))
+}
+
+/// The identifier at the start of `text`, with its escapes read.
+fn identifier(mut text: &str) -> String {
+    let mut name = String::new();
+    while let Some(c) = text.chars().next() {
+        if c == '\\' {
+            let Some((c, taken)) = unescape(&text[1..]) else {
+                break;
+            };
+            name.push(c);
+            text = &text[1 + taken..];
+        } else if c.is_alphanumeric() || matches!(c, '-' | '_') || !c.is_ascii() {
+            name.push(c);
+            text = &text[c.len_utf8()..];
+        } else {
+            break;
+        }
+    }
+    name
+}
+
+/// The characters of a selector that are its structure: neither escaped nor inside quotes.
+fn bare(selector: &str) -> impl Iterator<Item = (usize, char)> + '_ {
     let mut quote = None;
-    let mut start = 0;
-    let (mut round, mut square) = (0usize, 0usize);
-    for (index, c) in selector.char_indices() {
+    let mut skip = 0;
+    selector.char_indices().filter(move |&(index, c)| {
+        if index < skip {
+            return false;
+        }
+        if c == '\\' {
+            let taken = unescape(&selector[index + 1..]).map_or(0, |(_, taken)| taken);
+            skip = index + 1 + taken;
+            return false;
+        }
         if let Some(delimiter) = quote {
             if c == delimiter {
                 quote = None;
             }
-            continue;
+            return false;
         }
+        if matches!(c, '\'' | '"') {
+            quote = Some(c);
+            return false;
+        }
+        true
+    })
+}
+
+pub(crate) fn rule_key(selector: &str) -> Option<(char, String)> {
+    let mut start = 0;
+    let (mut round, mut square) = (0usize, 0usize);
+    for (index, c) in bare(selector) {
         match c {
-            '\'' | '"' => quote = Some(c),
             '(' => round += 1,
             ')' => round = round.saturating_sub(1),
             '[' => square += 1,
@@ -504,7 +559,7 @@ pub(crate) fn rule_key(selector: &str) -> Option<(char, String)> {
         }
     }
     let compound = &selector[start..];
-    if compound.contains(['\\', '|']) {
+    if bare(compound).any(|(_, c)| c == '|') {
         return None;
     }
     // A positive attribute in the rightmost compound is mandatory. Never
@@ -525,28 +580,21 @@ pub(crate) fn rule_key(selector: &str) -> Option<(char, String)> {
     }
     let (mut tag, mut id, mut class) = (None, None, None);
     let (mut round, mut square) = (0usize, 0usize);
-    let name_at = |from: usize| {
-        compound[from..]
-            .chars()
-            .take_while(|c| c.is_alphanumeric() || matches!(c, '-' | '_'))
-            .collect::<String>()
-    };
-    for (index, c) in compound.char_indices() {
-        if let Some(delimiter) = quote {
-            if c == delimiter {
-                quote = None;
-            }
-            continue;
-        }
+    if compound.starts_with(char::is_alphabetic) {
+        tag = Some(identifier(compound));
+    }
+    for (index, c) in bare(compound) {
         match c {
-            '\'' | '"' => quote = Some(c),
             '(' => round += 1,
             ')' => round = round.saturating_sub(1),
             '[' => square += 1,
             ']' => square = square.saturating_sub(1),
-            '#' if round == 0 && square == 0 && id.is_none() => id = Some(name_at(index + 1)),
-            '.' if round == 0 && square == 0 && class.is_none() => class = Some(name_at(index + 1)),
-            c if index == 0 && (c.is_alphabetic()) => tag = Some(name_at(0)),
+            '#' if round == 0 && square == 0 && id.is_none() => {
+                id = Some(identifier(&compound[index + 1..]))
+            }
+            '.' if round == 0 && square == 0 && class.is_none() => {
+                class = Some(identifier(&compound[index + 1..]))
+            }
             _ => {}
         }
     }

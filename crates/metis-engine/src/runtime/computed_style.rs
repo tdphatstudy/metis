@@ -158,8 +158,8 @@ fn collect(
             if Selector::parse(selector).is_err() {
                 continue;
             }
-            // Only index mandatory, unambiguous keys. Escaped selectors and
-            // attribute selectors are still evaluated by the normal matcher.
+            // Only index mandatory, unambiguous keys. Rules without one, and attribute
+            // selectors, are still evaluated by the normal matcher.
             let key = css::rule_key(selector)
                 .filter(|(kind, value)| *kind != '[' && value.is_ascii())
                 .map(|(kind, value)| format!("{kind}{value}"))
