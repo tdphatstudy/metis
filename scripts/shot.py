@@ -128,6 +128,8 @@ class Screen:
         width, height = CELL
         image = Image.new("RGB", (self.width * width, self.height * height), (18, 18, 18))
         draw = ImageDraw.Draw(image)
+        # Text goes on last: stacked accents reach outside their cell.
+        words = []
         for row, cells in enumerate(self.cells):
             for column, (char, fg, bg, attributes) in enumerate(cells):
                 fg, bg = fg or (220, 220, 220), bg or (18, 18, 18)
@@ -146,9 +148,11 @@ class Screen:
                             top = y + height // 2 * (bit // 2)
                             draw.rectangle([left, top, right, top + height // 2 - 1], fill=fg)
                 elif char != " ":
-                    draw.text((x, y), char, font=font, fill=fg)
-                    if 4 in attributes:
-                        draw.line([x, y + 16, x + width, y + 16], fill=fg)
+                    words.append((x, y, char, fg, 4 in attributes))
+        for x, y, char, fg, underlined in words:
+            draw.text((x, y), char, font=font, fill=fg)
+            if underlined:
+                draw.line([x, y + 16, x + width, y + 16], fill=fg)
         image.save(path)
 
 
