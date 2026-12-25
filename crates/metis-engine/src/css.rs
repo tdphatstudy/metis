@@ -85,6 +85,9 @@ pub struct Style {
     pub grid: bool,
     pub align_items: Align,
     pub align_self: Option<Align>,
+    /// Where the items of a grid stand across their cells; `None` fills them.
+    pub justify_items: Option<Align>,
+    pub justify_self: Option<Align>,
     /// `flex-direction: row-reverse`.
     pub reverse: bool,
     /// `flex-direction: column-reverse`: the children stack bottom to top.
@@ -259,6 +262,14 @@ fn align(value: &str) -> Option<Align> {
         "stretch" | "normal" => Align::Stretch,
         _ => return None,
     })
+}
+/// `justify-items` and `justify-self`: also `left` and `right`.
+fn justified(value: &str) -> Option<Align> {
+    match value {
+        "left" => Some(Align::Start),
+        "right" => Some(Align::End),
+        _ => align(value),
+    }
 }
 /// The quoted rows of `grid-template-areas`, at most 32 by 32.
 fn area_rows(value: &str) -> Vec<Vec<String>> {

@@ -318,6 +318,9 @@ pub(super) fn element(
             (false, false) => GridAutoFlow::Row,
         };
         style.gap = gap;
+        if let Some(across) = css.justify_items {
+            style.justify_items = alignment(across);
+        }
     }
     // As an item of a flex or grid container; ignored elsewhere.
     style.flex_grow = css.flex_grow;
@@ -326,6 +329,7 @@ pub(super) fn element(
         style.flex_basis = calc.dimension(basis);
     }
     style.align_self = css.align_self.map(alignment);
+    style.justify_self = css.justify_self.map(alignment);
     match css.grid_area.as_deref().and_then(|name| area(areas, name)) {
         Some([top, bottom, left, right]) => {
             style.grid_row = placement(top, bottom, 0);

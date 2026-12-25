@@ -293,6 +293,14 @@ pub(super) fn declarations(text: &str) -> Vec<(String, Value, bool)> {
         } else if name == "gap" {
             result.push(("row-gap".into(), Value::Gap(value.clone(), 0), important));
             result.push(("column-gap".into(), Value::Gap(value, 1), important));
+        } else if matches!(name.as_str(), "place-items" | "place-self") {
+            let part = &name["place-".len()..];
+            result.push((
+                format!("align-{part}"),
+                Value::Gap(value.clone(), 0),
+                important,
+            ));
+            result.push((format!("justify-{part}"), Value::Gap(value, 1), important));
         } else if let Some((base, sides)) = logical(&name) {
             // Layout is left to right and top to bottom, so logical edges are physical ones.
             for (index, side) in sides.iter().enumerate() {
@@ -379,6 +387,8 @@ pub(super) fn declarations(text: &str) -> Vec<(String, Value, bool)> {
                 | "grid-area"
                 | "align-items"
                 | "align-self"
+                | "justify-items"
+                | "justify-self"
                 | "order"
                 | "grid-row"
                 | "grid-row-start"

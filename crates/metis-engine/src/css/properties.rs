@@ -258,6 +258,8 @@ pub(super) fn apply_declarations(
             "align-self" => {
                 style.align_self = align(&value);
             }
+            "justify-items" => style.justify_items = justified(&value),
+            "justify-self" => style.justify_self = justified(&value),
             "order" => {
                 if let Ok(n) = value.parse::<i32>() {
                     style.order = n.clamp(-1000, 1000);

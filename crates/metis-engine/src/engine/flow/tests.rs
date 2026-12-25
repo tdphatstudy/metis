@@ -998,3 +998,30 @@ fn a_link_laid_over_a_card_does_not_repeat_the_cards_headline() {
         "{hidden}"
     );
 }
+
+#[test]
+fn grid_items_stand_where_justify_and_place_put_them() {
+    let column = |container: &str, item: &str| {
+        let page = lay(
+            &format!(
+                "<style>body{{margin:0}}div{{display:grid;grid-template-columns:400px;{container}}}p{{margin:0;{item}}}</style>\
+                 <div><p>Word</p></div>"
+            ),
+            60,
+        );
+        let line = page
+            .lines
+            .iter()
+            .find(|line| line.contains("Word"))
+            .unwrap();
+        line.find("Word").unwrap()
+    };
+    assert_eq!(column("", ""), 0);
+    assert_eq!(column("justify-items:center", ""), 18);
+    assert_eq!(column("justify-items:center", "justify-self:end"), 36);
+    assert_eq!(column("place-items:center", ""), 18);
+    assert_eq!(column("place-items:start end", ""), 36);
+    assert_eq!(column("", "place-self:center"), 18);
+    // What cannot be read changes nothing.
+    assert_eq!(column("justify-items:sideways", "justify-self:12px"), 0);
+}
