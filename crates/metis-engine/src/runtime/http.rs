@@ -1,8 +1,26 @@
 use super::*;
 
+/// Scripts written into their own address that run in one look for requests. The rest wait for
+/// the next one, so that the page still answers in time.
+const LOCAL_SCRIPTS: usize = 8;
+const LOCAL_SCRIPT_TIME: std::time::Duration = std::time::Duration::from_millis(250);
+
 impl Session {
     pub fn take_script_http(&mut self) -> Result<Option<crate::protocol::ScriptHttpRequest>> {
-        match self.take_page_script_http()? {
+        let started = std::time::Instant::now();
+        let mut local = 0;
+        let request = loop {
+            if local == LOCAL_SCRIPTS || local > 0 && started.elapsed() > LOCAL_SCRIPT_TIME {
+                return Ok(None);
+            }
+            let request = self.take_page_script_http()?;
+            let Some(answer) = request.as_ref().and_then(|it| self.local_script(it)) else {
+                break request;
+            };
+            local += 1;
+            self.complete_script_http(&answer)?;
+        };
+        match request {
             Some(request) => {
                 if let Some(script) = &request.script {
                     self.graph.shared.grants.borrow_mut().insert(
@@ -28,6 +46,35 @@ impl Session {
                 Ok(self.graph.next_request())
             }
         }
+    }
+    /// The answer to a classic script whose address holds its source: nothing is asked of the
+    /// network, and the page's policy and integrity decide as for any other script.
+    fn local_script(
+        &self,
+        request: &crate::protocol::ScriptHttpRequest,
+    ) -> Option<crate::protocol::ScriptHttpResult> {
+        let script = request.script.as_ref()?;
+        if script.module || !modules::is_data_address(&request.target) {
+            return None;
+        }
+        let integrity = script.integrity.as_deref();
+        let source = url::Url::parse(&request.target)
+            .ok()
+            .filter(|url| {
+                let policy = self.graph.shared.policy.borrow();
+                policy.as_ref().is_some_and(|policy| {
+                    policy.added_script(url, script.nonce.as_deref(), integrity)
+                })
+            })
+            .and_then(|_| modules::data_script(&request.target))
+            .filter(|body| integrity.is_none_or(|hash| crate::csp::integrity_matches(hash, body)));
+        Some(crate::protocol::ScriptHttpResult {
+            id: request.id,
+            status: if source.is_some() { 200 } else { 0 },
+            url: "data:text/javascript,".into(),
+            text: source.unwrap_or_default(),
+            ..Default::default()
+        })
     }
     fn collect_module_scripts(&mut self) -> Result<()> {
         let graph = &mut self.graph;

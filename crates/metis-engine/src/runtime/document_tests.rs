@@ -1268,3 +1268,70 @@ fn a_classic_script_can_be_written_into_its_own_address() {
     let page = crate::engine::render(html.as_bytes(), 100).unwrap();
     assert!(page.resources.is_empty(), "{:?}", page.resources.len());
 }
+
+#[test]
+fn an_added_script_can_be_written_into_its_own_address() {
+    let html = br#"<p id=out></p><script>
+        const say=text=>{out.textContent+=text+' ';};
+        function add(src,set){
+            const s=document.createElement('script');s.src=src;Object.assign(s,set);
+            s.onload=()=>say('load');s.onerror=()=>say('error');document.head.append(s);
+        }
+        add("data:application/x-javascript; charset=utf-8;base64,c2F5KCdvbmUnKQ==",{crossOrigin:'anonymous'});
+        add("data:text/javascript,say('two')",{nonce:'n'});
+        add("data:text/html,say('markup')");
+        add("data:text/javascript,say('forged')",{integrity:'sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA='});
+        add("/file.js");
+    </script>"#;
+    let run = |headers: &[String]| {
+        let mut session = Session::new_policy(
+            html,
+            &Default::default(),
+            "https://a.test/",
+            headers,
+            &Default::default(),
+        )
+        .unwrap();
+        let mut asked = Vec::new();
+        for step in 0..5 {
+            session.tick(step * 100).unwrap();
+            while let Some(request) = session.take_script_http().unwrap() {
+                asked.push(request.target);
+            }
+        }
+        let page = crate::engine::render(&session.snapshot().unwrap(), 100).unwrap();
+        (page.text().trim().to_owned(), asked)
+    };
+    let (text, asked) = run(&[]);
+    assert_eq!(text, "one load two load error error");
+    // Only the real file is asked of the network.
+    assert_eq!(asked, ["/file.js"]);
+    let policy = ["script-src 'unsafe-inline'".to_owned()];
+    assert_eq!(run(&policy).0, "error error error error");
+}
+
+#[test]
+fn scripts_that_keep_adding_scripts_leave_the_turn_and_end() {
+    let html = br#"<p id=out>0</p><script>
+        let n=0;
+        function more(){
+            out.textContent=++n;
+            const s=document.createElement('script');s.src='data:text/javascript,more()';
+            document.head.append(s);
+        }
+        more();
+    </script>"#;
+    let mut session = Session::new(html, &Default::default()).unwrap();
+    let count = |session: &Session| -> usize {
+        let page = crate::engine::render(&session.snapshot().unwrap(), 80).unwrap();
+        page.text().trim().parse().unwrap()
+    };
+    assert!(session.take_script_http().unwrap().is_none());
+    assert!((2..=9).contains(&count(&session)), "{}", count(&session));
+    for step in 0..60 {
+        session.tick(step * 10).unwrap();
+        assert!(session.take_script_http().unwrap().is_none());
+    }
+    // The page's share of requests bounds them all.
+    assert!(count(&session) <= 65, "{}", count(&session));
+}
