@@ -197,6 +197,31 @@ Expectations changed because they contradicted the standard: `performance` is no
 
 Open: Bing, twitch.tv and chat.zalo.me show no or almost no text in `--dump`, and neither does the login page of Discord. Bing needs more than the 64 requests a document may make; Discord needs WebAssembly. Twitch and Zalo have scripts from another origin refused (82 and 14 warnings); whether that is all they need is not confirmed.
 
+### Large stylesheets, media queries and rows, night of 2026-12-25
+
+Found by opening real pages, each reduced to a small page with a test:
+
+- An element could see 1,024 custom properties and lost all of them past that. GitHub and
+  GitLab state over 2,000. The limit is 4,096 names and 1 MiB of values; tables are shared.
+- Media queries knew five features and only `and`. A page with separate light and dark
+  stylesheets got neither (GitLab). Conditions follow Media Queries 4, in CSS and in
+  `matchMedia`, checked against each other by one list of queries. The colour scheme is
+  always light: the terminal's own background is not looked at.
+- `table-layout: fixed`; rows inside a row that was parted; marks over pictures; fields hidden
+  behind drawn controls; menus and headers beside floats; buttons in grids.
+- Scripts of other sites that the broker refuses no longer take places among the 32 files.
+- Intersection observers follow the reader (within two screens) once the row is known.
+
+One older test expectation changed: `(a) or (b)` is a valid query now.
+
+The mean layout score over the 45 saved pages is 88.2 for the box layout (first layout 85.5).
+With scripts, no saved page has fewer words than before these changes by more than 0.5%.
+The first layout is still the default. Still blank or plain: pages of more than 32 files
+(The Verge has 68 stylesheets), and pages whose scripts come from another site without
+`crossorigin` or `Cross-Origin-Resource-Policy` (Pinterest, Shopee). Both are limits kept on
+purpose. Not run on this tree: hosted CI, the four distributions, a real terminal window,
+real sign-ins.
+
 ## Open evidence since the alpha
 
 The following checks cover development builds. The alpha requirements above retain their original status.

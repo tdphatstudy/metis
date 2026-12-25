@@ -51,7 +51,7 @@ With an active runtime, the first direct `<summary>` of a `<details>` is a numbe
 
 Home and Bookmarks have no page URL. Alt+Left reloads the last visited web page at its saved row. Bookmarks are absolute links and can be opened with Enter, `L` or `O`. A fixed top bar takes up terminal rows and offsets the corresponding top padding on the body. Active linked stylesheets participate in the same positioning pass as inline styles.
 
-Supported: headings, paragraphs, lists, links, code/pre, block/inline flow, image alt text, basic tables, and forms. Simple tables align and wrap columns; rowspan/colspan and more than 16 columns fall back to document flow. The original v0.1 reading contract requires image alt text. The development TUI also draws pictures in the page and offers a separate sandboxed image preview.
+Supported: headings, paragraphs, lists, links, code/pre, block/inline flow, image alt text, basic tables, and forms. Simple tables align and wrap columns; in the box layout `table-layout: fixed` with a stated width sizes them by the first row; rowspan/colspan and more than 16 columns fall back to document flow. The original v0.1 reading contract requires image alt text. The development TUI also draws pictures in the page and offers a separate sandboxed image preview.
 
 ### Pictures and players in a page
 
