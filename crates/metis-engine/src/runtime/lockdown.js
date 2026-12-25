@@ -7,7 +7,9 @@
     const replacement = function() { throw new EvalError(message); };
     Object.defineProperty(replacement,'name',{value:name});
     Object.defineProperty(replacement,'prototype',{value:prototype,writable:false});
-    Object.defineProperty(prototype,'constructor',{value:replacement,writable:false,configurable:false});
+    // Writable where the standard says so, or `someFunction.constructor = x` fails in strict code.
+    // The compiler itself stays out of reach: nothing else refers to it.
+    Object.defineProperty(prototype,'constructor',{value:replacement,writable:name==='Function',configurable:false});
     return replacement;
   });
   const evaluate = {eval() { throw new EvalError(message); }}.eval;

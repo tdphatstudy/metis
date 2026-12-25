@@ -403,3 +403,27 @@ fn xml_is_read_and_written_with_its_namespaces() {
         &[],
     );
 }
+
+#[test]
+fn a_page_that_forbids_eval_may_still_name_constructors() {
+    page(
+        "<p>x</p>",
+        r#"
+        (()=>{'use strict';
+          // What regenerator and other generated helpers do.
+          function Generator(){}function Wrapper(){}Generator.constructor=Wrapper;check(Generator.constructor===Wrapper,'own constructor');
+          class Shape{}Shape.constructor=Wrapper;check(Shape.constructor===Wrapper,'class');
+        })();
+        const compilers=()=>[Function,(()=>{}).constructor,(async()=>{}).constructor,(function*(){}).constructor,(async function*(){}).constructor,Function.prototype.constructor];
+        const closed=when=>{for(const compile of compilers()){
+          let seen='';try{compile('return 1');}catch(error){seen=error.name;}check(seen==='EvalError',when+' '+seen);
+          try{new compile('return 1');seen='';}catch(error){seen=error.name;}check(seen==='EvalError',when+' new '+seen);
+        }let seen='';try{eval('1');}catch(error){seen=error.name;}check(seen==='EvalError','eval '+seen);};
+        closed('before');
+        const kept=Function.prototype.constructor;Function.prototype.constructor=Array;delete Function.prototype.constructor;
+        check((()=>{}).constructor===Array,'the page changed its own copy');
+        Function.prototype.constructor=kept;closed('after');
+        done();"#,
+        &["script-src 'unsafe-inline'".into()],
+    );
+}
