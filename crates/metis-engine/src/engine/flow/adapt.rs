@@ -119,12 +119,57 @@ fn part(tree: &mut Tree, touched: &mut HashSet<usize>, around: Option<HashSet<us
             if row.min_size.width != taffy::LengthPercentageAuto::auto() && least <= width {
                 row.min_size.width = taffy::LengthPercentageAuto::length(least);
             }
-        } else {
+        } else if around.is_some() || !widen_items(tree, index) {
             tree.nodes[index].style.display = taffy::Display::Block;
             tree.nodes[index].kind = Kind::Block;
         }
     }
     changed
+}
+
+/// Gives the squeezed items of a grid the width their text needs, when the others of their row
+/// can spare it. Returns whether that was enough.
+fn widen_items(tree: &mut Tree, index: usize) -> bool {
+    let grid = &tree.nodes[index];
+    let room = grid.layout.content_box_width();
+    let mut wider = Vec::new();
+    for &item in &grid.children {
+        let node = &tree.nodes[item];
+        let (left, size) = (node.layout.location.x, node.layout.size);
+        if node.decor.chars > 0 && (left < -0.5 || left + size.width > grid.layout.size.width + 1.0)
+        {
+            return false;
+        }
+        let needs = node.decor.chars.min(COMFORT) as f32;
+        let few = node.decor.chars <= PROSE && size.width < SQUEEZED * 0.6;
+        // Text long enough for a column of its own is not a button to make room for.
+        if node.decor.chars > PROSE && size.width < SQUEEZED {
+            return false;
+        }
+        if !few || node.decor.chars <= 8 {
+            continue;
+        }
+        let top = node.layout.location.y;
+        let others: f32 = grid
+            .children
+            .iter()
+            .filter(|&&other| other != item)
+            .map(|&other| &tree.nodes[other])
+            .filter(|other| {
+                let from = other.layout.location.y;
+                from < top + size.height && top < from + other.layout.size.height
+            })
+            .map(|other| (other.decor.chars.min(COMFORT) as f32).min(other.layout.size.width) + 2.0)
+            .sum();
+        if others + needs > room {
+            return false;
+        }
+        wider.push((item, needs));
+    }
+    for &(item, needs) in &wider {
+        tree.nodes[item].style.min_size.width = taffy::LengthPercentageAuto::length(needs);
+    }
+    !wider.is_empty()
 }
 
 /// The width a row would have below the floats it stands beside, when they leave it less than

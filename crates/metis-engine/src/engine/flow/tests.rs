@@ -1525,3 +1525,28 @@ fn a_row_with_too_little_room_beside_floats_goes_below_them() {
     let (left, paid, spaces, sign) = rows(200);
     assert!(paid == left && paid == spaces && spaces == sign);
 }
+
+#[test]
+fn a_grid_makes_room_for_a_button_without_coming_apart() {
+    let html = |columns: &str| {
+        format!(
+            "<style>.g{{display:grid;grid-template-columns:{columns};column-gap:10px}}</style>\
+             <div class=g><a href=/>Logo</a><p>One Two Three</p><a href=/s><b>Log in now</b></a></div>"
+        )
+    };
+    let rows = |columns: &str| {
+        let page = lay_as(&html(columns), 80, None, true);
+        let row = |word: &str| page.lines.iter().position(|line| line.contains(word));
+        (
+            row("Logo"),
+            row("Three"),
+            row("Log in now"),
+            page.lines.join("\n"),
+        )
+    };
+    let (logo, text, button, page) = rows("min-content 1fr min-content");
+    assert!(logo.is_some() && logo == text && text == button, "{page}");
+    // Tracks that cannot give way: wherever they go, the words stay whole.
+    let (_, text, button, page) = rows("400px 380px 20px");
+    assert!(button.is_some() && text.is_some(), "{page}");
+}
