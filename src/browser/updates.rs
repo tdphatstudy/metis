@@ -541,8 +541,19 @@ impl<'a> App<'a> {
                             self.status = "Request queue full; try again".into();
                         }
                     } else {
+                        let suggests = field.suggests;
                         t.control = Some(edit);
                         self.mode = Mode::Control;
+                        if suggests {
+                            let width = terminal.size()?.width as usize;
+                            let press = crate::protocol::Command::Event {
+                                target: id,
+                                kind: "click".into(),
+                                value: None,
+                                width,
+                            };
+                            send_command(&self.net.tx, t, press, None);
+                        }
                     }
                 } else if let Some(form) = link.form {
                     if t.page.csp {

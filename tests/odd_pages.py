@@ -17,7 +17,10 @@ MENU = """<title>Menu</title><button id=open>Actions</button><p id=out>Idle</p>
 open_.onclick=()=>{const m=document.createElement('div');m.setAttribute('role','menu');
 m.style.cssText='position:absolute;left:200px;top:64px;border:1px solid';m.innerHTML='<button>Rename</button><button>Delete</button>';
 document.body.append(m);const close=e=>{if(e.key!=='Escape')return;m.remove();out.textContent='Closed by '+e.key;removeEventListener('keydown',close);};
-addEventListener('keydown',close);};</script>"""
+addEventListener('keydown',close);};</script>
+<input id=box role=combobox aria-label=Colour><div id=list role=listbox hidden></div>
+<script>box.onfocus=()=>{list.hidden=false;list.innerHTML='<div role=option>Crimson</div><div role=option>Teal</div>';};
+list.onclick=e=>{list.hidden=true;out.textContent='Picked '+e.target.textContent;};</script>"""
 requests = []
 
 
@@ -81,7 +84,18 @@ with tempfile.TemporaryDirectory() as folder, ThreadingHTTPServer(('127.0.0.1', 
         session.send(b'\x1b')
         session.wait_for('Closed by Escape')
         session.wait_until(lambda: 'Rename' not in session.screen_text(), label='menu closed')
+        # A field with suggestions shows them as soon as it is opened, and one can be chosen.
+        assert 'Teal' not in session.screen_text()
+        session.send(b'2\r')
+        session.wait_for('Teal')
+        session.wait_for('Enter applies')
+        session.send(b'\x1b')
+        session.wait_until(lambda: 'Enter applies' not in session.screen_text(), label='editor closed')
+        row = next(row for row in session.screen_lines() if 'Teal' in row)
+        number = row[:row.index('Teal')].rsplit('[', 1)[1].split(']')[0]
+        session.send(number.encode() + b'\r')
+        session.wait_for('Picked Teal')
     finally:
         session.close()
         server.shutdown()
-print('PASS: odd resource and form tags, script dialogs, dismissed prompts and Escape in a menu')
+print('PASS: odd resource and form tags, script dialogs, dismissed prompts, Escape in a menu and suggestions')

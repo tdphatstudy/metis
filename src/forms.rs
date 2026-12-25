@@ -303,6 +303,7 @@ mod tests {
                     options: vec![],
                     form_action: None,
                     form_method: None,
+                    suggests: false,
                 })
                 .collect(),
         }

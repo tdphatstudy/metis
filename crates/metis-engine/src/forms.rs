@@ -26,6 +26,9 @@ pub struct Field {
     /// Where and how this button submits, when it differs from its form.
     pub form_action: Option<String>,
     pub form_method: Option<String>,
+    /// The page shows its own list of choices when a reader enters the field.
+    #[serde(default)]
+    pub suggests: bool,
 }
 impl Field {
     pub fn standalone(&self) -> bool {
@@ -458,6 +461,10 @@ pub(crate) fn parse_field(child: ElementRef<'_>, labels: &Labels) -> Field {
             .attr("formmethod")
             .map(str::to_ascii_uppercase)
             .filter(|method| matches!(method.as_str(), "GET" | "POST" | "DIALOG")),
+        suggests: matches!(tag, "input" | "textarea")
+            && (e.attr("role") == Some("combobox")
+                || e.attr("aria-haspopup") == Some("listbox")
+                || matches!(e.attr("aria-autocomplete"), Some("list" | "both"))),
     }
 }
 pub fn parse(element: ElementRef<'_>) -> Form {
