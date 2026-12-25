@@ -410,7 +410,9 @@ const LISTED: usize = 512;
 
 /// The files to load when a page names more than it may. Many small stylesheets must not leave
 /// no place for its scripts, nor the other way round: each kind is sure of half, takes what the
-/// other leaves, and keeps its first files. Those in `idle`, of no use as the page stands, get
+/// other leaves, and keeps its first files. Scripts that do not fit in their half are parts of
+/// an application that cannot start without the rest, so then the stylesheets come first: the
+/// page the server wrote is read as it was meant to look. Those in `idle`, of no use as the page stands, get
 /// the places nobody else wants. The order of the page is kept.
 fn share_places(listed: Vec<Resource>, idle: &std::collections::HashSet<String>) -> Vec<Resource> {
     if listed.len() <= FILES {
@@ -422,10 +424,9 @@ fn share_places(listed: Vec<Resource>, idle: &std::collections::HashSet<String>)
         files.filter(|file| file.script == script).count()
     };
     let (styles, scripts) = (ready(false), ready(true));
-    let mut places = [
-        styles.min((FILES - scripts.min(FILES)).max(FILES / 2)),
-        scripts.min((FILES - styles.min(FILES)).max(FILES / 2)),
-    ];
+    let kept = if scripts > FILES / 2 { 4 } else { scripts };
+    let styles = styles.min(FILES - kept);
+    let mut places = [styles, scripts.min(FILES - styles)];
     let mut left = FILES - places[0] - places[1];
     let mut chosen = vec![false; listed.len()];
     for (file, chosen) in listed.iter().zip(&mut chosen) {

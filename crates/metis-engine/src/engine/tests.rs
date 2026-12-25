@@ -2555,6 +2555,9 @@ fn many_small_stylesheets_leave_room_for_scripts() {
     let (css, js, _) = listed(&format!("{}{}", scripts(60), styles(7)));
     assert_eq!((css, js), (7, 25));
     let (css, js, _) = listed(&format!("{}{}", styles(60), scripts(60)));
+    // Scripts that would be cut short anyway leave the places to the look of the page.
+    assert_eq!((css, js), (28, 4));
+    let (css, js, _) = listed(&format!("{}{}", styles(60), scripts(16)));
     assert_eq!((css, js), (16, 16));
     assert_eq!(listed(&scripts(700)).1, 32);
     // Scripts the broker will refuse, of another site and without `crossorigin`, take none.
