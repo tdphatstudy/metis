@@ -2966,6 +2966,11 @@
     }
     return false;
   }
+  function ready(time){
+    if(messaging.pending())return true;
+    for(const [,timer] of timers)if(timer.due<=time)return true;
+    return false;
+  }
   let lastUse=-Infinity;
   installPlatform({
     DOMException,events,lists,string:domString,lower:selectors.lower,isHTML,HTML:HTML_NS,collect:collectElements,fail,tokens:tokensOf,
@@ -3144,6 +3149,7 @@
     },
     startTimerTurn,
     runDueTimer,
+    ready,
     startFrame(){viewportObservers.frame();return scheduling.startFrame();},
     runFrameCallback:scheduling.runFrameCallback,
     runMessageTask:messaging.tick,

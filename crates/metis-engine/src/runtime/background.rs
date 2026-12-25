@@ -97,8 +97,40 @@ impl Session {
     pub fn tick(&mut self, milliseconds: u32) -> Result<()> {
         #[cfg(test)]
         let _test_vm = isolate_test_vm();
-        let allowance = tick_allowance(self.ticks_run, self.startup_tick_budget, self.budget);
         self.ticks_run = self.ticks_run.saturating_add(1);
+        self.turn(milliseconds)
+    }
+    /// Whether another turn at this time would find work: a due timer, a message or a promise
+    /// job. Animation frames are left to the next tick, or an animation would never rest.
+    fn ready(&self, milliseconds: u32) -> Result<bool> {
+        if self._runtime.is_job_pending() {
+            return Ok(true);
+        }
+        self.reset_deadline();
+        self.context.with(|ctx| -> Result<_> {
+            let bridge = self.bridge.clone().restore(&ctx)?;
+            let ready: rquickjs::Function = bridge.get("ready")?;
+            Ok(ready.call::<_, bool>((milliseconds,))?)
+        })
+    }
+    /// A tick, and more turns for as long as work is due and `slice` lasts. One turn runs few
+    /// callbacks, so schedulers that pass themselves message after message, or long promise
+    /// chains, would otherwise wait for the next tick at every step. `clock` is the page's time.
+    pub fn tick_for(&mut self, clock: impl Fn() -> u32, slice: Duration) -> Result<()> {
+        let began = Instant::now();
+        self.tick(clock())?;
+        while began.elapsed() < slice && self.ready(clock())? {
+            self.turn(clock())?;
+        }
+        Ok(())
+    }
+    /// One round of the event loop, bounded in callbacks, jobs and time.
+    fn turn(&mut self, milliseconds: u32) -> Result<()> {
+        let allowance = tick_allowance(
+            self.ticks_run.saturating_sub(1),
+            self.startup_tick_budget,
+            self.budget,
+        );
         if allowance > self.budget {
             cpu_budget::arm(&self.deadline, allowance);
         } else {

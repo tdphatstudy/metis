@@ -304,6 +304,8 @@ struct Document {
     interaction: Option<Interaction>,
     /// Sizes of the pictures that arrived so far; `None` when none are shown.
     pictures: Option<Rc<engine::Pictures>>,
+    /// How long the page may still run turns back to back; see `BRISK`.
+    brisk: Duration,
     /// Where the reader is, as last told to the page.
     row: usize,
     /// Pictures on the page just laid out whose file is here, for the scripts waiting for them.
@@ -312,6 +314,12 @@ struct Document {
 /// How long after a user action a script may still move the view to what it opened,
 /// as long as browsers keep transient activation.
 const ACTIVATION: Duration = Duration::from_secs(5);
+/// A tick runs the page's due work for this long, so that an application starts in seconds. A
+/// page that never comes to rest would use half a processor that way, so each has only so much
+/// of it: some to start with, and some more after every user action.
+const TURNS: Duration = Duration::from_millis(50);
+const BRISK: Duration = Duration::from_secs(15);
+const BRISK_AGAIN: Duration = Duration::from_secs(5);
 struct Interaction {
     at: Instant,
     target: usize,
@@ -435,6 +443,7 @@ impl Document {
             last_page_end: None,
             last_page_cost: Duration::ZERO,
             interaction: None,
+            brisk: BRISK,
             pictures,
             row: 0,
             arrived: Vec::new(),
@@ -950,6 +959,7 @@ pub fn run(memory_mb: usize, mode: crate::limits::ResourceMode) -> Result<()> {
                     }
                     let doc = document.as_mut().context("No active document")?;
                     let vm = doc.vm.as_mut().context("No interactive document")?;
+                    doc.brisk = doc.brisk.max(BRISK_AGAIN);
                     doc.interaction = Some(Interaction {
                         at: Instant::now(),
                         target,
@@ -1027,6 +1037,8 @@ pub fn run(memory_mb: usize, mode: crate::limits::ResourceMode) -> Result<()> {
                     let elapsed = doc.started.elapsed().as_millis().min(u32::MAX as u128) as u32;
                     let arrived = std::mem::take(&mut doc.arrived);
                     doc.row = row.map_or(doc.row, |row| row.min(engine::MAX_LINES));
+                    let mut brisk = doc.brisk;
+                    let slice = TURNS.min(brisk);
                     script_http = doc.advance(|vm| {
                         if !arrived.is_empty() {
                             vm.pictures_arrived(&arrived)?;
@@ -1034,8 +1046,13 @@ pub fn run(memory_mb: usize, mode: crate::limits::ResourceMode) -> Result<()> {
                         if let Some(row) = row {
                             vm.scrolled(row)?;
                         }
-                        vm.tick(elapsed)
+                        let began = Instant::now();
+                        let clock = || elapsed.saturating_add(began.elapsed().as_millis() as u32);
+                        let done = vm.tick_for(clock, slice);
+                        brisk = brisk.saturating_sub(began.elapsed().min(TURNS));
+                        done
                     });
+                    doc.brisk = brisk;
                     let mut page = doc.page(width, true)?;
                     doc.only_moved = false;
                     doc.follow_focus(&mut page)?;
@@ -1063,6 +1080,7 @@ pub fn run(memory_mb: usize, mode: crate::limits::ResourceMode) -> Result<()> {
                     }
                     let doc = document.as_mut().context("No active document")?;
                     let prevented = if let Some(vm) = &mut doc.vm {
+                        doc.brisk = doc.brisk.max(BRISK_AGAIN);
                         doc.interaction = Some(Interaction {
                             at: Instant::now(),
                             target,

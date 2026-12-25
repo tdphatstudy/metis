@@ -668,3 +668,74 @@ fn idle_ticks_reuse_the_snapshot_and_every_kind_of_mutation_invalidates_it() {
         previous = next;
     }
 }
+
+/// A page's clock that moves a millisecond every time it is read, so tests do not depend on
+/// the speed of the machine.
+fn steps() -> impl Fn() -> u32 {
+    let clock = std::cell::Cell::new(100);
+    move || {
+        clock.set(clock.get() + 1);
+        clock.get()
+    }
+}
+const LONG: Duration = Duration::from_secs(20);
+
+#[test]
+fn a_tick_follows_chains_of_messages_timers_and_promises_to_their_end() {
+    let mut session = Session::new(
+        b"<p id=out>none</p><script>const out=document.getElementById('out'),seen=[];let left=40;\
+             const channel=new MessageChannel();\
+             channel.port1.onmessage=()=>{if(--left)channel.port2.postMessage(0);else{seen.push('messages');timers(30);}};\
+             channel.port2.postMessage(0);\
+             function timers(n){if(n)setTimeout(timers,0,n-1);else{seen.push('timers');promises();}}\
+             async function promises(){for(let i=0;i<300;i++)await i;seen.push('promises');out.textContent=seen.join(' ');}</script>",
+        &Default::default(),
+    )
+    .unwrap();
+    session.tick_for(steps(), LONG).unwrap();
+    let html = String::from_utf8(session.snapshot().unwrap()).unwrap();
+    assert!(
+        html.contains("messages timers promises"),
+        "{html} {:?}",
+        session.warnings
+    );
+}
+
+#[test]
+fn a_tick_rests_when_nothing_is_due_and_never_outlasts_its_slice() {
+    let page = |body: &str| {
+        let html = format!(
+            "<p id=out>0</p><script>let n=0;const out=document.getElementById('out');\
+             function more(){{out.textContent=++n;{body}}}more();</script>"
+        );
+        Session::new(html.as_bytes(), &Default::default()).unwrap()
+    };
+    // Later timers and animation frames wait for their own time.
+    for body in [
+        "setTimeout(more,60000);",
+        "if(n<1000)requestAnimationFrame(more);",
+    ] {
+        let mut session = page(body);
+        let began = Instant::now();
+        session.tick_for(|| 200, LONG).unwrap();
+        assert!(began.elapsed() < LONG / 2, "{body}");
+        assert!(session.has_timers().unwrap(), "{body}");
+    }
+    // A page that never comes to rest is stopped by the slice, and goes on in the next tick.
+    for body in [
+        "setTimeout(more,0);",
+        "postMessage(0);if(n===1)addEventListener('message',more);",
+        "Promise.resolve().then(more);",
+    ] {
+        let mut session = page(body);
+        let began = Instant::now();
+        session
+            .tick_for(steps(), Duration::from_millis(30))
+            .unwrap();
+        assert!(began.elapsed() < LONG / 2, "{body}");
+        assert!(session.has_timers().unwrap(), "{body}");
+        // Without a slice a tick is the single turn it always was.
+        session.tick_for(steps(), Duration::ZERO).unwrap();
+        assert!(session.has_timers().unwrap(), "{body}");
+    }
+}

@@ -254,6 +254,13 @@ the optimized one 15.3, twice each. Against the build before this stretch, no sa
 words, in either layout, with or without scripts. The mean layout score stays 88.2. Not run:
 hosted CI, the four distributions, a real terminal window, real sign-ins.
 
+Background turns: a tick ran one round of the event loop (8 timers, one message, 32 promise
+jobs) and then waited 100 ms, so schedulers that work in small steps mostly waited. A tick now
+repeats rounds while work is due, for up to 50 ms, within 15 s of such time per page and 5 s more
+after a user action. Measured twice each, before and after: YouTube search shows its first screen
+after 12.8 and 14.7 s, now 8.6 and 6.6 s; a watch page after 19.1 and 13.7 s, now 9.7 and 11.3 s.
+uctalent.io, ChatGPT, Facebook, X and Radix are unchanged.
+
 The limits behind pages that still do not work are unchanged and need a decision: 32 files,
 64 script requests, scripts of another site without permission to be embedded.
 
