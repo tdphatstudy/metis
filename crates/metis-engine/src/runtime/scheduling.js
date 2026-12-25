@@ -101,7 +101,6 @@
   // The document adds marks, measures and observers on the same clock.
   const timeline = adapters.timeline?.({now, origin, navigation, timing: performance.timing});
   if (timeline) Object.assign(performance, timeline.methods);
-  freeze(performance);
-  return {requestAnimationFrame, cancelAnimationFrame, queueMicrotask, performance, timing: timeline?.classes, tick, startFrame, runFrameCallback,
+  return {requestAnimationFrame, cancelAnimationFrame, queueMicrotask, performance, timing: timeline?.classes, stage: timeline?.stage, tick, startFrame, runFrameCallback,
     pending: () => size() > 0 || microtasks > 0};
 })

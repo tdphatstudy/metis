@@ -2375,7 +2375,11 @@
   const scheduling=schedulingFactory({now:()=>now+navigationOffset,window:globalThis,reportError:events.reportError,timeOrigin,navigationTiming,documentURL:locationParts.href,
     timeline:parts=>timelineFactory(DOMException,{...parts,clone:cloneMessage,report:events.reportError,defer:task=>scheduleTimeout(task,0)})});
   assignObject(globalThis,scheduling.timing);
-  globalThis.performance=scheduling.performance;
+  // Pages wrap its methods and listen on it, so it is an ordinary object and an event target.
+  class Performance extends events.EventTarget{constructor(key){if(key!==scheduling)throw new TypeError('Illegal constructor');super();}}
+  defineProperty(Performance.prototype,Symbol.toStringTag,{value:'Performance',configurable:true});
+  assignObject(globalThis,{Performance});
+  globalThis.performance=assignObject(new Performance(scheduling),scheduling.performance);
   // ---- Blank frames. A connected iframe with no document of its own still has a window in every
   // browser, with built-ins the page has not patched, and scripts create one to get them. Frame
   // documents are never loaded, so this window has no document. The host makes the realms.
@@ -2462,7 +2466,7 @@
   function interactive(){
     const state=documentData(document);
     if(state.readyState!=='loading')return;
-    state.readyState='interactive';
+    state.readyState='interactive';scheduling.stage('domInteractive');
     events.dispatchTrusted(document,new Event('readystatechange'));
   }
   function rememberScript(node){
@@ -2862,12 +2866,16 @@
     },
     contentLoaded(){
       initialScripts.clear();
+      scheduling.stage('domContentLoadedEventStart');
       events.dispatchTrusted(document,new Event('DOMContentLoaded',{bubbles:true}));
+      scheduling.stage('domContentLoadedEventEnd');
     },
     complete(){
-      documentData(document).readyState='complete';
+      documentData(document).readyState='complete';scheduling.stage('domComplete');
       events.dispatchTrusted(document,new Event('readystatechange'));
+      scheduling.stage('loadEventStart');
       events.dispatchTrusted(globalThis,new Event('load'));
+      scheduling.stage('loadEventEnd');
     },
     startTimerTurn,
     runDueTimer,

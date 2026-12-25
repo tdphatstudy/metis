@@ -427,3 +427,27 @@ fn a_page_that_forbids_eval_may_still_name_constructors() {
         &["script-src 'unsafe-inline'".into()],
     );
 }
+
+#[test]
+fn performance_tells_how_far_the_page_has_come() {
+    page(
+        "<p>x</p>",
+        r#"
+        const t=performance.timing;
+        check(performance instanceof Performance && performance instanceof EventTarget && String(performance)==='[object Performance]','class');
+        check(performance.navigation.type===performance.navigation.TYPE_NAVIGATE && performance.navigation.redirectCount===0,'navigation');
+        check(t.navigationStart>0 && t.responseEnd>=t.responseStart && t.responseStart>=t.navigationStart && t.unloadEventStart===0,'network');
+        check(t.domContentLoadedEventStart===0 && t.loadEventEnd===0,'not yet');
+        const names=[];for(const name in t)if(typeof t[name]==='number')names.push(name);check(names.length===21,'names '+names.length+names);
+        check(JSON.parse(JSON.stringify(t)).navigationStart===t.navigationStart,'json');
+        // Monitoring scripts wrap and listen; strict code must be able to.
+        (()=>{'use strict';const mark=performance.mark;let seen=0;performance.mark=function(...args){seen++;return Reflect.apply(mark,this,args);};performance.mark('a');check(seen===1,'wrap');performance.mark=mark;})();
+        let heard=0;performance.addEventListener('resourcetimingbufferfull',()=>heard++);performance.dispatchEvent(new Event('resourcetimingbufferfull'));check(heard===1,'event');
+        performance.clearResourceTimings();
+        for(const Type of [Performance,PerformanceTiming,PerformanceNavigation]){let seen='';try{new Type();}catch(error){seen=error.name;}check(seen==='TypeError','constructor '+seen);}
+        addEventListener('load',()=>setTimeout(()=>{
+          check(t.domInteractive>0 && t.domContentLoadedEventEnd>=t.domContentLoadedEventStart && t.loadEventEnd>=t.loadEventStart && t.loadEventStart>=t.domComplete && t.domComplete>=t.domInteractive,'loaded '+JSON.stringify(t));
+          done();},0));"#,
+        &[],
+    );
+}

@@ -2520,3 +2520,49 @@ address.js"></script><p>Body text</p>"#;
     )
     .is_err());
 }
+
+#[test]
+fn many_small_stylesheets_leave_room_for_scripts() {
+    let listed = |html: &str| {
+        let page = render(html.as_bytes(), 80).unwrap();
+        page.validate().unwrap();
+        let scripts = page.resources.iter().filter(|file| file.script).count();
+        let names: Vec<_> = page
+            .resources
+            .iter()
+            .map(|file| file.target.clone())
+            .collect();
+        (names.len() - scripts, scripts, names)
+    };
+    let styles = |count: usize| -> String {
+        (0..count)
+            .map(|i| format!("<link rel=stylesheet href='/{i}.css'>"))
+            .collect()
+    };
+    let scripts = |count: usize| -> String {
+        (0..count)
+            .map(|i| format!("<script src='/{i}.js'></script>"))
+            .collect()
+    };
+    // Everything fits: nothing changes, and a file named twice takes one place.
+    let (css, js, names) = listed(&format!("{}{}{}", styles(20), scripts(5), styles(20)));
+    assert_eq!((css, js), (20, 5));
+    assert_eq!((&*names[0], &*names[20]), ("/0.css", "/0.js"));
+    // Too many: each kind keeps its first files and takes what the other leaves.
+    let (css, js, names) = listed(&format!("{}{}", styles(60), scripts(7)));
+    assert_eq!((css, js), (25, 7));
+    assert_eq!((&*names[24], &*names[25]), ("/24.css", "/0.js"));
+    let (css, js, _) = listed(&format!("{}{}", scripts(60), styles(7)));
+    assert_eq!((css, js), (7, 25));
+    let (css, js, _) = listed(&format!("{}{}", styles(60), scripts(60)));
+    assert_eq!((css, js), (16, 16));
+    assert_eq!(listed(&scripts(700)).1, 32);
+    // Styles for another medium wait behind the ones in use.
+    let print = "<link rel=stylesheet media=print href='/print.css'>";
+    assert!(listed(&format!("{print}{}", styles(3)))
+        .2
+        .contains(&"/print.css".to_owned()));
+    assert!(!listed(&format!("{print}{}", styles(32)))
+        .2
+        .contains(&"/print.css".to_owned()));
+}

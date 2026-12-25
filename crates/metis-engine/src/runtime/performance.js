@@ -34,8 +34,36 @@
   }
   class PerformanceMeasure extends PerformanceEntry {}
   class PerformanceNavigationTiming extends PerformanceEntry {}
+  // How far the document has come, in milliseconds since the visit began; 0 until it happens.
+  const stages = {__proto__: null, domLoading: navigation?.responseEnd ?? 0, domInteractive: 0, domContentLoadedEventStart: 0,
+    domContentLoadedEventEnd: 0, domComplete: 0, loadEventStart: 0, loadEventEnd: 0};
+  const stage = name => { stages[name] = now(); };
   let entries = navigation
-    ? [new PerformanceNavigationTiming(token, {...navigation, duration: 0, initiatorType: 'navigation', type: 'navigate'})] : [];
+    ? [new PerformanceNavigationTiming(token, {...navigation, redirectCount: 0, initiatorType: 'navigation', type: 'navigate'})] : [];
+  for (const entry of entries) {
+    for (const name of Object.keys(stages)) if (name !== 'domLoading') define(entry, name, {get: () => stages[name], enumerable: true});
+    define(entry, 'duration', {get: () => stages.loadEventEnd, enumerable: true});
+  }
+  // The first version of these numbers, in absolute time. Every browser still has it.
+  class PerformanceTiming {
+    constructor(key) { if (key !== token) illegal(); }
+    toJSON() { const result = {}; for (const name in this) if (typeof this[name] === 'number') result[name] = this[name]; return result; }
+  }
+  const absolute = {navigationStart: () => 0, unloadEventStart: null, unloadEventEnd: null, redirectStart: null, redirectEnd: null,
+    fetchStart: () => 0, domainLookupStart: () => 0, domainLookupEnd: () => 0, connectStart: () => 0, connectEnd: () => 0,
+    secureConnectionStart: null, requestStart: () => 0, responseStart: () => navigation?.responseStart ?? 0,
+    responseEnd: () => navigation?.responseEnd ?? 0, domLoading: () => stages.domLoading};
+  for (const name of Object.keys(stages)) absolute[name] ??= () => stages[name] || null;
+  for (const name of Object.keys(absolute)) define(PerformanceTiming.prototype, name, {enumerable: true, configurable: true,
+    get() { const passed = absolute[name]?.(); return passed == null ? 0 : Math.round(origin + passed); }});
+  class PerformanceNavigation {
+    constructor(key) { if (key !== token) illegal(); }
+    get type() { return 0; }
+    get redirectCount() { return 0; }
+    toJSON() { return {type: this.type, redirectCount: this.redirectCount}; }
+  }
+  for (const [name, value] of [['TYPE_NAVIGATE', 0], ['TYPE_RELOAD', 1], ['TYPE_BACK_FORWARD', 2], ['TYPE_RESERVED', 255]])
+    for (const target of [PerformanceNavigation, PerformanceNavigation.prototype]) define(target, name, {value, enumerable: true});
   const observers = [];
   let scheduled = false;
   const byStart = list => list.sort((a, b) => a.startTime - b.startTime);
@@ -142,10 +170,14 @@
     },
     clearMarks(name) { clear('mark', name); },
     clearMeasures(name) { clear('measure', name); },
+    // No entry is kept for the files a page loads, so there is nothing to clear or to size.
+    clearResourceTimings() {},
+    setResourceTimingBufferSize() { if (!arguments.length) throw new TypeError('setResourceTimingBufferSize requires a size'); },
+    timing: new PerformanceTiming(token), navigation: new PerformanceNavigation(token),
   };
   for (const name of Object.keys(queries)) methods[name] = (...args) => queries[name](entries, ...args);
   const classes = {PerformanceEntry, PerformanceMark, PerformanceMeasure, PerformanceNavigationTiming,
-    PerformanceObserver, PerformanceObserverEntryList};
+    PerformanceObserver, PerformanceObserverEntryList, PerformanceTiming, PerformanceNavigation};
   for (const name of Object.keys(classes)) define(classes[name].prototype, Symbol.toStringTag, {value: name, configurable: true});
-  return {methods, classes};
+  return {methods, classes, stage};
 })

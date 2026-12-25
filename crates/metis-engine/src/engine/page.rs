@@ -154,7 +154,7 @@ pub struct Popup {
     pub column: usize,
     pub width: usize,
 }
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Resource {
     pub target: String,
     pub script: bool,

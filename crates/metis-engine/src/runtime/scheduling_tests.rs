@@ -108,7 +108,7 @@ fn performance_uses_supplied_origin_and_monotonic_vm_time() {
         time=12;check(performance.now()===50.25,'backwards clock cannot regress performance');
         time=51;let stamp=-1;scheduler.requestAnimationFrame(value=>stamp=value);time=67;scheduler.tick();
         check(stamp===performance.now() && stamp===67,'animation timestamp shares performance clock');
-        check(Object.isFrozen(performance) && JSON.stringify(performance)==='{"timeOrigin":123456}','performance serialization');
+        check(JSON.stringify(performance)==='{"timeOrigin":123456}','performance serialization');
         check(performance.mark===undefined && performance.measure===undefined,'unsupported timing APIs stay absent');
         reject(()=>factory({now:()=>0,window,reportError:()=>{},timeOrigin:Infinity}),'TypeError');
         "#,

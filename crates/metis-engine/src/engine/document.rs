@@ -221,10 +221,12 @@ fn survey(
     let mut admit = |list: &mut Vec<Resource>, resource: Resource| {
         if !resource.admissible() {
             skipped += 1;
-        } else if list.len() < 32 {
+        } else if list.len() < LISTED && !list.contains(&resource) {
             list.push(resource);
         }
     };
+    // Styles whose media does not apply now: the first to go when there are too many files.
+    let mut idle = std::collections::HashSet::new();
     // Styles that several shadow trees use are written once, in the first of them.
     let shared_styles: std::collections::HashMap<&str, scraper::ElementRef<'_>> =
         if parsed.has_scopes {
@@ -297,7 +299,10 @@ fn survey(
                                 .add(sources.expanded.get(href).unwrap_or(content));
                         }
                     }
-                    if requested.len() < 32 {
+                    if !sheet.matches_media(node.value().attr("media")) {
+                        idle.insert(href.to_owned());
+                    }
+                    {
                         admit(
                             &mut requested,
                             Resource {
@@ -316,7 +321,7 @@ fn survey(
             }
             "script" => {
                 if let Some(src) = node.value().attr("src") {
-                    if requested.len() < 32 {
+                    {
                         admit(
                             &mut requested,
                             Resource {
@@ -341,8 +346,9 @@ fn survey(
             _ => {}
         }
     }
+    let mut requested = share_places(requested, &idle);
     for hint in hints {
-        if requested.len() < 32 {
+        if requested.len() < FILES {
             requested.push(hint);
         }
     }
@@ -369,6 +375,41 @@ fn survey(
         sheet,
         policy,
     }))
+}
+
+/// Files a page may load, and how many of the ones it names are looked at to choose them.
+const FILES: usize = 32;
+const LISTED: usize = 512;
+
+/// The files to load when a page names more than it may. Many small stylesheets must not leave
+/// no place for its scripts, nor the other way round: each kind is sure of half, takes what the
+/// other leaves, and keeps its first files. The order of the page is kept.
+fn share_places(listed: Vec<Resource>, idle: &std::collections::HashSet<String>) -> Vec<Resource> {
+    if listed.len() <= FILES {
+        return listed;
+    }
+    let scripts = listed.iter().filter(|file| file.script).count();
+    let styles = listed.len() - scripts;
+    let mut places = [
+        styles.min((FILES - scripts.min(FILES)).max(FILES / 2)),
+        scripts.min((FILES - styles.min(FILES)).max(FILES / 2)),
+    ];
+    let waits = |file: &Resource| !file.script && idle.contains(&file.target);
+    let mut chosen = vec![false; listed.len()];
+    for late in [false, true] {
+        for (file, chosen) in listed.iter().zip(&mut chosen) {
+            let places = &mut places[usize::from(file.script)];
+            if waits(file) == late && *places > 0 {
+                *places -= 1;
+                *chosen = true;
+            }
+        }
+    }
+    let mut chosen = chosen.into_iter();
+    listed
+        .into_iter()
+        .filter(|_| chosen.next().unwrap_or_default())
+        .collect()
 }
 
 pub fn render_parsed_view(
