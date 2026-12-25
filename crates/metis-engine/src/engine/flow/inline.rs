@@ -64,6 +64,8 @@ pub(super) struct Inline {
     /// Cells its widest word needs, without the number of a link before it.
     pub(super) solid: usize,
     pub(super) pictures: Option<std::rc::Rc<Pictures>>,
+    /// Elements inside the text: their number in the document and the items they hold.
+    pub(super) marks: Vec<(u32, std::ops::Range<usize>)>,
 }
 
 pub(super) struct Fragment {
@@ -81,6 +83,8 @@ pub(super) struct Line {
     pub(super) links: Vec<usize>,
     /// Item index, column, width and height of the pictures on this line.
     pub(super) boxes: Vec<(usize, usize, usize, usize)>,
+    /// Item index, column and width of the text on this line.
+    pub(super) pieces: Vec<(usize, usize, usize)>,
     /// Images and videos listed on this line that take no box.
     pub(super) anchors: Vec<Anchor>,
 }
@@ -91,7 +95,8 @@ pub(super) type Room<'a> = dyn FnMut(usize) -> (usize, usize, usize) + 'a;
 /// What is waiting to be placed as one unbreakable unit.
 #[derive(Default)]
 struct Word {
-    parts: Vec<(String, u16)>,
+    /// Text, its style and the item it is from.
+    parts: Vec<(String, u16, usize)>,
     width: usize,
     links: Vec<usize>,
     boxed: Option<(usize, usize, usize)>,
@@ -105,11 +110,11 @@ impl Word {
             && self.anchors.is_empty()
             && self.boxed.is_none()
     }
-    fn add(&mut self, text: &str, style: u16) {
+    fn add(&mut self, text: &str, style: u16, item: usize) {
         self.width += UnicodeWidthStr::width(text);
         match self.parts.last_mut() {
-            Some((last, of)) if *of == style => last.push_str(text),
-            _ => self.parts.push((text.to_owned(), style)),
+            Some((last, of, from)) if *of == style && *from == item => last.push_str(text),
+            _ => self.parts.push((text.to_owned(), style, item)),
         }
     }
 }
@@ -123,6 +128,8 @@ struct Breaker<'a, 'r> {
     right: usize,
     space: Option<u16>,
     word: Word,
+    /// The item being read.
+    item: usize,
     /// A marker was just written: the next space belongs to the same unit.
     glued: bool,
     room: &'a mut Room<'r>,
@@ -172,9 +179,14 @@ impl Breaker<'_, '_> {
             <= self.right
     }
     /// Writes text at the cursor of the current line.
-    fn write(&mut self, text: &str, style: u16) {
+    fn write(&mut self, text: &str, style: u16, item: usize) {
         let column = self.left + self.used;
-        self.used += UnicodeWidthStr::width(text);
+        let width = UnicodeWidthStr::width(text);
+        self.used += width;
+        match self.line.pieces.last_mut() {
+            Some((of, from, cells)) if *of == item && *from + *cells == column => *cells += width,
+            _ => self.line.pieces.push((item, column, width)),
+        }
         match self.line.fragments.last_mut() {
             Some(last)
                 if last.style == style
@@ -192,7 +204,7 @@ impl Breaker<'_, '_> {
     fn gap(&mut self) {
         if let Some(style) = self.space.take() {
             if self.used > 0 {
-                self.write(" ", style);
+                self.write(" ", style, self.item);
             }
         }
     }
@@ -211,7 +223,7 @@ impl Breaker<'_, '_> {
         }
         let width = word.width + word.boxed.map_or(0, |(_, width, _)| width);
         self.longest = self.longest.max(width.min(WORD_FLOOR));
-        let text: String = word.parts.iter().map(|(text, _)| text.as_str()).collect();
+        let text: String = word.parts.iter().map(|(text, ..)| text.as_str()).collect();
         let mut bare = text.as_str();
         while let Some((number, after)) =
             bare.strip_prefix('[').and_then(|rest| rest.split_once(']'))
@@ -228,11 +240,11 @@ impl Breaker<'_, '_> {
         self.gap();
         self.line.links.extend(&word.links);
         self.line.anchors.extend(&word.anchors);
-        for (text, style) in &word.parts {
+        for (text, style, item) in &word.parts {
             if self.left + self.used + UnicodeWidthStr::width(text.as_str()) <= self.right {
-                self.write(text, *style);
+                self.write(text, *style, *item);
             } else {
-                self.cut(text, *style);
+                self.cut(text, *style, *item);
             }
         }
         if let Some((item, width, height)) = word.boxed {
@@ -248,7 +260,7 @@ impl Breaker<'_, '_> {
     }
     /// A token wider than what is left breaks after `/ - _ .`, and inside a piece only when the
     /// piece alone is wider than the box.
-    fn cut(&mut self, text: &str, style: u16) {
+    fn cut(&mut self, text: &str, style: u16, item: usize) {
         let pieces = if has_break_point(text) {
             break_pieces(text)
         } else {
@@ -278,7 +290,7 @@ impl Breaker<'_, '_> {
                 width = UnicodeWidthStr::width(piece);
             }
             if self.left + width <= self.right {
-                self.write(piece, style);
+                self.write(piece, style, item);
                 continue;
             }
             for grapheme in piece.graphemes(true) {
@@ -286,7 +298,7 @@ impl Breaker<'_, '_> {
                 if self.used > 0 && self.left + self.used + width > self.right {
                     self.newline();
                 }
-                self.write(grapheme, style);
+                self.write(grapheme, style, item);
             }
         }
     }
@@ -307,9 +319,9 @@ impl Breaker<'_, '_> {
                 .word
                 .parts
                 .last()
-                .is_some_and(|(last, _)| !last.ends_with(' '))
+                .is_some_and(|(last, ..)| !last.ends_with(' '))
             {
-                self.word.add(" ", style);
+                self.word.add(" ", style, self.item);
             }
         }
         self.piece(&text[start..], style);
@@ -321,9 +333,9 @@ impl Breaker<'_, '_> {
         self.glued = false;
         if piece.chars().any(char::is_control) {
             let clean: String = piece.chars().filter(|c| !c.is_control()).collect();
-            self.word.add(&clean, style);
+            self.word.add(&clean, style, self.item);
         } else {
-            self.word.add(piece, style);
+            self.word.add(piece, style, self.item);
         }
     }
     /// Text whose spaces and line breaks are kept.
@@ -340,7 +352,7 @@ impl Breaker<'_, '_> {
                 // An empty row between others is part of the text, not spacing to be closed up.
                 // The next element may still write on this one, so it is told only at its end.
                 if self.used == 0 && self.line.boxes.is_empty() && !self.lines.is_empty() {
-                    self.write(&KEPT_ROW.to_string(), style);
+                    self.write(&KEPT_ROW.to_string(), style, self.item);
                 }
                 self.end_row();
             }
@@ -357,7 +369,7 @@ impl Breaker<'_, '_> {
                     };
                     // Spaces at the end of a full row hang there.
                     if !bends || self.left + self.used + cells <= self.right {
-                        self.write(&" ".repeat(cells), style);
+                        self.write(&" ".repeat(cells), style, self.item);
                     }
                 } else if !grapheme.chars().any(char::is_control) {
                     word.push_str(grapheme);
@@ -382,9 +394,9 @@ impl Breaker<'_, '_> {
             self.newline();
         }
         if !bends || self.left + width <= self.right {
-            self.write(word, style);
+            self.write(word, style, self.item);
         } else {
-            self.cut(word, style);
+            self.cut(word, style, self.item);
         }
     }
 }
@@ -427,6 +439,7 @@ pub(super) fn break_lines(
         right: 1,
         space: None,
         word: Word::default(),
+        item: 0,
         glued: false,
         room,
         longest: 0,
@@ -438,6 +451,7 @@ pub(super) fn break_lines(
     };
     breaker.open();
     for (index, item) in items.iter().enumerate() {
+        breaker.item = index;
         match item {
             Item::Text { text, style, space } => match space {
                 WhiteSpace::Normal => breaker.normal(text, *style, false),
@@ -461,10 +475,10 @@ pub(super) fn break_lines(
                 if !breaker.glued {
                     breaker.place();
                 }
-                breaker.word.add(text, *style);
+                breaker.word.add(text, *style, index);
                 breaker.word.links.extend(link);
                 if *space_after {
-                    breaker.word.add(" ", *style);
+                    breaker.word.add(" ", *style, index);
                 }
                 breaker.glued = true;
             }
@@ -532,6 +546,7 @@ fn align(lines: &mut [Line], side: u8, width: usize) {
         let shift = if side == 1 { spare / 2 } else { spare };
         line.fragments.iter_mut().for_each(|f| f.column += shift);
         line.boxes.iter_mut().for_each(|b| b.1 += shift);
+        line.pieces.iter_mut().for_each(|p| p.1 += shift);
     }
 }
 

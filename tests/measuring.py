@@ -1,0 +1,55 @@
+"""Scripts learn where the box layout put their elements, and where the reader scrolled to."""
+import os
+import tempfile
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+os.environ['METIS_LAYOUT'] = 'new'
+from startup import Session  # noqa: E402 - the session copies the environment
+
+FEED = """<title>Feed</title><style>body{margin:0}.row{display:flex}.side{width:200px}.rest{flex:1}</style>
+<div class=row><div class=side>Side</div><div class=rest id=rest>Rest</div></div><p id=out>Not measured</p>
+<div id=feed></div><script>
+let count=0;const add=n=>{for(let i=0;i<n;i++)feed.insertAdjacentHTML('beforeend','<p>Entry '+(++count)+'.</p>');};
+add(40);
+new ResizeObserver(()=>{const r=rest.getBoundingClientRect();if(r.left)out.textContent='Rest from '+r.left+' to '+r.right+' of '+innerWidth;}).observe(rest);
+addEventListener('scroll',()=>{
+  // The usual way to load more of a list: its last entry is about to be seen.
+  if(count<80 && feed.lastElementChild.getBoundingClientRect().top<innerHeight*2)add(20);
+});
+</script>"""
+
+
+class Handler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        body = FEED.encode()
+        self.send_response(200)
+        self.send_header('Content-Type', 'text/html')
+        self.send_header('Content-Length', str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *_):
+        pass
+
+
+with tempfile.TemporaryDirectory() as folder, ThreadingHTTPServer(('127.0.0.1', 0), Handler) as server:
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    session = Session(folder, extra_args=['--profile', 'work', f'http://127.0.0.1:{server.server_port}/'])
+    try:
+        session.wait_for('Rest from 200 to ')
+        row = next(row for row in session.screen_lines() if 'Rest from' in row).split()
+        # The flexible column ends at the edge of the page.
+        assert row[4] == row[6], row
+        # Reaching the end makes the page add entries, so the end is further down the next time.
+        def further(entry):
+            session.send(b'G')
+            return f'Entry {entry}.' in session.screen_text()
+        for entry in (40, 60, 80):
+            session.wait_until(lambda: further(entry), label=f'entry {entry}')
+        session.send(b'q')
+        assert session.wait_exit() == 0
+    finally:
+        session.close()
+        server.shutdown()
+print('PASS: scripts measure the layout and follow the reader down the page')

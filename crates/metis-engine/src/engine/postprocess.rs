@@ -293,6 +293,11 @@ pub(super) fn drop_rows(page: &mut Page, keep: &[bool]) {
         paint.line = at(paint.line);
         paint.height = end - paint.line;
     }
+    for place in &mut page.places {
+        let end = at((place.y + place.height) as usize) as u32;
+        place.y = at(place.y as usize) as u32;
+        place.height = end - place.y;
+    }
     for border in &mut page.borders {
         let end = at(border.line + border.height);
         border.line = at(border.line);

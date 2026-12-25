@@ -273,3 +273,90 @@ fn intersection_batches_leave_the_xhr_limit_intact_and_do_not_repeat_targets() {
     assert_eq!(sent, 11);
     assert!(text(&s).contains("Viewed 11"));
 }
+
+/// Tells a session where the elements with these ids are, in cells.
+fn place(s: &mut Session, places: &[(&str, [u32; 4])]) {
+    let html = String::from_utf8(s.snapshot().unwrap()).unwrap();
+    let document = scraper::Html::parse_document(&html);
+    let boxes: Vec<_> = places
+        .iter()
+        .map(|(id, [x, y, width, height])| {
+            let selector = scraper::Selector::parse(&format!("[id='{id}']")).unwrap();
+            let element = document.select(&selector).next().unwrap();
+            crate::engine::ElementBox {
+                node: element.attr("data-metis-node-id").unwrap().parse().unwrap(),
+                x: *x,
+                y: *y,
+                width: *width,
+                height: *height,
+            }
+        })
+        .collect();
+    s.placed(&boxes).unwrap();
+}
+
+#[test]
+fn scripts_measure_the_last_layout_and_what_they_changed_since() {
+    let mut s = session(
+        r#"
+        document.body.id='body';
+        document.body.insertAdjacentHTML('beforeend',
+            '<div id=rel style="position:relative"><b id=in>in</b><i id=empty style="display:block"></i></div><u id=off style="display:none">x</u>');
+        const el=id=>document.getElementById(id),seen=[];
+        new ResizeObserver(list=>{for(const e of list)seen.push(e.target.id+' '+e.contentRect.width+'x'+e.contentRect.height);}).observe(el('rel'));
+        addEventListener('scroll',()=>{result.textContent='scrolled '+scrollY+' '+el('in').getBoundingClientRect().top;});
+        window.read=()=>{
+            const r=el('in').getBoundingClientRect();
+            return [r.left,r.top,r.width,r.height,el('in').offsetLeft,el('in').offsetTop,el('in').offsetParent.id,
+                el('rel').offsetWidth,el('rel').clientHeight,el('empty').offsetWidth,el('empty').offsetTop,
+                el('off').offsetWidth,el('off').offsetParent,document.elementFromPoint(55,50)?.id].join(' ');
+        };
+        setTimeout(()=>{result.textContent=read();},50);
+        setTimeout(()=>{el('rel').style.width='300px';result.textContent=el('rel').offsetWidth+' | '+seen;},100);
+        setTimeout(()=>{el('in').style.display='none';result.textContent='gone '+el('in').offsetWidth+' '+el('in').offsetParent;},200);
+        "#,
+        80,
+    );
+    let places = [
+        ("body", [0, 0, 80, 40]),
+        ("rel", [4, 2, 60, 5]),
+        ("in", [5, 3, 2, 1]),
+    ];
+    place(&mut s, &places);
+    s.tick(60).unwrap();
+    let measured = text(&s);
+    let expected = "50 48 20 16 10 16 rel 600 80 600 32 0 in";
+    assert!(measured.contains(expected), "{measured} {:?}", s.warnings);
+    // A size set since the layout counts at once; observers were told the laid out one.
+    s.tick(110).unwrap();
+    let now = text(&s);
+    assert!(
+        now.contains("300 | ") && now.contains("rel 600x80"),
+        "{now}"
+    );
+    // Scrolling moves what is measured from the top of the screen, and the page hears of it.
+    assert!(s.follows_scroll().unwrap());
+    s.scrolled(2).unwrap();
+    assert!(text(&s).contains("scrolled 32 16"), "{}", text(&s));
+    // Something hidden since has no box, whatever the layout said.
+    s.tick(210).unwrap();
+    assert!(text(&s).contains("gone 0 "), "{}", text(&s));
+    assert!(s.warnings.is_empty(), "{:?}", s.warnings);
+}
+
+#[test]
+fn a_page_that_answers_every_layout_with_another_size_comes_to_rest() {
+    let mut s = session(
+        "document.body.id='body';let n=0;new ResizeObserver(()=>{n++;result.textContent='told '+n;}).observe(document.body);",
+        80,
+    );
+    for round in 0..100 {
+        place(&mut s, &[("body", [0, 0, 80, 1 + round % 2])]);
+        s.tick(20 * (round + 1)).unwrap();
+    }
+    let told: u32 = text(&s)
+        .split_once("told ")
+        .and_then(|(_, n)| n.trim().parse().ok())
+        .unwrap();
+    assert!((2..=20).contains(&told), "{told}");
+}

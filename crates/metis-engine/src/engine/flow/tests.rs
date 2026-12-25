@@ -1173,3 +1173,102 @@ fn a_closed_disclosure_set_in_a_line_stays_in_it() {
     // By itself it is a box of its own.
     assert_eq!(page("").len(), 3);
 }
+
+#[test]
+fn elements_are_told_where_they_are() {
+    let page = lay_as(
+        "<style data-metis-scope=1>body{margin:0}.row{display:flex}.a{width:100px}</style>\
+         <div class=row data-metis-node-id=2><div class=a data-metis-node-id=3>one</div>\
+         <div data-metis-node-id=4>two <a href=/x data-metis-node-id=5>link</a> end</div></div>\
+         <section data-metis-node-id=6><p style='margin:0' data-metis-node-id=7>alone</p></section>\
+         <table data-metis-node-id=8><tr><td data-metis-node-id=9>cell</table>",
+        40,
+        None,
+        true,
+    );
+    let at = |node| {
+        let found = page.places.iter().find(|place| place.node == node);
+        found.map(|p| (p.x, p.y, p.width, p.height))
+    };
+    assert_eq!(at(2), Some((0, 0, 40, 1)), "{:?}", page.places);
+    assert_eq!(at(3), Some((0, 0, 10, 1)));
+    // Its number `[1]` is part of the link.
+    assert_eq!(at(5), Some((14, 0, 7, 1)));
+    // A box that only wraps another is where the other is.
+    assert_eq!(at(6), Some((0, 1, 40, 1)));
+    assert_eq!(at(7), at(6));
+    assert_eq!(at(9).map(|p| (p.1, p.2)), Some((2, 4)));
+    // Without scripts nothing asks for them.
+    let still = lay("<p data-metis-node-id=2>one</p>", 40);
+    assert!(still.places.is_empty());
+}
+
+#[test]
+fn rows_closed_up_move_the_elements_below_them() {
+    let page = lay_as(
+        "<div>top</div><div style='height:96px' data-metis-node-id=3></div>\
+         <div data-metis-node-id=4>below</div>",
+        40,
+        None,
+        true,
+    );
+    let row = page.lines.iter().position(|line| line == "below").unwrap();
+    let place = page.places.iter().find(|place| place.node == 4).unwrap();
+    assert_eq!(place.y as usize, row, "{:?}", page.lines);
+}
+
+#[test]
+fn an_icon_is_named_by_the_hint_the_page_keeps_out_of_sight() {
+    let icon = |attributes: &str| {
+        lay(
+            &format!(
+                "<style>.h{{display:none}}</style><button data-metis-node-id=1 {attributes}><svg></svg></button>\
+                 <span id=a class=h>Open  <b>commit</b></span><span id=b class=h>details</span>"
+            ),
+            60,
+        )
+        .lines
+        .join("|")
+    };
+    assert!(icon("aria-labelledby='a b'").contains("[1] Open commit details"));
+    // What the page points to comes before a name of its own, unless nothing is there.
+    assert!(icon("aria-labelledby=b aria-label=More").contains("[1] details"));
+    assert!(icon("aria-labelledby=gone aria-label=More").contains("[1] More"));
+    assert!(icon("aria-labelledby=gone").contains("[1]"));
+}
+
+#[test]
+fn a_row_free_to_shrink_does_not_shrink_under_its_words() {
+    // The bar over a list of files: a long title and two icons, then what may not shrink.
+    let html = "<style>body{margin:0}.bar,.l,.m,.r{display:flex;gap:8px}.l{flex-grow:1}.l,.m,.t{min-width:0}\
+         .t{display:flex}.x{min-width:1ch;overflow:hidden}.r{flex-shrink:0}\
+         button{width:28px;padding:0;display:inline-grid;place-content:center;flex-shrink:0}.h{display:none}</style>\
+         <div class=bar><div class=l><span>GuillaumeGomez</span><div class=m><div class=t><span class=x>\
+         Merge pull request from another/allow-override-rust-hidelines</span></div>\
+         <button data-metis-node-id=1 aria-labelledby=a></button><span id=a class=h>Open commit details</span></div></div>\
+         <div class=r><span>fa459cc</span><span>&nbsp;·&nbsp;</span><span>yesterday</span><span>3,430 Commits</span></div></div>";
+    for width in (64..=120).step_by(4) {
+        let text = lay(html, width).lines.join(
+            "
+",
+        );
+        for whole in [
+            "GuillaumeGomez",
+            "another/allow-",
+            "override-",
+            "hidelines",
+            "Open",
+            "commit",
+            "details",
+            "fa459cc",
+            "yesterday",
+            "Commits",
+        ] {
+            assert!(
+                text.contains(whole),
+                "{width}: {whole} in
+{text}"
+            );
+        }
+    }
+}

@@ -14,7 +14,7 @@
   const errors = [];
   const ownDescriptor = Object.getOwnPropertyDescriptor;
   const exceptionMessage = ownDescriptor(DOMException.prototype, 'message')?.get;
-  let listeners = 0, omittedErrors = 0, clickVersion = 0;
+  let listeners = 0, omittedErrors = 0, clickVersion = 0, followsScroll = false;
   // Changes of these listeners show in the snapshot of the document.
   const shown = (type, target) => type === 'click' || (type === 'load' || type === 'error') && !!adapters.isImage?.(target);
   const MAX_LISTENERS = 10000, MAX_TARGET_LISTENERS = 512, MAX_PATH = 512;
@@ -618,6 +618,7 @@
       if (listeners >= MAX_LISTENERS || state.listeners.length >= MAX_TARGET_LISTENERS) throw new RangeError('Event listener count limit');
       const record = {type: name, callback: listener, capture, once, passive, removed: false, handler: false, shown: shown(name, this)};
       state.listeners.push(record); listeners++;
+      if (name === 'scroll') followsScroll = true;
       if (name === 'click') state.clicks++;
       if (record.shown) clickVersion++;
       if (signal != null) apply(EventTarget.prototype.addEventListener, signal, ['abort', () => removeRecord(state, record), {once: true}]);
@@ -738,6 +739,7 @@
             record = {type: name, callback, capture: false, once: false, passive: false, removed: false, handler: true, shown: shown(name, this)};
             if(!state.handlers)state.handlers=new NativeMap();
             state.handlers.set(name, record); state.listeners.push(record); listeners++;
+            if (name === 'scroll') followsScroll = true;
             if (name === 'click') state.clicks++;
             if (record.shown) clickVersion++;
           }
@@ -755,6 +757,6 @@
   return {
     hasClick: target => weakGet(targets,target)?.clicks > 0,
     awaitsLoad: target => !!weakGet(targets,target)?.listeners.some(record => record.type === 'load' || record.type === 'error'),
-    clickVersion: () => clickVersion,
+    clickVersion: () => clickVersion, followsScroll: () => followsScroll,
     eventObject: (Type,type,init) => {const event=createObject(Type.prototype);initialize(event,eventType(type),dictionary(init));return event;}, isPlatform: value => weakHas(targets,value) || weakHas(events,value), Event, CustomEvent, UIEvent, MouseEvent, KeyboardEvent, FocusEvent, AnimationEvent, TransitionEvent, WheelEvent, PointerEvent, ErrorEvent, emitError, PromiseRejectionEvent, promiseRejection, MessageEvent, messageEvent: (data, origin = '', source = null) => {const event=makeMessage(MessageEvent, 'message', createObject(null));const state=messageData(event);state.data=data;state.origin=origin;state.source=source;return event;}, EventTarget, createEvent, bind, register, dispatch, dispatchTrusted, defineHandlers, takeErrors, reportError: report, note};
 })

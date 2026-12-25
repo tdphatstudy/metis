@@ -790,16 +790,17 @@ impl<'a> App<'a> {
                 }
             }
         }
-        if self.last_tick.elapsed() >= Duration::from_millis(100)
-            && self.tabs.list[self.tabs.active].page.has_timers
+        let tab = &mut self.tabs.list[self.tabs.active];
+        let row = usize::from(tab.popup.unwrap_or(tab.scroll));
+        let moved = tab.page.follows_scroll && tab.told_row != row;
+        if self.last_tick.elapsed() >= Duration::from_millis(100) && (tab.page.has_timers || moved)
         {
             let width = terminal.size()?.width as usize;
-            send_command(
-                &self.net.tx,
-                &mut self.tabs.list[self.tabs.active],
-                crate::protocol::Command::Tick { width },
-                None,
-            );
+            let row = tab.page.follows_scroll.then_some(row);
+            let tick = crate::protocol::Command::Tick { width, row };
+            if send_command(&self.net.tx, tab, tick, None) {
+                tab.told_row = row.unwrap_or(tab.told_row);
+            }
             self.last_tick = std::time::Instant::now();
         }
         Ok(Flow::Proceed)

@@ -270,10 +270,10 @@ Tối đa 2 luồng viết code cùng lúc, mỗi luồng một git worktree. Kh
 
 ### M4 – Cho script biết vị trí thật
 
-- [ ] **4.1 Bản đồ vị trí.** Sau khi dàn trang, `src/worker.rs` đưa `node_id → [x,y,w,h]` (ô × 10 px, × 16 px) vào VM, theo cách `runtime/computed_style.rs` đưa dữ liệu vào `dom.js`. Chỉ là dữ liệu số, không thêm quyền gì cho script. Tối đa 50.000 mục.
-- [ ] **4.2 Dùng bản đồ** trong `measuredRect`, `dimensions`, `offsetParent`, `offsetTop/Left`, `scrollHeight`, `elementFromPoint` (`dom.js` khoảng dòng 920–975 và 1696).
+- [x] **4.1 Bản đồ vị trí.** Sau khi dàn trang, `src/worker.rs` đưa `node_id → [x,y,w,h]` (ô × 10 px, × 16 px) vào VM, theo cách `runtime/computed_style.rs` đưa dữ liệu vào `dom.js`. Chỉ là dữ liệu số, không thêm quyền gì cho script. Tối đa 50.000 mục.
+- [x] **4.2 Dùng bản đồ** trong `measuredRect`, `dimensions`, `offsetParent`, `offsetTop/Left`, `scrollHeight`, `elementFromPoint` (`dom.js` khoảng dòng 920–975 và 1696).
 - [ ] **4.3 Vòng dàn trang.** Chạy script → snapshot → dàn → cập nhật bản đồ → `ResizeObserver`/`IntersectionObserver` → nếu DOM đổi thì dàn lại, tối đa 2 lần mỗi lượt để không lặp vô hạn.
-- [ ] **4.4 Cuộn.** TUI gửi vị trí cuộn, gộp tối đa 10 lần/giây; cập nhật `scrollY`, bắn `scroll`, và `IntersectionObserver` chỉ báo phần tử gần màn hình (cộng 2 màn hình đệm). Nhờ vậy danh sách cuộn vô hạn tải thêm đúng lúc.
+- [ ] **4.4 Cuộn.** (Đã xong `scrollY` và `scroll`; còn `IntersectionObserver`.) TUI gửi vị trí cuộn, gộp tối đa 10 lần/giây; cập nhật `scrollY`, bắn `scroll`, và `IntersectionObserver` chỉ báo phần tử gần màn hình (cộng 2 màn hình đệm). Nhờ vậy danh sách cuộn vô hạn tải thêm đúng lúc.
 - *Bẫy:* trang từng dựa vào "luôn thấy" để tải ảnh lazy có thể mất ảnh; chạy lại `tests/pictures.py` và corpus JS.
 - *Test:* carousel đo chiều rộng, menu canh theo nút, danh sách 1.000 mục chỉ tải thêm khi cuộn, observer tự đổi kích thước không lặp mãi.
 

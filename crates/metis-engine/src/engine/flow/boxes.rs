@@ -17,6 +17,7 @@ use crate::css::{Align, Length, Style, WhiteSpace};
 use anyhow::{bail, Result};
 use ego_tree::NodeRef;
 use scraper::{node::Node, ElementRef};
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use unicode_width::UnicodeWidthStr;
@@ -52,6 +53,8 @@ struct Flow {
     align: u8,
     longest: usize,
     chars: usize,
+    /// How much of it was there before the waiting text.
+    earlier: usize,
     action: bool,
     /// A video stands somewhere in it.
     player: bool,
@@ -63,6 +66,10 @@ struct Flow {
     /// Whether the waiting text has words that stay on their line, and words that may wrap.
     held: bool,
     free: bool,
+    /// Elements inside the waiting text and the items they hold.
+    marks: Vec<(u32, std::ops::Range<usize>)>,
+    /// The number of the table cell it is the content of.
+    owner: Option<u32>,
 }
 
 impl Flow {
@@ -106,6 +113,8 @@ pub(super) struct Builder<'a> {
     pending: Vec<Item>,
     /// The checkboxes and radio buttons that a label names, by their id.
     choices: Option<HashMap<String, ego_tree::NodeId>>,
+    /// The words that links and buttons are named by, under the id of what holds them.
+    names: Option<HashMap<String, String>>,
     /// Those that are drawn at their label, being out of sight themselves.
     labelled: HashSet<ego_tree::NodeId>,
     /// A box whose words the waiting number of the link laid over it goes to.
@@ -282,6 +291,7 @@ impl<'a> Builder<'a> {
             pending: Vec::new(),
             card: None,
             choices: None,
+            names: None,
             labelled: HashSet::new(),
             linked_at: Vec::new(),
             last_item: None,
@@ -351,6 +361,7 @@ impl<'a> Builder<'a> {
     fn close_run(&mut self, flow: &mut Flow) -> Result<()> {
         if !shows(&flow.run) {
             flow.run.clear();
+            flow.marks.clear();
             return Ok(());
         }
         let inline = Inline {
@@ -361,6 +372,7 @@ impl<'a> Builder<'a> {
             nowrap: flow.held && !flow.free,
             lines: Vec::new(),
             pictures: self.source.pictures.clone(),
+            marks: std::mem::take(&mut flow.marks),
         };
         let style = taffy::Style {
             display: taffy::Display::Block,
@@ -368,12 +380,18 @@ impl<'a> Builder<'a> {
         };
         let mut node = Box_::new(style, Kind::Inline(Box::new(inline)));
         node.decor.longest = flow.longest;
-        node.decor.chars = flow.chars;
+        node.decor.chars = flow.chars - std::mem::replace(&mut flow.earlier, flow.chars);
         node.decor.action = flow.action;
         (flow.held, flow.free) = (false, false);
         let node = self.add(node)?;
         flow.children.push(node);
         Ok(())
+    }
+
+    /// The number scripts know an element by, on a page that runs them.
+    fn number(&self, element: ElementRef<'_>) -> Option<u32> {
+        let number = element.value().attr("data-metis-node-id")?;
+        number.parse().ok().filter(|_| self.source.live)
     }
 
     fn paint(&mut self, css: &Style) -> u16 {
@@ -803,7 +821,14 @@ impl<'a> Builder<'a> {
             {
                 flow.run.push(Item::Anchor(Anchor::Heading));
             }
+            let (start, boxes) = (flow.run.len(), flow.children.len());
             self.content(element, &css, flow, depth)?;
+            // One that blocks tore apart has no single place.
+            if flow.children.len() == boxes && flow.run.len() > start {
+                if let Some(number) = self.number(element) {
+                    flow.marks.push((number, start..flow.run.len()));
+                }
+            }
             if css.margin[1] > 0 || action_padding(element, &css, 1) {
                 flow.run.push(Item::Space);
             }
@@ -886,7 +911,7 @@ impl<'a> Builder<'a> {
         self.narrow -= usize::from(icon_column);
         if let Some(label) = label {
             if seen == self.seen && css.positioned_outside_flow {
-                if let Some((card, ahead)) = covered_card(element, label) {
+                if let Some((card, ahead)) = covered_card(element, &label) {
                     if ahead {
                         self.card = Some(card);
                     } else {
@@ -897,7 +922,7 @@ impl<'a> Builder<'a> {
             }
             if seen == self.seen {
                 let invented = label.is_empty();
-                let mut label = safe_text(&painted_label(label, *element));
+                let mut label = safe_text(&painted_label(&label, *element));
                 // A name read off an address would run down an icon's column.
                 if invented && in_icon_column && !label.is_empty() {
                     label = "\u{25aa}".into();
@@ -973,6 +998,7 @@ impl<'a> Builder<'a> {
             taffy_style.min_size.height = taffy::LengthPercentageAuto::auto();
         }
         let mut node = Box_::new(taffy_style, kind);
+        node.owners.extend(self.number(element));
         node.decor.longest = inner.longest;
         node.decor.chars = inner.chars;
         flow.player |= inner.player;
@@ -1123,6 +1149,7 @@ impl<'a> Builder<'a> {
         }
         flow.longest = flow.longest.max(inner.longest);
         flow.chars += inner.chars;
+        flow.earlier = flow.chars;
         // An empty box with nothing to draw takes no room.
         if node.children.is_empty()
             && css.height.is_none()
@@ -1155,7 +1182,9 @@ impl<'a> Builder<'a> {
         // A plain box around one box changes nothing and costs a level.
         // (An item of a row or grid is placed by its own box.)
         if !window && !css.fixed && !flow.items && node.is_wrapper() {
-            flow.children.push(node.children[0]);
+            let inside = node.children[0];
+            self.tree.nodes[inside].owners.append(&mut node.owners);
+            flow.children.push(inside);
             return Ok(());
         }
         let node = self.add(node)?;
@@ -1401,7 +1430,7 @@ impl<'a> Builder<'a> {
         element: ElementRef<'n>,
         css: &Style,
         flow: &mut Flow,
-    ) -> Result<Option<&'n str>> {
+    ) -> Result<Option<Cow<'n, str>>> {
         let el = element.value();
         let tag = el.name();
         let node_id = || el.attr("data-metis-node-id").and_then(|id| id.parse().ok());
@@ -1526,7 +1555,7 @@ impl<'a> Builder<'a> {
                     css,
                     mark,
                 );
-                return Ok(action_label_for(element).or(disclosure.map(|_| "Details")));
+                return Ok(self.name(element).or(disclosure.map(|_| "Details".into())));
             }
         }
         if tag == "a" && !css.invisible && !self.is_repeat(element) {
@@ -1539,13 +1568,30 @@ impl<'a> Builder<'a> {
                 };
                 self.numbered(link, css, "");
                 // An empty label marks "fall back to the address" when nothing else names it.
-                return Ok(action_label_for(element).or_else(|| {
+                return Ok(self.name(element).or_else(|| {
                     (!css.positioned_outside_flow && el.attr("aria-hidden") != Some("true"))
-                        .then_some("")
+                        .then_some("".into())
                 }));
             }
         }
         Ok(None)
+    }
+
+    /// What a link or a button is called when it shows no words: often a tooltip next to it,
+    /// kept out of sight until the pointer is over the icon.
+    fn name<'n>(&mut self, element: ElementRef<'n>) -> Option<Cow<'n, str>> {
+        if let Some(ids) = element.value().attr("aria-labelledby") {
+            let names = self.names.get_or_insert_with(|| spoken_names(element));
+            let words: Vec<&str> = ids
+                .split_whitespace()
+                .take(8)
+                .filter_map(|id| names.get(id).map(String::as_str))
+                .collect();
+            if !words.is_empty() {
+                return Some(clean(&words.join(" "), 160).into());
+            }
+        }
+        action_label_for(element).map(Cow::from)
     }
 
     /// A link that needs no number of its own: it repeats the one just before, or is the icon
@@ -2067,6 +2113,7 @@ impl<'a> Builder<'a> {
                 let mut inner = Flow::new(&style);
                 self.content(cell, &style, &mut inner, depth + 1)?;
                 self.close_run(&mut inner)?;
+                inner.owner = self.number(cell);
                 cells.push((index, column, wide, high, style, inner));
                 column += wide;
                 columns = columns.max(column);
@@ -2158,6 +2205,7 @@ impl<'a> Builder<'a> {
                     .map(|(r, g, b)| format!("#{r:02x}{g:02x}{b:02x}"));
                 node.decor.sides = frame(style.borders.clone(), &style);
             }
+            node.owners.extend(inner.owner);
             node.children = inner.children;
             if let Some(&first) = node.children.first() {
                 self.tree.nodes[first].style.margin.top = taffy::LengthPercentageAuto::length(0.0);
@@ -2168,6 +2216,7 @@ impl<'a> Builder<'a> {
             }
             flow.longest = flow.longest.max(inner.longest);
             flow.chars += inner.chars;
+            flow.earlier = flow.chars;
             let node = self.add(node)?;
             grid.children.push(node);
         }
@@ -2184,6 +2233,40 @@ fn is_choice(input: ElementRef<'_>) -> bool {
         && el.attr("type").is_some_and(|kind| {
             kind.eq_ignore_ascii_case("checkbox") || kind.eq_ignore_ascii_case("radio")
         })
+}
+
+/// The words of every element that a link or a button of the page is named by.
+fn spoken_names(element: ElementRef<'_>) -> HashMap<String, String> {
+    let root = element
+        .ancestors()
+        .filter_map(ElementRef::wrap)
+        .last()
+        .unwrap_or(element);
+    let elements = || root.descendants().filter_map(ElementRef::wrap);
+    let wanted: HashSet<&str> = elements()
+        .filter(|e| matches!(e.value().name(), "a" | "button" | "summary"))
+        .filter_map(|e| e.value().attr("aria-labelledby"))
+        .flat_map(|ids| ids.split_whitespace().take(8))
+        .take(1024)
+        .collect();
+    let mut names = HashMap::new();
+    for named in elements() {
+        let Some(id) = named.value().attr("id").filter(|id| wanted.contains(id)) else {
+            continue;
+        };
+        let words: String = named
+            .descendants()
+            .take(256)
+            .filter_map(|node| node.value().as_text())
+            .flat_map(|text| text.chars())
+            .take(640)
+            .collect();
+        let words = words.split_whitespace().collect::<Vec<_>>().join(" ");
+        if !words.is_empty() {
+            names.entry(id.to_owned()).or_insert(words);
+        }
+    }
+    names
 }
 
 /// The box that an empty link is laid over, when that box already says the link's name: naming

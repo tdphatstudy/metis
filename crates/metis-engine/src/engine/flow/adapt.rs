@@ -4,7 +4,7 @@
 use super::inline::{extent, Item};
 use super::tree::{Kind, Tree};
 use crate::css::WhiteSpace;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// A column this narrow cannot hold running text.
 const SQUEEZED: f32 = 12.0;
@@ -14,8 +14,21 @@ const PROSE: usize = 24;
 const COMFORT: usize = 30;
 
 /// Rewrites rows and grids whose items came out unreadable. Returns whether anything changed
-/// and the layout has to be computed again.
-pub(super) fn make_readable(tree: &mut Tree) -> bool {
+/// and the layout has to be computed again. `parted` keeps the ones already seen to: a row that
+/// got room for its words can push the row around it over the edge, which is seen next time.
+pub(super) fn make_readable(tree: &mut Tree, parted: &mut HashSet<usize>) -> bool {
+    // Looking again: only the rows around those that changed, and only for covered words.
+    let around: Option<HashSet<usize>> = (!parted.is_empty()).then(|| {
+        let parents = parents(tree);
+        let mut around = HashSet::new();
+        for &index in parted.iter() {
+            let mut at = parents[index];
+            while at != usize::MAX && around.insert(at) {
+                at = parents[at];
+            }
+        }
+        around
+    });
     let grown = fit_words(tree);
     let mut changed = !grown.is_empty();
     for index in 0..tree.nodes.len() {
@@ -25,26 +38,39 @@ pub(super) fn make_readable(tree: &mut Tree) -> bool {
                 node.style.flex_direction,
                 taffy::FlexDirection::Row | taffy::FlexDirection::RowReverse
             );
-        if !row && !matches!(node.kind, Kind::Grid) {
+        if !row && !matches!(node.kind, Kind::Grid) || parted.contains(&index) {
             continue;
         }
         let width = node.layout.size.width;
-        let unreadable = node.children.iter().any(|&child| {
-            let child = &tree.nodes[child];
-            let size = child.layout.size.width;
-            let squeezed = child.decor.chars > PROSE && size < SQUEEZED
-                || !node.decor.divided && child.decor.chars > 8 && size < SQUEEZED * 0.6;
-            // Content pushed past either edge cannot be scrolled to.
-            let outside = child.decor.chars > 0
-                && (child.layout.location.x + size > width + 1.0 || child.layout.location.x < -0.5);
-            squeezed || outside
-        });
+        if around
+            .as_ref()
+            .is_some_and(|around| !around.contains(&index))
+        {
+            continue;
+        }
+        let unreadable = if around.is_some() {
+            covers_itself(tree, &node.children)
+        } else {
+            node.children.iter().any(|&child| {
+                let child = &tree.nodes[child];
+                let size = child.layout.size.width;
+                let squeezed = child.decor.chars > PROSE && size < SQUEEZED
+                    || !node.decor.divided && child.decor.chars > 8 && size < SQUEEZED * 0.6;
+                // Content pushed past either edge cannot be scrolled to.
+                let outside = child.decor.chars > 0
+                    && (child.layout.location.x + size > width + 1.0
+                        || child.layout.location.x < -0.5);
+                squeezed || outside
+            })
+        };
         // A table keeps its columns: rows that came apart could not be read at all.
         if !unreadable || node.style.grid_template_columns.len() > 6 && !row {
             continue;
         }
         changed = true;
+        parted.insert(index);
         if row {
+            let mut least = 0.0_f32;
             tree.nodes[index].style.flex_wrap = taffy::FlexWrap::Wrap;
             for at in 0..tree.nodes[index].children.len() {
                 let child = tree.nodes[index].children[at];
@@ -52,10 +78,16 @@ pub(super) fn make_readable(tree: &mut Tree) -> bool {
                 let child = &mut tree.nodes[child];
                 let wanted = child.decor.chars.min(COMFORT).min(width.max(1.0) as usize);
                 if wanted > 0 {
-                    child.style.min_size.width =
-                        taffy::LengthPercentageAuto::length(words.max(wanted as f32));
+                    let wanted = words.max(wanted as f32);
+                    child.style.min_size.width = taffy::LengthPercentageAuto::length(wanted);
+                    least = least.max(wanted);
                 }
                 child.style.flex_shrink = 1.0;
+            }
+            // A row allowed to shrink to nothing would now shrink under its own items.
+            let row = &mut tree.nodes[index].style;
+            if row.min_size.width != taffy::LengthPercentageAuto::auto() && least <= width {
+                row.min_size.width = taffy::LengthPercentageAuto::length(least);
             }
         } else {
             tree.nodes[index].style.display = taffy::Display::Block;
@@ -96,27 +128,27 @@ fn fit_words(tree: &mut Tree) -> HashMap<usize, f32> {
             .unwrap_or(0) as f32;
         let word = inline.solid.min(super::super::WORD_FLOOR) as f32;
         // The columns of a grid are shared out: an item that grew would cover its neighbour.
-        let stated = |mut at: usize| {
-            for _ in 0..8 {
-                let Some(node) = tree.nodes.get(at) else {
-                    return false;
-                };
-                if node.style.size.width != taffy::Dimension::auto()
-                    || node.style.max_size.width != taffy::LengthPercentageAuto::auto()
-                {
-                    return true;
+        let stated =
+            |mut at: usize| {
+                for _ in 0..8 {
+                    let Some(node) = tree.nodes.get(at) else {
+                        return false;
+                    };
+                    if node.style.size.width != taffy::Dimension::auto()
+                        || node.style.max_size.width != taffy::LengthPercentageAuto::auto()
+                        || node.style.min_size.width != taffy::LengthPercentageAuto::auto()
+                    {
+                        return true;
+                    }
+                    at = parents[at];
+                    if tree.nodes.get(at).is_some_and(|node| {
+                        matches!(node.kind, Kind::Grid) && node.children.len() > 1
+                    }) {
+                        return false;
+                    }
                 }
-                at = parents[at];
-                if tree
-                    .nodes
-                    .get(at)
-                    .is_some_and(|node| matches!(node.kind, Kind::Grid))
-                {
-                    return false;
-                }
-            }
-            false
-        };
+                false
+            };
         // Padding can leave a button no room at all; text without a number there is meant to be
         // out of sight.
         let shown = width > 0.0 || number > 0.0;
@@ -303,6 +335,16 @@ pub(super) fn part_words(tree: &mut Tree) -> bool {
         }
     }
     changed
+}
+
+/// Whether the words of one item lie on those of another.
+fn covers_itself(tree: &Tree, items: &[usize]) -> bool {
+    let places: Vec<_> = items
+        .iter()
+        .take(24)
+        .map(|&item| words(tree, item))
+        .collect();
+    (1..places.len()).any(|at| (0..at).any(|earlier| cross(&places[at], &places[earlier])))
 }
 
 /// Row, first column and the one after the last of some words.

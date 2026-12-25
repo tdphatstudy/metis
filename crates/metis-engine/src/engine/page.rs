@@ -62,6 +62,22 @@ pub struct Page {
     /// Pictures a script waits for, by node and source. It stays with the renderer.
     #[serde(skip)]
     pub awaited: Vec<(usize, String)>,
+    /// Where elements are, for the scripts of the page. It stays in the worker.
+    #[serde(skip)]
+    pub places: Vec<ElementBox>,
+    /// A script listens for scrolling: the page is told where the reader is.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub follows_scroll: bool,
+}
+
+/// The box of an element, in cells from the top left corner of the page.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ElementBox {
+    pub node: u32,
+    pub x: u32,
+    pub y: u32,
+    pub width: u32,
+    pub height: u32,
 }
 impl Page {
     /// The link entry that opens or activates a DOM node, directly or through its form.

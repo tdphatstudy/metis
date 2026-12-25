@@ -99,6 +99,66 @@ impl Session {
             Self::drain_errors(&bridge, &mut self.warnings, &mut self.console)
         })
     }
+    /// Tells the page where its elements are. Nothing runs yet: observers hear of it on the
+    /// next turn.
+    pub fn placed(&mut self, places: &[crate::engine::ElementBox]) -> Result<()> {
+        #[cfg(test)]
+        let _test_vm = isolate_test_vm();
+        let mut sorted = places.to_vec();
+        sorted.truncate(crate::engine::MAX_NODES);
+        // An element is where its first box is.
+        sorted.sort_by_key(|place| place.node);
+        sorted.dedup_by_key(|place| place.node);
+        let list: Vec<u32> = sorted
+            .iter()
+            .flat_map(|p| [p.node, p.x, p.y, p.width, p.height])
+            .collect();
+        if list == self.places {
+            return Ok(());
+        }
+        self.reset_deadline();
+        self.context.with(|ctx| -> Result<()> {
+            let bridge = self.bridge.clone().restore(&ctx)?;
+            let placed: rquickjs::Function = bridge.get("placed")?;
+            let given = rquickjs::TypedArray::<u32>::new(ctx.clone(), list.clone())?;
+            if placed.call::<_, ()>((given,)).is_err() {
+                ctx.catch();
+            }
+            Self::ensure_budget(&self.deadline)
+        })?;
+        self.places = list;
+        Ok(())
+    }
+    /// The reader moved to this row of the page.
+    pub fn scrolled(&mut self, row: usize) -> Result<()> {
+        #[cfg(test)]
+        let _test_vm = isolate_test_vm();
+        self.reset_deadline();
+        self.context.with(|ctx| -> Result<()> {
+            let bridge = self.bridge.clone().restore(&ctx)?;
+            let scrolled: rquickjs::Function = bridge.get("scrolled")?;
+            let moved = scrolled.call::<_, bool>((row.min(crate::engine::MAX_LINES),));
+            if moved.is_err() {
+                ctx.catch();
+            }
+            Self::ensure_budget(&self.deadline)?;
+            if moved.unwrap_or(false) {
+                jobs::checkpoint(&ctx, &self.deadline)?;
+                Self::drain_errors(&bridge, &mut self.warnings, &mut self.console)?;
+            }
+            Ok(())
+        })
+    }
+    /// Whether a script of the page listens for scrolling.
+    pub fn follows_scroll(&self) -> Result<bool> {
+        #[cfg(test)]
+        let _test_vm = isolate_test_vm();
+        self.context.with(|ctx| {
+            let bridge = self.bridge.clone().restore(&ctx)?;
+            let follows: rquickjs::Function = bridge.get("followsScroll")?;
+            Ok(follows.call(())?)
+        })
+    }
     pub fn set_field(&mut self, field: &crate::protocol::FieldUpdate) -> Result<bool> {
         #[cfg(test)]
         let _test_vm = isolate_test_vm();

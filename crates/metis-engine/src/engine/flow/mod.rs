@@ -34,7 +34,11 @@ pub(super) fn render(document: Document<'_>, page: Page, width: usize) -> Result
     let mut builder = boxes::Builder::new(page, source);
     let root = builder.build(document.html.tree.root(), width)?;
     builder.tree.compute(root, width);
-    if adapt::make_readable(&mut builder.tree) {
+    let mut parted = std::collections::HashSet::new();
+    for _ in 0..3 {
+        if !adapt::make_readable(&mut builder.tree, &mut parted) {
+            break;
+        }
         builder.tree.compute(root, width);
     }
     if adapt::part_words(&mut builder.tree) {

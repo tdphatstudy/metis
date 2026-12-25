@@ -47,6 +47,9 @@ pub(super) struct Node {
     pub(super) kind: Kind,
     pub(super) children: Vec<usize>,
     pub(super) decor: Decor,
+    /// Numbers of the elements this is the box of: more than one where boxes that only wrap
+    /// another were left out.
+    pub(super) owners: Vec<u32>,
     cache: Cache,
     unrounded: Layout,
     pub(super) layout: Layout,
@@ -106,6 +109,7 @@ impl Node {
             kind,
             children: Vec::new(),
             decor: Decor::default(),
+            owners: Vec::new(),
             cache: Cache::new(),
             unrounded: Layout::with_order(0),
             layout: Layout::with_order(0),

@@ -69,6 +69,7 @@ jobs:
           python3 tests/faults.py
           python3 tests/trace.py
           python3 tests/preview.py
+          python3 tests/measuring.py
           python3 tests/blank_reasons.py
           python3 tests/site_data.py
           python3 tests/indexeddb.py

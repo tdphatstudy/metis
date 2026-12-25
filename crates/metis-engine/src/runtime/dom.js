@@ -947,10 +947,9 @@
     get content(){const content=templates.get(this);if(!content)throw new TypeError('Illegal HTMLTemplateElement invocation');return content;}
   }
   Object.defineProperty(HTMLTemplateElement.prototype,Symbol.toStringTag,{value:'HTMLTemplateElement',configurable:true});
-  // Geometry: scripts get a layout-free answer. The terminal layout lives in the
-  // broker-side engine and is not reflected into JavaScript, so every element
-  // reports the same empty box as a node without a rendered box. Pages written
-  // for browsers treat that as "not measurable" instead of throwing.
+  // Geometry: after every layout the worker hands over where each element is, in cells (see
+  // `placed`). Until then, and with the older layout, an element is as large as its style says
+  // and lies at the top of the page.
   const rectState=new PrivateWeakMap();
   const rectNumber=value=>{const number=Number(value);return Number.isFinite(number)?number:0;};
   const rectValues=rect=>{const state=rectState.get(rect);if(!state)throw new TypeError('Illegal DOMRect invocation');return state;};
@@ -975,10 +974,103 @@
   }
   for(const Type of [DOMRectReadOnly,DOMRect])defineProperty(Type.prototype,Symbol.toStringTag,{value:Type.name,configurable:true});
   const methodOf=(target,name,value)=>defineProperty(target,name,{value,writable:true,configurable:true});
+  // Five numbers an element, sorted by the first: its number, column, row, columns and rows.
+  const CELL=10,ROW=16;
+  let places=null,placedAt=-1,scrolledTo=0,moves=0,movesSince=0;
+  function placeEntry(id){
+    let low=0,high=places.length/5-1;
+    while(low<=high){
+      const middle=(low+high)>>1,found=places[middle*5];
+      if(found===id)return middle*5;
+      if(found<id)low=middle+1;else high=middle-1;
+    }
+    return -1;
+  }
+  const edge=(node,name)=>parseFloat(computedStyles.getComputedStyle(node).getPropertyValue(name))||0;
+  // Where an element is on the page, in pixels.
+  function box(node,depth=0){
+    const css=computedStyles.measure(node);
+    if(!places || css.omitted)return {x:0,y:0,width:css.width,height:css.height,omitted:css.omitted};
+    const at=placeEntry(ids.get(node));
+    if(at>=0){
+      let width=places[at+3]*CELL,height=places[at+4]*ROW;
+      // What the page changed since it was laid out counts at once, and a size in pixels is not
+      // rounded to whole cells.
+      const changed=placedAt!==treeVersion+styleVersion;
+      if(css.width>0 && (changed || Math.abs(css.width-width)<CELL))width=css.width;
+      if(css.height>0 && (changed || Math.abs(css.height-height)<ROW))height=css.height;
+      return {x:places[at+1]*CELL,y:places[at+2]*ROW,width,height,omitted:false};
+    }
+    const inside=depth<4?childrenOf(node).filter(child=>child.nodeType===1).slice(0,64):[];
+    let left=Infinity,top=Infinity,right=-Infinity,bottom=-Infinity;
+    for(const child of inside){
+      if(placeEntry(ids.get(child))<0 && !childrenOf(child).length)continue;
+      const part=box(child,depth+1);
+      if(part.omitted || !(part.width || part.height))continue;
+      left=Math.min(left,part.x);top=Math.min(top,part.y);right=Math.max(right,part.x+part.width);bottom=Math.max(bottom,part.y+part.height);
+    }
+    if(left<=right)return {x:left,y:top,width:right-left,height:bottom-top,omitted:false};
+    // An empty box: as wide as what holds it, after what stands before it.
+    const parent=parentOf(node);
+    if(!depth && parent && elementNames.has(parent)){
+      const around=placeEntry(ids.get(parent));
+      if(around>=0){
+        const inline=computedStyles.getComputedStyle(node).getPropertyValue('display').startsWith('inline');
+        const siblings=childrenOf(parent);let y=places[around+2]*ROW;
+        for(let i=apply(arrayIndexOf,siblings,[node])-1,steps=0;i>=0 && steps<64;i--,steps++){
+          const before=siblings[i].nodeType===1?placeEntry(ids.get(siblings[i])):-1;
+          if(before>=0){y=(places[before+2]+places[before+4])*ROW;break;}
+        }
+        return {x:places[around+1]*CELL,y,width:css.width||(inline?0:places[around+3]*CELL),height:css.height,omitted:false};
+      }
+    }
+    return {x:0,y:0,width:css.width,height:css.height,omitted:false};
+  }
   function measuredRect(node){
     elementName(node);
-    const {width,height}=computedStyles.measure(node);
-    return new DOMRect(0,0,width,height);
+    const {x,y,width,height}=box(node);
+    return new DOMRect(x,places?y-scrolledTo*ROW:0,width,height);
+  }
+  // The room inside an element: without its borders, and its padding when asked for content.
+  function room(node,content){
+    const {width,height,omitted}=box(node);
+    if(!places || omitted)return {width,height,omitted};
+    const across=name=>edge(node,'border-'+name+'-width')+(content?edge(node,'padding-'+name):0);
+    return {width:Math.max(0,width-across('left')-across('right')),height:Math.max(0,height-across('top')-across('bottom')),omitted};
+  }
+  function offsetParentOf(node){
+    if(!places || box(node).omitted || node===documentBody() || node===document.documentElement)return null;
+    if(computedStyles.getComputedStyle(node).getPropertyValue('position')==='fixed')return null;
+    const body=documentBody();
+    for(let at=parentOf(node);at && elementNames.has(at);at=parentOf(at)){
+      if(at===body)return at;
+      if(computedStyles.getComputedStyle(at).getPropertyValue('position')!=='static' || at.tag==='td' || at.tag==='th' || at.tag==='table')return at;
+    }
+    return null;
+  }
+  const documentBody=()=>document.body;
+  function measureNamed(node,name){
+    const own=box(node),root=node===document.documentElement;
+    switch(name){
+      case 'offsetWidth':return own.width;case 'offsetHeight':return own.height;
+      case 'clientWidth':return root?media.width():room(node).width;
+      case 'clientHeight':return root?media.height():room(node).height;
+      case 'scrollWidth':{
+        let right=own.x+room(node).width;
+        if(places && !own.omitted)for(const child of childrenOf(node).slice(0,256)){
+          const at=child.nodeType===1?placeEntry(ids.get(child)):-1;
+          if(at>=0)right=Math.max(right,(places[at+1]+places[at+3])*CELL);
+        }
+        return right-own.x;
+      }
+      case 'scrollHeight':return root?Math.max(own.height,media.height()):room(node).height;
+      case 'offsetTop':case 'offsetLeft':{
+        const parent=offsetParentOf(node);if(!parent)return places?(name==='offsetTop'?own.y:own.x):0;
+        if(parent===documentBody())return name==='offsetTop'?own.y:own.x;
+        const from=box(parent);return name==='offsetTop'?own.y-from.y:own.x-from.x;
+      }
+    }
+    return 0;
   }
   methodOf(Element.prototype,'getBoundingClientRect',function getBoundingClientRect(){return measuredRect(this);});
   methodOf(Element.prototype,'getClientRects',function getClientRects(){
@@ -991,20 +1083,19 @@
   methodOf(Element.prototype,'getAnimations',function(){elementName(this);return [];});
   Object.assign(globalThis,{Animation:animations.Animation,KeyframeEffect:animations.KeyframeEffect});
   function dimensions(proto,keys){
-    for(const name of keys){
+    for(const name of keys)defineProperty(proto,name,{enumerable:true,configurable:true,get(){
+      elementName(this);
+      if(places)return Math.round(measureNamed(this,name));
       const dimension=name.endsWith('Width')?'width':name.endsWith('Height')?'height':null;
-      defineProperty(proto,name,{enumerable:true,configurable:true,get(){
-        elementName(this);
-        return dimension?Math.round(computedStyles.measure(this)[dimension]):0;
-      }});
-    }
+      return dimension?Math.round(computedStyles.measure(this)[dimension]):0;
+    }});
   }
   dimensions(Element.prototype,['clientTop','clientLeft','clientWidth','clientHeight','scrollWidth','scrollHeight']);
   for(const name of ['scrollTop','scrollLeft'])defineProperty(Element.prototype,name,{get(){elementName(this);return 0;},set(value){elementName(this);},enumerable:true,configurable:true});
   dimensions(HTMLElement.prototype,['offsetTop','offsetLeft','offsetWidth','offsetHeight']);
-  defineProperty(HTMLElement.prototype,'offsetParent',{get(){elementName(this);return null;},enumerable:true,configurable:true});
+  defineProperty(HTMLElement.prototype,'offsetParent',{get(){elementName(this);return offsetParentOf(this);},enumerable:true,configurable:true});
   globalThis.DOMRectReadOnly=DOMRectReadOnly;globalThis.DOMRect=DOMRect;
-  for(const name of ['scrollX','scrollY','pageXOffset','pageYOffset'])defineProperty(globalThis,name,{get:()=>0,enumerable:true,configurable:true});
+  for(const name of ['scrollX','scrollY','pageXOffset','pageYOffset'])defineProperty(globalThis,name,{get:name.endsWith('X')||name==='pageXOffset'?()=>0:()=>scrolledTo*ROW,enumerable:true,configurable:true});
   for(const name of ['scrollTo','scroll','scrollBy'])methodOf(globalThis,name,function(){});
   const elementGetAttribute=Element.prototype.getAttribute,elementSetAttribute=Element.prototype.setAttribute,elementRemoveAttribute=Element.prototype.removeAttribute;
   const attributeLists=new PrivateWeakMap(), attributeListOwners=new PrivateWeakMap();
@@ -1784,7 +1875,21 @@
   }
   methodOf(Document.prototype,'getAnimations',function(){documentData(this);return [];});
   // Definite CSS sizes give no positioned pixel geometry for hit testing.
-  methodOf(Document.prototype,'elementFromPoint',function elementFromPoint(x,y){documentData(this);if(arguments.length<2)throw new TypeError('elementFromPoint requires x and y');Number(x);Number(y);return null;});
+  methodOf(Document.prototype,'elementFromPoint',function elementFromPoint(x,y){documentData(this);if(arguments.length<2)throw new TypeError('elementFromPoint requires x and y');
+    x=Number(x);y=Number(y);
+    if(!places || this!==document || !(x>=0 && y>=0 && x<media.width() && y<media.height()))return null;
+    const column=Math.floor(x/CELL),row=Math.floor(y/ROW)+scrolledTo;
+    // The smallest box there is the innermost one.
+    let found=null,least=Infinity;
+    for(let at=0;at<places.length;at+=5){
+      if(column<places[at+1] || row<places[at+2] || column>=places[at+1]+places[at+3] || row>=places[at+2]+places[at+4])continue;
+      const area=places[at+3]*places[at+4];
+      if(area>least)continue;
+      const node=nodeById(places[at]);
+      if(node && connected(node) && !computedStyles.measure(node).omitted){found=node;least=area;}
+    }
+    return found??document.documentElement;
+  });
   methodOf(Document.prototype,'elementsFromPoint',function elementsFromPoint(x,y){documentData(this);if(arguments.length<2)throw new TypeError('elementsFromPoint requires x and y');Number(x);Number(y);return [];});
   const handlerTypes='click dblclick slotchange submit formdata beforeinput input change cancel close selectionchange keydown keyup keypress focus blur focusin focusout load error DOMContentLoaded mouseover mouseout mousemove mousedown mouseup wheel resize scroll hashchange popstate animationstart animationend animationiteration animationcancel transitionrun transitionstart transitionend transitioncancel'.split(' ');
   events.defineHandlers(Node.prototype,handlerTypes);
@@ -2449,7 +2554,7 @@
   globalThis.queueMicrotask=scheduling.queueMicrotask;
   const viewportObservers=globalThis.__metisViewportObservers(DOMException,DOMRectReadOnly,{
     Map:PrivateMap,WeakMap:PrivateWeakMap,element:node=>elementNames.has(node),
-    string:domString,measure:computedStyles.measure,version:()=>treeVersion+styleVersion,
+    string:domString,measure:box,content:node=>room(node,true),steady:()=>moves<=16,version:()=>treeVersion+styleVersion,
     available:xhr.available,queue:scheduling.queueMicrotask,time:scheduling.performance.now,report:events.reportError,
   });
   delete globalThis.__metisViewportObservers;
@@ -2807,9 +2912,23 @@
     interactive,
     viewport(columns,rows){
       const changed=media.update(columns,rows);
-      if(changed)viewportObservers.changed();
+      if(changed){moves=0;viewportObservers.changed();}
       return changed;
     },
+    // Where the layout put every element. A page that answers each layout with another change of
+    // size is told 16 times in five seconds, or until the reader does something.
+    placed(list){
+      places=list;placedAt=treeVersion+styleVersion;
+      if(now-movesSince>=5000){moves=0;movesSince=now;}
+      moves++;viewportObservers.changed();
+    },
+    scrolled(row){
+      if(!places || row===scrolledTo)return false;
+      scrolledTo=row;moves=0;
+      if(events.followsScroll())events.dispatchTrusted(document,new Event('scroll',{bubbles:true}));
+      return true;
+    },
+    followsScroll:()=>!!places && events.followsScroll(),
     focused(){return focusedElement && focusable(focusedElement)?ids.get(focusedElement):null;},
     importStub:imports.stub,settleImport:imports.settle,failImport:imports.fail,
     takeScriptHttp(){
@@ -2855,7 +2974,7 @@
       return changed;
     },
     editControl(id,kind,value){
-      xhr.activate();lastUse=now;
+      xhr.activate();lastUse=now;moves=0;
       return controls.edit(nodeById(id),kind,value);
     },
     pictureArrived(id,width,height){
@@ -2867,7 +2986,7 @@
     },
     event(id,type,value){
       const node=nodeById(id);if(!node)throw new Error('Unknown event target');
-      xhr.activate();lastUse=now;
+      xhr.activate();lastUse=now;moves=0;
       const given=value!==null && value!==undefined;
       // A submit names the button that caused it, not a value.
       const submitter=type==='submit' && given?nodeById(Number(value))??null:null;

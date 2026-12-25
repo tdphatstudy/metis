@@ -172,7 +172,7 @@ fn run(
                     r = ready;
                 } else if let Some((_, width)) = wake.filter(|(g, _)| *g == r.generation) {
                     resumed = true;
-                    r.task = Task::Worker(crate::protocol::Command::Tick { width });
+                    r.task = Task::Worker(crate::protocol::Command::Tick { width, row: None });
                 } else {
                     continue;
                 }

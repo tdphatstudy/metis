@@ -195,6 +195,8 @@ pub struct Session {
     /// Serialized DOM and the tree/attribute/text version it was taken at, so
     /// idle background ticks do not re-serialize an unchanged document.
     snapshot_cache: RefCell<Option<(f64, Rc<Vec<u8>>)>>,
+    /// Where the page was last told its elements are.
+    places: Vec<u32>,
     #[cfg(test)]
     serializations: Cell<usize>,
 }
@@ -781,6 +783,7 @@ impl Session {
             gc_threshold,
             background_heap_recovered: false,
             snapshot_cache: RefCell::new(None),
+            places: Vec::new(),
             graph,
             #[cfg(test)]
             serializations: Cell::new(0),

@@ -26,7 +26,7 @@ fn settle(
             || start.elapsed() < SETTLE_BLANK && network::diagnose::blank(&page))
     {
         std::thread::sleep(Duration::from_millis(100));
-        match broker.command(crate::protocol::Command::Tick { width }) {
+        match broker.command(crate::protocol::Command::Tick { width, row: None }) {
             Ok(reply) => {
                 ticks += 1;
                 if let Some(next) = reply.page {

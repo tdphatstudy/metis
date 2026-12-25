@@ -1,6 +1,6 @@
 // Terminal documents have no off-screen pixel map. Deliver each intersection
 // once, spreading long lists across turns to leave room for resource requests.
-// Resize observations use only the viewport and definite CSS dimensions.
+// Resize observations use the last layout, or without one the sizes the styles state.
 ((DOMException, Rect, dom) => {
   'use strict';
   const apply=Reflect.apply,freeze=Object.freeze,define=Object.defineProperty;
@@ -78,7 +78,7 @@
     });
   }
   function resizePending(){
-    return targets>0 && (dirty || version!==dom.version());
+    return targets>0 && dom.steady() && (dirty || version!==dom.version());
   }
   function resize(){
     if(!resizePending())return;
@@ -90,7 +90,7 @@
     for(const [observer,data] of watching){
       const entries=[];
       for(const [target,last] of data.observed){
-        const actual=dom.measure(target);
+        const actual=dom.content(target);
         if(actual.width===last.width && actual.height===last.height)continue;
         last.width=actual.width;
         last.height=actual.height;

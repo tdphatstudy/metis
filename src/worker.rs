@@ -295,6 +295,8 @@ struct Document {
     script_failed: bool,
     last_warnings: Vec<String>,
     last_pending: bool,
+    /// The page was at rest, and this turn is only about where the reader is.
+    only_moved: bool,
     /// When the last page was produced and what it cost; a page that keeps
     /// changing is re-sent no more often than twice its own cost.
     last_page_end: Option<Instant>,
@@ -427,6 +429,7 @@ impl Document {
             script_failed: false,
             last_warnings: Vec::new(),
             last_pending: false,
+            only_moved: false,
             last_page_end: None,
             last_page_cost: Duration::ZERO,
             interaction: None,
@@ -593,9 +596,10 @@ impl Document {
             _ => false,
         };
         // Return a settled page even when unchanged so the client can stop
-        // polling without running another snapshot of this realm.
+        // polling without running another snapshot of this realm. A settled page that was
+        // only told where the reader is has nothing new to send either.
         if only_if_changed
-            && pending
+            && (pending || self.only_moved)
             && !self.script_failed
             && unchanged
             && warnings == self.last_warnings
@@ -667,6 +671,14 @@ impl Document {
                 Some((*node, *width, *height))
             });
             self.arrived.extend(here);
+        }
+        // Scripts learn where the elements are now; what they do about it is the next turn's.
+        let mut pending = pending;
+        let places = std::mem::take(&mut page.places);
+        if let Some(vm) = self.vm.as_mut().filter(|_| !places.is_empty()) {
+            vm.placed(&places)?;
+            page.follows_scroll = vm.follows_scroll()?;
+            pending = vm.has_timers()?;
         }
         // They are told on the next turn, so there has to be one.
         self.last_pending = pending || !self.arrived.is_empty();
@@ -1005,17 +1017,22 @@ pub fn run(memory_mb: usize, mode: crate::limits::ResourceMode) -> Result<()> {
                     }
                     Ok((page, false))
                 }
-                Command::Tick { width } => {
+                Command::Tick { width, row } => {
                     let doc = document.as_mut().context("No active document")?;
+                    doc.only_moved = row.is_some() && !doc.last_pending;
                     let elapsed = doc.started.elapsed().as_millis().min(u32::MAX as u128) as u32;
                     let arrived = std::mem::take(&mut doc.arrived);
                     script_http = doc.advance(|vm| {
                         if !arrived.is_empty() {
                             vm.pictures_arrived(&arrived)?;
                         }
+                        if let Some(row) = row {
+                            vm.scrolled(row)?;
+                        }
                         vm.tick(elapsed)
                     });
                     let mut page = doc.page(width, true)?;
+                    doc.only_moved = false;
                     doc.follow_focus(&mut page)?;
                     // A snapshot failure can discard the realm during this
                     // tick. Do not send a request it can no longer consume.

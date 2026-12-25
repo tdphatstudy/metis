@@ -1,6 +1,7 @@
 //! Writes the placed boxes onto a grid of cells and fills in where everything on the page is.
 use super::super::{
-    Background, Border, Layer, Page, Popup, TextRun, TextStyle, MAX_DOCK_ROWS, MAX_LINES,
+    Background, Border, ElementBox, Layer, Page, Popup, TextRun, TextStyle, MAX_DOCK_ROWS,
+    MAX_LINES,
 };
 use super::boxes::{Overlay, UNSEEN};
 use super::inline::{Anchor, Item, Line};
@@ -151,6 +152,7 @@ struct Painter<'a> {
     headings: Vec<(usize, usize)>,
     popup: Option<(usize, usize, usize)>,
     dock: Option<usize>,
+    places: Vec<ElementBox>,
 }
 
 impl Painter<'_> {
@@ -348,7 +350,65 @@ impl Painter<'_> {
         for row in line..line + height {
             self.canvas.write(row, column, &" ".repeat(width), 0)?;
         }
+        self.locate(overlay.root, column, line);
         self.paint(overlay.root, column, line, &[], (0, usize::MAX))
+    }
+
+    /// Notes where the elements of a box and of those in it are, drawn or not.
+    fn locate(&mut self, index: usize, x: usize, y: usize) {
+        let tree = self.tree;
+        let node = &tree.nodes[index];
+        let cell = |value: f32| value.round().max(0.0) as usize;
+        let x = x + cell(node.layout.location.x);
+        let y = y + cell(node.layout.location.y);
+        let place = |node: u32, x: usize, y: usize, width: usize, height: usize| {
+            let small = |value: usize| value.min(MAX_LINES) as u32;
+            ElementBox {
+                node,
+                x: small(x),
+                y: small(y),
+                width: small(width),
+                height: small(height),
+            }
+        };
+        let (width, height) = (cell(node.layout.size.width), cell(node.layout.size.height));
+        self.places
+            .extend(node.owners.iter().map(|&of| place(of, x, y, width, height)));
+        if let Kind::Inline(inline) = &node.kind {
+            if !inline.marks.is_empty() {
+                // Left, top, right and bottom edge of every item.
+                let mut items = vec![None::<[usize; 4]>; inline.items.len()];
+                let join = |to: &mut Option<[usize; 4]>, [l, t, r, b]: [usize; 4]| {
+                    *to = Some(match *to {
+                        Some(at) => [at[0].min(l), at[1].min(t), at[2].max(r), at[3].max(b)],
+                        None => [l, t, r, b],
+                    });
+                };
+                for line in &inline.lines {
+                    let texts = line
+                        .pieces
+                        .iter()
+                        .map(|&(item, at, wide)| (item, at, wide, 1));
+                    for (item, at, wide, high) in texts.chain(line.boxes.iter().copied()) {
+                        if let Some(edges) = items.get_mut(item) {
+                            join(edges, [at, line.y, at + wide, line.y + high]);
+                        }
+                    }
+                }
+                for (of, range) in &inline.marks {
+                    let mut edges = None;
+                    for item in items.get(range.clone()).into_iter().flatten().flatten() {
+                        join(&mut edges, *item);
+                    }
+                    if let Some([l, t, r, b]) = edges {
+                        self.places.push(place(*of, x + l, y + t, r - l, b - t));
+                    }
+                }
+            }
+        }
+        for &child in &node.children {
+            self.locate(child, x, y);
+        }
     }
 
     fn line(&mut self, items: &[Item], line: &Line, x: usize, row: usize) -> Result<()> {
@@ -441,7 +501,9 @@ pub(super) fn paint(
         headings: Vec::new(),
         popup: None,
         dock: None,
+        places: Vec::new(),
     };
+    painter.locate(root, 0, 0);
     painter.paint(root, 0, 0, pinned, (0, usize::MAX))?;
     let width = tree.nodes[root].layout.size.width.max(0.0) as usize;
     for overlay in overlays {
@@ -454,8 +516,10 @@ pub(super) fn paint(
         headings,
         popup,
         dock,
+        places,
         ..
     } = painter;
+    page.places = places;
     // A link or a picture needs a row to stand on.
     if !page.links.is_empty() || !page.images.is_empty() || !page.videos.is_empty() {
         rows = rows.max(1);

@@ -408,7 +408,7 @@ impl Broker {
             crate::protocol::Command::Event { width, .. }
             | crate::protocol::Command::Edit { width, .. }
             | crate::protocol::Command::Fields { width, .. } => (*width, true),
-            crate::protocol::Command::Tick { width }
+            crate::protocol::Command::Tick { width, .. }
             | crate::protocol::Command::Reader { width, .. }
             | crate::protocol::Command::Resize { width, .. }
             | crate::protocol::Command::CommitLocation { width, .. } => (*width, false),

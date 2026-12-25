@@ -9,6 +9,8 @@ pub(super) struct Tab {
     pub(super) image: Option<metis_engine::media::Frame>,
     pub(super) video: Option<crate::video::Playback>,
     pub(super) scroll: u16,
+    /// The row at the top that the scripts of the page were last told of.
+    pub(super) told_row: usize,
     /// A window of the page is open; `scroll` is the window's, this is the page's.
     pub(super) popup: Option<u16>,
     /// The one the reader closed here, by its first line.
@@ -340,6 +342,7 @@ impl Tab {
             self.dismissed = None;
             self.search.reset_cursor();
             self.scroll = 0;
+            self.told_row = 0;
             self.horizontal = 0;
             self.link = 0;
             self.dirty_fields.clear();
@@ -418,6 +421,7 @@ impl Tab {
         self.gallery = Default::default();
         self.search.reset_cursor();
         self.scroll = 0;
+        self.told_row = 0;
         self.horizontal = 0;
         self.link = 0;
         let restore = self.restore.take();
@@ -449,6 +453,7 @@ impl Tab {
             self.gallery = Default::default();
             self.search.reset_cursor();
             self.scroll = 0;
+            self.told_row = 0;
             self.horizontal = 0;
             self.link = 0;
             self.place(Some(&page), self.restore);

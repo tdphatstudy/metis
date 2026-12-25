@@ -811,6 +811,9 @@ pub enum Command<R = Box<RenderRequest>, S = String> {
     },
     Tick {
         width: usize,
+        /// The first row of the page on the screen.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        row: Option<usize>,
     },
     Reader {
         width: usize,
