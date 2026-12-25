@@ -468,24 +468,104 @@ pub fn media(text: &str, viewport: impl Into<crate::Viewport>) -> bool {
         .into_iter()
         .any(|m| m)
 }
-fn pixels(input: &mut Parser<'_>) -> Result<f32, ParseError<()>> {
-    let pixels = match input.next()?.clone() {
-        Token::Dimension { value, unit, .. } if unit.eq_ignore_ascii_case("px") => value,
-        Token::Dimension { value, unit, .. }
-            if unit.eq_ignore_ascii_case("em") || unit.eq_ignore_ascii_case("rem") =>
-        {
-            value * 16.
+/// What a media feature is compared with.
+#[derive(Clone, Copy, PartialEq)]
+enum Unit {
+    Pixels,
+    Number,
+    Ratio,
+    Density,
+}
+/// Features with a fixed set of values: the answer first, then what else could be asked.
+/// Keys, not a pointer, move through a page, so nothing hovers. `matchMedia` in
+/// `runtime/media_queries.js` has the same table.
+const FEATURES: &[(&str, &str, &[&str])] = &[
+    ("any-hover", "none", &["hover"]),
+    ("any-pointer", "fine", &["none", "coarse"]),
+    ("color-gamut", "srgb", &["p3", "rec2020"]),
+    (
+        "display-mode",
+        "browser",
+        &[
+            "fullscreen",
+            "standalone",
+            "minimal-ui",
+            "picture-in-picture",
+        ],
+    ),
+    ("dynamic-range", "standard", &["high"]),
+    ("forced-colors", "none", &["active"]),
+    ("hover", "none", &["hover"]),
+    ("inverted-colors", "none", &["inverted"]),
+    ("overflow-block", "scroll", &["none", "paged"]),
+    ("overflow-inline", "none", &["scroll"]),
+    ("pointer", "fine", &["none", "coarse"]),
+    ("prefers-color-scheme", "light", &["dark"]),
+    (
+        "prefers-contrast",
+        "no-preference",
+        &["more", "less", "custom"],
+    ),
+    ("prefers-reduced-data", "no-preference", &["reduce"]),
+    ("prefers-reduced-motion", "reduce", &["no-preference"]),
+    ("prefers-reduced-transparency", "no-preference", &["reduce"]),
+    ("scripting", "enabled", &["none", "initial-only"]),
+    ("update", "slow", &["none", "fast"]),
+];
+type Media<T> = Result<T, ParseError<()>>;
+fn unsupported<T>() -> Media<T> {
+    Err(ParseError::custom(()))
+}
+/// The size of the screen in the terms of a feature that has a number.
+fn measure(name: &str, viewport: crate::Viewport) -> Option<(f32, Unit)> {
+    let width = viewport.columns as f32 * VIEWPORT_PX_PER_COLUMN;
+    let height = viewport.rows as f32 * 16.;
+    Some(match name {
+        "width" | "device-width" => (width, Unit::Pixels),
+        "height" | "device-height" => (height, Unit::Pixels),
+        "aspect-ratio" | "device-aspect-ratio" => (width / height.max(1.), Unit::Ratio),
+        "color" => (8., Unit::Number),
+        "color-index" | "monochrome" => (0., Unit::Number),
+        "resolution" => (1., Unit::Density),
+        "-webkit-device-pixel-ratio" => (1., Unit::Number),
+        _ => return None,
+    })
+}
+fn amount(input: &mut Parser<'_>, unit: Unit) -> Media<f32> {
+    let value = match (input.next()?.clone(), unit) {
+        (Token::Dimension { value, unit, .. }, Unit::Pixels) => {
+            value
+                * match unit.to_ascii_lowercase().as_str() {
+                    "px" => 1.,
+                    "em" | "rem" => 16.,
+                    "ch" => VIEWPORT_PX_PER_COLUMN,
+                    _ => return unsupported(),
+                }
         }
-        Token::Dimension { value, unit, .. } if unit.eq_ignore_ascii_case("ch") => {
-            value * VIEWPORT_PX_PER_COLUMN
+        (Token::Dimension { value, unit, .. }, Unit::Density) => {
+            value
+                / match unit.to_ascii_lowercase().as_str() {
+                    "dppx" | "x" => 1.,
+                    "dpi" => 96.,
+                    "dpcm" => 96. / 2.54,
+                    _ => return unsupported(),
+                }
         }
-        Token::Number { value: 0., .. } => 0.,
-        _ => return Err(ParseError::custom(())),
+        (Token::Number { value: 0., .. }, Unit::Pixels) => 0.,
+        (Token::Number { value, .. }, Unit::Number) => value,
+        (Token::Number { value, .. }, Unit::Ratio) => {
+            if input.try_parse(|p| p.expect_delim('/')).is_ok() {
+                value / input.expect_number()?
+            } else {
+                value
+            }
+        }
+        _ => return unsupported(),
     };
-    if pixels.is_finite() && pixels >= 0. {
-        Ok(pixels)
+    if value.is_finite() && value >= 0. {
+        Ok(value)
     } else {
-        Err(ParseError::custom(()))
+        unsupported()
     }
 }
 #[derive(Clone, Copy)]
@@ -494,9 +574,9 @@ struct Comparison {
     inclusive: bool,
 }
 impl Comparison {
-    fn read(input: &mut Parser<'_>) -> Result<Self, ParseError<()>> {
+    fn read(input: &mut Parser<'_>) -> Media<Self> {
         let Token::Delim(sign @ ('<' | '>' | '=')) = input.next()?.clone() else {
-            return Err(ParseError::custom(()));
+            return unsupported();
         };
         let inclusive = sign == '='
             || input
@@ -513,95 +593,179 @@ impl Comparison {
             || (self.sign == '>' && a > b)
     }
 }
-fn feature(input: &mut Parser<'_>, viewport: crate::Viewport) -> Result<bool, ParseError<()>> {
-    let width = viewport.columns as f32 * VIEWPORT_PX_PER_COLUMN;
-    let height = viewport.rows as f32 * 16.;
-    let dimension = |name: &str| match name {
-        "width" => Ok(width),
-        "height" => Ok(height),
-        _ => Err(ParseError::custom(())),
-    };
+fn feature(input: &mut Parser<'_>, viewport: crate::Viewport) -> Media<bool> {
+    let measured = |name: &str| measure(name, viewport).ok_or(ParseError::custom(()));
     if let Ok(name) = input.try_parse(|p| p.expect_ident_cloned()) {
         let name = name.to_ascii_lowercase();
+        let fixed = FEATURES.iter().find(|(feature, ..)| *feature == name);
         if input.is_exhausted() {
-            return Ok(dimension(&name)? > 0.);
+            return match fixed {
+                Some((_, answer, _)) => Ok(!matches!(*answer, "none" | "no-preference")),
+                None if name == "orientation" => Ok(true),
+                None => Ok(measured(&name)?.0 > 0.),
+            };
         }
         if input.try_parse(|p| p.expect_colon()).is_ok() {
-            if let Some((yes, no)) = match name.as_str() {
-                "forced-colors" => Some(("none", "active")),
-                "prefers-reduced-motion" => Some(("reduce", "no-preference")),
-                "orientation" if width > height => Some(("landscape", "portrait")),
-                "orientation" => Some(("portrait", "landscape")),
-                _ => None,
-            } {
+            if fixed.is_some() || name == "orientation" {
                 let value = input.expect_ident_cloned()?;
-                if value.eq_ignore_ascii_case(yes) {
-                    return Ok(true);
-                }
-                if value.eq_ignore_ascii_case(no) {
-                    return Ok(false);
-                }
-                return Err(ParseError::custom(()));
+                let is = |other: &str| value.eq_ignore_ascii_case(other);
+                let landscape = measured("aspect-ratio")?.0 > 1.;
+                return match fixed {
+                    Some((_, answer, _)) if is(answer) => Ok(true),
+                    Some((_, _, others)) if others.iter().any(|other| is(other)) => Ok(false),
+                    None if is("landscape") => Ok(landscape),
+                    None if is("portrait") => Ok(!landscape),
+                    _ => unsupported(),
+                };
             }
-            let value = pixels(input)?;
-            if let Some(name) = name.strip_prefix("min-") {
-                return Ok(dimension(name)? >= value);
-            }
-            if let Some(name) = name.strip_prefix("max-") {
-                return Ok(dimension(name)? <= value);
-            }
-            return Ok((dimension(&name)? - value).abs() < 0.01);
+            // `-webkit-min-device-pixel-ratio` has its bound in the middle.
+            let (vendor, rest) = match name.strip_prefix("-webkit-") {
+                Some(rest) => ("-webkit-", rest),
+                None => ("", name.as_str()),
+            };
+            let (bound, rest) = match (rest.strip_prefix("min-"), rest.strip_prefix("max-")) {
+                (Some(rest), _) => (1, rest),
+                (_, Some(rest)) => (-1, rest),
+                _ => (0, rest),
+            };
+            let (size, unit) = measured(&format!("{vendor}{rest}"))?;
+            let value = amount(input, unit)?;
+            return Ok(match bound {
+                1 => size >= value,
+                -1 => size <= value,
+                _ => (size - value).abs() < 0.01,
+            });
         }
-        return Ok(Comparison::read(input)?.matches(dimension(&name)?, pixels(input)?));
+        let compared = Comparison::read(input)?;
+        let (size, unit) = measured(&name)?;
+        return Ok(compared.matches(size, amount(input, unit)?));
     }
-    // One or two comparisons, with a single feature between the bounds.
-    let lower = pixels(input)?;
+    // One or two comparisons, with a single feature between the bounds. What the first bound
+    // is measured in is known once the feature is.
+    let start = input.state();
+    while !matches!(input.next()?, Token::Delim('<' | '>' | '=')) {}
+    let _ = input.try_parse(|p| p.expect_delim('='));
+    let (size, unit) = measured(&input.expect_ident_cloned()?.to_ascii_lowercase())?;
+    input.reset(&start);
+    let lower = amount(input, unit)?;
     let first = Comparison::read(input)?;
-    let size = dimension(&input.expect_ident_cloned()?.to_ascii_lowercase())?;
+    input.expect_ident()?;
     let left = first.matches(lower, size);
     if input.is_exhausted() {
         return Ok(left);
     }
     let second = Comparison::read(input)?;
     if first.sign == '=' || first.sign != second.sign {
-        return Err(ParseError::custom(()));
+        return unsupported();
     }
-    let upper = pixels(input)?;
+    let upper = amount(input, unit)?;
     Ok(left && second.matches(size, upper))
 }
-fn query<'i>(input: &mut Parser<'i>, viewport: crate::Viewport) -> Result<bool, ParseError<()>> {
-    let mut negate = false;
-    let mut matched = true;
-    if let Ok(kind) = input.try_parse(|p| p.expect_ident_cloned()) {
-        let kind = if kind.eq_ignore_ascii_case("not") || kind.eq_ignore_ascii_case("only") {
-            negate = kind.eq_ignore_ascii_case("not");
-            input.expect_ident_cloned()?
-        } else {
-            kind
+/// Conditions inside conditions followed before giving up on a query.
+const MAX_CONDITION_DEPTH: usize = 16;
+/// One condition in parentheses. `None` is "unknown": what is not understood is neither true
+/// nor false, so that `not` does not make it true.
+fn enclosed(
+    input: &mut Parser<'_>,
+    viewport: crate::Viewport,
+    depth: usize,
+) -> Media<Option<bool>> {
+    if depth > MAX_CONDITION_DEPTH {
+        return unsupported();
+    }
+    match input.next()? {
+        Token::ParenthesisBlock => input.parse_nested_block(|p| {
+            let start = p.state();
+            let inner = condition(p, viewport, true, depth + 1).and_then(|result| {
+                p.expect_exhausted()?;
+                Ok(result)
+            });
+            if let Ok(result) = inner {
+                return Ok(result);
+            }
+            p.reset(&start);
+            let result = feature(p, viewport).and_then(|result| {
+                p.expect_exhausted()?;
+                Ok(result)
+            });
+            while p.next().is_ok() {}
+            Ok(result.ok())
+        }),
+        Token::Function(_) => input.parse_nested_block(|p| {
+            while p.next().is_ok() {}
+            Ok(None)
+        }),
+        _ => unsupported(),
+    }
+}
+/// `not (…)`, `(…) and (…)` or `(…) or (…)`, up to the end of the query.
+fn condition(
+    input: &mut Parser<'_>,
+    viewport: crate::Viewport,
+    alternatives: bool,
+    depth: usize,
+) -> Media<Option<bool>> {
+    if input.try_parse(|p| p.expect_ident_matching("not")).is_ok() {
+        return Ok(enclosed(input, viewport, depth)?.map(|result| !result));
+    }
+    let mut result = enclosed(input, viewport, depth)?;
+    let mut any = None;
+    while let Ok(word) = input.try_parse(|p| p.expect_ident_cloned()) {
+        let or = word.eq_ignore_ascii_case("or");
+        if !or && !word.eq_ignore_ascii_case("and") || or && !alternatives {
+            return unsupported();
+        }
+        // The two are never mixed without parentheses.
+        if *any.get_or_insert(or) != or {
+            return unsupported();
+        }
+        let next = enclosed(input, viewport, depth)?;
+        result = match (result, next) {
+            (Some(value), _) | (_, Some(value)) if value == or => Some(or),
+            (Some(_), Some(_)) => Some(!or),
+            _ => None,
         };
-        if kind.eq_ignore_ascii_case("print") {
-            matched = false;
-        } else if !kind.eq_ignore_ascii_case("screen") && !kind.eq_ignore_ascii_case("all") {
-            return Err(ParseError::custom(()));
-        }
-        if input.is_exhausted() {
-            return Ok(matched != negate);
-        }
-        input.expect_ident_matching("and")?;
     }
-    loop {
-        input.expect_parenthesis_block()?;
-        let condition = input.parse_nested_block(|p| {
-            let result = feature(p, viewport)?;
-            p.expect_exhausted()?;
-            Ok(result)
-        })?;
-        matched &= condition;
-        if input.is_exhausted() {
-            return Ok(matched != negate);
+    Ok(result)
+}
+fn query(input: &mut Parser<'_>, viewport: crate::Viewport) -> Media<bool> {
+    let start = input.state();
+    let Ok(word) = input.try_parse(|p| p.expect_ident_cloned()) else {
+        let result = condition(input, viewport, true, 0)?;
+        input.expect_exhausted()?;
+        return Ok(result == Some(true));
+    };
+    let negate = word.eq_ignore_ascii_case("not");
+    let kind = if negate || word.eq_ignore_ascii_case("only") {
+        match input.try_parse(|p| p.expect_ident_cloned()) {
+            Ok(kind) => kind,
+            Err(_) if negate => {
+                input.reset(&start);
+                let result = condition(input, viewport, true, 0)?;
+                input.expect_exhausted()?;
+                return Ok(result == Some(true));
+            }
+            Err(_) => return unsupported(),
         }
+    } else {
+        word
+    };
+    let mut matched = Some(match kind.to_ascii_lowercase().as_str() {
+        "screen" | "all" => true,
+        "not" | "only" | "and" | "or" | "layer" => return unsupported(),
+        // Paper, speech and the types no longer in use.
+        _ => false,
+    });
+    if !input.is_exhausted() {
         input.expect_ident_matching("and")?;
+        let result = condition(input, viewport, false, 0)?;
+        input.expect_exhausted()?;
+        matched = match (matched, result) {
+            (Some(false), _) | (_, Some(false)) => Some(false),
+            (_, result) => result,
+        };
     }
+    Ok(matched.map(|result| result != negate) == Some(true))
 }
 #[cfg(test)]
 mod tests {
@@ -625,9 +789,60 @@ mod tests {
             "(min-width:641px)",
             "(max-width:63ch)",
             "not screen and (unknown:1px)",
-            "(min-width:0px) or (max-width:900px)",
         ] {
             assert!(!media(text, 64), "{text}");
+        }
+    }
+    #[test]
+    fn conditions_and_features_of_level_four() {
+        let viewport = crate::Viewport::new(120, 40);
+        for ok in [
+            "(prefers-color-scheme: light)",
+            "not (prefers-color-scheme: dark)",
+            "not all and (prefers-color-scheme: dark)",
+            "(prefers-color-scheme)",
+            "(hover: none) and (pointer: fine)",
+            "not (hover)",
+            "(min-width: 9999px) or (min-width: 0)",
+            "((width > 100px) and (height > 100px))",
+            "(not (width < 100px)) and (not ((width < 5px) or (height < 5px)))",
+            "screen and (not (hover: hover))",
+            "(min-resolution: 1dppx) and (max-resolution: 96dpi)",
+            "(-webkit-min-device-pixel-ratio: 1)",
+            "(min-aspect-ratio: 16/9)",
+            "(1/1 < aspect-ratio < 2/1)",
+            "(color) and (min-color: 8) and (monochrome: 0)",
+            "(min-device-width: 1200px)",
+            "not print and (width)",
+            "not speech",
+            "(unknown) or (width)",
+        ] {
+            assert!(media(ok, viewport), "{ok}");
+        }
+        let deep = format!("{}width{}", "(".repeat(40), ")".repeat(40));
+        for bad in [
+            "(prefers-color-scheme: dark)",
+            "(prefers-color-scheme: sepia)",
+            "not (prefers-color-scheme: sepia)",
+            "(hover: hover)",
+            "(any-hover)",
+            "(-webkit-min-device-pixel-ratio: 1.5), (min-resolution: 144dpi)",
+            "(max-aspect-ratio: 1/1)",
+            "(width) or (height) and (hover)",
+            "screen or (width)",
+            "screen and (width) or (height)",
+            "not (unknown)",
+            "not (unknown(1))",
+            "(unknown) and (width)",
+            "(width) (height)",
+            "(min-width: 1dppx)",
+            "(min-resolution: 1px)",
+            "only (width)",
+            "and (width)",
+            "(monochrome)",
+            &deep,
+        ] {
+            assert!(!media(bad, viewport), "{bad}");
         }
     }
     #[test]
