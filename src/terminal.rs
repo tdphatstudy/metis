@@ -1,4 +1,8 @@
-use ratatui::{buffer::Buffer, layout::Rect, style::Color};
+use ratatui::{
+    buffer::Buffer,
+    layout::Rect,
+    style::{Color, Modifier},
+};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 static MOUSE: AtomicBool = AtomicBool::new(false);
@@ -212,7 +216,16 @@ impl Depth {
                 .symbol()
                 .chars()
                 .all(|c| c.is_whitespace() || ('\u{2500}'..='\u{259f}').contains(&c));
-            let key = (cell.fg, cell.bg, decoration);
+            // Terminals dim by halving the color whatever is behind it, which hides the link
+            // numbers on dark pages. Fade toward the backdrop here, as far as it stays legible.
+            let faded = self != Self::Ansi16
+                && !decoration
+                && cell.modifier.contains(Modifier::DIM)
+                && matches!((cell.fg, cell.bg), (Color::Rgb(..), Color::Rgb(..)));
+            if faded {
+                cell.modifier.remove(Modifier::DIM);
+            }
+            let key = (cell.fg, cell.bg, decoration, faded);
             let (fg, bg) = *seen.entry(key).or_insert_with(|| {
                 let shown = match key.1 {
                     Color::Rgb(r, g, b) => Some(((r, g, b), self.nearest((r, g, b)))),
@@ -220,7 +233,19 @@ impl Depth {
                 };
                 let fg = match (key.0, shown) {
                     (Color::Rgb(r, g, b), Some((backdrop, (_, shown)))) if !decoration => {
-                        self.readable((r, g, b), backdrop, shown)
+                        let fade = |v: u8, behind: u8| {
+                            (f32::from(v) * (1.0 - FADE) + f32::from(behind) * FADE) as u8
+                        };
+                        let text = if key.3 {
+                            (
+                                fade(r, backdrop.0),
+                                fade(g, backdrop.1),
+                                fade(b, backdrop.2),
+                            )
+                        } else {
+                            (r, g, b)
+                        };
+                        self.readable(text, backdrop, shown)
                     }
                     (Color::Rgb(r, g, b), _) => self.nearest((r, g, b)).0,
                     (other, _) => other,
@@ -237,6 +262,8 @@ type Rgb = (u8, u8, u8);
 /// kept up to the second. They are the WCAG minimums for large and body text.
 const MIN_CONTRAST: f32 = 3.0;
 const GOOD_CONTRAST: f32 = 4.5;
+/// How far dimmed text moves toward its backdrop.
+const FADE: f32 = 0.45;
 /// Channel levels of the xterm 6x6x6 color cube. They are not evenly spaced.
 const CUBE: [u8; 6] = [0, 95, 135, 175, 215, 255];
 const ANSI16: [(Color, Rgb); 16] = [
@@ -308,6 +335,37 @@ mod tests {
             let gray = shown((value, value, value)).0;
             assert!(gray.abs_diff(value) <= 11, "{value} {gray}");
         }
+    }
+    #[test]
+    fn dimmed_text_fades_but_stays_legible() {
+        use metis_engine::colors::contrast;
+        let area = Rect::new(0, 0, 1, 1);
+        let dimmed = |depth: Depth, fg: Rgb, bg: Rgb| {
+            let mut buffer = Buffer::empty(area);
+            buffer[(0, 0)]
+                .set_symbol("7")
+                .set_fg(Color::Rgb(fg.0, fg.1, fg.2))
+                .set_bg(Color::Rgb(bg.0, bg.1, bg.2));
+            buffer[(0, 0)].modifier = Modifier::DIM;
+            depth.settle(&mut buffer, area);
+            (buffer[(0, 0)].fg, buffer[(0, 0)].modifier)
+        };
+        for (text, behind) in [
+            ((255, 255, 255), (0, 0, 0)),
+            ((0, 0, 0), (255, 255, 255)),
+            ((9, 105, 218), (13, 17, 23)),
+            ((90, 90, 90), (0, 0, 0)),
+        ] {
+            let (Color::Rgb(r, g, b), modifier) = dimmed(Depth::TrueColor, text, behind) else {
+                panic!("a true color stays one");
+            };
+            assert!(!modifier.contains(Modifier::DIM));
+            assert!(contrast((r, g, b), behind) >= 3.0, "{text:?} {behind:?}");
+            assert!(contrast((r, g, b), behind) <= contrast(text, behind).max(4.6));
+        }
+        // Sixteen colors leave no room to fade.
+        let (_, modifier) = dimmed(Depth::Ansi16, (255, 255, 255), (0, 0, 0));
+        assert!(modifier.contains(Modifier::DIM));
     }
     fn settled(depth: Depth, symbol: &str, fg: Rgb, bg: Rgb) -> (Color, Color) {
         let area = Rect::new(0, 0, 1, 1);
