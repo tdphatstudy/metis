@@ -8,7 +8,7 @@ from startup import Session
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path=='/must-not-load.js':self.server.script_requests+=1;body=b"document.title='unexpected'";mime='application/javascript'
-        elif self.path=='/large':body=b'<p>'+b'x'*20_000+b'</p>';mime='text/html'
+        elif self.path=='/large':body=b'<p>Large page start</p><p hidden>'+b'x'*20_000+b'</p><p>Past the limit</p>';mime='text/html'
         elif self.path=='/links':body=b"<p>Link fixture</p><a href='/other'>Other page</a>";mime='text/html'
         else:body=b"<p>Budget fixture visible</p><script src='/must-not-load.js'></script>";mime='text/html'
         self.send_response(200);self.send_header('Content-Type',mime);self.end_headers();self.wfile.write(body)
@@ -30,7 +30,8 @@ try:
             session.send(b'\t');session.send(b'O');session.wait_for('Maximum 1 tabs')
             assert '2:' not in session.screen_lines()[0],session.screen_lines()[0]
             assert 'Link fixture' in session.screen_text()
-            session.send(f'\x0chttp://127.0.0.1:{server.server_port}/large\r'.encode());session.wait_for('Unable to load page')
+            session.send(f'\x0chttp://127.0.0.1:{server.server_port}/large\r'.encode());session.wait_for('Large page start');assert 'Past the limit' not in session.screen_text()
+            session.send(b'\x1b[19~');session.wait_for('Document exceeds byte limit (16384 bytes');session.send(b'\x1b');session.wait_for('Large page start')
             session.send(f'\x0chttp://127.0.0.1:{server.server_port}/\r'.encode());session.wait_for('Budget fixture visible')
             session.send(b's');session.wait_for('Settings')
             session.send(b'\x1b[B\x1b[B\r');session.wait_for('Settings saved')

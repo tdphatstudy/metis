@@ -92,7 +92,8 @@ class Handler(BaseHTTPRequestHandler):
         elif self.path=='/selector-control':
             body=b"<p>Selector failure remains readable</p><script>document.querySelector('[x'+String.fromCharCode(27)+']52;c;secret'+String.fromCharCode(7))</script>"
         elif self.path=='/large':
-            body=b'x'*2_000_001
+            body=(b'<p id=large>Oversized page start</p><script>document.getElementById("large").textContent="Oversized script ran"</script>'
+                  b'<p hidden>'+b'x'*4_000_000+b'</p><p>Past the limit</p>')
         elif self.path=='/deep':
             body=b'<div>'*300+b'hostile depth'+b'</div>'*300
         elif self.path=='/deep-live':
@@ -231,7 +232,10 @@ try:
             session.send(b'\x1b[19~');session.wait_for('Invalid selector:')
             assert b'\x1b]52;' not in session.screen_bytes
             session.send(b'\x1b');session.wait_for('Selector failure remains readable')
-            navigate('/large','Unable to load page')
+            navigate('/large','Oversized page start')
+            session.send(b'\x1b[19~');session.wait_for('Document exceeds byte limit')
+            session.send(b'\x1b');session.wait_for('Oversized page start')
+            assert 'Past the limit' not in session.screen_text() and 'script ran' not in session.screen_text()
             navigate('/deep','Unable to load page')
             navigate('/deep-live','Deep live fallback')
             assert 'Oversized DOM rendered' not in session.screen_text()
