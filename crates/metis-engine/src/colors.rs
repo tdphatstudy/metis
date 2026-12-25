@@ -19,6 +19,21 @@ pub fn rgb(value: &str) -> Option<(u8, u8, u8)> {
     Some((mix(color.0), mix(color.1), mix(color.2)))
 }
 
+/// A translucent colour as it looks over `backdrop`; `None` when it is solid or not a colour.
+pub(crate) fn over(value: &str, backdrop: (u8, u8, u8)) -> Option<(u8, u8, u8)> {
+    let (color, alpha) = rgba(value).filter(|(_, alpha)| *alpha < 1.0)?;
+    let mix = |c: u8, behind: u8| {
+        (f32::from(c) * alpha + f32::from(behind) * (1.0 - alpha))
+            .round()
+            .clamp(0.0, 255.0) as u8
+    };
+    Some((
+        mix(color.0, backdrop.0),
+        mix(color.1, backdrop.1),
+        mix(color.2, backdrop.2),
+    ))
+}
+
 /// A colour with its alpha channel.
 type Rgba = ((u8, u8, u8), f32);
 
@@ -155,8 +170,14 @@ pub fn compact(value: &str) -> String {
     if value.len() <= 40 {
         return value.to_string();
     }
-    match rgb(value) {
-        Some((r, g, b)) => format!("#{r:02x}{g:02x}{b:02x}"),
+    match rgba(value) {
+        Some(((r, g, b), alpha)) if alpha < 1.0 => {
+            format!(
+                "#{r:02x}{g:02x}{b:02x}{:02x}",
+                ((alpha * 255.0).round() as u8).max(1)
+            )
+        }
+        Some(((r, g, b), _)) => format!("#{r:02x}{g:02x}{b:02x}"),
         None => value.chars().take(40).collect(),
     }
 }

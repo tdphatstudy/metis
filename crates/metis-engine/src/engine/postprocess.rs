@@ -30,6 +30,63 @@ pub(super) fn drop_invisible_text_colors(page: &mut Page) {
         }
     }
 }
+/// Mixes translucent colours with what is painted under them. The boxes come in paint order.
+/// Without this a faint grey over a white page had to be guessed, and came out black.
+pub(super) fn flatten_colors(page: &mut Page) {
+    use unicode_width::UnicodeWidthStr;
+    // Each lookup reads the boxes below; past this the terminal's guess has to do.
+    const MAX_STEPS: usize = 4_000_000;
+    let mut steps = 0;
+    let canvas = (page.canvas.background.as_deref())
+        .and_then(|color| crate::colors::over(color, (255, 255, 255)).or(crate::colors::rgb(color)))
+        .unwrap_or((255, 255, 255));
+    let hex = |(r, g, b): (u8, u8, u8)| format!("#{r:02x}{g:02x}{b:02x}");
+    let mut under = |boxes: &[Background], line: usize, column: usize| {
+        steps += boxes.len();
+        if steps > MAX_STEPS {
+            return None;
+        }
+        let below = boxes.iter().rev().find(|paint| {
+            (paint.line..paint.line + paint.height).contains(&line)
+                && (paint.column..paint.column + paint.width).contains(&column)
+        });
+        below.map_or(Some(canvas), |paint| crate::colors::rgb(&paint.color))
+    };
+    for index in 0..page.backgrounds.len() {
+        let (below, rest) = page.backgrounds.split_at_mut(index);
+        let paint = &mut rest[0];
+        if crate::colors::over(&paint.color, canvas).is_some() {
+            let middle = paint.column + paint.width / 2;
+            if let Some(backdrop) = under(below, paint.line, middle) {
+                paint.color = crate::colors::over(&paint.color, backdrop)
+                    .map_or_else(|| paint.color.clone(), hex);
+            }
+        }
+    }
+    for run in &mut page.runs {
+        let clear = |color: &Option<String>| {
+            (color.as_deref()).is_some_and(|color| crate::colors::over(color, canvas).is_some())
+        };
+        if !clear(&run.style.color) && !clear(&run.style.background) {
+            continue;
+        }
+        let column = page.lines[run.line][..run.start].width();
+        let Some(mut backdrop) = under(&page.backgrounds, run.line, column) else {
+            continue;
+        };
+        if let Some(background) = &mut run.style.background {
+            if let Some(mixed) = crate::colors::over(background, backdrop) {
+                *background = hex(mixed);
+            }
+            backdrop = crate::colors::rgb(background).unwrap_or(backdrop);
+        }
+        if let Some(color) = &mut run.style.color {
+            if let Some(mixed) = crate::colors::over(color, backdrop) {
+                *color = hex(mixed);
+            }
+        }
+    }
+}
 /// Stands in an empty row of preformatted text, where the row is part of the text (code, a poem)
 /// and not spacing. It never leaves the engine.
 pub(super) const KEPT_ROW: char = '\u{200a}';

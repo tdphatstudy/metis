@@ -64,6 +64,7 @@ pub(super) fn render(document: Document<'_>, page: Page, width: usize) -> Result
         &builder.styles,
         builder.page,
     )?;
+    super::postprocess::flatten_colors(&mut page);
     drop_empty_bullets(&mut page);
     compact_blank_runs(&mut page);
     drop_invisible_text_colors(&mut page);

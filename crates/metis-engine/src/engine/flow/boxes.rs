@@ -1054,8 +1054,8 @@ impl<'a> Builder<'a> {
             node.decor.background = css
                 .background
                 .as_deref()
-                .and_then(crate::colors::rgb)
-                .map(|(r, g, b)| format!("#{r:02x}{g:02x}{b:02x}"));
+                .filter(|color| crate::colors::rgb(color).is_some())
+                .map(crate::colors::compact);
             let mut sides = css.borders.clone();
             if tag == "hr" && sides.iter().all(|side| side.cells() == 0) {
                 sides[0] = crate::css::BorderSide {
@@ -2267,8 +2267,8 @@ impl<'a> Builder<'a> {
                 node.decor.background = style
                     .background
                     .as_deref()
-                    .and_then(crate::colors::rgb)
-                    .map(|(r, g, b)| format!("#{r:02x}{g:02x}{b:02x}"));
+                    .filter(|color| crate::colors::rgb(color).is_some())
+                    .map(crate::colors::compact);
                 node.decor.sides = frame(style.borders.clone(), &style);
             }
             node.owners.extend(inner.owner);
