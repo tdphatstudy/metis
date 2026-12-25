@@ -9,13 +9,23 @@ const done=text=>{document.getElementById('result').textContent=text??'verified'
 
 /// The session after a script ran over `fixture`, and a few turns of its timers.
 fn page(fixture: &str, script: &str, headers: &[String]) -> Session {
+    visit(fixture, script, headers, None)
+}
+fn visit(
+    fixture: &str,
+    script: &str,
+    headers: &[String],
+    timing: Option<crate::protocol::NavigationTiming>,
+) -> Session {
     let html = format!("<p id=result>pending</p>{fixture}{HELPERS}<script>{script}</script>");
-    let mut session = Session::new_policy(
+    let mut session = Session::new_document(
         html.as_bytes(),
         &Default::default(),
         "https://page.invalid/dir/page",
         headers,
         &Default::default(),
+        80,
+        timing,
     )
     .unwrap();
     for step in 1..=5 {
@@ -430,13 +440,13 @@ fn a_page_that_forbids_eval_may_still_name_constructors() {
 
 #[test]
 fn performance_tells_how_far_the_page_has_come() {
-    page(
+    visit(
         "<p>x</p>",
         r#"
         const t=performance.timing;
         check(performance instanceof Performance && performance instanceof EventTarget && String(performance)==='[object Performance]','class');
         check(performance.navigation.type===performance.navigation.TYPE_NAVIGATE && performance.navigation.redirectCount===0,'navigation');
-        check(t.navigationStart>0 && t.responseEnd>=t.responseStart && t.responseStart>=t.navigationStart && t.unloadEventStart===0,'network');
+        check(t.navigationStart===1700000000000 && t.responseStart-t.navigationStart===30 && t.responseEnd>=t.responseStart && t.responseStart>=t.navigationStart && t.unloadEventStart===0,'network');
         check(t.domContentLoadedEventStart===0 && t.loadEventEnd===0,'not yet');
         const names=[];for(const name in t)if(typeof t[name]==='number')names.push(name);check(names.length===21,'names '+names.length+names);
         check(JSON.parse(JSON.stringify(t)).navigationStart===t.navigationStart,'json');
@@ -448,6 +458,21 @@ fn performance_tells_how_far_the_page_has_come() {
         addEventListener('load',()=>setTimeout(()=>{
           check(t.domInteractive>0 && t.domContentLoadedEventEnd>=t.domContentLoadedEventStart && t.loadEventEnd>=t.loadEventStart && t.loadEventStart>=t.domComplete && t.domComplete>=t.domInteractive,'loaded '+JSON.stringify(t));
           done();},0));"#,
+        &[],
+        Some(crate::protocol::NavigationTiming {
+            time_origin_ms: 1_700_000_000_000,
+            response_start_ms: 30,
+            response_end_ms: 35,
+            script_start_ms: 40,
+        }),
+    );
+    // A visit that was redirected is not measured, and the page is not told.
+    page(
+        "<p>x</p>",
+        r#"
+        check(performance.timing===undefined && performance.getEntriesByType('navigation').length===0,'withheld');
+        check(performance.navigation.type===0 && !/3[05]/.test(JSON.stringify(performance.navigation)),'navigation');
+        done();"#,
         &[],
     );
 }

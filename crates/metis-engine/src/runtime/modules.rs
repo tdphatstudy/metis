@@ -74,14 +74,7 @@ fn data_script(address: &str) -> Option<String> {
         _ => (kind, false),
     };
     let kind = kind.split(';').next()?.trim().to_ascii_lowercase();
-    if !matches!(
-        kind.as_str(),
-        "text/javascript"
-            | "application/javascript"
-            | "application/x-javascript"
-            | "application/ecmascript"
-            | "text/ecmascript"
-    ) {
+    if !crate::html_tree::javascript_type(&kind) {
         return None;
     }
     let mut bytes = Vec::with_capacity(body.len());

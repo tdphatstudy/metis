@@ -9,6 +9,7 @@ pub mod engine;
 pub mod environment;
 pub mod forms;
 mod html_tree;
+pub use html_tree::javascript_type;
 pub mod limits;
 pub mod media;
 pub mod protocol;

@@ -173,9 +173,11 @@
     // No entry is kept for the files a page loads, so there is nothing to clear or to size.
     clearResourceTimings() {},
     setResourceTimingBufferSize() { if (!arguments.length) throw new TypeError('setResourceTimingBufferSize requires a size'); },
-    timing: new PerformanceTiming(token), navigation: new PerformanceNavigation(token),
+    navigation: new PerformanceNavigation(token),
   };
   for (const name of Object.keys(queries)) methods[name] = (...args) => queries[name](entries, ...args);
+  // Without a measured visit, as after a redirect, a page is told nothing about its times.
+  if (navigation) methods.timing = new PerformanceTiming(token);
   const classes = {PerformanceEntry, PerformanceMark, PerformanceMeasure, PerformanceNavigationTiming,
     PerformanceObserver, PerformanceObserverEntryList, PerformanceTiming, PerformanceNavigation};
   for (const name of Object.keys(classes)) define(classes[name].prototype, Symbol.toStringTag, {value: name, configurable: true});

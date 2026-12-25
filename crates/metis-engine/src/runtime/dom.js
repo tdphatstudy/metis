@@ -2481,12 +2481,20 @@
     }
     return node;
   }
+  // The types the HTML standard runs. `nomodule` marks a script for browsers without modules.
+  const scriptType=/^(?:(?:text|application)\/(?:x-)?(?:java|ecma)script|text\/(?:javascript1\.[0-5]|jscript|livescript))$/;
+  function isClassic(node){
+    const attr=name=>apply(elementGetAttribute,node,[name]);
+    if(attr('nomodule')!==null)return false;
+    const type=attr('type'),language=attr('language');
+    if(type==='' || type===null && !language)return true;
+    return scriptType.test(selectors.lower(type===null?'text/'+language:type.trim()));
+  }
   // A script with its own text runs as soon as it is in the document.
   function runInlineScripts(){
     for(const [node] of createdScripts){
       if(ownProperty(node.attrs,'src') || !connected(node))continue;
-      const type=selectors.lower(apply(elementGetAttribute,node,['type'])??'');
-      if(!['','text/javascript','application/javascript'].includes(type))continue;
+      if(!isClassic(node))continue;
       let source='';
       for(const child of childrenOf(node))if(child.nodeType===3)source+=child.data;
       if(!source)continue;
@@ -2531,8 +2539,7 @@
     for(const [node] of createdScripts){
       if(orderedScript!==null && orderedScripts.get(node))continue;
       const src=apply(elementGetAttribute,node,['src']);
-      const type=apply(elementGetAttribute,node,['type'])??'';
-      if(!src || !['','text/javascript','application/javascript'].includes(type) && !isModule(node))continue;
+      if(!src || !isClassic(node) && !isModule(node))continue;
       let root=node;
       for(let depth=0;depth<=256 && parentOf(root);depth++)root=parentOf(root);
       if(root!==document)continue;

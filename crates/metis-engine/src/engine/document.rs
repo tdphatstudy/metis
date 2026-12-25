@@ -319,7 +319,7 @@ fn survey(
                     }
                 }
             }
-            "script" => {
+            "script" if crate::html_tree::script_kind(node.value()).is_some() => {
                 if let Some(src) = node.value().attr("src") {
                     {
                         admit(

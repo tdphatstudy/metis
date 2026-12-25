@@ -306,23 +306,14 @@ impl Session {
                 }
             }
         }
-        let has_nomodule = document
-            .select(&Selector::parse("script[nomodule]").expect("static selector"))
-            .any(|node| crate::html_tree::active(node));
         for script in document
             .select(&Selector::parse("script").expect("static selector"))
             .filter(|node| crate::html_tree::active(*node))
         {
-            let kind = script.value().attr("type").unwrap_or("");
-            let module = kind.eq_ignore_ascii_case("module");
-            if !module && !matches!(kind, "" | "text/javascript" | "application/javascript") {
+            let Some(kind) = crate::html_tree::script_kind(script.value()) else {
                 continue;
-            }
-            // A page that ships a `nomodule` fallback keeps
-            // using that fallback instead of running both.
-            if module && has_nomodule {
-                continue;
-            }
+            };
+            let module = kind == crate::html_tree::ScriptKind::Module;
             if module {
                 inline_modules += 1;
             }
@@ -1766,16 +1757,34 @@ mod tests {
     }
 
     #[test]
-    fn module_scripts_defer_to_a_nomodule_fallback() {
+    fn scripts_for_browsers_without_modules_never_run() {
         let html = br#"
-            <script type="module">document.getElementById('result').textContent+='module ';</script>
-            <script nomodule>document.getElementById('result').textContent+='fallback ';</script>
             <p id="result"></p>
-            <script>document.addEventListener('DOMContentLoaded',()=>{});</script>
+            <script>const say=text=>{document.getElementById('result').textContent+=text+' ';};</script>
+            <script type="module">say('module');</script>
+            <script nomodule>say('fallback');</script>
+            <script nomodule src="/old.js"></script>
+            <script type="module" nomodule>say('still-module');</script>
+            <script type=" Text/JavaScript ">say('spaced');</script>
+            <script type="text/ecmascript">say('named');</script>
+            <script language="JavaScript">say('language');</script>
+            <script type="text/template">say('template');</script>
+            <script type="text/javascript2.0">say('unknown');</script>
+            <script>
+                for(const [text,change] of [['made-old',s=>{s.noModule=true;}],['made-new',()=>{}],['made-upper',s=>{s.type='TEXT/JAVASCRIPT';}],['made-data',s=>{s.type='text/x-data';}]]){
+                    const made=document.createElement('script');made.textContent='say("'+text+'")';change(made);document.head.append(made);
+                }
+                const old=document.createElement('script');old.noModule=true;old.src='/old.js';document.head.append(old);
+            </script>
         "#;
-        let (html, _) = execute_resources(html, &BTreeMap::new()).unwrap();
+        let resources = BTreeMap::from([("/old.js".into(), "say('fallback-file');".into())]);
+        let (html, warnings) = execute_resources(html, &resources).unwrap();
+        assert!(warnings.is_empty(), "{warnings:?}");
         let html = String::from_utf8(html).unwrap();
-        assert!(!html.contains("module "), "{html}");
+        assert!(
+            html.contains(">spaced named language made-new made-upper module still-module <"),
+            "{html}"
+        );
     }
 
     #[test]

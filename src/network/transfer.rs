@@ -5,26 +5,7 @@ use super::*;
 /// These are the names the HTML standard reads as JavaScript; servers still
 /// send the old ones, and every browser runs them.
 pub(super) fn javascript_mime(mime: &str) -> bool {
-    [
-        "text/javascript",
-        "application/javascript",
-        "application/x-javascript",
-        "text/ecmascript",
-        "application/ecmascript",
-        "application/x-ecmascript",
-        "text/javascript1.0",
-        "text/javascript1.1",
-        "text/javascript1.2",
-        "text/javascript1.3",
-        "text/javascript1.4",
-        "text/javascript1.5",
-        "text/jscript",
-        "text/livescript",
-        "text/x-javascript",
-        "text/x-ecmascript",
-    ]
-    .iter()
-    .any(|known| mime.trim().eq_ignore_ascii_case(known))
+    metis_engine::javascript_type(mime.trim())
 }
 
 pub(super) fn cors_grants_origin(headers: &reqwest::header::HeaderMap, origin: &str) -> bool {
