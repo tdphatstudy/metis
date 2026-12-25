@@ -475,6 +475,36 @@ fn a_table_of_data_is_ruled_and_one_that_arranges_the_page_is_not() {
 }
 
 #[test]
+fn a_table_with_fixed_columns_is_not_widened_by_what_it_holds() {
+    let long = "Auto merge of a pull request that has a very long title indeed";
+    let page = |layout: &str, columns: usize| {
+        rows(
+            &format!(
+                "<style>body{{margin:0}}table{{width:100%;{layout}}}div{{white-space:nowrap;\
+                 overflow:hidden}}</style><table><tr><th style='width:40%'>Name</th>\
+                 <th style='width:40%'>Message</th><th>Date</th></tr><tr><td>src</td>\
+                 <td><div>{long}</div></td><td>yesterday</td></tr></table>"
+            ),
+            columns,
+        )
+    };
+    let table = page("table-layout:fixed", 56);
+    assert_eq!(table[0].find('|'), Some(21), "{table:#?}");
+    assert_eq!(table[0].rfind('|'), Some(44), "{table:#?}");
+    assert!(
+        table[1].starts_with("src") && table[1].contains("Auto merge"),
+        "{table:#?}"
+    );
+    // Without a width the rule does not apply, and columns fit their content.
+    let table = rows(
+        "<style>body{margin:0}table{table-layout:fixed}</style>\
+         <table><tr><td>Name</td><td>Value</td></tr><tr><td>One</td><td>1</td></tr></table>",
+        40,
+    );
+    assert_eq!(table, ["Name | Value", "One  | 1"]);
+}
+
+#[test]
 fn tabs_of_one_colour_are_kept_apart() {
     let page = rows(
         "<style>body{margin:0}.m{display:flex}.m div{background:white}</style>\

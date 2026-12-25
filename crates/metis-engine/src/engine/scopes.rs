@@ -49,11 +49,7 @@ impl StyleCache {
             if !self.maps.contains(&Arc::as_ptr(&style.variables))
                 && (index == 0 || !Arc::ptr_eq(&parent.variables, &result.variables))
             {
-                cost += style
-                    .variables
-                    .iter()
-                    .map(|(name, val)| 80 + name.len() + val.as_ref().map_or(0, String::len))
-                    .sum::<usize>();
+                cost += style.variables.cost();
             }
         }
         if self.bytes + cost <= MAX_BYTES {

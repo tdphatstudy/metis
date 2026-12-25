@@ -366,6 +366,7 @@ pub(super) fn declarations(text: &str) -> Vec<(String, Value, bool)> {
                 | "overflow-x"
                 | "overflow-y"
                 | "clear"
+                | "table-layout"
                 | "columns"
                 | "column-count"
                 | "opacity"

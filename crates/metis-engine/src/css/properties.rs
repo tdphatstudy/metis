@@ -157,6 +157,7 @@ pub(super) fn apply_declarations(
                 style.underline = parent.underline || has("underline");
                 style.strike = parent.strike || has("line-through");
             }
+            "table-layout" => style.fixed_columns = value == "fixed",
             "clear" => {
                 style.clear = match value.as_str() {
                     "left" | "inline-start" => 1,

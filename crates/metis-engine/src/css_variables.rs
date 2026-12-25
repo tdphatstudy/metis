@@ -6,9 +6,71 @@ use std::{
     hash::{Hash, Hasher},
     sync::Arc,
 };
-pub type Computed = BTreeMap<String, Option<String>>;
-const MAX_PROPERTIES: usize = 1024;
+/// The variables an element sees: those it sets itself over those it inherits. Design systems
+/// state thousands on the root, so a table refers to its parent's instead of copying it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Computed {
+    own: BTreeMap<String, Option<String>>,
+    inherited: Option<Arc<Computed>>,
+    /// Distinct names in all layers, and how many layers there are below this one.
+    len: usize,
+    depth: usize,
+}
+impl Computed {
+    pub fn get(&self, name: &str) -> Option<&Option<String>> {
+        let mut table = self;
+        loop {
+            if let Some(value) = table.own.get(name) {
+                return Some(value);
+            }
+            table = table.inherited.as_deref()?;
+        }
+    }
+    /// Roughly the bytes this table adds to those it refers to.
+    pub fn cost(&self) -> usize {
+        self.own
+            .iter()
+            .map(|(name, value)| 80 + name.len() + value.as_ref().map_or(0, String::len))
+            .sum()
+    }
+    #[cfg(test)]
+    pub fn insert(&mut self, name: String, value: Option<String>) {
+        self.len += usize::from(self.get(&name).is_none());
+        self.own.insert(name, value);
+    }
+    /// `own` over `inherited`, folded into one table when lookups would have far to go.
+    fn over(inherited: &Arc<Computed>, own: BTreeMap<String, Option<String>>, len: usize) -> Self {
+        if inherited.depth < MAX_LAYERS {
+            return Self {
+                own,
+                inherited: Some(inherited.clone()),
+                len,
+                depth: inherited.depth + 1,
+            };
+        }
+        let mut all = own;
+        let mut below = Some(inherited);
+        while let Some(table) = below {
+            for (name, value) in &table.own {
+                if !all.contains_key(name) {
+                    all.insert(name.clone(), value.clone());
+                }
+            }
+            below = table.inherited.as_ref();
+        }
+        Self {
+            own: all,
+            inherited: None,
+            len,
+            depth: 0,
+        }
+    }
+}
+const MAX_PROPERTIES: usize = 4096;
 const MAX_VALUE: usize = 4096;
+/// Bytes of the values one element may compute for its own variables.
+const MAX_TABLE: usize = 1024 * 1024;
+const MAX_LAYERS: usize = 16;
 const MAX_DEPTH: usize = 16;
 type Error = ParseError<()>;
 fn invalid() -> Error {
@@ -74,18 +136,69 @@ fn dependencies(value: &str) -> Result<BTreeSet<String>, Error> {
     references(&mut Parser::new(value), 0, &mut result)?;
     Ok(result)
 }
-fn cyclic(key: &str, graph: &BTreeMap<String, BTreeSet<String>>) -> bool {
-    let mut pending: Vec<_> = graph.get(key).into_iter().flatten().collect();
-    let mut seen = BTreeSet::new();
-    while let Some(node) = pending.pop() {
-        if node == key {
-            return true;
+/// The variables with those they refer to first, and the ones that refer to themselves,
+/// directly or through others (Tarjan's strongly connected components, without recursion).
+fn sorted(graph: &BTreeMap<String, BTreeSet<String>>) -> (Vec<&String>, BTreeSet<String>) {
+    let names: Vec<&String> = graph.keys().collect();
+    let numbers: HashMap<&str, usize> = names
+        .iter()
+        .enumerate()
+        .map(|(number, name)| (name.as_str(), number))
+        .collect();
+    let edges: Vec<Vec<usize>> = graph
+        .values()
+        .map(|uses| {
+            uses.iter()
+                .filter_map(|name| numbers.get(name.as_str()).copied())
+                .collect()
+        })
+        .collect();
+    const NEW: usize = usize::MAX;
+    let (mut index, mut low) = (vec![NEW; names.len()], vec![0; names.len()]);
+    let (mut open, mut on) = (Vec::new(), vec![false; names.len()]);
+    let (mut order, mut cyclic) = (Vec::with_capacity(names.len()), BTreeSet::new());
+    let mut next = 0;
+    for start in 0..names.len() {
+        if index[start] != NEW {
+            continue;
         }
-        if seen.insert(node) {
-            pending.extend(graph.get(node).into_iter().flatten());
+        let mut path = vec![(start, 0)];
+        while let Some((node, edge)) = path.last_mut() {
+            let node = *node;
+            if *edge == 0 {
+                (index[node], low[node]) = (next, next);
+                next += 1;
+                open.push(node);
+                on[node] = true;
+            }
+            if let Some(&target) = edges[node].get(*edge) {
+                *edge += 1;
+                if index[target] == NEW {
+                    path.push((target, 0));
+                } else if on[target] {
+                    low[node] = low[node].min(index[target]);
+                }
+                continue;
+            }
+            path.pop();
+            if let Some((parent, _)) = path.last() {
+                low[*parent] = low[*parent].min(low[node]);
+            }
+            if low[node] == index[node] {
+                let from = open.iter().rposition(|&n| n == node).unwrap_or(0);
+                let group = open.split_off(from);
+                let looped = group.len() > 1 || edges[node].contains(&node);
+                for member in group {
+                    on[member] = false;
+                    order.push(names[member]);
+                    if looped {
+                        cyclic.insert(names[member].clone());
+                    }
+                }
+            }
         }
     }
-    false
+    (order, cyclic)
 }
 fn substitute(
     input: &mut Parser<'_>,
@@ -140,7 +253,7 @@ fn substitute(
 struct Resolver<'a> {
     own: &'a BTreeMap<String, String>,
     inherited: &'a Computed,
-    cache: Computed,
+    cache: BTreeMap<String, Option<String>>,
     invalid: BTreeSet<String>,
 }
 impl Resolver<'_> {
@@ -168,17 +281,16 @@ impl Resolver<'_> {
         value
     }
 }
-pub fn compute(inherited: &Computed, own: &BTreeMap<String, String>) -> Computed {
+pub fn compute(inherited: &Arc<Computed>, own: &BTreeMap<String, String>) -> Computed {
     // Too many custom properties invalidate this element's custom-property environment.
     // This deterministic limit avoids depending on map iteration or ignoring a child override.
-    if inherited.len()
+    let len = inherited.len
         + own
             .keys()
-            .filter(|key| !inherited.contains_key(*key))
-            .count()
-        > MAX_PROPERTIES
-    {
-        return Computed::new();
+            .filter(|key| inherited.get(key).is_none())
+            .count();
+    if len > MAX_PROPERTIES {
+        return Computed::default();
     }
     let mut graph = BTreeMap::new();
     let mut invalid = BTreeSet::new();
@@ -192,22 +304,27 @@ pub fn compute(inherited: &Computed, own: &BTreeMap<String, String>) -> Computed
             }
         }
     }
-    for key in graph.keys() {
-        if cyclic(key, &graph) {
-            invalid.insert(key.clone());
-        }
-    }
+    let (order, cyclic) = sorted(&graph);
+    invalid.extend(cyclic);
     let mut resolver = Resolver {
         own,
         inherited,
-        cache: Computed::new(),
+        cache: BTreeMap::new(),
         invalid,
     };
-    let mut result = inherited.clone();
-    for key in own.keys() {
-        result.insert(key.clone(), resolver.get(key));
+    // What a variable refers to comes before it, so none waits for a long chain of others.
+    let mut size = 0;
+    for key in order {
+        size += resolver.get(key).map_or(0, |value| value.len());
+        if size > MAX_TABLE {
+            resolver.cache.insert(key.clone(), None);
+        }
     }
-    result
+    let result = own
+        .keys()
+        .map(|key| (key.clone(), resolver.get(key)))
+        .collect();
+    Computed::over(inherited, result, len)
 }
 /// Tables kept for reuse.
 const MAX_MEMO: usize = 2048;
@@ -253,7 +370,10 @@ impl Memo {
             .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
             .collect();
         let computed = compute(inherited, &own.iter().cloned().collect());
-        let result = if computed == **inherited {
+        let same = own.iter().all(|(name, _)| {
+            computed.get(name).is_some() && computed.get(name) == inherited.get(name)
+        });
+        let result = if same {
             inherited.clone()
         } else {
             Arc::new(computed)
@@ -295,10 +415,10 @@ mod tests {
     }
     #[test]
     fn cycles_include_unused_fallbacks_but_not_inherited_dependencies() {
-        let parent = compute(
-            &Computed::new(),
+        let parent = Arc::new(compute(
+            &Default::default(),
             &values(&[("--a", "red"), ("--b", "var(--a)")]),
-        );
+        ));
         let child = compute(
             &parent,
             &values(&[
@@ -315,19 +435,19 @@ mod tests {
     #[test]
     fn every_node_in_a_shared_dependency_cycle_is_invalid() {
         let vars = compute(
-            &Computed::new(),
+            &Default::default(),
             &values(&[
                 ("--a", "var(--b) var(--c)"),
                 ("--b", "var(--a)"),
                 ("--c", "var(--b,blue)"),
             ]),
         );
-        assert!(vars.values().all(Option::is_none));
+        assert!(vars.own.values().all(Option::is_none) && vars.own.len() == 3);
     }
     #[test]
     fn case_empty_values_nested_fallbacks_and_token_boundaries() {
         let vars = compute(
-            &Computed::new(),
+            &Default::default(),
             &values(&[("--Accent", "RED"), ("--empty", ""), ("--n", "20")]),
         );
         assert!(resolve("var(--accent,var(--Accent))", &vars)
@@ -386,11 +506,56 @@ mod tests {
                 format!("var(--a{}) var(--a{})", i - 1, i - 1),
             );
         }
-        let vars = compute(&Computed::new(), &own);
+        let vars = compute(&Default::default(), &own);
         assert_eq!(vars.get("--a19"), Some(&None));
-        for i in 0..1025 {
+        for i in 0..=MAX_PROPERTIES {
             own.insert(format!("--p{i}"), "red".into());
         }
-        assert!(compute(&Computed::new(), &own).is_empty());
+        assert_eq!(compute(&Default::default(), &own), Computed::default());
+    }
+    #[test]
+    fn a_design_system_with_thousands_of_variables_is_kept_once() {
+        let own: BTreeMap<String, String> = (0..3000)
+            .map(|i| (format!("--v{i}"), format!("{i}px")))
+            .collect();
+        let memo = Memo::default();
+        let pairs: Vec<(&str, &str)> = own.iter().map(|(k, v)| (&**k, &**v)).collect();
+        let root = memo.compute(&Default::default(), &pairs);
+        assert_eq!(root.get("--v2999"), Some(&Some("2999px".into())));
+        let mut table = root.clone();
+        for depth in 0..100 {
+            let value = format!("var(--v{depth})");
+            table = memo.compute(&table, &[("--own", value.as_str())]);
+            assert!(table.depth <= MAX_LAYERS);
+            let seen = table.get("--own").unwrap().as_ref().unwrap();
+            assert!(seen.contains(&format!("{depth}px")), "{seen}");
+            assert_eq!(table.get("--v2999"), root.get("--v2999"));
+            assert_eq!(table.len, root.len + 1);
+        }
+        assert!(memo.compute(&root, &[("--own", "1px")]).cost() < 200);
+    }
+    #[test]
+    fn a_chain_of_references_longer_than_a_stack_is_followed() {
+        let mut own: BTreeMap<String, String> = (1..MAX_PROPERTIES)
+            .map(|i| (format!("--c{i}"), format!("var(--c{})", i - 1)))
+            .collect();
+        own.insert("--c0".into(), "red".into());
+        let vars = compute(&Default::default(), &own);
+        assert!(resolve("var(--c9)", &vars).unwrap().contains("red"));
+        // The comments between tokens grow with each step until the value is too long.
+        assert_eq!(vars.get("--c4095"), Some(&None));
+        // Closed into a ring, none of them has a value.
+        own.insert("--c0".into(), "var(--c4095)".into());
+        let vars = compute(&Default::default(), &own);
+        assert!(vars.own.values().all(Option::is_none));
+    }
+    #[test]
+    fn values_too_large_together_are_dropped_not_kept() {
+        let own: BTreeMap<String, String> = (0..1000)
+            .map(|i| (format!("--v{i:04}"), "x".repeat(4000)))
+            .collect();
+        let vars = compute(&Default::default(), &own);
+        assert!(vars.cost() <= MAX_TABLE + 1000 * 100);
+        assert!(vars.get("--v0000").unwrap().is_some() && vars.get("--v0999") == Some(&None));
     }
 }

@@ -2211,6 +2211,18 @@ impl<'a> Builder<'a> {
             || table.value().attr("cellspacing") == Some("0")
                 && table.value().attr("cellpadding") == Some("0");
         let divided = !presentation && columns > 1;
+        // The first row, and nothing below it, sizes the columns of a fixed table.
+        let fixed = css.fixed_columns && css.width.is_some();
+        let mut stated = vec![None; columns];
+        for (_, column, wide, _, style, _) in cells.iter().filter(|cell| cell.0 == 0) {
+            for part in *column..(*column + *wide).min(columns) {
+                stated[part] = match style.width {
+                    Some(Length::Percent(share)) => Some(Length::Percent(share / *wide)),
+                    Some(Length::Cells(cells)) if *wide == 1 => Some(Length::Cells(cells)),
+                    _ => None,
+                };
+            }
+        }
         let mut shares = vec![None; columns];
         for (_, column, wide, _, style, _) in &cells {
             if let (1, Some(Length::Percent(share))) = (*wide, style.width) {
@@ -2221,18 +2233,22 @@ impl<'a> Builder<'a> {
         let mut grid = Box_::new(
             taffy::Style {
                 display: taffy::Display::Grid,
-                grid_template_columns: shares
-                    .iter()
-                    .map(|share| {
-                        taffy::GridTemplateComponent::Single(match share {
-                            Some(share) => taffy::prelude::minmax(
-                                taffy::MinTrackSizingFunction::auto(),
-                                taffy::MaxTrackSizingFunction::percent(*share),
-                            ),
-                            None => taffy::prelude::auto(),
+                grid_template_columns: if fixed {
+                    fixed_tracks(&stated)
+                } else {
+                    shares
+                        .iter()
+                        .map(|share| {
+                            taffy::GridTemplateComponent::Single(match share {
+                                Some(share) => taffy::prelude::minmax(
+                                    taffy::MinTrackSizingFunction::auto(),
+                                    taffy::MaxTrackSizingFunction::percent(*share),
+                                ),
+                                None => taffy::prelude::auto(),
+                            })
                         })
-                    })
-                    .collect(),
+                        .collect()
+                },
                 gap: taffy::Size {
                     width: taffy::LengthPercentage::length(if divided { 3.0 } else { 1.0 }),
                     height: taffy::LengthPercentage::length(0.0),
@@ -2305,6 +2321,38 @@ impl<'a> Builder<'a> {
         flow.children.push(grid);
         Ok(())
     }
+}
+
+/// The columns of a table with `table-layout: fixed`: what is stated for each, and equal parts
+/// of the rest for the others. What a cell holds never widens its column.
+fn fixed_tracks(stated: &[Option<Length>]) -> Vec<taffy::GridTemplateComponent<String>> {
+    let share = |length: &Option<Length>| match length {
+        Some(Length::Percent(share)) => (*share).clamp(1, 100) as f32,
+        _ => 0.0,
+    };
+    let taken: f32 = stated.iter().map(share).sum();
+    let open = stated
+        .iter()
+        .filter(|length| length.is_none())
+        .count()
+        .max(1);
+    let rest = ((100.0 - taken) / open as f32).max(5.0);
+    stated
+        .iter()
+        .map(|length| {
+            let most = match length {
+                Some(Length::Cells(cells)) => {
+                    taffy::MaxTrackSizingFunction::length((*cells).max(1) as f32)
+                }
+                Some(Length::Percent(_)) => taffy::MaxTrackSizingFunction::fr(share(length)),
+                _ => taffy::MaxTrackSizingFunction::fr(rest),
+            };
+            taffy::GridTemplateComponent::Single(taffy::prelude::minmax(
+                taffy::MinTrackSizingFunction::length(0.0),
+                most,
+            ))
+        })
+        .collect()
 }
 
 fn is_choice(input: ElementRef<'_>) -> bool {

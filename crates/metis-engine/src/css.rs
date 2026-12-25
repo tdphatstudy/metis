@@ -109,6 +109,8 @@ pub struct Style {
     pub inline_block: bool,
     /// `clear`: 1 left, 2 right, 3 both.
     pub clear: u8,
+    /// `table-layout: fixed`: columns follow the first row, not what the cells hold.
+    pub fixed_columns: bool,
     /// Newspaper columns the content flows into (`columns`, `column-count`).
     pub column_count: u8,
     /// `overflow` other than visible, or `flow-root`: the box is as tall as its floats.
@@ -133,7 +135,7 @@ pub struct Style {
     pub has_right: bool,
     pub column_gap: usize,
     pub row_gap: usize,
-    pub variables: std::sync::Arc<std::collections::BTreeMap<String, Option<String>>>,
+    pub variables: std::sync::Arc<crate::css_variables::Computed>,
 }
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Transform {
