@@ -948,8 +948,12 @@ impl<'a> Builder<'a> {
                 }
             }
         }
+        let plain = matches!(
+            node.style.display,
+            taffy::Display::Block | taffy::Display::FlowRoot
+        );
         // Boxes that only sit in a line with each other are a row that wraps.
-        if node.style.display == taffy::Display::Block
+        if plain
             && node.children.len() > 1
             && node
                 .children
@@ -996,7 +1000,7 @@ impl<'a> Builder<'a> {
         {
             node.style.padding.left = taffy::LengthPercentage::length(2.0);
         }
-        if css.column_count > 1 && node.style.display == taffy::Display::Block {
+        if css.column_count > 1 && plain && node.style.display != taffy::Display::Flex {
             self.newspaper(&mut node, css.column_count.into())?;
         }
         flow.longest = flow.longest.max(inner.longest);

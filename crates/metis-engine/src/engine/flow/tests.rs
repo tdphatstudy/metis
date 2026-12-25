@@ -923,3 +923,30 @@ fn a_launcher_as_small_as_its_icon_still_takes_one_row() {
         page.lines
     );
 }
+
+#[test]
+fn a_clipped_box_still_sets_its_boxes_in_a_row_and_its_columns_side_by_side() {
+    for clip in ["", "overflow:hidden"] {
+        let chip = |name: &str| format!("<span class=c><div><b>{name}</b></div></span>");
+        let html = format!(
+            "<style>body{{margin:0}}#k{{{clip}}}.c{{display:inline-flex}}</style><div id=k>{}{}{}</div>",
+            chip("All"),
+            chip("Shorts"),
+            chip("Videos")
+        );
+        let page = lay(&html, 60);
+        assert!(
+            page.lines[0].contains("All") && page.lines[0].contains("Videos"),
+            "{clip}: {:?}",
+            page.lines
+        );
+        let html =
+            format!("<style>body{{margin:0}}ul{{columns:2;margin:0;list-style:none;{clip}}}</style><ul><li>one<li>two</ul>");
+        let page = lay(&html, 60);
+        assert!(
+            page.lines[0].contains("one") && page.lines[0].contains("two"),
+            "{clip}: {:?}",
+            page.lines
+        );
+    }
+}
