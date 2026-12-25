@@ -1,8 +1,9 @@
 //! The only rules a terminal needs that a browser does not. A screen cannot be scrolled
 //! sideways and a cell is large, so boxes that would leave a column of broken words are
 //! given room below each other instead.
-use super::inline::extent;
+use super::inline::{extent, Item};
 use super::tree::{Kind, Tree};
+use crate::css::WhiteSpace;
 
 /// A column this narrow cannot hold running text.
 const SQUEEZED: f32 = 12.0;
@@ -14,7 +15,7 @@ const COMFORT: usize = 30;
 /// Rewrites rows and grids whose items came out unreadable. Returns whether anything changed
 /// and the layout has to be computed again.
 pub(super) fn make_readable(tree: &mut Tree) -> bool {
-    let mut changed = false;
+    let mut changed = fit_numbers(tree);
     for index in 0..tree.nodes.len() {
         let node = &tree.nodes[index];
         let row = matches!(node.kind, Kind::Flex)
@@ -58,6 +59,114 @@ pub(super) fn make_readable(tree: &mut Tree) -> bool {
         }
     }
     changed
+}
+
+/// A link's number is wider than the picture or the icon it stands for, and one broken in two
+/// ("[1" over "3]") cannot be typed. Boxes narrower than a number they hold grow to its width.
+fn fit_numbers(tree: &mut Tree) -> bool {
+    let mut parents = vec![usize::MAX; tree.nodes.len()];
+    for (index, node) in tree.nodes.iter().enumerate() {
+        for &child in &node.children {
+            parents[child] = index;
+        }
+    }
+    let edges = |node: &super::tree::Node| {
+        let (padding, border) = (node.layout.padding, node.layout.border);
+        padding.left + padding.right + border.left + border.right
+    };
+    let mut changed = false;
+    for index in 0..tree.nodes.len() {
+        let Kind::Inline(inline) = &tree.nodes[index].kind else {
+            continue;
+        };
+        let number = inline
+            .items
+            .iter()
+            .map(|item| match item {
+                Item::Marker {
+                    text,
+                    link: Some(_),
+                    ..
+                } => text.len(),
+                _ => 0,
+            })
+            .max()
+            .unwrap_or(0) as f32;
+        let mut missing = number - tree.nodes[index].layout.size.width;
+        let mut at = parents[index];
+        // Only boxes the page gave a size stay narrow; the ones around them follow.
+        for _ in 0..8 {
+            if missing <= 0.0 || at == usize::MAX {
+                break;
+            }
+            let node = &mut tree.nodes[at];
+            let wanted = node.layout.size.width + missing;
+            let least = match node.style.box_sizing {
+                taffy::BoxSizing::BorderBox => wanted,
+                taffy::BoxSizing::ContentBox => wanted - edges(node),
+            };
+            node.style.min_size.width = taffy::LengthPercentageAuto::length(least);
+            changed = true;
+            at = parents[at];
+            if let Some(outer) = tree.nodes.get(at) {
+                missing = wanted + edges(outer) - outer.layout.size.width;
+            }
+        }
+    }
+    changed
+}
+
+/// Code keeps its long lines whole, for the arrow keys to follow. Where another box stands on
+/// the same rows further right, one of the two would be covered: that code is broken instead.
+pub(super) fn fold_code(tree: &mut Tree) -> bool {
+    let mut parents = vec![usize::MAX; tree.nodes.len()];
+    for (index, node) in tree.nodes.iter().enumerate() {
+        for &child in &node.children {
+            parents[child] = index;
+        }
+    }
+    let mut folded = false;
+    for index in 0..tree.nodes.len() {
+        let Kind::Inline(inline) = &tree.nodes[index].kind else {
+            continue;
+        };
+        let size = tree.nodes[index].layout.size;
+        let reach = inline.lines.iter().map(extent).max().unwrap_or(0) as f32;
+        let code = |item: &Item| matches!(item, Item::Text { space, .. } if *space == WhiteSpace::Preserve);
+        if inline.fold || reach <= size.width || !inline.items.iter().any(code) {
+            continue;
+        }
+        // The box and the end of its longest line, seen from one ancestor after another.
+        let (mut left, mut right, mut top) = (size.width, reach, 0.0);
+        let mut at = index;
+        let covered = loop {
+            let here = tree.nodes[at].layout.location;
+            (left, right, top) = (left + here.x, right + here.x, top + here.y);
+            let parent = parents[at];
+            if parent == usize::MAX {
+                break false;
+            }
+            let beside = tree.nodes[parent].children.iter().any(|&other| {
+                let node = &tree.nodes[other];
+                let (place, area) = (node.layout.location, node.layout.size);
+                other != at
+                    && (node.decor.chars > 0 || node.decor.background.is_some())
+                    && place.x >= left - 0.5
+                    && place.x < right
+                    && place.y < top + size.height
+                    && place.y + area.height > top
+            });
+            if beside {
+                break true;
+            }
+            at = parent;
+        };
+        if let (true, Kind::Inline(inline)) = (covered, &mut tree.nodes[index].kind) {
+            inline.fold = true;
+            folded = true;
+        }
+    }
+    folded
 }
 
 /// Gives words that ended up touching a cell between them. Runs on a finished layout, so that

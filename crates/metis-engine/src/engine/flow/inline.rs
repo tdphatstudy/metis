@@ -58,6 +58,8 @@ pub(super) struct Inline {
     pub(super) align: u8,
     /// All its words ask to stay on one line.
     pub(super) nowrap: bool,
+    /// Its lines of code are broken at the box's edge: something stands right of it.
+    pub(super) fold: bool,
     pub(super) lines: Vec<Line>,
     pub(super) pictures: Option<std::rc::Rc<Pictures>>,
 }
@@ -129,6 +131,8 @@ struct Breaker<'a, 'r> {
     margin: usize,
     /// No text yet on the current line of code: its indentation is still open.
     fresh: bool,
+    /// Lines that ask not to wrap are broken all the same.
+    fold: bool,
 }
 
 impl Breaker<'_, '_> {
@@ -307,6 +311,7 @@ impl Breaker<'_, '_> {
     /// Text whose spaces and line breaks are kept.
     fn preserved(&mut self, text: &str, style: u16, wraps: bool) {
         self.place();
+        let bends = wraps || self.fold;
         // A space before this text is one of its neighbour's, and stays between them.
         if self.left + self.used < self.right || !wraps {
             self.gap();
@@ -314,13 +319,14 @@ impl Breaker<'_, '_> {
         self.space = None;
         for (index, row) in text.split('\n').enumerate() {
             if index > 0 {
+                // An empty row between others is part of the text, not spacing to be closed up.
+                // The next element may still write on this one, so it is told only at its end.
+                if self.used == 0 && self.line.boxes.is_empty() && !self.lines.is_empty() {
+                    self.write(&KEPT_ROW.to_string(), style);
+                }
                 self.end_row();
             }
             let row = row.strip_suffix('\r').unwrap_or(row);
-            // An empty row between others is part of the text, not spacing to be closed up.
-            if row.is_empty() && index > 0 {
-                self.write(&KEPT_ROW.to_string(), style);
-            }
             let mut word = String::new();
             for grapheme in row.graphemes(true) {
                 if matches!(grapheme, " " | "\t") {
@@ -332,7 +338,7 @@ impl Breaker<'_, '_> {
                         1
                     };
                     // Spaces at the end of a full row hang there.
-                    if self.left + self.used + cells <= self.right {
+                    if !bends || self.left + self.used + cells <= self.right {
                         self.write(&" ".repeat(cells), style);
                     }
                 } else if !grapheme.chars().any(char::is_control) {
@@ -348,16 +354,16 @@ impl Breaker<'_, '_> {
         }
         let width = UnicodeWidthStr::width(word);
         self.longest = self.longest.max(width.min(WORD_FLOOR));
-        // Lines that ask not to wrap still do in a box too narrow for them: a screen cannot be
-        // scrolled sideways, and what stands beside the box would cover them. The rest of the
-        // line is set in under its own indentation, to be told from the next one.
-        if !wraps && std::mem::take(&mut self.fresh) {
+        // The arrow keys reach the end of a long line, unless another box covers it. The rest of
+        // a line broken for that is set in under its own indentation, to be told from the next.
+        let bends = wraps || self.fold;
+        if !wraps && bends && std::mem::take(&mut self.fresh) {
             self.hang = self.margin + self.used + 2;
         }
-        if self.used > 0 && self.left + self.used + width > self.right {
+        if bends && self.used > 0 && self.left + self.used + width > self.right {
             self.newline();
         }
-        if self.left + width <= self.right {
+        if !bends || self.left + width <= self.right {
             self.write(word, style);
         } else {
             self.cut(word, style);
@@ -386,6 +392,7 @@ pub(super) fn break_lines(
     items: &[Item],
     pictures: Option<&Pictures>,
     width: usize,
+    fold: bool,
     room: &mut Room<'_>,
 ) -> (Vec<Line>, usize) {
     let margin = match items.first() {
@@ -408,6 +415,7 @@ pub(super) fn break_lines(
         hang: margin,
         margin,
         fresh: true,
+        fold,
     };
     breaker.open();
     for (index, item) in items.iter().enumerate() {
@@ -553,6 +561,7 @@ pub(super) fn layout(
         &inline.items,
         inline.pictures.as_deref(),
         width.max(1),
+        inline.fold,
         &mut room,
     );
     let natural = lines.iter().map(extent).max().unwrap_or(0);
@@ -562,6 +571,7 @@ pub(super) fn layout(
             &inline.items,
             inline.pictures.as_deref(),
             UNBOUNDED,
+            false,
             &mut |row| (row, 0, UNBOUNDED),
         );
         let unbroken = unbroken.iter().map(extent).max().unwrap_or(0);
@@ -603,7 +613,7 @@ mod tests {
     }
 
     fn rows(items: &[Item], width: usize) -> Vec<String> {
-        let (lines, _) = break_lines(items, None, width, &mut |row| (row, 0, width));
+        let (lines, _) = break_lines(items, None, width, false, &mut |row| (row, 0, width));
         lines
             .iter()
             .map(|line| {
@@ -692,9 +702,7 @@ mod tests {
                 WhiteSpace::Preserve
             },
         };
-        assert_eq!(rows(&[pre(false)], 40), ["  let x = 1;", "    y"]);
-        // The rest of a line of code too long for its box stands under it, set in.
-        assert_eq!(rows(&[pre(false)], 10), ["  let x = ", "    1;", "    y"]);
+        assert_eq!(rows(&[pre(false)], 5), ["  let x = 1;", "    y"]);
         assert_eq!(rows(&[pre(true)], 8), ["  let x ", "= 1;", "    y"]);
         // Code in a sentence that keeps its own spaces stays apart from the words around it.
         let code = Item::Text {
@@ -724,7 +732,7 @@ mod tests {
                 space: WhiteSpace::Normal,
             },
         ];
-        let (lines, _) = break_lines(&items, None, 5, &mut |row| (row, 0, 5));
+        let (lines, _) = break_lines(&items, None, 5, false, &mut |row| (row, 0, 5));
         let text: Vec<_> = lines
             .iter()
             .map(|line| {

@@ -93,6 +93,10 @@ impl Amount {
         .then_some(self)
     }
 }
+/// The value in pixels, math included, where that does not depend on another box.
+pub(super) fn fixed_pixels(value: &str) -> Option<f32> {
+    amount(value)?.pixels()
+}
 /// Reads a length, a percentage or a math function. Unitless numbers other than zero are not
 /// lengths, and neither are units a terminal has no measure for (`vh`).
 fn amount(value: &str) -> Option<Amount> {

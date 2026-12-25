@@ -338,6 +338,7 @@ impl<'a> Builder<'a> {
             return Ok(());
         }
         let inline = Inline {
+            fold: false,
             items: std::mem::take(&mut flow.run),
             align: flow.align,
             nowrap: flow.held && !flow.free,

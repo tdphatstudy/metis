@@ -289,13 +289,10 @@ impl Sheet {
         let mut values = values;
         let mut visually_hidden_duplicate = false;
         let tiny = |name: &str| {
-            values.get(name).is_some_and(|v| {
-                let v = v.trim();
-                v == "0"
-                    || v.strip_suffix("px")
-                        .and_then(|n| n.trim().parse::<f32>().ok())
-                        .is_some_and(|n| n <= 1.0)
-            })
+            values
+                .get(name)
+                .and_then(|v| super::lengths::fixed_pixels(v))
+                .is_some_and(|n| (0.0..=1.0).contains(&n))
         };
         if values.get("position").is_some_and(|p| p == "absolute")
             && tiny("width")
@@ -329,26 +326,46 @@ impl Sheet {
         // `height: 0` with clipping overflow is the collapsed-dropdown idiom: nothing
         // inside can be seen. A padding-box ratio hack has non-zero padding instead.
         let zero = |name: &str| {
-            values.get(name).is_none_or(|v| {
-                let v = v.trim();
-                v == "0"
-                    || v.strip_suffix("px")
-                        .or_else(|| v.strip_suffix("rem"))
-                        .is_some_and(|n| n.trim().parse::<f32>().is_ok_and(|n| n == 0.0))
+            values
+                .get(name)
+                .is_none_or(|v| super::lengths::fixed_pixels(v) == Some(0.0))
+        };
+        let clips = |side: &str| {
+            ["overflow", side].iter().any(|n| {
+                values.get(*n).is_some_and(|v| {
+                    v.split_whitespace()
+                        .next_back()
+                        .is_some_and(|w| matches!(w, "hidden" | "clip" | "auto" | "scroll"))
+                })
             })
         };
-        let clips = ["overflow", "overflow-y"].iter().any(|n| {
-            values.get(*n).is_some_and(|v| {
-                v.split_whitespace()
-                    .next_back()
-                    .is_some_and(|w| matches!(w, "hidden" | "clip" | "auto" | "scroll"))
-            })
-        });
-        let collapsed = clips
-            && values.contains_key("height")
-            && zero("height")
-            && zero("padding-top")
-            && zero("padding-bottom");
+        // An item that starts from nothing and grows (`flex: 1; width: 0`) is not a closed one.
+        let grows = values
+            .get("flex-grow")
+            .or_else(|| values.get("flex"))
+            .and_then(|v| v.split_whitespace().next()?.parse::<f32>().ok())
+            .is_some_and(|n| n > 0.0);
+        let shut = |size: &str, least: &str, overflow: &str, padding: [&str; 2]| {
+            clips(overflow)
+                && values.contains_key(size)
+                && [size, least, padding[0], padding[1]].into_iter().all(zero)
+        };
+        let collapsed = !grows
+            && (shut(
+                "height",
+                "min-height",
+                "overflow-y",
+                ["padding-top", "padding-bottom"],
+            ) || shut(
+                "width",
+                "min-width",
+                "overflow-x",
+                ["padding-left", "padding-right"],
+            ));
+        // A height of nothing that a least height overrules says nothing.
+        if values.contains_key("height") && zero("height") && !zero("min-height") {
+            values.remove("height");
+        }
         let column = values
             .get("flex-direction")
             .is_some_and(|v| v.starts_with("column"))

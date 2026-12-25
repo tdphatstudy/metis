@@ -657,3 +657,96 @@ fn long_code_wraps_instead_of_running_under_the_column_beside_it() {
     assert!(page[0].ends_with("beside"), "{text}");
     assert!(page[2].starts_with("      "), "{text}");
 }
+
+#[test]
+fn lines_of_code_in_elements_of_their_own_start_together() {
+    let code = |body: &str| {
+        rows(
+            &format!("<style>body{{margin:0}}</style><pre>{body}</pre>"),
+            40,
+        )
+    };
+    // The new line is a text of its own between two elements, as highlighters write it.
+    assert_eq!(
+        code("<b>&gt;&gt;&gt;</b> <i>a</i>\n<b>&gt;&gt;&gt;</b> <i>b</i>\n<i>c</i>\n"),
+        [">>> a", ">>> b", "c"]
+    );
+    // An empty row between them is kept, once.
+    let spaced = code("<b>a</b>\n\n<b>b</b>\n\n\n<b>c</b>");
+    let spaced: Vec<_> = spaced.iter().map(|row| row.trim()).collect();
+    assert_eq!(spaced, ["a", "", "b", "", "", "c"]);
+}
+
+#[test]
+fn a_box_narrower_than_a_links_number_grows_to_hold_it() {
+    let filler = "<a href=/0>x</a> ".repeat(12);
+    for sizing in ["content-box", "border-box"] {
+        let html = format!(
+            "<p>{filler}</p><div style='display:flex'><div style='box-sizing:{sizing};width:36px;border:1px solid;overflow:hidden'>\
+             <a href=/1><img src=x.png alt=''></a><a href=/2><img src=y.png alt=''></a></div><p>next</p></div>"
+        );
+        let text = lay(&html, 120).lines.join("\n");
+        assert!(
+            text.contains("[13]") && text.contains("[14]"),
+            "{sizing}: {text}"
+        );
+        assert!(text.contains("next"), "{sizing}: {text}");
+    }
+    // A box with room keeps the width the page gave it.
+    let page = rows(
+        "<div style='display:flex'><div style='width:100px'><a href=/1>a</a></div><p>b</p></div>",
+        40,
+    );
+    assert_eq!(
+        page.iter().find(|row| row.contains("[1]")).unwrap(),
+        "[1]a      b"
+    );
+}
+
+#[test]
+fn a_clipped_box_of_no_size_shows_nothing() {
+    let seen = |style: &str| {
+        let html = format!(
+            "<style>:root{{--spacing:.25rem}}</style><div style='display:flex'><div style='{style}'>inside</div><p>beside</p></div>"
+        );
+        let text = rows(&html, 60).join("\n");
+        assert!(text.contains("beside"), "{style}: {text}");
+        text.contains("inside")
+    };
+    for shut in [
+        "width:0;overflow:hidden",
+        "height:0;overflow:hidden",
+        "width:calc(var(--spacing) * 0);overflow:hidden",
+        "height:calc(var(--spacing) * 0);overflow-y:clip",
+        "width:0em;height:0rem;overflow:hidden",
+    ] {
+        assert!(!seen(shut), "{shut}");
+    }
+    for open in [
+        "width:0",
+        "width:0;overflow:hidden;flex:1",
+        "width:0;overflow:hidden;flex-grow:1",
+        "width:0;overflow:hidden;min-width:100px",
+        "width:0;overflow:hidden;padding-left:80px",
+        "height:0;overflow:auto;min-height:32px",
+        "width:calc(var(--spacing) * 40);overflow:hidden",
+    ] {
+        assert!(seen(open), "{open}");
+    }
+}
+
+#[test]
+fn long_code_with_nothing_beside_it_stays_whole() {
+    let code = "let serialized = serde_json::to_string(&point).unwrap();";
+    let html = code.replace('&', "&amp;");
+    for page in [
+        format!("<pre>{html}</pre><p>below</p>"),
+        // What stands beside another part of the page is not in the way.
+        format!(
+            "<div style='display:flex'><p>a</p><p>b</p></div><pre style='width:140px;border:1px solid'>{html}</pre>"
+        ),
+    ] {
+        let page = rows(&page, 30);
+        assert!(page.iter().any(|row| row.contains(code)), "{page:?}");
+    }
+}

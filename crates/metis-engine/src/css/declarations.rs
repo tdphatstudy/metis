@@ -405,6 +405,7 @@ pub(super) fn declarations(text: &str) -> Vec<(String, Value, bool)> {
                 | "min-width"
                 | "max-width"
                 | "height"
+                | "min-height"
                 | "max-height"
                 | "margin-top"
                 | "margin-right"
