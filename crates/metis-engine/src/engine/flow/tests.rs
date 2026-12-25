@@ -1413,14 +1413,20 @@ fn what_waits_outside_the_window_is_not_shown() {
 fn see_through_colours_mix_with_what_lies_under_them() {
     let page = lay_as(
         "<style>body{margin:0}.s{background-color:#818b981a;width:100px;height:16px}\
-         .d{background:#000;color:rgba(255,255,255,.5)}i{background:rgba(255,0,0,.5)}</style>\
-         <div class=s></div><div class=d><div class=s></div>Dark <i>red</i></div>",
+         .d{background:#000;color:rgba(255,255,255,.5)}i{background:rgba(255,0,0,.5)}\
+         .b{background:rgba(0,0,0,.6)}</style>\
+         <div class=s></div><div class=d><div class=s></div>Dark <i>red</i></div>\
+         <div class=b>57:35</div>",
         60,
         None,
         true,
     );
     let colors: Vec<_> = page.backgrounds.iter().map(|b| b.color.as_str()).collect();
-    assert_eq!(colors, ["#f2f3f4", "#000", "#0d0e0f"], "{colors:?}");
+    assert_eq!(
+        colors,
+        ["#f2f3f4", "#000", "#0d0e0f", "#666666"],
+        "{colors:?}"
+    );
     let run = |word: &str| {
         let run = page
             .runs
@@ -1430,6 +1436,8 @@ fn see_through_colours_mix_with_what_lies_under_them() {
     };
     assert_eq!(run("Dark").color.as_deref(), Some("#808080"));
     assert_eq!(run("red").background.as_deref(), Some("#800000"));
+    // The words of a box name its colour too, and it is painted once.
+    assert_eq!(run("57:35").background.as_deref(), Some("#666666"));
     // The text over the red word mixes with the red.
     assert_eq!(run("red").color.as_deref(), Some("#c08080"));
 }

@@ -46,18 +46,24 @@ pub(super) fn flatten_colors(page: &mut Page) {
         if steps > MAX_STEPS {
             return None;
         }
-        let below = boxes.iter().rev().find(|paint| {
+        let below = boxes.iter().rposition(|paint| {
             (paint.line..paint.line + paint.height).contains(&line)
                 && (paint.column..paint.column + paint.width).contains(&column)
         });
-        below.map_or(Some(canvas), |paint| crate::colors::rgb(&paint.color))
+        match below {
+            Some(index) => crate::colors::rgb(&boxes[index].color).map(|color| (color, below)),
+            None => Some((canvas, None)),
+        }
     };
+    let stated: Vec<String> = (page.backgrounds.iter())
+        .map(|paint| paint.color.clone())
+        .collect();
     for index in 0..page.backgrounds.len() {
         let (below, rest) = page.backgrounds.split_at_mut(index);
         let paint = &mut rest[0];
         if crate::colors::over(&paint.color, canvas).is_some() {
             let middle = paint.column + paint.width / 2;
-            if let Some(backdrop) = under(below, paint.line, middle) {
+            if let Some((backdrop, _)) = under(below, paint.line, middle) {
                 paint.color = crate::colors::over(&paint.color, backdrop)
                     .map_or_else(|| paint.color.clone(), hex);
             }
@@ -71,11 +77,17 @@ pub(super) fn flatten_colors(page: &mut Page) {
             continue;
         }
         let column = page.lines[run.line][..run.start].width();
-        let Some(mut backdrop) = under(&page.backgrounds, run.line, column) else {
+        let Some((mut backdrop, below)) = under(&page.backgrounds, run.line, column) else {
             continue;
         };
         if let Some(background) = &mut run.style.background {
-            if let Some(mixed) = crate::colors::over(background, backdrop) {
+            // The words of a box name its colour too, which is painted once.
+            let own = below.is_some_and(|index| {
+                crate::colors::over(background, canvas).is_some() && stated[index] == *background
+            });
+            if own {
+                *background = hex(backdrop);
+            } else if let Some(mixed) = crate::colors::over(background, backdrop) {
                 *background = hex(mixed);
             }
             backdrop = crate::colors::rgb(background).unwrap_or(backdrop);
