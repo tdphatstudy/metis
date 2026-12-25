@@ -1432,3 +1432,24 @@ fn what_a_text_area_holds_keeps_its_lines() {
     assert!(text.contains("fn main() {\n    run();\n}"), "{text}");
     assert!(text.contains("after all"), "{text}");
 }
+
+#[test]
+fn parts_a_drawing_only_refers_to_are_not_text() {
+    let page = lay_as(
+        "<a href=/in><svg><defs><mask id=m><text>Hidden</text></mask></defs>\
+         <symbol><text>Unused</text></symbol><text>Drawn</text></svg><span>Sign in</span></a>\
+         <mask>Outside</mask>",
+        60,
+        None,
+        true,
+    );
+    let text = page.lines.join("\n");
+    assert!(
+        !text.contains("Hidden") && !text.contains("Unused"),
+        "{text}"
+    );
+    assert!(
+        text.contains("Drawn") && text.contains("Sign in") && text.contains("Outside"),
+        "{text}"
+    );
+}

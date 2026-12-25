@@ -64,6 +64,11 @@ fn skips_layout(element: ElementRef<'_>) -> bool {
             .parent()
             .and_then(ElementRef::wrap)
             .is_some_and(|parent| matches!(parent.value().name(), "svg" | "g" | "path")),
+        // Parts of a drawing kept for other parts to refer to.
+        "defs" | "mask" | "clipPath" | "clippath" | "symbol" | "marker" | "pattern" => element
+            .ancestors()
+            .filter_map(ElementRef::wrap)
+            .any(|parent| parent.value().name() == "svg"),
         _ => false,
     }
 }
