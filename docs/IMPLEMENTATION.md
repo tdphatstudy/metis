@@ -156,6 +156,25 @@ task 3.9 and the user's agreement.
   (box coordinates, printed trees) are covered by behaviour tests instead. Four
   distributions and CI have not run it.
 
+### Page interfaces and box layout, later on 2026-12-25
+
+Commits `38d207f` to `95ac7e2` on `v02/m2-layout`, local only. CI and the four distributions have not run them.
+
+Page interfaces: live NodeList and HTMLCollection, `fetch` modes and redirects (`tests/fetch_modes.py`), XML in DOMParser and XMLSerializer, stylesheets, modules and text scripts that pages add, `nomodule` left out, and a share of the 32 file places kept for scripts. The behaviour is in COMPATIBILITY.md.
+
+Box layout:
+
+- Fluid spacing (`clamp()` with `vw`), grid columns with named lines, items placed by those names, and `minmax(0, fr)` shares are read. MDN has its three columns and crates.io a wide main column again.
+- Pictures wholly outside an `overflow: hidden` box are not drawn; words there are never dropped. A clipped box of zero width or height shows nothing.
+- A box whose stated width is narrower than a word or a link number in it grows to it. A launcher in the corner takes one row.
+- `b1184c8` broke long lines of code at the edge of their box, on the wrong ground that a screen cannot be scrolled sideways. `tests/borders.py` and `tests/ux.py` failed for it. Since `c4103ea` code is broken only where another box stands to its right, and the unit test that had been changed with it has its old expectation back.
+
+The mean layout score over 45 saved pages is 87.8 for the box layout and 85.5 for the first one. That is short of the 10 points task 3.9 asks for, so the first layout stays the default.
+
+Expectations changed because they contradicted the standard: `performance` is no longer frozen; a module browser never runs `nomodule` scripts; a selector may end inside an open bracket or quote; `XMLSerializer` writes the namespace.
+
+Open: Bing, twitch.tv, discord.com, chat.zalo.me and tailwindcss.com show no or almost no text in `--dump`. Bing needs more than the 64 requests a document may make; Discord needs WebAssembly. The causes of the others are not confirmed.
+
 ## Open evidence since the alpha
 
 The following checks cover development builds. The alpha requirements above retain their original status.

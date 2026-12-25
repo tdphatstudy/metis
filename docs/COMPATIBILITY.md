@@ -147,7 +147,7 @@ A document may have eight script requests (fetch, XMLHttpRequest, dynamic script
 
 Rules nested inside other rules apply (`&`, descendant and combinator forms, and `@media` inside a rule). `:enabled`, `:required` and `:optional` match by the element's attributes; a rule whose selector is not understood is dropped whole.
 
-The box layout (`METIS_LAYOUT=new`, not yet the default) also keeps `white-space: nowrap` text on its line where it fits, and wraps it where it does not. `text-overflow: ellipsis` is not supported.
+The box layout (`METIS_LAYOUT=new`, not yet the default) also keeps `white-space: nowrap` text on its line where it fits, and wraps it where it does not. `text-overflow: ellipsis` is not supported. It lays out grid columns with named lines and places items by those names in `grid-column` and `grid-area`; names of row lines are ignored. Long lines of preformatted text stay whole and are followed with Left and Right, except where another box stands beside them: there they are broken. Pictures wholly outside a box with `overflow: hidden` are not drawn but stay in the picture and link lists; text there is never dropped.
 
 A same-origin HTTP(S) Fetch or XMLHttpRequest response can be up to 1 MiB in Standard and 4 MiB in Expanded. The cross-origin limit is 1 MiB in both modes. A document may make 64 Fetch and XHR requests, of which 32 may be waiting at once; past either, `send` throws `QuotaExceededError`. Fetch, XMLHttpRequest and media probes share 16 MiB per document.
 
