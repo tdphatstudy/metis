@@ -901,7 +901,12 @@ impl<'a> Builder<'a> {
         if element.value().name() == "label" && !css.invisible {
             if let Some(choice) = self.unseen_choice(element, css) {
                 self.labelled.insert(choice.id());
+                let start = flow.run.len();
                 self.marks(choice, css, flow)?;
+                // In a label that is a row, the box goes with the first words, not in a column.
+                if flow.items && start <= flow.run.len() {
+                    self.pending.extend(flow.run.drain(start..));
+                }
             }
         }
         let label = self.marks(element, css, flow)?;
@@ -1166,12 +1171,12 @@ impl<'a> Builder<'a> {
         flow.chars += inner.chars;
         flow.earlier = flow.chars;
         // An empty box with nothing to draw takes no room.
-        if node.children.is_empty()
-            && css.height.is_none()
+        let bare = css.height.is_none()
             && node.decor.sides.is_none()
             && node.decor.background.is_none()
-            && css.width.is_none()
-        {
+            && css.width.is_none();
+        // One laid over the page (the dot of a drawn radio button, a shade) covers nothing here.
+        if node.children.is_empty() && (bare || css.positioned_outside_flow && !css.fixed) {
             return Ok(());
         }
         let text = || !crate::html_tree::text(element).trim().is_empty();

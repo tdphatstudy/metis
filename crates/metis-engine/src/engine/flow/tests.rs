@@ -1079,6 +1079,7 @@ fn a_switch_drawn_by_its_label_can_be_pressed_there() {
         "display:none",
         "visibility:hidden",
         "position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(1px,1px,1px,1px)",
+        "position:absolute;opacity:0;width:20px;height:20px",
     ] {
         let page = page(hidden);
         let text = page.lines.join("\n");
@@ -1321,4 +1322,26 @@ fn a_menu_pinned_to_the_side_stands_beside_the_page() {
         let last = rows.iter().position(|row| row.contains("Four")).unwrap();
         assert!(last < first, "{rows:?}");
     }
+}
+
+#[test]
+fn a_box_drawn_by_a_label_that_is_a_row_stays_with_its_words() {
+    let page = lay_as(
+        "<style>body{margin:0}.r{display:flex;flex-direction:column;width:200px}\
+         i{position:absolute;width:20px;height:20px;border:1px solid}\
+         input{opacity:0;position:absolute;width:20px;height:20px}label{display:inline-flex;padding-left:26px}</style>\
+         <div class=r><input id=a type=radio name=n checked data-metis-node-id=5><i></i><label for=a><span>Small</span></label></div>\
+         <div class=r><input id=b type=radio name=n data-metis-node-id=6><i></i><label for=b><span>Large</span></label></div>",
+        60,
+        None,
+        true,
+    );
+    let text = page.lines.join("\n");
+    assert!(
+        text.contains("[1][x]Small") && text.contains("[2][ ]Large"),
+        "{text}"
+    );
+    // The dot the page draws over the box takes no rows.
+    assert_eq!(page.lines.len(), 2, "{text}");
+    assert!(page.borders.is_empty(), "{:?}", page.borders);
 }

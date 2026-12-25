@@ -388,13 +388,15 @@ impl Sheet {
                     .is_some_and(|first| first == "column-reverse")
             });
         // A closed dialog or menu that a page only fades out: nothing to see, nothing to click.
-        let faded = values
+        let clear = values
             .get("opacity")
             .is_some_and(|v| v.trim().trim_end_matches('%').parse::<f32>() == Ok(0.0))
-            && values.get("pointer-events").is_some_and(|v| v == "none")
             && values
                 .get("position")
                 .is_some_and(|v| matches!(v.as_str(), "absolute" | "fixed"));
+        let faded = clear && values.get("pointer-events").is_some_and(|v| v == "none");
+        // Laid unseen over the box or dot that the page draws in its place.
+        style.tucked |= clear && element.value().name() == "input";
         let icons = values.get("font-family").is_some_and(|v| icon_font(v));
         let offscreen = is_offscreen(&values);
         // Text of no size is a label for assistive technology. The box was measured for the icon
