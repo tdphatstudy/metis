@@ -1065,7 +1065,7 @@ impl<'a> Builder<'a> {
 
     /// Stands a control that floats in the corner of a window in a row of its own: as wide as
     /// what it says, at the right edge. The rows it takes are lost to the page behind it, so
-    /// it does without space above and below.
+    /// it does without space or a frame above and below, and without the width of its icon.
     fn launcher(&mut self, node: usize) -> Result<usize> {
         self.tree.nodes[node].style.margin = taffy::Rect::zero();
         let mut inside = vec![node];
@@ -1076,8 +1076,13 @@ impl<'a> Builder<'a> {
             for side in [&mut style.padding.top, &mut style.padding.bottom] {
                 *side = taffy::LengthPercentage::length(0.0);
             }
-            style.min_size.height = taffy::LengthPercentageAuto::auto();
-            style.size.height = taffy::Dimension::auto();
+            style.border = taffy::Rect::zero();
+            node.decor.sides = None;
+            style.size = taffy::Size::auto();
+            for limit in [&mut style.min_size, &mut style.max_size] {
+                limit.width = taffy::LengthPercentageAuto::auto();
+                limit.height = taffy::LengthPercentageAuto::auto();
+            }
         }
         let mut row = Box_::new(
             taffy::Style {

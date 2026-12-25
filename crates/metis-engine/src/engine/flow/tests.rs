@@ -907,3 +907,19 @@ fn a_word_wider_than_its_button_is_not_cut() {
         "{page:?}"
     );
 }
+
+#[test]
+fn a_launcher_as_small_as_its_icon_still_takes_one_row() {
+    let page = lay(
+        "<style>.top{position:fixed;bottom:20px;right:20px;width:40px;height:40px;max-width:40px;border:1px solid;text-align:center}</style>\
+         <p>Page</p><a class=top href='#'>Back to the top</a>",
+        60,
+    );
+    let dock = page.dock.expect("pinned");
+    assert_eq!(page.lines.len() - dock, 1, "{:?}", page.lines);
+    assert!(
+        page.lines[dock].ends_with("Back to the top"),
+        "{:?}",
+        page.lines
+    );
+}
