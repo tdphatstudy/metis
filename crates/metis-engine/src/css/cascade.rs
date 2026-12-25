@@ -280,7 +280,10 @@ impl Sheet {
             .into_iter()
             .filter(|(name, _)| !name.starts_with("--"))
             .filter_map(|(name, (_, value))| {
-                Some((name.to_owned(), value.compute(&style.variables)?))
+                let value = value.compute(&style.variables)?;
+                let columns = self.viewport.columns;
+                let value = super::lengths::without_viewport_units(name, value, columns);
+                Some((name.to_owned(), value))
             })
             .collect::<HashMap<_, _>>();
         // The "visually hidden" idiom (absolute, 1px by 1px, clipped) keeps text for

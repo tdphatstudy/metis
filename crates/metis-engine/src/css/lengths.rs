@@ -93,6 +93,52 @@ impl Amount {
         .then_some(self)
     }
 }
+/// Whether a share of the viewport's width in this value has to be a size of its own: spacing has
+/// no container to be a share of, and `clamp()` has to compare it with the other sizes. A plain
+/// `width: 100vw` stays a share, since a box in a terminal is never wider than what holds it.
+fn sizes_viewport(name: &str, value: &str) -> bool {
+    value.contains(['v', 'V'])
+        && (["margin", "padding", "gap", "row-gap", "column-gap"]
+            .iter()
+            .any(|spacing| name.starts_with(spacing))
+            || ["clamp(", "min(", "max("]
+                .iter()
+                .any(|function| value.contains(function)))
+}
+/// `value` with its `vw` and `vi` lengths written in pixels, for a screen `columns` wide.
+pub(super) fn without_viewport_units(name: &str, value: String, columns: usize) -> String {
+    if !sizes_viewport(name, &value) {
+        return value;
+    }
+    let bytes = value.as_bytes();
+    let mut result = String::with_capacity(value.len() + 8);
+    let mut copied = 0;
+    for (at, pair) in bytes.windows(2).enumerate() {
+        if !pair[0].eq_ignore_ascii_case(&b'v')
+            || !matches!(pair[1].to_ascii_lowercase(), b'w' | b'i')
+            || bytes
+                .get(at + 2)
+                .is_some_and(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+        {
+            continue;
+        }
+        // `svw`, `lvw` and `dvw` differ only where a toolbar comes and goes.
+        let unit = at - usize::from(at > 0 && matches!(bytes[at - 1], b's' | b'l' | b'd'));
+        let start = bytes[..unit]
+            .iter()
+            .rposition(|b| !(b.is_ascii_digit() || *b == b'.'))
+            .map_or(0, |before| before + 1);
+        let Ok(number) = value[start.max(copied)..unit].parse::<f32>() else {
+            continue;
+        };
+        let pixels = number / 100.0 * columns as f32 * crate::css_rules::VIEWPORT_PX_PER_COLUMN;
+        result.push_str(&value[copied..start]);
+        result.push_str(&format!("{pixels:.3}px"));
+        copied = at + 2;
+    }
+    result.push_str(&value[copied..]);
+    result
+}
 /// The value in pixels, math included, where that does not depend on another box.
 pub(super) fn fixed_pixels(value: &str) -> Option<f32> {
     amount(value)?.pixels()
@@ -445,4 +491,50 @@ fn split_argument(arguments: &str) -> Option<&str> {
         }
         None
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn viewport_widths_become_pixels_where_they_have_to_be_sizes() {
+        let at = |name: &str, value: &str| without_viewport_units(name, value.into(), 100);
+        assert_eq!(at("padding-left", "2vw"), "20.000px");
+        assert_eq!(at("gap", "calc(1rem + .5dvw)"), "calc(1rem + 5.000px)");
+        assert_eq!(at("margin-left", "-5vw"), "-50.000px");
+        assert_eq!(
+            at("width", "clamp(1rem, 10VW + 2svw, 40rem)"),
+            "clamp(1rem, 100.000px + 20.000px, 40rem)"
+        );
+        // A share of the screen stays one where nothing is compared with it.
+        assert_eq!(at("width", "100vw"), "100vw");
+        assert_eq!(at("width", "calc(100vw - 2rem)"), "calc(100vw - 2rem)");
+        // Neither other units nor broken values are touched, whatever they hold.
+        for same in [
+            "2vh",
+            "vw",
+            "1.2.3vw",
+            "2vwx",
+            "é2vmin",
+            "url(1vw-a.png)",
+            "",
+        ] {
+            assert_eq!(at("padding-left", same), same);
+        }
+    }
+
+    #[test]
+    fn fluid_spacing_is_kept_between_its_ends() {
+        let cells = |value: &str, columns| {
+            spacing(
+                &without_viewport_units("padding-left", value.into(), columns),
+                false,
+            )
+        };
+        assert_eq!(cells("clamp(20px, 5vw, 60px)", 20), Some(2));
+        assert_eq!(cells("clamp(20px, 5vw, 60px)", 80), Some(4));
+        assert_eq!(cells("clamp(20px, 5vw, 60px)", 200), Some(6));
+        assert_eq!(cells("clamp(20px, 5cm, 60px)", 80), None);
+    }
 }
