@@ -107,6 +107,114 @@ fn toggle_named_by(label: ElementRef<'_>) -> Option<ElementRef<'_>> {
     .then_some(toggle)
 }
 
+/// What a page draws as a control without using one: `<div role=button>`, `<span onclick>`. The
+/// runtime marks an element whose click a script hears, and the root when the document hears
+/// them all. The role of an element, its place in the tab order or the pointer it shows tell a
+/// control from text that only listens in. A wrapper around real controls is not one.
+fn scripted_control(element: ElementRef<'_>, css: &crate::css::Style) -> bool {
+    const NODES: usize = 256;
+    const CHARS: usize = 300;
+    type Element = scraper::node::Element;
+    let marked = |el: &Element| el.attr("data-metis-click").is_some();
+    let native = |el: &Element| match el.name() {
+        "a" => el.attr("href").is_some(),
+        "button" | "input" | "select" | "textarea" | "summary" | "video" | "iframe" => true,
+        _ => false,
+    };
+    let named = |el: &Element| {
+        marked(el)
+            && el.attr("role").is_some_and(|role| {
+                CONTROL_ROLES
+                    .iter()
+                    .any(|kind| role.eq_ignore_ascii_case(kind))
+            })
+    };
+    let el = element.value();
+    let role = named(el);
+    let focusable = || {
+        let index = el
+            .attr("tabindex")
+            .and_then(|index| index.trim().parse().ok());
+        index.is_some_and(|index: i32| index >= 0)
+    };
+    // One listener further up can serve many: each shows a pointer of its own.
+    let heard = || {
+        let mut parents = element.ancestors().take(64).filter_map(ElementRef::wrap);
+        css.pointer_starts && parents.any(|parent| marked(parent.value()))
+    };
+    let own = marked(el) && (css.pointer || el.attr("onclick").is_some() || focusable());
+    if !(role || own || heard())
+        || native(el)
+        || matches!(el.name(), "html" | "body" | "form" | "label" | "option")
+        || el
+            .attr("aria-disabled")
+            .is_some_and(|value| value.eq_ignore_ascii_case("true"))
+    {
+        return false;
+    }
+    let inside = element
+        .ancestors()
+        .take(64)
+        .filter_map(ElementRef::wrap)
+        .any(|parent| {
+            let parent = parent.value();
+            native(parent) || parent.name() == "label" || !role && named(parent)
+        });
+    if inside {
+        return false;
+    }
+    let mut nodes = element.descendants().skip(1);
+    let (mut chars, mut shows) = (0, action_label_for(element).is_some());
+    for node in nodes.by_ref().take(NODES) {
+        if let Node::Text(text) = node.value() {
+            chars += text.trim().chars().count();
+        } else if let Some(child) = node.value().as_element() {
+            if native(child) || named(child) || !role && marked(child) {
+                return false;
+            }
+            shows |= child.name() == "img";
+        }
+        if chars > CHARS {
+            return false;
+        }
+    }
+    nodes.next().is_none() && (shows || chars > 0)
+}
+
+/// As in `controlRoles` of the runtime, which marks these wherever their listener is.
+const CONTROL_ROLES: [&str; 11] = [
+    "button",
+    "link",
+    "tab",
+    "menuitem",
+    "menuitemcheckbox",
+    "menuitemradio",
+    "option",
+    "checkbox",
+    "radio",
+    "switch",
+    "treeitem",
+];
+
+/// The state of a box or switch that the page draws by itself.
+fn drawn_state(element: ElementRef<'_>) -> &'static str {
+    let el = element.value();
+    let ticks = el.attr("role").is_some_and(|role| {
+        let role = role.trim();
+        ["checkbox", "radio", "switch"]
+            .iter()
+            .any(|kind| role.eq_ignore_ascii_case(kind))
+            || role.eq_ignore_ascii_case("menuitemcheckbox")
+            || role.eq_ignore_ascii_case("menuitemradio")
+    });
+    match el.attr("aria-checked").filter(|_| ticks) {
+        Some("true") => "[x] ",
+        Some("mixed") => "[-] ",
+        Some(_) => "[ ] ",
+        None => "",
+    }
+}
+
 fn action_label_for(element: ElementRef<'_>) -> Option<&str> {
     element
         .value()
@@ -580,13 +688,15 @@ impl Layout {
         }
         let disclosure = self.summary_open(element);
         if !style.invisible
-            && (disclosure.is_some() || tag == "button" && el.attr("disabled").is_none())
+            && (disclosure.is_some()
+                || tag == "button" && el.attr("disabled").is_none()
+                || scripted_control(element, style))
         {
             if let Some(id) = el.attr("data-metis-node-id").and_then(|s| s.parse().ok()) {
                 let (target, marker) = match disclosure {
                     Some(true) => ("Collapse details", "- "),
                     Some(false) => ("Expand details", "+ "),
-                    None => ("Button", ""),
+                    None => ("Button", drawn_state(element)),
                 };
                 self.page.links.push(Link {
                     target: target.into(),

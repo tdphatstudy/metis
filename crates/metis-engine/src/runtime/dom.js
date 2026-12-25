@@ -2767,6 +2767,9 @@
   // Components share their sheets, so a snapshot holds the text of each once.
   let snapshotSheets=null;
   let snapshotFrames=null,snapshotDepth=0,snapshotRows=0,projection=null;
+  // Roles that tell a reader to press the element, wherever the listener that hears it is.
+  const controlRoles={__proto__:null,button:1,link:1,tab:1,menuitem:1,menuitemcheckbox:1,menuitemradio:1,option:1,checkbox:1,radio:1,switch:1,treeitem:1};
+  const controlRole=node=>{const role=node.attrs.role;return typeof role==='string' && role.length<=32 && controlRoles[selectors.lower(role)]===1;};
   function serializeSnapshot(restart,batchSize){
     const push=(list,value)=>defineProperty(list,list.length,{value,writable:true,configurable:true,enumerable:true});
     function enter(node,hidden){
@@ -2814,7 +2817,7 @@
           if(projection && name)data.shadow_scope=projection.scope(adopter??node);
           data.node_id=ids.get(node);data.tag=node.tag;data.namespace=name?.namespaceURI??null;data.prefix=name?.prefix??null;
           data.text=name?'':node.text;
-          if(frame.click && node.tag==='a')data.clickable=true;
+          if(name && (node.tag==='a' && node.attrs.href!==undefined?frame.click:events.hasClick(node) || frame.click && controlRole(node) || snapshotDepth===2 && frame.click))data.clickable=true;
           // A script waits to hear that this picture is here.
           if(node.tag==='img' && events.awaitsLoad(node) && !pictureState(node))data.awaited=true;
           data.attrs=node.attrs;data.attribute_namespaces=attributeNamespaces.get(node);

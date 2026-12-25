@@ -171,6 +171,7 @@ impl Sheet {
                 || (element.value().name() == "dialog" && element.value().attr("open").is_none()),
             color: parent.color.clone(),
             invisible: parent.invisible,
+            pointer: parent.pointer,
             no_marker: parent.no_marker,
             list_style: match (element.value().name(), element.value().attr("type")) {
                 ("ol" | "ul" | "li", Some(kind)) => {

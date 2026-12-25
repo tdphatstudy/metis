@@ -824,3 +824,97 @@ fn a_handler_that_is_not_a_script_costs_the_page_only_itself() {
     assert_eq!(session.warnings.len(), 1, "{:?}", session.warnings);
     assert!(session.warnings[0].contains("onclick skipped"));
 }
+
+/// The page as both layouts draw it, and its session.
+fn drawn_both(session: &Session) -> [crate::engine::Page; 2] {
+    let html = session.snapshot().unwrap();
+    [false, true].map(|new_layout| {
+        let mut parsed =
+            crate::engine::ParsedDocument::parse(&html, crate::limits::ResourceMode::Standard)
+                .unwrap();
+        parsed.new_layout = new_layout;
+        let none = Default::default();
+        let sources = crate::css_import::Sources {
+            raw: &none,
+            expanded: &none,
+        };
+        let page =
+            crate::engine::render_parsed(&parsed, 200, sources, "https://a.test/", &[]).unwrap();
+        page.validate().unwrap();
+        page
+    })
+}
+
+#[test]
+fn elements_that_scripts_made_into_buttons_have_a_number() {
+    let long = "word ".repeat(80);
+    let html = format!(
+        "<div id=root><div role=button tabindex=0 id=go><b id=deep class=p>Go</b></div>\
+         <div role=button aria-disabled=true>Off</div>\
+         <div role=checkbox aria-checked=true>Remember</div>\
+         <div role=switch aria-checked=false aria-label=Dark></div>\
+         <div role=button><a href=/x>Inner</a></div>\
+         <div role=button></div>\
+         <div role=note>Note</div></div>\
+         <style>.p{{cursor:url(x.png),pointer}}</style>\
+         <div id=own class=p>Own</div><p id=quiet>Quiet</p><div id=long class=p>{long}</div><div id=wrap class=p><button>Real</button></div>\
+         <p>Plain</p>\
+         <script>const on=(id,f)=>document.getElementById(id).addEventListener('click',f);\
+         on('root',e=>{{if(e.target.closest('#go'))go.textContent='Went';}});\
+         for(const id of ['own','quiet','long','wrap','deep'])on(id,()=>{{}});</script>"
+    );
+    let mut session = Session::new(html.as_bytes(), &Default::default()).unwrap();
+    assert!(session.warnings.is_empty(), "{:?}", session.warnings);
+    for page in drawn_both(&session) {
+        // The older layout writes one more space before a name that is only spoken.
+        let text = page.text().replace("  ", " ");
+        for part in [
+            "[1]Go",
+            "[2][x] Remember",
+            "[3][ ] Dark",
+            "[4]Inner",
+            "[5]Own",
+            "[6]Real",
+        ] {
+            assert!(text.contains(part), "{part}: {text}");
+        }
+        assert_eq!(page.links.len(), 6, "{text}");
+        assert!(page.links[0].click_only);
+    }
+    let node = drawn_both(&session)[1].links[0].node_id.unwrap();
+    session.event(node, "click", None).unwrap();
+    assert!(drawn_both(&session)[1].text().contains("[1]Went"));
+}
+
+#[test]
+fn a_role_that_no_script_listens_to_has_no_number() {
+    let session = Session::new(
+        b"<div role=button>Dead</div><a role=button>Dead</a><script>1</script>",
+        &Default::default(),
+    )
+    .unwrap();
+    for page in drawn_both(&session) {
+        assert!(page.links.is_empty(), "{}", page.text());
+    }
+}
+
+#[test]
+fn one_listener_for_the_whole_page_serves_what_shows_a_pointer() {
+    let html = b"<style>.tab,.card,.card i{cursor:pointer}</style>\
+        <div class=tab><b class=tab>Phones</b></div><div class=tab></div><div>Words</div>\
+        <div class=card><i>Card</i> <a href=/x>link</a></div>\
+        <div tabindex=0 id=own>Own</div><div tabindex=-1>Not reachable</div>\
+        <script>document.addEventListener('click',e=>{const tab=e.target.closest('.tab');\
+          if(tab)tab.textContent='Chosen';});own.onclick=()=>{};</script>";
+    let mut session = Session::new(html, &Default::default()).unwrap();
+    assert!(session.warnings.is_empty(), "{:?}", session.warnings);
+    for page in drawn_both(&session) {
+        let text = page.text();
+        assert!(text.contains("[1]Phones"), "{text}");
+        assert!(text.contains("[3]Own"), "{text}");
+        assert_eq!(page.links.len(), 3, "{text}");
+    }
+    let node = drawn_both(&session)[1].links[0].node_id.unwrap();
+    session.event(node, "click", None).unwrap();
+    assert!(drawn_both(&session)[1].text().contains("[1]Chosen"));
+}

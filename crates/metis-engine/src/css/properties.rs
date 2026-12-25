@@ -44,6 +44,14 @@ pub(super) fn apply_declarations(
                     _ => {}
                 }
             }
+            // After any pictures comes the keyword to fall back to.
+            "cursor" => {
+                style.pointer = match value.rsplit(',').next().unwrap_or("").trim() {
+                    "inherit" | "unset" => parent.pointer,
+                    keyword => keyword == "pointer",
+                };
+                style.pointer_starts = style.pointer && !parent.pointer;
+            }
             "visibility" => match value.as_str() {
                 "hidden" | "collapse" => style.invisible = true,
                 "visible" | "initial" => style.invisible = false,

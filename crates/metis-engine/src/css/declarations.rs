@@ -352,6 +352,7 @@ pub(super) fn declarations(text: &str) -> Vec<(String, Value, bool)> {
             name.as_str(),
             "display"
                 | "visibility"
+                | "cursor"
                 | "position"
                 | "top"
                 | "bottom"

@@ -25,6 +25,10 @@ use std::collections::HashMap;
 pub struct Style {
     pub hidden: bool,
     pub invisible: bool,
+    /// `cursor: pointer`: the page says that this can be pressed.
+    pub pointer: bool,
+    /// It says so for this element and not for the one around it.
+    pub pointer_starts: bool,
     pub block: Option<bool>,
     pub white_space: WhiteSpace,
     /// `white-space: nowrap`: the words ask to stand on one line.

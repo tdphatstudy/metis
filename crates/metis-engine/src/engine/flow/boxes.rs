@@ -6,9 +6,9 @@ use super::super::generated::{generated_content, item_number};
 use super::super::links::{self, is_icon_twin, repeats_link};
 use super::super::sizing::picture_text;
 use super::super::{
-    action_label_for, is_block_tag, menu_toggle_name, painted_label, safe_text, scopes,
-    select_text, skips_layout, toggle_named_by, Image, Link, Page, Pictures, TextStyle, Video,
-    INSIDE_FRAME, MAX_NODES, WORD_FLOOR,
+    action_label_for, drawn_state, is_block_tag, menu_toggle_name, painted_label, safe_text,
+    scopes, scripted_control, select_text, skips_layout, toggle_named_by, Image, Link, Page,
+    Pictures, TextStyle, Video, INSIDE_FRAME, MAX_NODES, WORD_FLOOR,
 };
 use super::inline::{Anchor, Inline, Item, Picture};
 use super::style;
@@ -632,6 +632,7 @@ impl<'a> Builder<'a> {
             && matches!(css.width, Some(Length::Cells(1..=4)))
             && !matches!(element.value().name(), "a" | "button" | "input" | "summary")
             && element.value().attr("role").is_none()
+            && element.value().attr("data-metis-click").is_none()
             && crate::html_tree::text(element).trim().is_empty()
             && (pictured(&flow.run)
                 || flow.children.last().is_some_and(|&last| {
@@ -1665,13 +1666,15 @@ impl<'a> Builder<'a> {
         }
         let disclosure = self.summary_open(element);
         if !css.invisible
-            && (disclosure.is_some() || tag == "button" && el.attr("disabled").is_none())
+            && (disclosure.is_some()
+                || tag == "button" && el.attr("disabled").is_none()
+                || scripted_control(element, css))
         {
             if let Some(id) = node_id() {
                 let (target, mark) = match disclosure {
                     Some(true) => ("Collapse details", "- "),
                     Some(false) => ("Expand details", "+ "),
-                    None => ("Button", ""),
+                    None => ("Button", drawn_state(element)),
                 };
                 self.numbered(
                     Link {
@@ -2423,7 +2426,10 @@ fn spoken_names(element: ElementRef<'_>) -> HashMap<String, String> {
         .unwrap_or(element);
     let elements = || root.descendants().filter_map(ElementRef::wrap);
     let wanted: HashSet<&str> = elements()
-        .filter(|e| matches!(e.value().name(), "a" | "button" | "summary"))
+        .filter(|e| {
+            matches!(e.value().name(), "a" | "button" | "summary")
+                || e.value().attr("data-metis-click").is_some()
+        })
         .filter_map(|e| e.value().attr("aria-labelledby"))
         .flat_map(|ids| ids.split_whitespace().take(8))
         .take(1024)

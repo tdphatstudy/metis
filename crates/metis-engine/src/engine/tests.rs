@@ -2262,7 +2262,7 @@ fn an_unusable_resource_reference_costs_only_itself() {
         format!("<link rel=stylesheet href='/x?{long}'>"),
         "<link rel=stylesheet href='/a\n.css'>".into(),
         format!("<link rel=modulepreload href='/x?{long}'>"),
-        format!("<script src='data:text/javascript,{long}'></script>"),
+        format!("<script src='/x?{long}'></script>"),
         format!("<script src=/a.js nonce={long}></script>"),
         format!("<script src=/a.js integrity={long}></script>"),
     ] {
