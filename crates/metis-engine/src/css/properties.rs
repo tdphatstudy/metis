@@ -400,6 +400,19 @@ pub(super) fn apply_declarations(
                     }
                 }
             }
+            "fill" | "stroke" => {
+                let paint = match value.as_str() {
+                    "none" | "transparent" => Some("none".to_owned()),
+                    "currentcolor" => Some("currentColor".to_owned()),
+                    other => {
+                        crate::colors::rgb(other).map(|(r, g, b)| format!("#{r:02x}{g:02x}{b:02x}"))
+                    }
+                };
+                if paint.is_some() {
+                    let paints = style.paints.get_or_insert_default();
+                    std::rc::Rc::make_mut(paints)[usize::from(name == "stroke")] = paint;
+                }
+            }
             "color" if crate::colors::rgb(&value).is_some() => {
                 style.color = Some(crate::colors::compact(&value))
             }

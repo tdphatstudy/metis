@@ -75,7 +75,9 @@ impl Gallery {
             near.iter()
                 .any(|rows| image.line < rows.end && image.line + image.height.max(1) > rows.start)
         }) {
-            if image.width == 0 && !image.ask {
+            if image.width == 0 && !image.ask
+                || !legible(image, crate::graphics::protocol().is_some())
+            {
                 continue;
             }
             let (columns, rows) = if image.width == 0 {
@@ -176,6 +178,17 @@ impl Gallery {
         self.entries
             .retain(|_, entry| !matches!(entry.state, State::Ready(_)));
     }
+}
+
+/// A logo that is a word, three rows high, is a smudge in half blocks: its name, which stands in
+/// its place until it is drawn, says more. With real pixels it can be read.
+fn legible(image: &crate::engine::Image, pixels: bool) -> bool {
+    pixels
+        || image.label.is_empty()
+        || image.label == crate::engine::UNNAMED
+        || image.height > 3
+        || image.width < image.height * 5
+        || !image.target.starts_with(crate::engine::DRAWING)
 }
 
 /// The player started inside a page.
@@ -679,6 +692,27 @@ mod tests {
             rgba: vec![255; 16],
         }
     }
+    #[test]
+    fn a_small_logo_that_is_a_word_keeps_its_name_unless_it_has_real_pixels() {
+        let logo = |label: &str, width: usize, height: usize, start: &str| Image {
+            label: label.into(),
+            height,
+            ..image(&format!("{start}<svg/>"), 0, width, false)
+        };
+        let drawing = crate::engine::DRAWING;
+        let word = logo("Acme", 15, 3, drawing);
+        assert!(!legible(&word, false) && legible(&word, true));
+        for other in [
+            logo("Acme", 14, 3, drawing),
+            logo("Acme", 40, 4, drawing),
+            logo("", 15, 3, drawing),
+            logo(crate::engine::UNNAMED, 15, 3, drawing),
+            logo("Acme", 15, 3, "https://a.example/"),
+        ] {
+            assert!(legible(&other, false), "{other:?}");
+        }
+    }
+
     #[test]
     fn only_pictures_near_view_that_have_room_are_asked_for_once() {
         let page = Page {

@@ -340,6 +340,15 @@ machine were not repeated.
 Gaps in the trace itself: "not a function" does not name the function, and the
 x.com page fails without any message.
 
+### Drawings in the page (2026-12-26)
+
+Inline `<svg>` is drawn in the box layout only. Tests cover the size, the colours
+(attribute, rule, `currentColor`), parts from elsewhere in the page, the limits,
+words inside a drawing, and markup or addresses hidden in attributes. Seen in the
+emulated terminal on stripe.com, edition.cnn.com, github.com/features and
+vercel.com. The mean layout score stayed at 88.2 and no page's score changed.
+Not seen in a real terminal window.
+
 ### Video test (2026-12-25)
 
 `tests/videos.py` "old pictures pile up" (task 0.6, 2026-12-25) was a test fault:

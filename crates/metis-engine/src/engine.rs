@@ -30,6 +30,7 @@ mod text;
 use anyhow::{bail, Result};
 pub use document::*;
 use ego_tree::NodeRef;
+pub use flow::{DRAWING, UNNAMED};
 pub use page::*;
 use scraper::{node::Node, ElementRef, Html, Selector};
 use serde::{Deserialize, Serialize};

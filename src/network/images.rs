@@ -89,7 +89,10 @@ impl Broker {
             .get(&self.key)
             .context("No current document for image preview")?;
         let policy = crate::csp::Policy::new(&cached.request.base_url, &cached.request.csp);
-        if !policy.image(&target) {
+        // An `<svg>` in the page is markup: `img-src` says nothing about it, and it loads nothing.
+        // A page that writes such an address itself could as well have written the element.
+        let drawing = address.starts_with(metis_engine::engine::DRAWING);
+        if !drawing && !policy.image(&target) {
             bail!("Image blocked by document policy");
         }
         if target.scheme() == "data" {

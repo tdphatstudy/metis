@@ -170,6 +170,7 @@ impl Sheet {
                 || element.value().attr("popover").is_some() && !popped
                 || (element.value().name() == "dialog" && element.value().attr("open").is_none()),
             color: parent.color.clone(),
+            paints: parent.paints.clone(),
             invisible: parent.invisible,
             pointer: parent.pointer,
             no_marker: parent.no_marker,
@@ -440,7 +441,7 @@ impl Sheet {
     }
 
     pub(super) fn finish_style(element: ElementRef<'_>, mut style: Style, hide: bool) -> Style {
-        if matches!(element.value().name(), "img" | "video") {
+        if matches!(element.value().name(), "img" | "video" | "svg") {
             let pixels = |name: &str| {
                 let text = element.value().attr(name)?.trim().trim_end_matches("px");
                 text.parse::<f32>()
@@ -453,6 +454,20 @@ impl Sheet {
             picture.ratio = picture.ratio.or(width.zip(height).map(|(w, h)| w / h));
             picture.width.get_or_insert(width.map(cells));
             picture.height.get_or_insert(height.map(cells));
+            if element.value().name() == "svg" {
+                let view: Option<Vec<f32>> = element.value().attr("viewBox").and_then(|view| {
+                    view.split([' ', ',', '\n', '\t'])
+                        .filter(|part| !part.is_empty())
+                        .take(5)
+                        .map(|part| part.parse::<f32>().ok().filter(|n| n.is_finite()))
+                        .collect()
+                });
+                if let Some(&[_, _, w, h]) = view.as_deref() {
+                    if w > 0.0 && h > 0.0 {
+                        picture.ratio = Some(w / h);
+                    }
+                }
+            }
         }
         if style.width.is_none() {
             if let Some(value) = element.value().attr("width") {

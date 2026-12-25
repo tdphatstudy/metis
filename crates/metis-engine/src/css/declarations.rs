@@ -379,6 +379,8 @@ pub(super) fn declarations(text: &str) -> Vec<(String, Value, bool)> {
                 | "text-decoration-line"
                 | "float"
                 | "color"
+                | "fill"
+                | "stroke"
                 | "background-color"
                 | "background"
                 | "grid-template-columns"

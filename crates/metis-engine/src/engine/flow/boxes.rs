@@ -6,10 +6,11 @@ use super::super::generated::{generated_content, item_number};
 use super::super::links::{self, is_icon_twin, repeats_link};
 use super::super::sizing::picture_text;
 use super::super::{
-    action_label_for, drawn_state, is_block_tag, menu_toggle_name, painted_label, safe_text,
-    scopes, scripted_control, select_text, skips_layout, toggle_named_by, Image, Link, Page,
-    Pictures, TextStyle, Video, INSIDE_FRAME, MAX_NODES, WORD_FLOOR,
+    action_label_for, drawn_name, drawn_state, is_block_tag, menu_toggle_name, painted_label,
+    safe_text, scopes, scripted_control, select_text, skips_layout, toggle_named_by, Image, Link,
+    Page, Pictures, TextStyle, Video, INSIDE_FRAME, MAX_NODES, WORD_FLOOR,
 };
+use super::drawing;
 use super::inline::{Anchor, Inline, Item, Picture};
 use super::style;
 use super::tree::{Kind, Node as Box_, Tree};
@@ -109,6 +110,9 @@ pub(super) struct Builder<'a> {
     narrow: usize,
     /// Text and pictures emitted so far.
     seen: usize,
+    /// Bytes of the drawings listed so far, and the parts they may refer to.
+    drawn: usize,
+    parts: Option<Rc<drawing::Parts>>,
     labels: Option<crate::forms::Labels>,
     /// Markers waiting for the content they belong to.
     pending: Vec<Item>,
@@ -296,6 +300,8 @@ impl<'a> Builder<'a> {
             written_frames: 0,
             narrow: 0,
             seen: 0,
+            drawn: 0,
+            parts: None,
             labels: None,
             pending: Vec::new(),
             card: None,
@@ -951,6 +957,7 @@ impl<'a> Builder<'a> {
             "progress" | "meter" if self.bar(element, css, flow) => {}
             "table" => self.table(element, css, flow, depth)?,
             "select" => {}
+            "svg" if self.drawing(element, css, flow) => {}
             _ => self.children(element, css, flow, depth)?,
         }
         if self.card == Some(element.id()) {
@@ -1902,6 +1909,75 @@ impl<'a> Builder<'a> {
                 videos: 0..0,
             })),
         );
+    }
+
+    /// A drawing that is part of the page, such as most logos. False when it is left to its
+    /// words, as before: too small, too complicated, or no pictures are shown.
+    fn drawing(&mut self, element: ElementRef<'_>, css: &Style, flow: &mut Flow) -> bool {
+        let Some(known) = self.source.pictures.clone() else {
+            return false;
+        };
+        if css.invisible || self.page.images.len() >= 128 || !drawing::worth_drawing(css) {
+            return false;
+        }
+        let parts = match &self.parts {
+            Some(parts) => parts.clone(),
+            None => {
+                let parts = Rc::new(drawing::parts(element));
+                self.parts = Some(parts.clone());
+                parts
+            }
+        };
+        let source = drawing::address(element, css, &parts, |child, parent| {
+            self.own_style(child, parent)
+        });
+        let Some(source) = source.filter(|source| self.drawn + source.len() <= drawing::ALL) else {
+            return false;
+        };
+        if picture_cells(&known, &source, css, None, self.width.max(2)).is_none() {
+            return false;
+        }
+        self.drawn += source.len();
+        let label = element
+            .value()
+            .attr("aria-label")
+            .or_else(|| drawn_name(element))
+            .map(str::to_owned)
+            .or_else(|| {
+                let control = control_of(element)?;
+                let name = control.value().attr("aria-label").unwrap_or("");
+                Some(painted_label(name, *control))
+            })
+            .unwrap_or_default();
+        let label = clean(&label, 80);
+        let index = self.page.images.len();
+        self.page.images.push(Image {
+            target: source.clone(),
+            ask: false,
+            label: if label.is_empty() {
+                drawing::UNNAMED.into()
+            } else {
+                label.clone()
+            },
+            line: 0,
+            column: 0,
+            width: 0,
+            height: 0,
+        });
+        let style = self.paint(css);
+        self.emit(
+            flow,
+            Item::Picture(std::boxed::Box::new(Picture {
+                source,
+                size: css.picture,
+                max_width: css.max_width,
+                label,
+                style,
+                image: Some(index),
+                videos: 0..0,
+            })),
+        );
+        true
     }
 
     fn wait_for(&mut self, el: &scraper::node::Element, source: &str) {

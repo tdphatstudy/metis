@@ -1824,3 +1824,121 @@ fn text_that_is_for_nobody_is_left_out() {
         assert!(text.contains(kept), "{text}");
     }
 }
+
+/// The files of the drawings on a page, as the decoder gets them, with their boxes.
+fn drawings(html: &str) -> Vec<(String, usize, usize)> {
+    let page = lay_with(html, 80, Some(Pictures::new()));
+    page.validate().unwrap();
+    page.images
+        .iter()
+        .map(|image| {
+            let data = image.target.strip_prefix(crate::engine::DRAWING).unwrap();
+            let file = data.replace("%23", "#").replace("%25", "%");
+            (file, image.width, image.height)
+        })
+        .collect()
+}
+fn colors_of(file: &str) -> Vec<[u8; 4]> {
+    let request = crate::media::ImageRequest::new(file.as_bytes(), 40, 40).unwrap();
+    let frame = crate::media::decode(request).unwrap_or_else(|error| panic!("{error:#} {file}"));
+    let mut seen: Vec<[u8; 4]> = Vec::new();
+    for pixel in frame.rgba.as_chunks::<4>().0 {
+        if pixel[3] == 255 && !seen.contains(pixel) {
+            seen.push(*pixel);
+        }
+    }
+    seen
+}
+
+#[test]
+fn a_drawing_in_the_page_is_a_picture_with_the_colours_of_its_stylesheet() {
+    let square = "<path d='M0 0h20v20H0z'/>";
+    for (html, color) in [
+        (format!("<svg width=100 height=100 viewBox='0 0 20 20' fill='#ff0000'>{square}</svg>"), [255, 0, 0, 255]),
+        // The size comes from CSS and the proportions of the view box.
+        (format!("<style>svg{{height:100px;fill:#00ff00}}</style><svg viewBox='0 0 20 20'>{square}</svg>"), [0, 255, 0, 255]),
+        // `currentColor`, as an attribute and in a rule that wins over the attribute.
+        (format!("<p style='color:#0000ff'><svg width=100 height=100 viewBox='0 0 20 20' fill=currentColor>{square}</svg>"), [0, 0, 255, 255]),
+        (format!("<style>path{{fill:currentColor}}</style><p style='color:#0000ff'><svg width=100 height=100 viewBox='0 0 20 20' fill=red>{square}</svg>"), [0, 0, 255, 255]),
+        // Parts kept elsewhere in the page.
+        ("<svg hidden><symbol id=logo viewBox='0 0 20 20'><use href='#part'/></symbol><path id=part fill='#ff00ff' d='M0 0h20v20H0z'/></svg>\
+          <svg width=100 height=100 viewBox='0 0 20 20'><use xlink:href='#logo'/></svg>".to_owned(), [255, 0, 255, 255]),
+    ] {
+        let found = drawings(&html);
+        assert_eq!(found.len(), 1, "{html}");
+        assert_eq!((found[0].1, found[0].2), (10, 5), "{html}");
+        assert_eq!(colors_of(&found[0].0), [color], "{html}");
+    }
+}
+
+#[test]
+fn a_drawn_logo_takes_the_number_of_its_link_and_no_invented_name() {
+    let html = "<a href='/home' aria-label='Acme home'><svg width=100 height=100 viewBox='0 0 2 2'><path d='M0 0h2v2H0z'/></svg></a><p>After</p>";
+    let page = lay_with(html, 80, Some(Pictures::new()));
+    assert_eq!(page.links.len(), 1);
+    assert_eq!(
+        (page.images[0].label.as_str(), page.images[0].column),
+        ("Acme home", 3)
+    );
+    assert_eq!(
+        page.text().matches("Acme home").count(),
+        1,
+        "{}",
+        page.text()
+    );
+    // Where no pictures are shown its name stands alone, as it always did.
+    let plain = lay_with(html, 80, None);
+    assert!(plain.images.is_empty() && plain.text().contains("Acme home"));
+}
+
+#[test]
+fn drawings_that_say_more_in_words_or_are_unfit_stay_as_they_were() {
+    let svg = |size: &str, inside: &str| {
+        format!("<p>Before <svg {size} viewBox='0 0 20 20'>{inside}</svg> after</p>")
+    };
+    let path = "<path d='M0 0h20v20H0z'/>";
+    let big = "width=100 height=100";
+    let long = format!("<path d='M0 0{}'/>", "h1".repeat(30_000));
+    let many = "<g></g>".repeat(2_100);
+    let deep = format!("{}{}", "<g>".repeat(40), "</g>".repeat(40));
+    for html in [
+        svg("width=24 height=24", path),
+        svg("width='100%'", path),
+        svg("", path),
+        svg(big, "<text>Sales by year</text>"),
+        svg(big, "<image href='/photo.png' width=9 height=9 />"),
+        svg(big, "<foreignObject><p>in</p></foreignObject>"),
+        svg(big, "<use href='/sprite.svg#logo'/>"),
+        svg(big, "<use href='#missing'/>"),
+        svg(big, &long),
+        svg(big, &many),
+        svg(big, &deep),
+        format!(
+            "<svg width=100 height=100 style='visibility:hidden' viewBox='0 0 2 2'>{path}</svg>"
+        ),
+    ] {
+        assert!(
+            drawings(&html).is_empty(),
+            "{}",
+            &html[..html.len().min(200)]
+        );
+    }
+    // All drawings of a page together are bounded too, and so are parts that hold themselves.
+    let half = format!("<path d='M0 0{}'/>", "h1".repeat(20_000));
+    let page = svg(big, &half).repeat(20);
+    assert!((1..20).contains(&drawings(&page).len()));
+    let round = "<svg hidden><symbol id=a><use href='#b'/></symbol><symbol id=b><use href='#a'/></symbol></svg>";
+    drawings(&format!("{round}{}", svg(big, "<use href='#a'/>")));
+}
+
+#[test]
+fn a_drawing_cannot_smuggle_markup_or_addresses_into_its_file() {
+    let html = "<svg width=100 height=100 viewBox='0 0 20 20' onload='go()'><script>go()</script><style>path{fill:url(http://evil.example/)}</style>\
+        <path d='M0 0h20v20H0z' id='\"><image href=\"file:///etc/passwd\"/>' onclick='go()' fill='#123456'/></svg>";
+    let found = drawings(html);
+    let file = &found[0].0;
+    for word in ["go()", "<image", "<script", "evil.example"] {
+        assert!(!file.contains(word), "{word}: {file}");
+    }
+    assert_eq!(colors_of(file), [[0x12, 0x34, 0x56, 255]]);
+}

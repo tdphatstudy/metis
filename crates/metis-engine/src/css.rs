@@ -36,6 +36,8 @@ pub struct Style {
     /// `white-space: nowrap`: the words ask to stand on one line.
     pub nowrap: bool,
     pub color: Option<String>,
+    /// `fill` and `stroke` (inherited), as the stylesheets give them to parts of a drawing.
+    pub paints: Option<std::rc::Rc<[Option<String>; 2]>>,
     pub background: Option<String>,
     pub bold: bool,
     /// `list-style: none` (inherited): list items draw no marker.

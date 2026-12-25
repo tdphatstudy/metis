@@ -2,10 +2,13 @@
 //! painted onto the grid of terminal cells.
 mod adapt;
 mod boxes;
+mod drawing;
 mod inline;
 mod paint;
 mod style;
 mod tree;
+
+pub use drawing::{DRAWING, UNNAMED};
 
 use super::postprocess::{compact_blank_runs, drop_empty_bullets, drop_invisible_text_colors};
 use super::{links, scopes, Page, Pictures};
