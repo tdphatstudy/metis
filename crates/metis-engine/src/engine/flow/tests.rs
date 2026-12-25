@@ -1550,3 +1550,26 @@ fn a_grid_makes_room_for_a_button_without_coming_apart() {
     let (_, text, button, page) = rows("400px 380px 20px");
     assert!(button.is_some() && text.is_some(), "{page}");
 }
+
+#[test]
+fn a_label_centred_beside_two_lines_stands_on_the_first() {
+    let page = lay_as(
+        "<div style='display:flex;align-items:center;width:200px'><b style='flex:none'>Released: </b>\
+         <span>17 days ago</span></div><p>next</p>",
+        60,
+        None,
+        true,
+    );
+    let text = page.lines.join("\n");
+    assert!(
+        text.contains("Released: 17") || text.contains("Released:17"),
+        "{text}"
+    );
+    assert_eq!(
+        page.lines
+            .iter()
+            .filter(|line| line.contains("next"))
+            .count(),
+        1
+    );
+}

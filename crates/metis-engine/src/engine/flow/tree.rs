@@ -134,6 +134,13 @@ impl Tree {
             height: AvailableSpace::MaxContent,
         };
         compute_root_layout(self, NodeId::from(root), available);
+        // A label centred beside two lines of text belongs to the first of them.
+        for node in &mut self.nodes {
+            let row = &mut node.unrounded.location.y;
+            if (row.rem_euclid(1.0) - 0.5).abs() < 0.001 {
+                *row -= 0.01;
+            }
+        }
         round_layout(self, NodeId::from(root));
     }
 
