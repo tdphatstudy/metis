@@ -601,8 +601,9 @@ fn spoken_only(element: ElementRef<'_>) -> bool {
                     && !matches!(parent.value().name(), "a" | "button" | "input" | "select")
             })
     });
-    // The value a drawn control sends with its form: neither seen nor read out.
-    let carrier = matches!(el.name(), "input" | "select" | "textarea")
-        && el.attr("aria-hidden") == Some("true");
-    jump || heading || names_region || carrier
+    // Neither seen nor read out: the value a drawn control sends with its form, a letter that a
+    // script measures.
+    let for_nobody = el.attr("aria-hidden") == Some("true")
+        || matches!(el.attr("role"), Some("presentation" | "none"));
+    jump || heading || names_region || for_nobody
 }

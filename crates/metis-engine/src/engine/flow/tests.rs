@@ -1800,3 +1800,27 @@ fn an_empty_box_a_few_pixels_thick_is_a_line() {
     assert_eq!(row("Below"), row("Above") + 2);
     assert!(page.text().contains("Words"));
 }
+
+#[test]
+fn text_that_is_for_nobody_is_left_out() {
+    let hidden = "position:fixed;width:1px;height:1px;overflow:hidden";
+    let text = lay(
+        &format!(
+            "<span role=presentation style='{hidden}'>measured</span>\
+             <div aria-hidden=true style='{hidden}'>silent</div>\
+             <div style='{hidden}'>Spoken status</div>\
+             <a href='#main' style='position:fixed;top:0'>Skip to content</a>\
+             <div role=presentation>Drawn as usual</div><main id=main>Page</main>"
+        ),
+        60,
+    )
+    .text();
+    assert!(
+        !text.contains("measured") && !text.contains("silent"),
+        "{text}"
+    );
+    assert!(!text.contains("Skip to"), "{text}");
+    for kept in ["Spoken status", "Drawn as usual", "Page"] {
+        assert!(text.contains(kept), "{text}");
+    }
+}

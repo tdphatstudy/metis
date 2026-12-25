@@ -768,7 +768,6 @@ impl<'a> Builder<'a> {
         }
         // A "skip to content" link waits outside the page until the keyboard reaches it.
         if css.positioned_outside_flow
-            && !css.fixed
             && tag == "a"
             && el
                 .attr("href")
