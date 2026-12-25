@@ -208,6 +208,27 @@ fn frame(
     })
 }
 
+/// The link, button or menu title a picture is part of.
+fn control_of(element: ElementRef<'_>) -> Option<ElementRef<'_>> {
+    element
+        .ancestors()
+        .filter_map(ElementRef::wrap)
+        .take(4)
+        .find(|parent| matches!(parent.value().name(), "a" | "button" | "summary"))
+}
+
+/// A picture described by the very words written beside it in the same control.
+fn repeats_words(element: ElementRef<'_>, label: &str) -> bool {
+    let words = |text: &str| {
+        let mut words = text.split_whitespace().map(str::to_lowercase);
+        words.by_ref().take(40).collect::<Vec<_>>()
+    };
+    let said = words(label);
+    !said.is_empty()
+        && control_of(element)
+            .is_some_and(|control| words(&crate::html_tree::text(control)) == said)
+}
+
 /// A picture at most 32px or three cells wide inside a link or button that also has words.
 fn icon_beside_words(element: ElementRef<'_>, css: &Style) -> bool {
     let small = match css.picture.width.flatten() {
@@ -219,11 +240,7 @@ fn icon_beside_words(element: ElementRef<'_>, css: &Style) -> bool {
             .is_some_and(|width| width <= 32),
     };
     small
-        && element
-            .ancestors()
-            .filter_map(ElementRef::wrap)
-            .take(4)
-            .find(|parent| matches!(parent.value().name(), "a" | "button" | "summary"))
+        && control_of(element)
             .is_some_and(|control| !crate::html_tree::text(control).trim().is_empty())
 }
 
@@ -1026,6 +1043,7 @@ impl<'a> Builder<'a> {
             // A short control at the right edge stays at the bottom of the screen; the rest,
             // such as cookie banners, is simply the end of the page.
             if css.has_right && !css.has_left && crate::css::is_launcher(element) {
+                let node = self.launcher(node)?;
                 self.pinned.push(node);
             } else {
                 self.banners.push(node);
@@ -1034,6 +1052,34 @@ impl<'a> Builder<'a> {
             flow.children.push(node);
         }
         Ok(())
+    }
+
+    /// Stands a control that floats in the corner of a window in a row of its own: as wide as
+    /// what it says, at the right edge. The rows it takes are lost to the page behind it, so
+    /// it does without space above and below.
+    fn launcher(&mut self, node: usize) -> Result<usize> {
+        self.tree.nodes[node].style.margin = taffy::Rect::zero();
+        let mut inside = vec![node];
+        while let Some(index) = inside.pop() {
+            let node = &mut self.tree.nodes[index];
+            inside.extend_from_slice(&node.children);
+            let style = &mut node.style;
+            for side in [&mut style.padding.top, &mut style.padding.bottom] {
+                *side = taffy::LengthPercentage::length(0.0);
+            }
+            style.min_size.height = taffy::LengthPercentageAuto::auto();
+            style.size.height = taffy::Dimension::auto();
+        }
+        let mut row = Box_::new(
+            taffy::Style {
+                display: taffy::Display::Flex,
+                justify_content: taffy::JustifyContent::FLEX_END,
+                ..Default::default()
+            },
+            Kind::Flex,
+        );
+        row.children.push(node);
+        self.add(row)
     }
 
     /// A menu, tooltip or small dialog that a page opened over its content.
@@ -1418,7 +1464,10 @@ impl<'a> Builder<'a> {
 
     fn image(&mut self, element: ElementRef<'_>, css: &Style, flow: &mut Flow) {
         let el = element.value();
-        let label = picture_text(el, css, self.source.links).into_owned();
+        let mut label = picture_text(el, css, self.source.links).into_owned();
+        if repeats_words(element, &label) {
+            label = "▪".into();
+        }
         let style = self.paint(css);
         // An icon beside a control's own words says nothing they do not.
         let spare = self.source.pictures.is_none() && icon_beside_words(element, css);

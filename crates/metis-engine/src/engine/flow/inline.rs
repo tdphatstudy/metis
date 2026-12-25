@@ -297,6 +297,10 @@ impl Breaker<'_, '_> {
     /// Text whose spaces and line breaks are kept.
     fn preserved(&mut self, text: &str, style: u16, wraps: bool) {
         self.place();
+        // A space before this text is one of its neighbour's, and stays between them.
+        if self.left + self.used < self.right || !wraps {
+            self.gap();
+        }
         self.space = None;
         for (index, row) in text.split('\n').enumerate() {
             if index > 0 {
@@ -671,6 +675,17 @@ mod tests {
         };
         assert_eq!(rows(&[pre(false)], 5), ["  let x = 1;", "    y"]);
         assert_eq!(rows(&[pre(true)], 8), ["  let x ", "= 1;", "    y"]);
+        // Code in a sentence that keeps its own spaces stays apart from the words around it.
+        let code = Item::Text {
+            text: "Vec".into(),
+            style: 0,
+            space: WhiteSpace::PreserveWrap,
+        };
+        let sentence = [text("A "), code, text(" of nodes")];
+        assert_eq!(rows(&sentence, 40), ["A Vec of nodes"]);
+        let narrow = rows(&sentence, 3);
+        assert_eq!(narrow[0].trim_end(), "A");
+        assert_eq!(narrow[1], "Vec");
     }
 
     #[test]

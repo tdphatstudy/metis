@@ -382,6 +382,39 @@ fn a_banner_pinned_to_the_bottom_is_numbered_after_the_page() {
 }
 
 #[test]
+fn a_picture_named_by_the_words_beside_it_does_not_say_them_twice() {
+    let say = |alt: &str| {
+        let html =
+            format!("<a href=/a><img src=i.png alt='{alt}' width=90> <span>Phụ kiện</span></a>");
+        lay(&html, 60).text()
+    };
+    assert_eq!(say("phụ  kiện").matches("ụ").count(), 1);
+    assert!(say("Tai nghe").contains("Tai nghe Phụ kiện"));
+}
+
+#[test]
+fn a_launcher_in_the_corner_is_as_wide_as_its_words_and_takes_few_rows() {
+    let page = lay(
+        "<style>body{margin:0}button{position:fixed;bottom:20px;right:20px;display:inline-flex;\
+         padding:24px 16px;height:80px;background:#639}span{display:block;padding:20px 0}\
+         </style><button><span>Ask us</span></button><p>Page</p>",
+        60,
+    );
+    let dock = page.dock.expect("pinned");
+    assert_eq!(page.lines.len() - dock, 1, "{:?}", page.lines);
+    assert!(
+        page.lines[dock].starts_with("          ") && page.lines[dock].contains("Ask us"),
+        "{:?}",
+        page.lines
+    );
+    let fill = page.backgrounds.iter().find(|b| b.line == dock).unwrap();
+    assert!(
+        fill.width < 20 && fill.column + fill.width == 60,
+        "{fill:?}"
+    );
+}
+
+#[test]
 fn cards_that_hold_blocks_sit_side_by_side_and_wrap() {
     let html = "<style>body{margin:0}.card{display:inline-block;margin-right:1ch}</style>\
         <div><div class=card><p>Alpha</p></div><div class=card><p>Beta</p></div></div>";
