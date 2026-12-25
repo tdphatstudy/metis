@@ -1,7 +1,7 @@
 //! The DOM and its styles turned into boxes. Numbered actions, forms, pictures and players are
 //! listed here in document order; where they stand is filled in when the boxes are painted.
 use super::super::fixed::{dialog, holds_dialog};
-use super::super::fragment::{picture_source, unmeasured};
+use super::super::fragment::{picture_cells, picture_source, unmeasured};
 use super::super::generated::{generated_content, item_number};
 use super::super::links::{self, is_icon_twin, repeats_link};
 use super::super::sizing::picture_text;
@@ -1745,8 +1745,6 @@ impl<'a> Builder<'a> {
             label = "▪".into();
         }
         let style = self.paint(css);
-        // An icon beside a control's own words says nothing they do not.
-        let spare = self.source.pictures.is_none() && icon_beside_words(element, css);
         // A script shows this one when its file is here, so the file is asked for unseen.
         let awaited = self.source.pictures.is_some() && el.attr("data-metis-load").is_some();
         let source = picture_source(element)
@@ -1777,7 +1775,13 @@ impl<'a> Builder<'a> {
             flow.run.push(Item::Anchor(Anchor::Image(index)));
             return self.say(flow, &label, css);
         }
-        if spare {
+        // An icon beside a control's own words says nothing they do not: where it is not drawn,
+        // nothing stands for it.
+        let drawn = self.source.pictures.as_deref().is_some_and(|known| {
+            let page = self.width.max(2);
+            ask || picture_cells(known, &self.page.images[index].target, css, None, page).is_some()
+        });
+        if !drawn && icon_beside_words(element, css) {
             flow.run.push(Item::Anchor(Anchor::Image(index)));
             return;
         }

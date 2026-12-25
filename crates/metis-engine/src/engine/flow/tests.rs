@@ -1453,3 +1453,29 @@ fn parts_a_drawing_only_refers_to_are_not_text() {
         "{text}"
     );
 }
+
+#[test]
+fn an_icon_too_small_to_draw_leaves_the_words_beside_it_alone() {
+    let html = |side: u32| {
+        format!(
+            "<style>.f{{display:flex;align-items:center;gap:4px}}</style>\
+             <a class=f href=/l><div style='width:{side}px;height:{side}px'>\
+             <img alt=Laptop src=/i.png width={side} height={side} style='width:{side}px;height:{side}px'></div>\
+             <span>Laptop</span></a><p><img alt=Alone src=/j.png width=20 height=20></p>"
+        )
+    };
+    let text = |side| {
+        let page = lay_as(&html(side), 60, Some(Pictures::default()), true);
+        (page.lines.join("\n"), page.images)
+    };
+    let (small, images) = text(20);
+    assert!(
+        small.contains("[1]Laptop") || small.contains("[1] Laptop"),
+        "{small}"
+    );
+    assert!(!small.contains('▪') && small.contains("Alone"), "{small}");
+    assert_eq!(images.len(), 2);
+    // One large enough is drawn, with a box of its own.
+    let (_, images) = text(32);
+    assert!(images[0].width >= 3 && images[0].height >= 2, "{images:?}");
+}
