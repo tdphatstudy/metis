@@ -1030,7 +1030,7 @@ impl<'a> Builder<'a> {
         if (narrows(css.width)
             || narrows(css.max_width)
             || matches!(tag, "img" | "video") && self.source.pictures.is_none())
-            && css.min_width.is_none()
+            && css.min_width.is_none_or(|least| least == Length::Cells(0))
             && inner.longest > 0
         {
             // A border box counts its padding and border as part of its width.
@@ -1167,7 +1167,12 @@ impl<'a> Builder<'a> {
         if css.column_count > 1 && plain && node.style.display != taffy::Display::Flex {
             self.newspaper(&mut node, css.column_count.into())?;
         }
-        flow.longest = flow.longest.max(inner.longest);
+        // What holds a padded box needs room for the padding as well as for the word.
+        let beside =
+            css.padding[1] + css.padding[3] + css.borders[1].cells() + css.borders[3].cells();
+        flow.longest = (flow.longest)
+            .max(inner.longest)
+            .max((inner.longest + beside).min(WORD_FLOOR));
         flow.chars += inner.chars;
         flow.earlier = flow.chars;
         // An empty box with nothing to draw takes no room.

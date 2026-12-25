@@ -1403,3 +1403,19 @@ fn see_through_colours_mix_with_what_lies_under_them() {
     // The text over the red word mixes with the red.
     assert_eq!(run("red").color.as_deref(), Some("#c08080"));
 }
+
+#[test]
+fn a_box_around_a_padded_button_has_room_for_its_first_word() {
+    let page = lay_as(
+        "<style>.o{display:flex;width:40px;flex:none}.g{display:flex;flex:1}\
+         .b{display:block;flex:1;min-width:0;width:40px;padding:0 20px}</style>\
+         <div style='display:flex'><div class=o><div class=g>\
+         <a class=b href=/n aria-label=Next><svg width=24 height=24></svg></a></div></div><p>after</p></div>",
+        60,
+        None,
+        true,
+    );
+    let text = page.lines.join("\n");
+    assert!(text.contains("[1] Next"), "{text}");
+    assert!(text.lines().any(|line| line.contains("after")), "{text}");
+}
