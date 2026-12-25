@@ -345,6 +345,7 @@ impl<'a> Builder<'a> {
         }
         let inline = Inline {
             fold: false,
+            solid: 0,
             items: std::mem::take(&mut flow.run),
             align: flow.align,
             nowrap: flow.held && !flow.free,

@@ -15,7 +15,7 @@ const COMFORT: usize = 30;
 /// Rewrites rows and grids whose items came out unreadable. Returns whether anything changed
 /// and the layout has to be computed again.
 pub(super) fn make_readable(tree: &mut Tree) -> bool {
-    let mut changed = fit_numbers(tree);
+    let mut changed = fit_words(tree);
     for index in 0..tree.nodes.len() {
         let node = &tree.nodes[index];
         let row = matches!(node.kind, Kind::Flex)
@@ -62,14 +62,11 @@ pub(super) fn make_readable(tree: &mut Tree) -> bool {
 }
 
 /// A link's number is wider than the picture or the icon it stands for, and one broken in two
-/// ("[1" over "3]") cannot be typed. Boxes narrower than a number they hold grow to its width.
-fn fit_numbers(tree: &mut Tree) -> bool {
-    let mut parents = vec![usize::MAX; tree.nodes.len()];
-    for (index, node) in tree.nodes.iter().enumerate() {
-        for &child in &node.children {
-            parents[child] = index;
-        }
-    }
+/// ("[1" over "3]") cannot be typed. A browser lets a word stick out of a button too small for
+/// it; here it would come out as "Settin" over "gs". Boxes whose stated width is narrower than
+/// what they hold grow to it.
+fn fit_words(tree: &mut Tree) -> bool {
+    let parents = parents(tree);
     let edges = |node: &super::tree::Node| {
         let (padding, border) = (node.layout.padding, node.layout.border);
         padding.left + padding.right + border.left + border.right
@@ -79,6 +76,7 @@ fn fit_numbers(tree: &mut Tree) -> bool {
         let Kind::Inline(inline) = &tree.nodes[index].kind else {
             continue;
         };
+        let width = tree.nodes[index].layout.size.width;
         let number = inline
             .items
             .iter()
@@ -92,9 +90,37 @@ fn fit_numbers(tree: &mut Tree) -> bool {
             })
             .max()
             .unwrap_or(0) as f32;
-        let mut missing = number - tree.nodes[index].layout.size.width;
+        let word = inline.solid.min(super::super::WORD_FLOOR) as f32;
+        // The columns of a grid are shared out: an item that grew would cover its neighbour.
+        let stated = |mut at: usize| {
+            for _ in 0..8 {
+                let Some(node) = tree.nodes.get(at) else {
+                    return false;
+                };
+                if node.style.size.width != taffy::Dimension::auto()
+                    || node.style.max_size.width != taffy::LengthPercentageAuto::auto()
+                {
+                    return true;
+                }
+                at = parents[at];
+                if tree
+                    .nodes
+                    .get(at)
+                    .is_some_and(|node| matches!(node.kind, Kind::Grid))
+                {
+                    return false;
+                }
+            }
+            false
+        };
+        let wanted = if word > width && width > 0.0 && stated(parents[index]) {
+            number.max(word)
+        } else {
+            number
+        };
+        let mut missing = wanted - width;
         let mut at = parents[index];
-        // Only boxes the page gave a size stay narrow; the ones around them follow.
+        // The boxes around the one that is too small follow.
         for _ in 0..8 {
             if missing <= 0.0 || at == usize::MAX {
                 break;
@@ -116,15 +142,21 @@ fn fit_numbers(tree: &mut Tree) -> bool {
     changed
 }
 
-/// Code keeps its long lines whole, for the arrow keys to follow. Where another box stands on
-/// the same rows further right, one of the two would be covered: that code is broken instead.
-pub(super) fn fold_code(tree: &mut Tree) -> bool {
+/// The box around each box; `usize::MAX` for the outermost.
+fn parents(tree: &Tree) -> Vec<usize> {
     let mut parents = vec![usize::MAX; tree.nodes.len()];
     for (index, node) in tree.nodes.iter().enumerate() {
         for &child in &node.children {
             parents[child] = index;
         }
     }
+    parents
+}
+
+/// Code keeps its long lines whole, for the arrow keys to follow. Where another box stands on
+/// the same rows further right, one of the two would be covered: that code is broken instead.
+pub(super) fn fold_code(tree: &mut Tree) -> bool {
+    let parents = parents(tree);
     let mut folded = false;
     for index in 0..tree.nodes.len() {
         let Kind::Inline(inline) = &tree.nodes[index].kind else {

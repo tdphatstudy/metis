@@ -869,3 +869,41 @@ fn columns_with_named_lines_are_columns() {
     let page = rows(&endless, 80).join("\n");
     assert!(page.contains("kept") && page.contains("also"), "{page}");
 }
+
+#[test]
+fn a_word_wider_than_its_button_is_not_cut() {
+    let button = |style: &str| {
+        rows(
+            &format!(
+                "<style>body{{margin:0}}</style><div style='display:flex'><button style='{style};padding:0;border:0'>Settings</button><p>next</p></div>"
+            ),
+            60,
+        )
+    };
+    for style in ["width:40px", "max-width:40px", "width:3em"] {
+        let page = button(style);
+        assert!(page.join("\n").contains("Settings"), "{style}: {page:?}");
+        assert!(page.join("\n").contains("next"), "{style}: {page:?}");
+    }
+    // Figures are words too.
+    let page = rows(
+        "<div style='display:flex'><b style='width:30px'>1,234,567</b><p>next</p></div>",
+        60,
+    );
+    assert!(page.join("\n").contains("1,234,567"), "{page:?}");
+    // A word nothing could hold is still broken, and the columns of a grid keep their places.
+    let long = "x".repeat(300);
+    let page = rows(&format!("<div style='width:50px'>{long}</div>"), 60);
+    assert!(
+        page.len() > 10 && page.iter().all(|row| row.len() <= 60),
+        "{page:?}"
+    );
+    let grid = "<style>body{margin:0}</style><div style='display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr)'><p>international</p><p>side</p></div>";
+    // (Half of the row, and the cell that keeps touching words apart.)
+    let page = rows(grid, 20);
+    assert_eq!(
+        page.iter().find_map(|row| row.find("side")),
+        Some(11),
+        "{page:?}"
+    );
+}

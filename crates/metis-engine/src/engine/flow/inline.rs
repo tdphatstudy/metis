@@ -61,6 +61,8 @@ pub(super) struct Inline {
     /// Its lines of code are broken at the box's edge: something stands right of it.
     pub(super) fold: bool,
     pub(super) lines: Vec<Line>,
+    /// Cells its widest word needs, without the number of a link before it.
+    pub(super) solid: usize,
     pub(super) pictures: Option<std::rc::Rc<Pictures>>,
 }
 
@@ -125,6 +127,8 @@ struct Breaker<'a, 'r> {
     glued: bool,
     room: &'a mut Room<'r>,
     longest: usize,
+    /// The same without the link numbers before a word, which may stand on the row above it.
+    solid: usize,
     /// Cells the rows after a list marker are indented by, to stand under its text.
     hang: usize,
     /// What `hang` is outside a line of code.
@@ -207,6 +211,17 @@ impl Breaker<'_, '_> {
         }
         let width = word.width + word.boxed.map_or(0, |(_, width, _)| width);
         self.longest = self.longest.max(width.min(WORD_FLOOR));
+        let text: String = word.parts.iter().map(|(text, _)| text.as_str()).collect();
+        let mut bare = text.as_str();
+        while let Some((number, after)) =
+            bare.strip_prefix('[').and_then(|rest| rest.split_once(']'))
+        {
+            if number.is_empty() || !number.bytes().all(|b| b.is_ascii_digit()) {
+                break;
+            }
+            bare = after.trim_start();
+        }
+        self.solid = self.solid.max(UnicodeWidthStr::width(bare));
         if self.used > 0 && !self.fits(width) {
             self.newline();
         }
@@ -394,7 +409,7 @@ pub(super) fn break_lines(
     width: usize,
     fold: bool,
     room: &mut Room<'_>,
-) -> (Vec<Line>, usize) {
+) -> (Vec<Line>, usize, usize) {
     let margin = match items.first() {
         Some(Item::Marker {
             text, link: None, ..
@@ -412,6 +427,7 @@ pub(super) fn break_lines(
         glued: false,
         room,
         longest: 0,
+        solid: 0,
         hang: margin,
         margin,
         fresh: true,
@@ -491,8 +507,8 @@ pub(super) fn break_lines(
     {
         breaker.newline();
     }
-    let longest = breaker.longest;
-    (breaker.lines, longest)
+    let (longest, solid) = (breaker.longest, breaker.solid);
+    (breaker.lines, longest, solid)
 }
 
 /// Cells a line reaches to.
@@ -557,7 +573,7 @@ pub(super) fn layout(
         }
         None => (row, 0, width),
     };
-    let (mut lines, longest) = break_lines(
+    let (mut lines, longest, solid) = break_lines(
         &inline.items,
         inline.pictures.as_deref(),
         width.max(1),
@@ -567,7 +583,7 @@ pub(super) fn layout(
     let natural = lines.iter().map(extent).max().unwrap_or(0);
     let longest = if inline.nowrap {
         // How far text that does not wrap insists on its width.
-        let (unbroken, _) = break_lines(
+        let (unbroken, ..) = break_lines(
             &inline.items,
             inline.pictures.as_deref(),
             UNBOUNDED,
@@ -590,6 +606,7 @@ pub(super) fn layout(
             align(&mut lines, inline.align, outer);
         }
         inline.lines = lines;
+        inline.solid = solid;
     }
     let size = Size {
         width: outer as f32,
@@ -613,7 +630,7 @@ mod tests {
     }
 
     fn rows(items: &[Item], width: usize) -> Vec<String> {
-        let (lines, _) = break_lines(items, None, width, false, &mut |row| (row, 0, width));
+        let (lines, ..) = break_lines(items, None, width, false, &mut |row| (row, 0, width));
         lines
             .iter()
             .map(|line| {
@@ -732,7 +749,7 @@ mod tests {
                 space: WhiteSpace::Normal,
             },
         ];
-        let (lines, _) = break_lines(&items, None, 5, false, &mut |row| (row, 0, 5));
+        let (lines, ..) = break_lines(&items, None, 5, false, &mut |row| (row, 0, 5));
         let text: Vec<_> = lines
             .iter()
             .map(|line| {
