@@ -463,6 +463,14 @@ impl<'a> App<'a> {
         if matches!(event, Event::Key(_) | Event::Mouse(_)) {
             let tab = &mut self.tabs.list[self.tabs.active];
             tab.preview_read |= tab.provisional;
+            let acts = match &event {
+                Event::Key(key) => key.kind != KeyEventKind::Release,
+                Event::Mouse(pointer) => !matches!(pointer.kind, event::MouseEventKind::Moved),
+                _ => false,
+            };
+            if acts {
+                tab.route = None;
+            }
         }
         let result = match event {
             Event::Resize(width, height) => self.on_resize(width, height),

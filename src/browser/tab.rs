@@ -50,6 +50,28 @@ pub(super) struct Tab {
     pub(super) left_at: std::collections::HashMap<String, Place>,
     /// Where to return to when the page being loaded finishes (back, forward and reload).
     pub(super) restore: Option<Place>,
+    /// A script changed the address and is still building what belongs there.
+    pub(super) route: Option<Route>,
+}
+/// The place a page built by its scripts opens at. It holds until the reader acts or the
+/// page has had time to arrive, because its rows come a few at a time.
+#[derive(Clone, Copy)]
+pub(super) struct Route {
+    row: u16,
+    /// Where the page before it was, for a window that opens over that page.
+    left: u16,
+    since: std::time::Instant,
+}
+const ROUTE_SETTLES: std::time::Duration = std::time::Duration::from_secs(5);
+/// What an address shows, as far as an application routes by it. A query or a place on the
+/// page changes a part of what is there.
+fn route_of(address: &str) -> Option<(String, String)> {
+    let url = url::Url::parse(address).ok()?;
+    let hash = url.fragment().filter(|hash| {
+        let hash = hash.strip_prefix('!').unwrap_or(hash);
+        hash.starts_with('/')
+    });
+    Some((url.path().to_owned(), hash.unwrap_or_default().to_owned()))
 }
 /// A reading position. `full_view` is set when the page was left in reader view,
 /// where `row` counts reader rows.
@@ -82,6 +104,9 @@ impl Tab {
         if std::mem::take(&mut self.gallery.resized) && self.popup.is_none() {
             self.keep_place(&page);
         }
+        self.route = self
+            .route
+            .filter(|route| route.since.elapsed() < ROUTE_SETTLES);
         let had = self.popup.is_some();
         self.page = page;
         self.content_width = None;
@@ -91,7 +116,8 @@ impl Tab {
         }
         let open = name.is_some() && name != self.dismissed;
         if open && !had {
-            self.popup = Some(std::mem::take(&mut self.scroll));
+            let under = std::mem::take(&mut self.scroll);
+            self.popup = Some(self.route.take().map_or(under, |route| route.left));
             let inside = self.page.links.iter().position(|link| {
                 (self.page.popup.as_ref())
                     .is_some_and(|p| (p.line..p.line + p.height).contains(&link.line))
@@ -99,6 +125,11 @@ impl Tab {
             self.link = inside.unwrap_or(self.link);
         } else if had && !open {
             self.close_popup();
+        }
+        if let (Some(route), None) = (self.route, self.popup) {
+            let last = self.page.lines.len().saturating_sub(1);
+            self.scroll = route.row.min(last.min(usize::from(u16::MAX)) as u16);
+            self.link = first_link_from(&self.page, self.scroll.into()).unwrap_or(0);
         }
     }
     /// Pictures above got their room: stay with the text that was at the top.
@@ -254,6 +285,17 @@ impl Tab {
     pub(super) fn commit(&mut self, commit: &crate::protocol::NavigationCommit) {
         use crate::protocol::NavigationKind;
         let posted = self.posted_at(self.position);
+        let routed = commit.same_document
+            && matches!(
+                commit.kind,
+                NavigationKind::PushState
+                    | NavigationKind::Assign
+                    | NavigationKind::TraverseState { .. }
+            )
+            && route_of(&commit.url) != route_of(&self.url);
+        if routed {
+            self.remember_position();
+        }
         if let NavigationKind::TraverseState { delta } = commit.kind {
             if let Some(position) = self
                 .position
@@ -275,7 +317,25 @@ impl Tab {
             *entry = commit.url.clone();
         }
         self.url = commit.url.clone();
+        if routed {
+            let left = self.popup.unwrap_or(self.scroll);
+            let row = match commit.kind {
+                NavigationKind::TraverseState { .. } => {
+                    self.left_at.get(&self.url).map_or(0, |place| place.row)
+                }
+                _ => 0,
+            };
+            self.route = Some(Route {
+                row,
+                left,
+                since: std::time::Instant::now(),
+            });
+            if self.popup.is_none() {
+                self.scroll = row;
+            }
+        }
         if !commit.same_document {
+            self.route = None;
             self.popup = None;
             self.dismissed = None;
             self.search.reset_cursor();
@@ -327,6 +387,7 @@ impl Tab {
             None
         };
         self.post_auth_challenge = false;
+        self.route = None;
         self.url = url;
         if let Some(video) = &mut self.video {
             video.pause();

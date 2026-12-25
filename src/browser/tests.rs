@@ -181,6 +181,109 @@ fn new_navigation_truncates_forward_history() {
 }
 
 #[test]
+fn a_page_a_script_routes_to_opens_at_its_top_and_back_returns_to_the_row_left() {
+    use crate::protocol::{NavigationCommit, NavigationKind};
+    let page = |rows: usize| Page {
+        url: "https://a.invalid/jobs".into(),
+        lines: vec!["row".into(); rows],
+        ..Page::default()
+    };
+    let go = |kind, url: &str| NavigationCommit {
+        kind,
+        url: url.into(),
+        same_document: true,
+    };
+    let mut t = Tab::default();
+    t.navigate(
+        "https://a.invalid/jobs".into(),
+        None,
+        loader::Progress::new(),
+    );
+    assert!(t.accept(t.generation, Ok(page(100))));
+    t.scroll = 40;
+    // A filter changes part of the page: the reader stays.
+    t.commit(&go(
+        NavigationKind::PushState,
+        "https://a.invalid/jobs?kind=2",
+    ));
+    t.set_page(page(100));
+    assert_eq!(t.scroll, 40);
+    // So does an address rewritten while scrolling.
+    t.commit(&go(NavigationKind::ReplaceState, "https://a.invalid/jobs"));
+    t.set_page(page(100));
+    assert_eq!(t.scroll, 40);
+
+    t.commit(&go(NavigationKind::PushState, "https://a.invalid/jobs/7"));
+    t.set_page(page(60));
+    assert_eq!(t.scroll, 0);
+    t.route = None;
+    t.scroll = 9;
+
+    // The list comes back a few rows at a time.
+    t.commit(&go(
+        NavigationKind::TraverseState { delta: -1 },
+        "https://a.invalid/jobs",
+    ));
+    t.set_page(page(5));
+    assert_eq!(t.scroll, 4);
+    t.set_page(page(100));
+    assert_eq!(t.scroll, 40);
+    // Once the reader moves, later updates leave the place alone.
+    t.route = None;
+    t.scroll = 12;
+    t.set_page(page(120));
+    assert_eq!(t.scroll, 12);
+    t.commit(&go(
+        NavigationKind::TraverseState { delta: 1 },
+        "https://a.invalid/jobs/7",
+    ));
+    t.set_page(page(60));
+    assert_eq!(t.scroll, 9);
+    // Routes kept after a hash are pages too; a heading is not.
+    t.commit(&go(NavigationKind::Assign, "https://a.invalid/jobs/7#part"));
+    t.set_page(page(60));
+    assert_eq!(t.scroll, 9);
+    t.commit(&go(
+        NavigationKind::Assign,
+        "https://a.invalid/jobs/7#/about",
+    ));
+    t.set_page(page(60));
+    assert_eq!(t.scroll, 0);
+}
+
+#[test]
+fn a_window_opened_by_a_route_keeps_the_page_under_it_in_place() {
+    use crate::protocol::{NavigationCommit, NavigationKind};
+    let page = |window: bool| Page {
+        lines: vec!["row".into(); 100],
+        popup: window.then_some(crate::engine::Popup {
+            line: 95,
+            height: 5,
+            column: 0,
+            width: 10,
+        }),
+        ..Page::default()
+    };
+    let mut t = Tab::default();
+    t.navigate(
+        "https://a.invalid/feed".into(),
+        None,
+        loader::Progress::new(),
+    );
+    assert!(t.accept(t.generation, Ok(page(false))));
+    t.scroll = 40;
+    t.commit(&NavigationCommit {
+        kind: NavigationKind::PushState,
+        url: "https://a.invalid/photo/1".into(),
+        same_document: true,
+    });
+    t.set_page(page(true));
+    assert_eq!((t.popup, t.scroll), (Some(40), 0));
+    t.set_page(page(false));
+    assert_eq!((t.popup, t.scroll), (None, 40));
+}
+
+#[test]
 fn reader_view_and_its_row_return_with_back_and_reload() {
     let long = |reader: bool, url: &str| Page {
         reader,
