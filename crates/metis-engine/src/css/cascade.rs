@@ -461,12 +461,22 @@ impl Sheet {
         // `<a><span class=content>Label</span></a>` pattern) would otherwise push the
         // numbered marker onto a line of its own; lay it out inline instead. One laid over a
         // picture (how long a video is) is a box of its own.
+        let action = || {
+            std::iter::once(element)
+                .chain(element.ancestors().filter_map(ElementRef::wrap))
+                .find(|a| matches!(a.value().name(), "a" | "button"))
+        };
+        let over_picture = |action: ElementRef<'_>| {
+            style.positioned_outside_flow
+                && action
+                    .descendants()
+                    .filter_map(ElementRef::wrap)
+                    .take(32)
+                    .any(|e| e.value().name() == "img")
+        };
         if (style.flex || style.grid)
             && !style.hidden
-            && !style.positioned_outside_flow
-            && std::iter::once(element)
-                .chain(element.ancestors().filter_map(ElementRef::wrap))
-                .any(|a| matches!(a.value().name(), "a" | "button"))
+            && action().is_some_and(|action| !over_picture(action))
             && crate::html_tree::text(element).trim().len() <= 80
         {
             if is_row_in_card(element) {
