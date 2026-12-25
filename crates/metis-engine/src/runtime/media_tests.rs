@@ -360,3 +360,104 @@ fn a_page_that_answers_every_layout_with_another_size_comes_to_rest() {
         .unwrap();
     assert!((2..=20).contains(&told), "{told}");
 }
+
+#[test]
+fn observers_follow_the_reader_once_the_place_on_the_page_is_known() {
+    let mut s = session(
+        r#"
+        document.body.id='body';
+        document.body.insertAdjacentHTML('beforeend','<div id=top>t</div><div id=end></div>');
+        const log=[];
+        const io=new IntersectionObserver(list=>{
+            for(const e of list)log.push(e.target.id+(e.isIntersecting?'+':'-')+e.boundingClientRect.top);
+            result.textContent='log '+log.join(' ');
+        });
+        for(const id of ['top','end'])io.observe(document.getElementById(id));
+        "#,
+        80,
+    );
+    let rows = 24;
+    place(
+        &mut s,
+        &[
+            ("body", [0, 0, 80, 400]),
+            ("top", [0, 0, 80, 1]),
+            ("end", [0, 399, 80, 1]),
+        ],
+    );
+    s.tick(20).unwrap();
+    // Nobody reads yet, as when a page is printed: everything counts as seen.
+    let before = text(&s);
+    assert!(
+        before.contains("top+") && before.contains("end+"),
+        "{before}"
+    );
+    assert!(!before.contains('-'), "{before}");
+    assert!(s.follows_scroll().unwrap());
+    // The reader is at the top: the end is far away.
+    s.scrolled(0).unwrap();
+    s.tick(40).unwrap();
+    let start = text(&s);
+    assert!(start.contains(&format!("end-{}", 399 * 16)), "{start}");
+    assert!(!start.contains("top-"), "{start}");
+    // Near the end: it is seen, and the top is not any more.
+    s.scrolled(400 - rows).unwrap();
+    s.tick(60).unwrap();
+    let last = text(&s);
+    assert!(
+        last.contains("top-") && last.matches("end+").count() == 2,
+        "{last}"
+    );
+    // Nothing changed: nothing is told again.
+    s.tick(80).unwrap();
+    assert_eq!(text(&s), last);
+    assert!(s.warnings.is_empty(), "{:?}", s.warnings);
+}
+
+#[test]
+fn a_list_that_watches_its_own_new_end_does_not_load_all_of_itself() {
+    let mut s = session(
+        r#"
+        document.body.id='body';
+        let count=0;
+        const io=new IntersectionObserver(list=>{
+            for(const e of list)if(e.isIntersecting){io.unobserve(e.target);more();}
+        });
+        function more(){
+            const end=document.createElement('p');end.id='e'+(++count);
+            document.body.append(end);io.observe(end);
+            result.textContent='has '+count;
+        }
+        more();
+        "#,
+        80,
+    );
+    let mut at = 0;
+    let mut turn = |s: &mut Session| {
+        at += 20;
+        let count: u32 = text(s)
+            .split_once("has ")
+            .unwrap()
+            .1
+            .split_whitespace()
+            .next()
+            .unwrap()
+            .parse()
+            .unwrap();
+        let ids: Vec<String> = (1..=count).map(|n| format!("e{n}")).collect();
+        let mut places = vec![("body", [0, 0, 80, count * 40])];
+        places.extend(
+            ids.iter()
+                .zip(1..)
+                .map(|(id, n)| (id.as_str(), [0, n * 40 - 1, 80, 1])),
+        );
+        place(s, &places);
+        s.scrolled(0).unwrap();
+        s.tick(at).unwrap();
+        count
+    };
+    let counts: Vec<u32> = (0..20).map(|_| turn(&mut s)).collect();
+    let last = *counts.last().unwrap();
+    // Two screens ahead, and a little for what was seen before the reader's place was known.
+    assert!((2..=4).contains(&last) && counts[10] == last, "{counts:?}");
+}

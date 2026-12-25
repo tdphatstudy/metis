@@ -976,7 +976,7 @@
   const methodOf=(target,name,value)=>defineProperty(target,name,{value,writable:true,configurable:true});
   // Five numbers an element, sorted by the first: its number, column, row, columns and rows.
   const CELL=10,ROW=16;
-  let places=null,placedAt=-1,scrolledTo=0,moves=0,movesSince=0;
+  let places=null,placedAt=-1,scrolledTo=0,moves=0,movesSince=0,reading=false;
   function placeEntry(id){
     let low=0,high=places.length/5-1;
     while(low<=high){
@@ -1024,12 +1024,34 @@
         return {x:places[around+1]*CELL,y,width:css.width||(inline?0:places[around+3]*CELL),height:css.height,omitted:false};
       }
     }
-    return {x:0,y:0,width:css.width,height:css.height,omitted:false};
+    return {x:0,y:0,width:css.width,height:css.height,omitted:false,lost:true};
   }
   function measuredRect(node){
     elementName(node);
     const {x,y,width,height}=box(node);
     return new DOMRect(x,places?y-scrolledTo*ROW:0,width,height);
+  }
+  // Where an element is seen from the screen's corner.
+  function view(node){
+    const own=box(node);
+    return places && !own.omitted && !own.lost?{...own,y:own.y-scrolledTo*ROW}:own;
+  }
+  // Whether an element is within two screens of what the reader sees; null when unknown.
+  function near(node){
+    if(!places)return null;
+    const own=box(node);
+    if(own.omitted || own.lost)return null;
+    const screen=media.height(),top=own.y-scrolledTo*ROW;
+    return top<screen*3 && top+own.height>-screen*2;
+  }
+  function rowOf(node){
+    const own=places?box(node):null;
+    return own && !own.omitted && !own.lost?own.y:null;
+  }
+  // Whether an element is at least half a screen further down than it was.
+  function pushed(node,was){
+    const now=rowOf(node);
+    return now!==null && was!==null && now-was>=media.height()/2;
   }
   // The room inside an element: without its borders, and its padding when asked for content.
   function room(node,content){
@@ -2554,7 +2576,7 @@
   globalThis.queueMicrotask=scheduling.queueMicrotask;
   const viewportObservers=globalThis.__metisViewportObservers(DOMException,DOMRectReadOnly,{
     Map:PrivateMap,WeakMap:PrivateWeakMap,element:node=>elementNames.has(node),
-    string:domString,measure:box,content:node=>room(node,true),steady:()=>moves<=16,version:()=>treeVersion+styleVersion,
+    string:domString,view,near,pushed,row:rowOf,reading:()=>reading,content:node=>room(node,true),steady:()=>moves<=16,version:()=>treeVersion+styleVersion,
     available:xhr.available,queue:scheduling.queueMicrotask,time:scheduling.performance.now,report:events.reportError,
   });
   delete globalThis.__metisViewportObservers;
@@ -2912,7 +2934,7 @@
     interactive,
     viewport(columns,rows){
       const changed=media.update(columns,rows);
-      if(changed){moves=0;viewportObservers.changed();}
+      if(changed){moves=0;viewportObservers.changed();viewportObservers.moved();}
       return changed;
     },
     // Where the layout put every element. A page that answers each layout with another change of
@@ -2920,15 +2942,19 @@
     placed(list){
       places=list;placedAt=treeVersion+styleVersion;
       if(now-movesSince>=5000){moves=0;movesSince=now;}
-      moves++;viewportObservers.changed();
+      moves++;viewportObservers.changed();viewportObservers.moved();
     },
     scrolled(row){
-      if(!places || row===scrolledTo)return false;
-      scrolledTo=row;moves=0;
+      if(!places)return false;
+      const first=!reading;reading=true;
+      if(row===scrolledTo && !first)return false;
+      const same=row===scrolledTo;
+      scrolledTo=row;moves=0;viewportObservers.moved();
+      if(same)return true;
       if(events.followsScroll())events.dispatchTrusted(document,new Event('scroll',{bubbles:true}));
       return true;
     },
-    followsScroll:()=>!!places && events.followsScroll(),
+    followsScroll:()=>!!places && (events.followsScroll() || viewportObservers.follows()),
     focused(){return focusedElement && focusable(focusedElement)?ids.get(focusedElement):null;},
     importStub:imports.stub,settleImport:imports.settle,failImport:imports.fail,
     takeScriptHttp(){

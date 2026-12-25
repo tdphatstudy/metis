@@ -2,6 +2,7 @@
 import os
 import tempfile
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 os.environ['METIS_LAYOUT'] = 'new'
@@ -20,9 +21,20 @@ addEventListener('scroll',()=>{
 </script>"""
 
 
+# The other usual way: an empty element after the last entry, watched by an observer.
+WATCHED = """<title>Watched</title><style>body{margin:0}</style><div id=feed></div><div id=end></div><script>
+let count=0;const add=n=>{for(let i=0;i<n;i++)feed.insertAdjacentHTML('beforeend','<p>Item '+(++count)+'.</p>');document.title='Watched '+count;};
+add(100);
+let first=true;
+new IntersectionObserver(list=>{
+  for(const e of list)if(e.isIntersecting){if(first)first=false;else if(count<200)add(50);}
+}).observe(end);
+</script>"""
+
+
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
-        body = FEED.encode()
+        body = (WATCHED if 'watched' in self.path else FEED).encode()
         self.send_response(200)
         self.send_header('Content-Type', 'text/html')
         self.send_header('Content-Length', str(len(body)))
@@ -47,6 +59,18 @@ with tempfile.TemporaryDirectory() as folder, ThreadingHTTPServer(('127.0.0.1', 
             return f'Entry {entry}.' in session.screen_text()
         for entry in (40, 60, 80):
             session.wait_until(lambda: further(entry), label=f'entry {entry}')
+        session.send(b'\x0c' + f'http://127.0.0.1:{server.server_port}/watched\r'.encode())
+        session.wait_for('Item 1.')
+        # Far from the end nothing more is loaded.
+        until = time.monotonic() + 1.5
+        session.wait_until(lambda: time.monotonic() > until, label='time to load more')
+        assert 'Watched 100' in session.screen_text(), session.screen_text()
+
+        def reaches(item):
+            session.send(b'G')
+            return f'Item {item}.' in session.screen_text()
+        for item in (150, 200):
+            session.wait_until(lambda: reaches(item), label=f'item {item}')
         session.send(b'q')
         assert session.wait_exit() == 0
     finally:

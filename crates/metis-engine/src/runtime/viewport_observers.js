@@ -1,13 +1,17 @@
-// Terminal documents have no off-screen pixel map. Deliver each intersection
-// once, spreading long lists across turns to leave room for resource requests.
+// Until the reader's place on the page is known, every target counts as seen, once. After
+// that a target is seen while it is on the screen or within two screens of it. Long lists
+// are spread across turns to leave room for resource requests.
 // Resize observations use the last layout, or without one the sizes the styles state.
 ((DOMException, Rect, dom) => {
   'use strict';
   const apply=Reflect.apply,freeze=Object.freeze,define=Object.defineProperty;
   const sizes=new dom.WeakMap(),intersections=new dom.WeakMap();
   const watching=new dom.Map(),waiting=new dom.Map();
-  let targets=0,queued=false,dirty=false,version=-1;
-  const MAX_TARGETS=256;
+  const following=new dom.Map();
+  let targets=0,queued=false,dirty=false,version=-1,moved=false,early=false;
+  const MAX_TARGETS=256,MAX_CHECKS=2048;
+  // Turns a target without a place waits for the layout that gives it one.
+  const PATIENCE=3;
   const records=new dom.WeakMap();
   // The fields are read through the prototype, where pages look for them to tell a complete
   // observer from one they must replace.
@@ -118,11 +122,16 @@
       const data=state(intersections,this);
       check(target);
       if(data.observed.has(target) || data.observed.size>=MAX_TARGETS)return;
-      data.observed.set(target,true);
-      data.pending.set(target,true);
+      // What was last reported, and whether it has been out of view since,
+      // and where it was then.
+      data.observed.set(target,{seen:null,away:false,row:null});
+      data.pending.set(target,{turns:0});
+      following.set(this,data);
       waiting.set(this,data);
-      if(!queued){
-        queued=true;
+      // The first targets of a turn need not wait for its frame. Those observed by the callback
+      // do: a list that grows whenever its end is seen would never leave this turn.
+      if(!queued && !early){
+        queued=early=true;
         dom.queue(()=>{queued=false;intersect();});
       }
     }
@@ -131,13 +140,55 @@
       check(target);
       data.observed.delete(target);data.pending.delete(target);
       if(!data.pending.size)waiting.delete(this);
+      if(!data.observed.size)following.delete(this);
     }
     disconnect(){
       const data=state(intersections,this);
       data.observed.clear();data.pending.clear();
-      waiting.delete(this);
+      waiting.delete(this);following.delete(this);
     }
     takeRecords(){state(intersections,this);return [];}
+  }
+  function intersection(target,seen){
+    // What is reported as seen covers at least a cell: a page that waits for a visible
+    // area before it fetches a picture would never do so for an unmeasured box.
+    const {x,y,width,height,omitted}=dom.view(target);
+    const rect=omitted?new Rect(0,0,0,0):new Rect(x,y,Math.max(width,10),Math.max(height,16));
+    return record(IntersectionObserverEntry,{
+      target,isIntersecting:seen,intersectionRatio:seen?1:0,time:dom.time(),
+      boundingClientRect:rect,intersectionRect:seen?rect:new Rect(0,0,0,0),rootBounds:null,
+    });
+  }
+  // The page was laid out again or the reader moved: tell what came near and what went away.
+  function follow(){
+    if(!moved)return;
+    moved=false;
+    const batch=[];
+    let checks=MAX_CHECKS;
+    for(const [observer,data] of following){
+      const entries=[];
+      for(const [target,known] of data.observed){
+        if(known.seen===null)continue;
+        if(--checks<0)break;
+        const near=dom.near(target);
+        if(near===null)continue;
+        // The end of a list that grew is near again without ever having been two screens away.
+        if(!near || dom.pushed(target,known.row))known.away=true;
+        // Before the reader's place is known nothing is taken back.
+        if(!dom.reading())continue;
+        if(near?!known.seen || known.away:known.seen){
+          known.seen=near;
+          if(near){known.away=false;known.row=dom.row(target);}
+          entries.push(intersection(target,near));
+        }
+      }
+      if(entries.length)batch.push({observer,data,entries});
+      if(checks<0)break;
+    }
+    for(const {observer,data,entries} of batch){
+      const active=entries.filter(entry=>data.observed.has(entry.target));
+      if(active.length)call(observer,data.callback,active,'Intersection observer callback');
+    }
   }
   function intersect(){
     let remaining=dom.available();
@@ -145,16 +196,15 @@
     const batch=[];
     for(const [observer,data] of waiting){
       const entries=[];
-      for(const [target] of data.pending){
+      for(const [target,wait] of data.pending){
+        const near=dom.reading()?dom.near(target):true;
+        // The next layout says where it is. A list that watches its own new end would load
+        // all of itself if that end counted as seen.
+        if(near===null && ++wait.turns<=PATIENCE)continue;
         data.pending.delete(target);
-        // What is reported as seen covers at least a cell: a page that waits for a visible
-        // area before it fetches a picture would never do so for an unmeasured box.
-        const {width,height,omitted}=dom.measure(target);
-        const rect=omitted?new Rect(0,0,0,0):new Rect(0,0,Math.max(width,10),Math.max(height,16));
-        entries.push(record(IntersectionObserverEntry,{
-          target,isIntersecting:true,intersectionRatio:1,time:dom.time(),
-          boundingClientRect:rect,intersectionRect:rect,rootBounds:null,
-        }));
+        const known=data.observed.get(target),seen=near!==false;
+        known.seen=seen;known.away=!seen;known.row=dom.row(target);
+        entries.push(intersection(target,seen));
         if(--remaining===0)break;
       }
       if(!data.pending.size)waiting.delete(observer);
@@ -173,7 +223,9 @@
   return {
     classes,
     changed:()=>{dirty=true;},
-    pending:()=>waiting.size>0 || resizePending(),
-    frame(){resize();intersect();},
+    moved:()=>{if(following.size)moved=true;},
+    follows:()=>following.size>0,
+    pending:()=>waiting.size>0 || resizePending() || moved && dom.reading() && dom.steady(),
+    frame(){early=false;resize();if(dom.steady())follow();intersect();},
   };
 })
