@@ -198,6 +198,7 @@ impl Painter<'_> {
             .background
             .as_ref()
             .filter(|_| width > 0 && height > 0)
+            .filter(|color| !self.has_ground(color, (x, y), (width, height)))
         {
             if self.page.backgrounds.len() >= 10_000 {
                 bail!("Background complexity limit exceeded");
@@ -252,6 +253,23 @@ impl Painter<'_> {
             self.divide(index, x, y, width)?;
         }
         Ok(())
+    }
+
+    /// Whether the box lies on one of its own colour. Boxes take their colour from what holds
+    /// them, and one that can be seen through would grow darker with each.
+    fn has_ground(&self, color: &str, (x, y): (usize, usize), size: (usize, usize)) -> bool {
+        const NEAREST: usize = 64;
+        let (right, bottom) = (x + size.0, y + size.1);
+        let below = self.page.backgrounds.iter().rev().take(NEAREST).find(|b| {
+            b.column < right && x < b.column + b.width && b.line < bottom && y < b.line + b.height
+        });
+        below.is_some_and(|b| {
+            b.color == color
+                && b.column <= x
+                && b.line <= y
+                && b.column + b.width >= right
+                && b.line + b.height >= bottom
+        })
     }
 
     /// Keeps the links and pictures of a box that is not drawn where the box would be: they can

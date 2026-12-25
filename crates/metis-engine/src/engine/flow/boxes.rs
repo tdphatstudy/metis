@@ -1241,7 +1241,34 @@ impl<'a> Builder<'a> {
             flow.children.push(inside);
             return Ok(());
         }
-        let node = self.add(node)?;
+        // One that is laid over the page is as wide as its words, not as what holds it.
+        let painted = node.decor.background.is_some() || node.decor.sides.is_some();
+        let badge = css.positioned_outside_flow
+            && !css.fixed
+            && !window
+            && !flow.items
+            && css.width.is_none()
+            && !(css.has_left && css.has_right)
+            && painted
+            && !node.decor.action
+            && inner.chars > 0;
+        let mut node = self.add(node)?;
+        if badge {
+            let style = taffy::Style {
+                display: taffy::Display::Flex,
+                justify_content: if css.has_right {
+                    taffy::JustifyContent::FLEX_END
+                } else {
+                    taffy::JustifyContent::FLEX_START
+                },
+                ..Default::default()
+            };
+            let mut row = Box_::new(style, Kind::Flex);
+            row.children.push(node);
+            row.decor.chars = inner.chars;
+            row.decor.longest = inner.longest;
+            node = self.add(row)?;
+        }
         if window {
             // The last one lies on top; an earlier one stays where the page has it.
             if let Some(earlier) = self.window.replace(node) {

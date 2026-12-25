@@ -459,9 +459,11 @@ impl Sheet {
         // no space in flow, so there is nothing to reserve rows for.
         // A flex wrapper holding only a short label inside a link or button (the
         // `<a><span class=content>Label</span></a>` pattern) would otherwise push the
-        // numbered marker onto a line of its own; lay it out inline instead.
+        // numbered marker onto a line of its own; lay it out inline instead. One laid over a
+        // picture (how long a video is) is a box of its own.
         if (style.flex || style.grid)
             && !style.hidden
+            && !style.positioned_outside_flow
             && std::iter::once(element)
                 .chain(element.ancestors().filter_map(ElementRef::wrap))
                 .any(|a| matches!(a.value().name(), "a" | "button"))

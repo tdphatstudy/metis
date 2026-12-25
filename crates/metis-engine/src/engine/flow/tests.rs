@@ -1684,3 +1684,38 @@ fn a_mark_in_the_corner_of_a_picture_is_not_a_picture_of_its_own() {
     );
     assert!(page("<span class=i>LIVE</span>").text().contains("LIVE"));
 }
+
+#[test]
+fn a_badge_over_a_picture_is_as_wide_as_its_words() {
+    let widths = |inside: &str| {
+        let page = lay_as(
+            &format!(
+                "<style>body{{margin:0}}.w{{width:400px;position:relative}}\
+                 .h{{position:absolute;bottom:0;right:0}}.f{{display:flex}}\
+                 .b{{background:#a00}}</style><div class=w>{inside}</div>"
+            ),
+            60,
+            None,
+            true,
+        );
+        let boxes = page.backgrounds.iter();
+        boxes.map(|b| (b.column, b.width)).collect::<Vec<_>>()
+    };
+    let nested = "<div><div class='f b'><div>57:35</div></div></div>";
+    let row = format!("<div class='h f'>{nested}</div>");
+    assert_eq!(widths(&row), [(0, 5)]);
+    let more = format!("<div class='h f'><x-e></x-e>{nested}<div hidden>1</div></div>");
+    assert_eq!(widths(&more), [(0, 5)]);
+    let linked = format!("<a href=/x style='display:block'><img src=/a.png><div>{more}</div></a>");
+    assert_eq!(widths(&linked), [(0, 5)]);
+    assert_eq!(widths("<p>words</p><div class='h b'>LIVE</div>"), [(36, 4)]);
+    // One stretched between two edges, or of a stated width, keeps it.
+    assert_eq!(
+        widths("<div class='h b' style='left:0'>LIVE</div>"),
+        [(0, 40)]
+    );
+    assert_eq!(
+        widths("<div class='h b' style='width:100px'>LIVE</div>"),
+        [(0, 10)]
+    );
+}
