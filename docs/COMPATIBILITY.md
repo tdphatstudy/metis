@@ -21,6 +21,8 @@ An administrator policy restricts hosts, scripts, downloads, suggestions and the
 
 The chrome takes four rows: tabs, the address row and two rows of hints and status. `m` scrolls to the first visible `main` element or `role=main`; a page without one says so. An image or unnamed link in a column of eight cells or fewer, whose description would be chopped into pieces, paints as `▪`. `S` writes the rendered text and absolute link targets to a new Markdown file in the profile's downloads folder and never overwrites one. `--dump URL` prints the same text and links without the TUI.
 
+A document over the byte limit (2 MB in Standard mode, 4 MB in Expanded) is cut there and shown without its scripts, with a page warning. In Standard mode the site first gets the Expanded budget, unless the limits were chosen by hand.
+
 If a stylesheet was refused by a byte limit and the page has a visible `main` landmark, a newly opened page starts there. Addresses with a fragment and history restores keep their own position.
 
 Enter runs the selected element's ordinary action. For a plain HTTP(S) link, `L` follows the target in this tab and `O` opens a new tab. Both also accept a number first, skip click handlers and reject form controls, download links, empty targets and embedded credentials. Direct navigation uses the ordinary broker policies. It never runs automatically when a site is slow.

@@ -1,7 +1,7 @@
 //! The broker decides policy before dispatch. Only HTTP and bounded reads
 //! run concurrently. Parsing and all renderer state remain on the serial path.
 use super::{
-    exchange, http_url, read_active, read_image, read_video, Broker, Exchange, Submission,
+    exchange, http_url, read_document, read_image, read_video, Body, Broker, Exchange, Submission,
 };
 use anyhow::{bail, Context, Result};
 use std::{
@@ -35,6 +35,8 @@ pub enum Document {
 #[derive(Clone)]
 pub struct Text {
     pub(super) html: String,
+    /// Only the start of the document: the rest was over the byte limit.
+    pub(super) cut: bool,
     pub(super) is_html: bool,
     pub(super) headers: Vec<String>,
     pub(super) final_url: Url,
@@ -287,17 +289,24 @@ impl Transfer {
         let mime = content_type.split(';').next().unwrap_or("").trim();
         let is_html = matches!(mime, "text/html" | "application/xhtml+xml");
         let limits = crate::admin::limits_for(&final_url, &self.limits);
-        let html = read_active(response, limits.page_bytes, &mut 0, None, cancelled).with_context(
-            || {
-                format!(
-                    "Document read failed ({} byte limit, {} mode)",
-                    limits.page_bytes, limits.mode
-                )
+        let (html, cut) = read_document(
+            &content_type,
+            Body {
+                reader: response,
+                cancelled,
             },
-        )?;
+            limits.page_bytes,
+            // As for scripts and stylesheets: a site that does not fit gets the larger budget.
+            || {
+                crate::admin::raise(&final_url, &self.limits);
+                crate::admin::limits_for(&final_url, &self.limits).page_bytes
+            },
+        )
+        .context("Document read failed")?;
         let response_end_ms = elapsed_ms();
         Ok(Document::Text(Box::new(Text {
             html,
+            cut,
             is_html,
             headers,
             final_url,

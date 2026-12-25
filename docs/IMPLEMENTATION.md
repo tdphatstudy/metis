@@ -261,6 +261,9 @@ after a user action. Measured twice each, before and after: YouTube search shows
 after 12.8 and 14.7 s, now 8.6 and 6.6 s; a watch page after 19.1 and 13.7 s, now 9.7 and 11.3 s.
 uctalent.io, ChatGPT, Facebook, X and Radix are unchanged.
 
+Documents over the byte limit are cut instead of refused (`tests/capacity.py`, both modes).
+cnn.com sends 7.2 MB and used to show only an error; its first 4 MB now give 608 lines.
+
 The limits behind pages that still do not work are unchanged and need a decision: 32 files,
 64 script requests, scripts of another site without permission to be embedded.
 

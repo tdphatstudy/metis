@@ -83,7 +83,8 @@ class Handler(BaseHTTPRequestHandler):
         }
         if self.path in ('/large-document', '/oversize-document'):
             size = 2_700_000 if self.path == '/large-document' else 4_000_001
-            body = (b'<script id="payload" type="application/json">"' + b'x' * size + b'"</script>'
+            body = (b'<h1>Start of the ' + (b'large' if size < 4_000_000 else b'oversize') + b' document</h1>'
+                    b'<script id="payload" type="application/json">"' + b'x' * size + b'"</script>'
                     b'<p id="result">Large document static fallback</p><button id="go">Check payload</button>'
                     b'<script>const check=()=>{if(document.getElementById("payload").text.length>2700000)'
                     b'document.getElementById("result").textContent="Large document data retained";};'
@@ -310,11 +311,14 @@ def main():
                         assert 14 <= elapsed < 31, f'large script escaped its CPU or wall ceiling ({elapsed:.2f}s)'
                         diagnostic('JavaScript failed')
                     if mode == 'standard':
-                        navigate('/large-document', 'Document read failed (2000000 byte limit, standard mode)')
+                        navigate('/large-document', 'Start of the large document')
+                        assert 'Check payload' not in session.screen_text(), 'the page was not cut'
+                        diagnostic('Document exceeds byte limit (2000000 bytes; mode: standard)')
                     else:
                         navigate('/large-document', 'Large document data retained')
                         session.send(b'\r'); session.wait_for('Retained verified')
-                        navigate('/oversize-document', 'Document read failed (4000000 byte limit, expanded mode)')
+                        navigate('/oversize-document', 'Start of the oversize document')
+                        diagnostic('Document exceeds byte limit (4000000 bytes; mode: expanded)')
                     navigate('/recovery', 'Safe recovery executed')
                     session.send(b'q')
                     assert session.wait_exit() == 0
@@ -329,7 +333,7 @@ def main():
                     session.close()
         saved_profile_mode(base)
         print(json.dumps(report, indent=2))
-        print('PASS: standard rejection, expanded 2.7 MB HTML and 10.8 MB escaped script execution, aggregate/unknown-length/decoded/truncated/SRI/timeout limits, saved presets/session isolation and recovery')
+        print('PASS: oversized documents cut in both modes, expanded 2.7 MB HTML and 10.8 MB escaped script execution, aggregate/unknown-length/decoded/truncated/SRI/timeout limits, saved presets/session isolation and recovery')
     finally:
         server.shutdown()
         server.server_close()

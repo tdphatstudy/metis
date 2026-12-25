@@ -59,6 +59,7 @@ impl Broker {
             .then(|| text.clone());
         let document::Text {
             html,
+            cut,
             is_html,
             headers,
             final_url,
@@ -93,7 +94,8 @@ impl Broker {
                     .replace('>', "&gt;")
             )
         };
-        let javascript = javascript && !crate::admin::policy().no_javascript;
+        // Scripts of half a page would look for the other half, and may clear what is there.
+        let javascript = javascript && !cut && !crate::admin::policy().no_javascript;
         let limits = crate::admin::limits_for(&final_url, &self.limits);
         let mut request = RenderRequest {
             version: 1,
@@ -181,6 +183,12 @@ impl Broker {
         let start = std::time::Instant::now();
         let mut total = 0;
         let mut warnings: Vec<String> = wall.into_iter().collect();
+        if cut {
+            warnings.push(format!(
+                "Only the start of this page is shown, without its scripts: Document exceeds byte limit ({} bytes; mode: {})",
+                limits.page_bytes, limits.mode
+            ));
+        }
         if status.is_client_error() || status.is_server_error() {
             warnings.push(format!("HTTP {}", status.as_u16()));
         }

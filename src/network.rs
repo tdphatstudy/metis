@@ -32,7 +32,7 @@ use std::io::Read;
 use std::{path::Path, sync::Arc};
 use transfer::{
     cors_grants, cors_grants_origin, guarded, needs_preflight, preflight_grants, read_active,
-    read_image, read_video, resource_encoding, transport_failure, Body, STALL,
+    read_document, read_image, read_video, resource_encoding, transport_failure, Body, STALL,
 };
 pub(crate) fn http_client() -> reqwest::blocking::ClientBuilder {
     let mut headers = reqwest::header::HeaderMap::new();

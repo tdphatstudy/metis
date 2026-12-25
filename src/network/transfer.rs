@@ -144,6 +144,44 @@ pub(super) fn read_active(
     }
     Ok(decoded.into_owned())
 }
+/// A document's text, and whether it was cut. One that is larger than `limit` is read on up to
+/// what `more` allows, and what fits is kept: the start of a page is worth more than an error.
+pub(super) fn read_document(
+    content_type: &str,
+    mut body: impl Read,
+    limit: usize,
+    more: impl FnOnce() -> usize,
+) -> Result<(String, bool)> {
+    let mut bytes = Vec::new();
+    let mut limit = limit;
+    body.by_ref()
+        .take(limit as u64 + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() > limit {
+        limit = limit.max(more());
+        body.take((limit + 1).saturating_sub(bytes.len()) as u64)
+            .read_to_end(&mut bytes)?;
+    }
+    let mut cut = bytes.len() > limit;
+    bytes.truncate(limit);
+    let (decoded, _, _) = resource_encoding(content_type).decode(&bytes);
+    let mut text = match decoded {
+        std::borrow::Cow::Owned(text) => text,
+        // Valid UTF-8 as it is: take it over instead of holding it twice.
+        std::borrow::Cow::Borrowed(_) => {
+            String::from_utf8(bytes).context("Resource decoding failed")?
+        }
+    };
+    if text.len() > limit {
+        cut = true;
+        text.truncate(text.floor_char_boundary(limit));
+    }
+    // The cut can go through a character.
+    if cut && text.ends_with('\u{fffd}') {
+        text.pop();
+    }
+    Ok((text, cut))
+}
 pub(super) fn resource_encoding(content_type: &str) -> &'static encoding_rs::Encoding {
     content_type
         .split(';')
@@ -288,7 +326,8 @@ pub(super) fn read_video(
 
 #[cfg(test)]
 mod tests {
-    use super::javascript_mime;
+    use super::{javascript_mime, read_document};
+    use std::io::Read;
 
     #[test]
     fn scripts_run_under_every_name_the_standard_gives_javascript() {
@@ -311,5 +350,38 @@ mod tests {
         ] {
             assert!(!javascript_mime(mime), "{mime}");
         }
+    }
+
+    #[test]
+    fn a_document_over_the_limit_keeps_its_start() {
+        let read = |kind: &str, bytes: &[u8], limit, more| {
+            read_document(kind, bytes, limit, || more).unwrap()
+        };
+        let utf8 = "text/html; charset=utf-8";
+        assert_eq!(read(utf8, b"abcd", 4, 9), ("abcd".into(), false));
+        assert_eq!(read(utf8, b"abcde", 4, 4), ("abcd".into(), true));
+        // The larger budget is asked for once, and read on from where the first one ended.
+        assert_eq!(read(utf8, b"abcdefgh", 4, 8), ("abcdefgh".into(), false));
+        assert_eq!(read(utf8, b"abcdefghi", 4, 8), ("abcdefgh".into(), true));
+        // A budget that shrank meanwhile does not take back what was read.
+        assert_eq!(read(utf8, b"abcde", 4, 1), ("abcd".into(), true));
+        // The cut goes through a character.
+        assert_eq!(read(utf8, "Việt".as_bytes(), 4, 4), ("Vi".into(), true));
+        // Text that grows when it is decoded is held to the same limit.
+        let latin = "text/html; charset=iso-8859-1";
+        assert_eq!(read(latin, &[0xe9; 4], 4, 4), ("éé".into(), true));
+        assert_eq!(read(latin, &[0xe9; 4], 5, 5), ("éé".into(), true));
+    }
+
+    #[test]
+    fn a_document_that_breaks_off_is_still_an_error() {
+        struct Broken;
+        impl Read for Broken {
+            fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+                Err(std::io::ErrorKind::ConnectionReset.into())
+            }
+        }
+        let body = b"start".chain(Broken);
+        assert!(read_document("text/html", body, 100, || 100).is_err());
     }
 }
