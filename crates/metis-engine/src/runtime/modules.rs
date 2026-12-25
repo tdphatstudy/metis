@@ -45,6 +45,69 @@ pub(super) struct Shared {
     /// `import()` calls seen by the resolver and not yet picked up by the session.
     dynamic: RefCell<Vec<(u32, String)>>,
     dynamic_calls: Cell<u32>,
+    data_modules: Cell<usize>,
+    /// Asked before a `data:` address runs; the broker asks its own for everything it loads.
+    pub policy: RefCell<Option<crate::csp::Policy>>,
+    /// What a script's imports inherit from it, by the name the VM knows the script under.
+    pub grants: RefCell<HashMap<String, Grant>>,
+}
+
+/// The standing of a script under the page's policy, which its imports share.
+#[derive(Clone, Default)]
+pub(super) struct Grant {
+    pub nonce: Option<String>,
+    /// It was written in the page, or is a static import of one that was.
+    pub parser_inserted: bool,
+}
+
+const MAX_GRANTS: usize = 4096;
+const MAX_DATA_MODULES: usize = 64;
+const MAX_DATA_ADDRESS: usize = 256 * 1024;
+
+/// The script a `data:` address holds, if it says it is one.
+fn data_script(address: &str) -> Option<String> {
+    use base64::Engine as _;
+    let rest = address.get(5..)?;
+    let (kind, body) = rest.split_once(',')?;
+    let (kind, encoded) = match kind.rsplit_once(';') {
+        Some((kind, last)) if last.trim().eq_ignore_ascii_case("base64") => (kind, true),
+        _ => (kind, false),
+    };
+    let kind = kind.split(';').next()?.trim().to_ascii_lowercase();
+    if !matches!(
+        kind.as_str(),
+        "text/javascript"
+            | "application/javascript"
+            | "application/x-javascript"
+            | "application/ecmascript"
+            | "text/ecmascript"
+    ) {
+        return None;
+    }
+    let mut bytes = Vec::with_capacity(body.len());
+    let mut left = body.as_bytes();
+    while let Some((&first, rest)) = left.split_first() {
+        let hex = |at: usize| rest.get(at).and_then(|b| (*b as char).to_digit(16));
+        if let (b'%', Some(high), Some(low)) = (first, hex(0), hex(1)) {
+            bytes.push((high * 16 + low) as u8);
+            left = &rest[2..];
+        } else {
+            bytes.push(first);
+            left = rest;
+        }
+    }
+    if encoded {
+        bytes.retain(|b| !b.is_ascii_whitespace());
+        bytes = base64::engine::general_purpose::STANDARD_NO_PAD
+            .decode(
+                bytes
+                    .strip_suffix(b"==")
+                    .or(bytes.strip_suffix(b"="))
+                    .unwrap_or(&bytes),
+            )
+            .ok()?;
+    }
+    Some(String::from_utf8_lossy(&bytes).into_owned())
 }
 
 /// Every pending `import()` costs one tiny module in the VM, so a page cannot create them forever.
@@ -143,10 +206,60 @@ impl Shared {
         if base.is_empty() && self.resuming.get() && self.declared.borrow().contains(name) {
             return Some(name.to_owned());
         }
+        self.resolve_as(base, name, self.declaring.get() == 0)
+    }
+    /// `called` tells an `import()` from an `import` declaration.
+    fn resolve_as(&self, base: &str, name: &str, called: bool) -> Option<String> {
+        let mut grant = self.grants.borrow().get(base).cloned().unwrap_or_default();
+        grant.parser_inserted &= !called;
+        let address = if name
+            .get(..5)
+            .is_some_and(|scheme| scheme.eq_ignore_ascii_case("data:"))
+        {
+            self.data_module(name, &grant)?
+        } else {
+            self.resolve_address(base, name)?
+        };
+        let mut grants = self.grants.borrow_mut();
+        if grants.len() < MAX_GRANTS {
+            grants.entry(address.clone()).or_insert(grant);
+        }
+        Some(address)
+    }
+    fn resolve_address(&self, base: &str, name: &str) -> Option<String> {
         let bases = self.script_bases.borrow();
         let importer = bases.get(base).map_or(base, String::as_str);
         let target = self.map.borrow().resolve(importer, name)?;
         Some(target.split('#').next()?.to_owned())
+    }
+}
+
+impl Shared {
+    /// A module written into its own address needs no request, only the policy's leave.
+    fn data_module(&self, name: &str, grant: &Grant) -> Option<String> {
+        let address = name.split('#').next()?;
+        let url = url::Url::parse(address).ok()?;
+        let nonce = grant.nonce.as_deref();
+        let admitted = self.policy.borrow().as_ref().is_some_and(|policy| {
+            if grant.parser_inserted {
+                policy.resource(&url, true, nonce)
+            } else {
+                policy.added_script(&url, nonce, None)
+            }
+        });
+        if !admitted {
+            return None;
+        }
+        if self.sources.borrow().contains_key(address) {
+            return Some(address.to_owned());
+        }
+        if address.len() > MAX_DATA_ADDRESS || self.data_modules.get() >= MAX_DATA_MODULES {
+            return None;
+        }
+        let source = data_script(address)?;
+        self.data_modules.set(self.data_modules.get() + 1);
+        self.sources.borrow_mut().insert(address.to_owned(), source);
+        Some(address.to_owned())
     }
 }
 
@@ -186,8 +299,8 @@ pub(super) struct Graph {
     next_id: u32,
     pub waiting: Vec<Waiting>,
     pub imports: Vec<PendingImport>,
-    /// What the element that asked for an address says about it: its nonce and integrity.
-    claims: HashMap<String, (Option<String>, Option<String>)>,
+    /// The integrity value of the element that asked for an address.
+    claims: HashMap<String, String>,
     /// A module was turned away for being one too many.
     pub capped: bool,
     /// The page's warnings say so.
@@ -214,8 +327,12 @@ impl Graph {
 
     /// Ask for an address the loader missed. Returns false when the per-document cap is spent.
     pub fn want(&mut self, address: String) -> bool {
-        if self.known.contains(&address) {
+        if self.known.contains(&address) || self.shared.sources.borrow().contains_key(&address) {
             return true;
+        }
+        if address.starts_with("data:") {
+            self.shared.failed.borrow_mut().insert(address);
+            return false;
         }
         if self.requested >= MODULE_LOADS_PER_DOCUMENT || self.next_id > MODULE_HTTP_LAST_ID {
             self.shared.failed.borrow_mut().insert(address);
@@ -255,8 +372,16 @@ impl Graph {
             self.shared.failed.borrow_mut().insert(address.clone());
             self.known.insert(address.clone());
         } else if !known {
-            self.claims
-                .insert(address.clone(), (script.nonce, script.integrity));
+            self.shared.grants.borrow_mut().insert(
+                address.clone(),
+                Grant {
+                    nonce: script.nonce,
+                    parser_inserted: false,
+                },
+            );
+            if let Some(integrity) = script.integrity {
+                self.claims.insert(address.clone(), integrity);
+            }
         }
         let source = self.shared.sources.borrow().get(&address).cloned();
         if let Some(source) = source {
@@ -276,7 +401,7 @@ impl Graph {
     /// retry loop, which only ever fetches what the loader actually needed.
     pub fn hint(&mut self, own_address: &str, source: &str) {
         for specifier in import_literals(source) {
-            if let Some(address) = self.shared.resolve(own_address, &specifier) {
+            if let Some(address) = self.shared.resolve_as(own_address, &specifier, false) {
                 if !self.want(address) {
                     break;
                 }
@@ -289,7 +414,14 @@ impl Graph {
         let id = self.next_id;
         self.next_id += 1;
         self.in_flight.insert(id, address.clone());
-        let (nonce, integrity) = self.claims.remove(&address).unwrap_or_default();
+        let integrity = self.claims.remove(&address);
+        let grant = self
+            .shared
+            .grants
+            .borrow()
+            .get(&address)
+            .cloned()
+            .unwrap_or_default();
         Some(ScriptHttpRequest {
             id,
             method: "GET".into(),
@@ -307,10 +439,11 @@ impl Graph {
             omit_credentials: false,
             include_credentials: false,
             script: Some(ScriptLoad {
-                nonce,
+                nonce: grant.nonce,
                 integrity,
                 allow_embedding: false,
                 module: true,
+                parser_inserted: grant.parser_inserted,
             }),
             stylesheet: None,
             media_probe: false,

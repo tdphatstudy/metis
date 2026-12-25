@@ -335,12 +335,14 @@ impl Broker {
                 .as_ref()
                 .is_some_and(|sheet| sheet.integrity.is_none());
         let admitted = match &request.script {
-            Some(script) => policy.resource_integrity(
-                &target,
-                true,
-                script.nonce.as_deref(),
-                script.integrity.as_deref(),
-            ),
+            Some(script) => {
+                let (nonce, integrity) = (script.nonce.as_deref(), script.integrity.as_deref());
+                if script.parser_inserted {
+                    policy.resource_integrity(&target, true, nonce, integrity)
+                } else {
+                    policy.added_script(&target, nonce, integrity)
+                }
+            }
             None if request.media_probe => policy.media(&target),
             None => match &request.stylesheet {
                 Some(sheet) => policy.resource_integrity(

@@ -3,7 +3,13 @@
 use crate::css::{ShadowContext, Sheet, Style, MAX_RULES};
 use ego_tree::NodeId;
 use scraper::{ElementRef, Html, Node};
-use std::{cell::RefCell, collections::HashMap, sync::Arc};
+use std::{
+    cell::RefCell,
+    collections::HashMap,
+    hash::{Hash as _, Hasher as _},
+    rc::Rc,
+    sync::Arc,
+};
 
 // Fixed positioning, track measurement and painting can visit a node many
 // times. This cache lives for one render only. Check all inherited state,
@@ -68,7 +74,10 @@ fn scope(element: ElementRef<'_>) -> Option<usize> {
 
 pub(super) struct Sheets {
     pub(super) document: Sheet,
-    components: HashMap<usize, Sheet>,
+    components: HashMap<usize, Rc<Sheet>>,
+    /// The texts a component's sheet was made of, and the sheet of every such list.
+    pieces: HashMap<usize, Vec<u64>>,
+    built: HashMap<Vec<u64>, Rc<Sheet>>,
     empty: Sheet,
     selectors: Option<Html>,
     hosts: HashMap<usize, NodeId>,
@@ -80,7 +89,7 @@ pub(super) struct Sheets {
 
 impl Sheets {
     pub(super) fn may_have_fixed(&self) -> bool {
-        self.document.may_have_fixed() || self.components.values().any(Sheet::may_have_fixed)
+        self.document.may_have_fixed() || self.built.values().any(|sheet| sheet.may_have_fixed())
     }
 
     pub(super) fn new(viewport: impl Into<crate::Viewport>, document: &Html, scoped: bool) -> Self {
@@ -91,6 +100,8 @@ impl Sheets {
         Self {
             document: Sheet::new(viewport),
             components: HashMap::new(),
+            pieces: HashMap::new(),
+            built: HashMap::new(),
             empty: Sheet::new(viewport),
             selectors,
             hosts,
@@ -110,11 +121,24 @@ impl Sheets {
 
     pub(super) fn add_inline(&mut self, style: ElementRef<'_>, text: &str) {
         if let Some(id) = self.selectors.as_ref().and_then(|_| scope(style)) {
-            if self.remaining > 0 {
-                self.components
-                    .entry(id)
-                    .or_insert_with(|| Sheet::new(self.viewport))
-                    .add_bounded(text, &mut self.remaining);
+            let pieces = self.pieces.entry(id).or_default();
+            let mut hasher = std::hash::DefaultHasher::new();
+            text.hash(&mut hasher);
+            pieces.push(hasher.finish());
+            if let Some(sheet) = self.built.get(pieces) {
+                self.components.insert(id, sheet.clone());
+            } else if self.remaining > 0 {
+                // Instances of a component have the same styles, so few lists are ever built.
+                let mut sheet = self
+                    .components
+                    .get(&id)
+                    .map_or_else(|| Sheet::new(self.viewport), |sheet| (**sheet).clone());
+                // A copy of the styles before this one takes room as they did.
+                self.remaining = self.remaining.saturating_sub(sheet.size());
+                sheet.add_bounded(text, &mut self.remaining);
+                let sheet = Rc::new(sheet);
+                self.built.insert(pieces.clone(), sheet.clone());
+                self.components.insert(id, sheet);
             }
         } else {
             self.document.add(text);
@@ -164,7 +188,10 @@ impl Sheets {
         };
         let lookup = |id| tree.tree.get(id).and_then(ElementRef::wrap);
         let sheet_for = |el| match scope(el) {
-            Some(id) => self.components.get(&id).unwrap_or(&self.empty),
+            Some(id) => self
+                .components
+                .get(&id)
+                .map_or(&self.empty, |sheet| &**sheet),
             None => &self.document,
         };
         let sheet = sheet_for(element);
@@ -175,7 +202,7 @@ impl Sheets {
             .get(&element.id())
             .and_then(|id| self.components.get(id))
         {
-            contexts.push((inner, ShadowContext::Host));
+            contexts.push((&**inner, ShadowContext::Host));
         }
         let projected_parent = element.parent().and_then(ElementRef::wrap);
         if let Some(host) = scope(element)

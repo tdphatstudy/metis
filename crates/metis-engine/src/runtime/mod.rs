@@ -290,6 +290,7 @@ impl Session {
             || Rc::new(modules::Shared::default()),
             |warm| warm.modules.clone(),
         );
+        *modules.policy.borrow_mut() = Some(policy.clone());
         // The first inline import map, under the same CSP rule as any other inline script.
         if let Some(node) = document
             .select(&Selector::parse("script[type=importmap]").expect("static selector"))
@@ -383,6 +384,24 @@ impl Session {
             }
             let slot = scripts.len() + 1;
             script_indices.insert(script.id(), slot);
+            // Entry modules are named by their absolute address, so an `import` of the same
+            // address finds the declared module instead of declaring it twice.
+            let entry = module.then(|| {
+                src.and_then(|src| resource_base.join(src).ok())
+                    .map_or_else(
+                        || format!("{}#metis-inline-module-{inline_modules}", resource_base),
+                        |url| url.to_string(),
+                    )
+            });
+            modules.grants.borrow_mut().insert(
+                entry
+                    .clone()
+                    .unwrap_or_else(|| format!("metis-script-{executable}")),
+                modules::Grant {
+                    nonce: attrs.attr("nonce").map(str::to_owned),
+                    parser_inserted: true,
+                },
+            );
             scripts.push(ClassicScript {
                 source,
                 slot,
@@ -393,15 +412,7 @@ impl Session {
                     || (src.is_some()
                         && attrs.attr("defer").is_some()
                         && attrs.attr("async").is_none()),
-                // Entry modules are named by their absolute address, so an `import` of the same
-                // address finds the declared module instead of declaring it twice.
-                module: module.then(|| {
-                    src.and_then(|src| resource_base.join(src).ok())
-                        .map_or_else(
-                            || format!("{}#metis-inline-module-{inline_modules}", resource_base),
-                            |url| url.to_string(),
-                        )
-                }),
+                module: entry,
             });
         }
         scripts.sort_by_key(|script| script.deferred);
@@ -683,6 +694,7 @@ impl Session {
                             .chars()
                             .take(180)
                             .collect();
+                        let place = error.as_ref().map(Self::failure_place).unwrap_or_default();
                         let canceled = if let Some(error) = error {
                             match emit_script_error.call::<_, bool>((error, detail.as_str())) {
                                 Ok(canceled) => canceled,
@@ -695,7 +707,7 @@ impl Session {
                             false
                         };
                         if !canceled {
-                            warnings.push(format!("Script {index}: {detail}"));
+                            warnings.push(format!("Script {index}: {detail}{place}"));
                         }
                     } else if matches!(failure, rquickjs::Error::Exception) {
                         ctx.catch();
@@ -1240,7 +1252,7 @@ mod tests {
         for (import, resource) in [
             ("import './missing.js';", None),
             ("import 'bare-package';", None),
-            ("import 'data:text/javascript,export default 1';", None),
+            ("import 'data:text/plain,export default 1';", None),
             ("import 'file:///etc/passwd';", None),
             (
                 "import './a.js';",
@@ -1544,6 +1556,39 @@ mod tests {
         assert!(warnings.is_empty(), "{warnings:?}");
     }
 
+    #[test]
+    fn modules_written_into_their_address_run_when_the_policy_allows_them() {
+        let page = r#"<p id="r">waiting</p><script type="module">
+            import {one} from "data:text/javascript,export%20const%20one%3D'1'%3B";
+            const said=[one];
+            const load=async address=>{try{said.push((await import(address)).default);}catch{said.push('refused');}};
+            await load('data:text/javascript;charset=utf-8;base64,ZXhwb3J0IGRlZmF1bHQgJ3R3byc7');
+            await load('data:text/plain,export default 3');
+            await load("data:text/javascript,import './near.js';export default 4");
+            await load('data:text/javascript,not a script(');
+            document.getElementById('r').textContent=said.join(' ');
+            </script>"#;
+        let run = |headers: &[String]| {
+            let mut session = Session::new_policy(
+                page.as_bytes(),
+                &Default::default(),
+                "https://page.invalid/",
+                headers,
+                &Default::default(),
+            )
+            .unwrap();
+            for step in 1..=8 {
+                session.tick(step * 100).unwrap();
+                assert!(session.take_script_http().unwrap().is_none());
+            }
+            let out = session.snapshot().unwrap();
+            crate::engine::render(&out, 80).unwrap().text()
+        };
+        let out = run(&[]);
+        assert!(out.contains("1 two refused refused refused"), "{out}");
+        assert!(run(&["script-src 'unsafe-inline'".into()]).contains("waiting"));
+        assert!(run(&["script-src 'unsafe-inline' data:".into()]).contains("1 two"));
+    }
     #[test]
     fn a_module_script_that_a_script_adds_runs_with_its_imports_and_fires_load_or_error() {
         let html = br#"

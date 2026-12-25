@@ -417,6 +417,9 @@ pub struct ScriptLoad {
     /// per-document cap, so a module graph cannot starve XHR and fetch, or the reverse.
     #[serde(default)]
     pub module: bool,
+    /// Imported by a script that was written in the page, rather than asked for by a running one.
+    #[serde(default)]
+    pub parser_inserted: bool,
 }
 /// Request ids 1..=SCRIPT_HTTP_IDS belong to XHR, fetch, dynamic scripts and media probes.
 pub const SCRIPT_HTTP_IDS: u32 = 64;

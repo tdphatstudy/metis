@@ -225,13 +225,25 @@ fn survey(
             list.push(resource);
         }
     };
+    // Styles that several shadow trees use are written once, in the first of them.
+    let shared_styles: std::collections::HashMap<&str, scraper::ElementRef<'_>> =
+        if parsed.has_scopes {
+            document
+                .select(&Selector::parse("style[data-metis-node-id]").expect("static selector"))
+                .filter_map(|style| Some((style.value().attr("data-metis-node-id")?, style)))
+                .collect()
+        } else {
+            Default::default()
+        };
     for node in document
         .select(&Selector::parse("style,link,script[src]").expect("static selector"))
         .filter(|node| crate::html_tree::active(*node))
     {
         match node.value().name() {
             "style" if sheet.matches_media(node.value().attr("media")) => {
-                let text = node.text().collect::<String>();
+                let same = node.value().attr("data-metis-same");
+                let source = same.and_then(|id| shared_styles.get(id)).unwrap_or(&node);
+                let text = source.text().collect::<String>();
                 if policy.inline(&text, false, false, node.value().attr("nonce")) {
                     sheet.add_inline(node, &text);
                 }

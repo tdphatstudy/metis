@@ -117,8 +117,9 @@ fn embedded_parser_does_not_install_file_or_network_module_loading() {
     let html = br#"<p id="result">pending</p><script>
       const check=(ok,msg)=>{if(!ok)throw new Error(msg)};
       // An absolute path is an HTTPS request to the document origin. The
-      // simulated broker refuses it. No filesystem or data load is permitted.
-      Promise.all(['file:///etc/passwd','data:text/javascript,1','/etc/passwd'].map(name=>import(name).then(()=>{throw new Error('External module was loaded');},()=>true))).then(values=>{
+      // simulated broker refuses it. No filesystem load is permitted,
+      // nor a data address that is not a script.
+      Promise.all(['file:///etc/passwd','data:text/plain,1','/etc/passwd'].map(name=>import(name).then(()=>{throw new Error('External module was loaded');},()=>true))).then(values=>{
         check(values.every(Boolean),'external module imports denied');
         const element=document.createElement('div');element.innerHTML='<p>Still usable</p>';
         check(element.firstChild.textContent==='Still usable','parser survives failed imports');

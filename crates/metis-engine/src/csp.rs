@@ -52,6 +52,21 @@ impl Policy {
         nonce: Option<&str>,
         integrity: Option<&str>,
     ) -> bool {
+        self.fetched(url, script, nonce, integrity, true)
+    }
+    /// The same for a script that a running script asks for. `'strict-dynamic'` hands the trust
+    /// in that script on to it, whatever its address.
+    pub fn added_script(&self, url: &Url, nonce: Option<&str>, integrity: Option<&str>) -> bool {
+        self.fetched(url, true, nonce, integrity, false)
+    }
+    fn fetched(
+        &self,
+        url: &Url,
+        script: bool,
+        nonce: Option<&str>,
+        integrity: Option<&str>,
+        parser_inserted: bool,
+    ) -> bool {
         self.policies.iter().all(|policy| {
             if script && !Self::sandbox(policy, "allow-scripts") {
                 return false;
@@ -93,7 +108,7 @@ impl Policy {
                         .iter()
                         .any(|s| s.starts_with("'nonce-") || s.starts_with("'sha"))
                 {
-                    return false;
+                    return !parser_inserted;
                 }
                 sources.iter().any(|source| self.source(source, url))
             })
@@ -437,6 +452,26 @@ mod tests {
         assert!(policy(&["img-src data:"]).image(&inline));
         assert!(!policy(&["img-src 'none'"]).image(&local));
         assert!(!policy(&["img-src data:", "img-src 'self'"]).image(&inline));
+    }
+    #[test]
+    fn strict_dynamic_trusts_what_trusted_scripts_ask_for() {
+        let other = Url::parse("https://cdn.example.net/part.js").unwrap();
+        let strict = policy(&["script-src 'nonce-abc' 'strict-dynamic' https:"]);
+        assert!(strict.added_script(&other, None, None));
+        assert!(!strict.resource(&other, true, None));
+        assert!(strict.resource(&other, true, Some("abc")));
+        // Every policy has to agree, and without a nonce or hash the word means nothing.
+        assert!(!policy(&[
+            "script-src 'nonce-abc' 'strict-dynamic'",
+            "script-src 'self'"
+        ])
+        .added_script(&other, None, None));
+        assert!(!policy(&["script-src 'strict-dynamic'"]).added_script(&other, None, None));
+        assert!(!policy(&["script-src 'nonce-abc'"]).added_script(&other, Some("abd"), None));
+        assert!(
+            !policy(&["sandbox; script-src 'nonce-abc' 'strict-dynamic'"])
+                .added_script(&other, None, None)
+        );
     }
     #[test]
     fn conjunctive_sources_and_directive_fallbacks() {

@@ -616,6 +616,7 @@
     close(){this.#open=false;channels.delete(this);}
   }
   events.defineHandlers(BroadcastChannel.prototype,['message','messageerror']);tag(BroadcastChannel);expose('BroadcastChannel',BroadcastChannel);
+  if(!('stream' in Blob.prototype))method(Blob.prototype,'stream',function stream(){return new Response(this).body;});
   methods(URL,{
     createObjectURL(value){need(arguments.length,1,'createObjectURL');return env.blobs.publish(value,env.origin);},
     revokeObjectURL(value){need(arguments.length,1,'revokeObjectURL');env.blobs.revoke(string(value));},

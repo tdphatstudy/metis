@@ -121,19 +121,19 @@ Forms answer `checkValidity`, `reportValidity`, `setCustomValidity`, `validity`,
 
 `Range` can copy, take out, delete, insert and wrap content. `document.write` during a script places its markup before that script, because the document is already complete; at any other time it is ignored with a page warning. A script element that a script fills with text and adds runs at once under the page's policy for inline scripts. One added as a module (`type=module` with `src`) loads with its imports, runs, and gets its `load` or `error` event.
 
-`ReadableStream`, `WritableStream` and `TransformStream` follow the standard without byte streams (`type: 'bytes'`). `Response.body` and a Blob's `stream()` are such streams, but a download arrives whole before its first chunk is read. `URL.createObjectURL` gives a Blob an address that only `fetch` in the same document can read.
+`ReadableStream`, `WritableStream` and `TransformStream` follow the standard, and a `bytes` stream is read with a default reader only. `Response.body` and a Blob's `stream()` are such streams, but a download arrives whole before its first chunk is read. `URL.createObjectURL` gives a Blob an address that only `fetch` in the same document can read.
 
 `window.open` takes the place of the current page, within five seconds of a user action, and returns `null`; otherwise it is blocked with a page warning. `BroadcastChannel` reaches only the same document. `navigator.clipboard`, `mediaDevices`, `credentials` and `geolocation` exist and refuse, `permissions.query` answers `denied`, and fullscreen and pointer lock are rejected. `document.execCommand` returns `false`. An image is reported as `complete` only when it has no source, with natural sizes of zero, because the broker loads pictures for the terminal alone. `Worker`, `ServiceWorker`, `WebAssembly`, `EventSource` and `Notification` are absent, so pages can tell.
 
 Selectors in scripts accept `:has()`, `:checked`, `:indeterminate`, `:required`, `:optional`, `:placeholder-shown`, `:enabled`, `:disabled`, `:link`, `:any-link`, `:target`, `:focus`, `:focus-visible`, `:focus-within`, `:modal` and `:popover-open`. `:hover`, `:active`, `:visited`, `:fullscreen` and `:autofill` never match. `:lang()`, `:dir()` and the validity states throw NotSupportedError. A selector may have 16,384 characters and 1,024 parts. Style rules use `:has()`, `:checked`, `:disabled`, `:link`, `:any-link`, `:modal` and `:popover-open`; rules with other states are dropped.
 
-`new CSSStyleSheet()` with `replace`, `replaceSync`, `insertRule`, `media` and `disabled` works through `adoptedStyleSheets` of the document and of shadow roots, at most 256 in each. `@import` in such a sheet is ignored.
+`new CSSStyleSheet()` with `replace`, `replaceSync`, `insertRule`, `media` and `disabled` works through `adoptedStyleSheets` of the document and of shadow roots, at most 256 in each. `@import` in such a sheet is ignored. Shadow trees with the same sheets share one copy of their text in the page snapshot, so a component used hundreds of times does not use up the page budget.
 
 An element with an identifier-like `id`, or a form, image, embed or object with such a `name`, is available as a property of `window`, for the first 2,048 distinct names. Real globals and page variables hide it. The first match is returned where a browser would give a collection, and the name of a removed element reads as undefined.
 
 A script, stylesheet or module hint whose address, nonce or integrity value is longer than 8,192 bytes or contains control characters is skipped with a page warning. A form whose address is longer than that, or that has a field over 65,536 bytes, is shown but cannot be submitted.
 
-A successful JavaScript module response with an empty body is a valid module for both static imports and `import()`. Refused or failed loads still reject.
+A successful JavaScript module response with an empty body is a valid module for both static imports and `import()`. Refused or failed loads still reject. A module can also be a `data:` address of up to 256 KiB, 64 per document, when the page's policy allows such scripts.
 
 A visible video occupies a label and any actual controls or fallback text. If its containing box would add more than four empty rows for the player, layout omits that extra height. Hidden video and ordinary text boxes retain the usual height rules.
 
@@ -187,6 +187,6 @@ HTTP Basic authentication: a document answered with 401 and a Basic challenge as
 
 ## CSP and subresources
 
-The supported platform enforces conjunctive header/meta CSP for script/style element and attribute directives, default-src fallback, source origins/schemes/hosts/paths, nonces, SHA-256/384/512 inline hashes, unsafe-inline/unsafe-hashes, eval restrictions, form-action and base-uri. Unsupported sandbox origin modes fail closed. External SRI uses the strongest supported SHA algorithm. The development runtime supports dynamic scripts, external modules and selected cross-origin loads under the limits described above. CSP reporting remains unsupported.
+The supported platform enforces conjunctive header/meta CSP for script/style element and attribute directives, default-src fallback, source origins/schemes/hosts/paths, nonces, SHA-256/384/512 inline hashes, unsafe-inline/unsafe-hashes, eval restrictions, form-action and base-uri. Unsupported sandbox origin modes fail closed. External SRI uses the strongest supported SHA algorithm. The development runtime supports dynamic scripts, external modules and selected cross-origin loads under the limits described above. CSP reporting remains unsupported. `'strict-dynamic'` admits scripts that running scripts add, but not scripts written in the markup, and an import carries the nonce of the script that asks for it.
 
 This contract is intentionally narrower than the complete HTML/CSS/DOM/CSP standards. A passing GitHub workflow does not imply general modern-web compatibility.

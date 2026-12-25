@@ -215,6 +215,21 @@ impl Session {
             Ok(jobs || self.graph.busy() || pending.call::<_, bool>(())?)
         })
     }
+    /// Where a script failed, for messages as bare as "not a function".
+    pub(super) fn failure_place(error: &rquickjs::Value<'_>) -> String {
+        error
+            .as_exception()
+            .and_then(|error| error.stack())
+            .and_then(|stack| {
+                let frame = stack
+                    .lines()
+                    .map(|line| line.trim().trim_start_matches("at "))
+                    .find(|frame| !frame.is_empty() && !frame.ends_with("(native)"))?;
+                let frame: String = crate::engine::safe_text(frame).chars().take(160).collect();
+                Some(format!(" @ {frame}"))
+            })
+            .unwrap_or_default()
+    }
     pub(super) fn is_heap_pressure(ctx: &rquickjs::Ctx<'_>, error: &rquickjs::Error) -> bool {
         if !matches!(error, rquickjs::Error::Exception) {
             return false;

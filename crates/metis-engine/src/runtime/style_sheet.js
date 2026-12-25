@@ -109,14 +109,15 @@
       if(value.#owner)throw new DOMException('Only constructed stylesheets can be adopted','NotAllowedError');
       return value;
     }
+    static isEmpty(sheet){return sheet.#disabled || !sheet.#rules.length;}
     static text(sheet){
-      if(sheet.#disabled || !sheet.#rules.length)return '';
+      if(isEmpty(sheet))return '';
       const text=sheet.#rules.map(rule=>rule.cssText).join('\n');
       return sheet.#media?`@media ${sheet.#media}{${text}}`:text;
     }
   }
-  const {override,adoptable,text:sheetText}=CSSStyleSheet;
-  delete CSSStyleSheet.override;delete CSSStyleSheet.adoptable;delete CSSStyleSheet.text;
+  const {override,adoptable,isEmpty,text:sheetText}=CSSStyleSheet;
+  delete CSSStyleSheet.override;delete CSSStyleSheet.adoptable;delete CSSStyleSheet.isEmpty;delete CSSStyleSheet.text;
   // The sheets of a document or shadow root. Scripts replace the list or push onto it.
   const adopted=new WeakMap();let adopting=false;
   function adoptedList(root){
@@ -144,15 +145,11 @@
     view.length=0;
     for(let i=0;i<next.length;i++)view[i]=next[i];
   }
-  function adoptedText(root){
-    const list=adopting?adopted.get(root)?.list:null;
-    if(!list?.length)return '';
-    let text='';
-    for(let i=0;i<list.length;i++){
-      if(list[i])text+=sheetText(list[i])+'\n';
-      if(text.length>MAX_LENGTH)break;
-    }
-    return text.trim()?text:'';
+  // Each sheet once, in cascade order: of several mentions the last one counts.
+  function adoptedSheets(root){
+    const list=adopting?adopted.get(root)?.list:null,result=[];
+    if(list)for(let i=0;i<list.length;i++)if(list[i] && list.lastIndexOf(list[i])===i && !isEmpty(list[i]))result.push(list[i]);
+    return result;
   }
   function defineAdopted(prototype,check){
     defineProperty(prototype,'adoptedStyleSheets',{enumerable:true,configurable:true,
@@ -166,5 +163,5 @@
     if(!value)sheets.set(element,value=new CSSStyleSheet(token,element));
     return value;
   }
-  return {CSSStyleSheet,CSSRule,sheet,defineAdopted,adoptedText,override:element=>{const value=sheets.get(element);return value?override(value):null;}};
+  return {CSSStyleSheet,CSSRule,sheet,defineAdopted,adoptedSheets,sheetText,override:element=>{const value=sheets.get(element);return value?override(value):null;}};
 })

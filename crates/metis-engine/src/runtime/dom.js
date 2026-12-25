@@ -2594,18 +2594,25 @@
   }
   // Adopted sheets are drawn from a style element that exists in the snapshot only: at the end of
   // the head, or before the content of a shadow root.
-  const adoptedStyles=new PrivateWeakMap(),adoptedRoots=new PrivateWeakMap();
+  const adoptedStyles=new PrivateWeakMap(),adoptedRoots=new PrivateWeakMap(),adoptedFrom=new PrivateWeakMap();
   function withAdopted(node,children,shadowRoot){
     const root=shadowRoot??(node.tag==='head' && rootOf(node)===document?document:null);
-    if(!root || !styleSheets.adoptedText(root))return children;
-    let style=adoptedStyles.get(root);
-    if(!style){style=makeNode({tag:'style'},document);adoptedStyles.set(root,style);adoptedRoots.set(style,root);}
-    const list=[];
-    if(shadowRoot)defineProperty(list,0,{value:style});
-    for(let i=0;i<children.length;i++)defineProperty(list,list.length,{value:children[i]});
-    if(!shadowRoot)defineProperty(list,list.length,{value:style});
+    const sheets=root?styleSheets.adoptedSheets(root):[];
+    if(!sheets.length)return children;
+    let styles=adoptedStyles.get(root);
+    if(!styles){styles=new PrivateMap();adoptedStyles.set(root,styles);}
+    const list=[],push=value=>defineProperty(list,list.length,{value});
+    if(!shadowRoot)for(let i=0;i<children.length;i++)push(children[i]);
+    for(let i=0;i<sheets.length;i++){
+      let style=styles.get(sheets[i]);
+      if(!style){style=makeNode({tag:'style'},document);styles.set(sheets[i],style);adoptedRoots.set(style,root);adoptedFrom.set(style,sheets[i]);}
+      push(style);
+    }
+    if(shadowRoot)for(let i=0;i<children.length;i++)push(children[i]);
     return list;
   }
+  // Components share their sheets, so a snapshot holds the text of each once.
+  let snapshotSheets=null;
   let snapshotFrames=null,snapshotDepth=0,snapshotRows=0,projection=null;
   function serializeSnapshot(restart,batchSize){
     const push=(list,value)=>defineProperty(list,list.length,{value,writable:true,configurable:true,enumerable:true});
@@ -2627,10 +2634,11 @@
       snapshotDepth=0;
       snapshotRows=0;
       projection=shadow.projection(document);
+      snapshotSheets=new PrivateMap();
       enter(document,false);
     }
     if(!snapshotDepth){
-      snapshotFrames=null;projection=null;
+      snapshotFrames=null;projection=null;snapshotSheets=null;
       return null;
     }
     const rows=[];
@@ -2641,7 +2649,8 @@
       const view=projection?.get(node),replacement=view && ownProperty(view,'tag')?view.tag:null;
       const children=withAdopted(node,view?.children??childrenOf(node),view?.root),content=templates.get(node);
       const adopter=adoptedRoots.get(node);
-      const inserted=adopter?styleSheets.adoptedText(adopter):!replacement && node.tag==='style' && !frame.hidden?styleSheets.override(node):null;
+      const adoptedSheet=adoptedFrom.get(node),shared=adoptedSheet?snapshotSheets.get(adoptedSheet):undefined;
+      const inserted=adoptedSheet?shared===undefined || shared===ids.get(node)?styleSheets.sheetText(adoptedSheet):'':!replacement && node.tag==='style' && !frame.hidden?styleSheets.override(node):null;
       const hiddenChildren=frame.hidden || node.tag==='script' || inserted!==null;
       if(frame.nextChild===0){
         visited++;
@@ -2654,6 +2663,10 @@
           data.text=name?'':node.text;
           if(frame.click && node.tag==='a')data.clickable=true;
           data.attrs=node.attrs;data.attribute_namespaces=attributeNamespaces.get(node);
+          if(adoptedSheet){
+            if(shared===undefined)snapshotSheets.set(adoptedSheet,data.node_id);
+            else data.attrs=assignObject(createObject(null),{'data-metis-same':shared+''});
+          }
           if(node.tag==='base'){
             const href=layoutBase(node);
             if(href!==null)data.attrs=assignObject(createObject(null),node.attrs,{href});

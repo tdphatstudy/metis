@@ -3,7 +3,18 @@ use super::*;
 impl Session {
     pub fn take_script_http(&mut self) -> Result<Option<crate::protocol::ScriptHttpRequest>> {
         match self.take_page_script_http()? {
-            Some(request) => Ok(Some(request)),
+            Some(request) => {
+                if let Some(script) = &request.script {
+                    self.graph.shared.grants.borrow_mut().insert(
+                        format!("metis-dynamic-script-{}", request.id),
+                        modules::Grant {
+                            nonce: script.nonce.clone(),
+                            parser_inserted: false,
+                        },
+                    );
+                }
+                Ok(Some(request))
+            }
             // Module loads wait behind everything the page itself asked for.
             None => {
                 self.collect_module_scripts()?;
@@ -118,6 +129,7 @@ impl Session {
                         graph.want(needs.clone());
                         graph.waiting.push(modules::Waiting { needs, ..entry });
                     } else {
+                        let place = Self::failure_place(&error);
                         let detail = error
                             .as_exception()
                             .and_then(|e| e.message())
@@ -129,7 +141,7 @@ impl Session {
                             .take(180)
                             .collect();
                         if warnings.len() < 100 {
-                            warnings.push(format!("Script {}: {detail}", entry.label));
+                            warnings.push(format!("Script {}: {detail}{place}", entry.label));
                         }
                     }
                 }

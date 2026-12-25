@@ -742,7 +742,7 @@ impl Sheet {
         self.add_nested(text, 0, false, before + *remaining);
         *remaining -= self.size() - before;
     }
-    fn size(&self) -> usize {
+    pub(crate) fn size(&self) -> usize {
         let generated = self.generated.iter().flatten();
         self.rules.len() + generated.map(|sheet| sheet.rules.len()).sum::<usize>()
     }

@@ -24,9 +24,20 @@ fn page(fixture: &str, script: &str, headers: &[String]) -> Session {
     session
 }
 fn text(session: &Session) -> String {
-    crate::engine::render(&session.snapshot().unwrap(), 100)
-        .unwrap()
-        .text()
+    let html = session.snapshot().unwrap();
+    let parsed = crate::engine::ParsedDocument::parse_snapshot(&html, Default::default()).unwrap();
+    crate::engine::render_parsed(
+        &parsed,
+        100,
+        crate::css_import::Sources {
+            raw: &Default::default(),
+            expanded: &Default::default(),
+        },
+        "https://page.invalid/",
+        &[],
+    )
+    .unwrap()
+    .text()
 }
 fn verify(fixture: &str, script: &str) {
     let session = page(fixture, script, &[]);
@@ -259,4 +270,76 @@ fn written_markup_and_added_inline_scripts_run_under_the_policy() {
         .warnings
         .iter()
         .any(|w| w.contains("blocked by CSP")));
+}
+
+#[test]
+fn imports_inherit_the_nonce_of_the_script_that_asks() {
+    let html = r#"<base href="https://page.invalid/"><p>x</p>
+        <script type="module" nonce="abc">import './static.js';</script>
+        <script nonce="abc">import('./called.js').catch(()=>{});
+        const s=document.createElement('script');s.type='module';s.src='added.js';document.head.append(s);</script>"#;
+    let mut session = Session::new_policy(
+        html.as_bytes(),
+        &Default::default(),
+        "https://page.invalid/",
+        &["script-src 'nonce-abc' 'strict-dynamic'".into()],
+        &Default::default(),
+    )
+    .unwrap();
+    let mut asked = Vec::new();
+    for step in 1..=4 {
+        session.tick(step * 100).unwrap();
+        while let Some(request) = session.take_script_http().unwrap() {
+            let script = request.script.unwrap();
+            let name = request.target.rsplit('/').next().unwrap().to_owned();
+            asked.push((name, script.nonce, script.parser_inserted));
+        }
+    }
+    asked.sort();
+    let nonce = || Some("abc".to_owned());
+    assert_eq!(
+        asked,
+        [
+            ("added.js".into(), None, false),
+            ("called.js".into(), nonce(), false),
+            ("static.js".into(), nonce(), true),
+        ]
+    );
+}
+
+#[test]
+fn components_share_the_text_of_their_styles() {
+    let session = page(
+        "<div id=many></div><x-own></x-own>",
+        r#"
+        const common=new CSSStyleSheet(),own=new CSSStyleSheet(),off=new CSSStyleSheet();
+        common.replaceSync('.gone{display:none}'+'.pad{color:red}'.repeat(200));own.replaceSync('.gone{display:block}');off.replaceSync('b{display:none}');off.disabled=true;
+        const add=(parent,sheets,inner)=>{const root=parent.attachShadow({mode:'open'});root.adoptedStyleSheets=sheets;root.innerHTML=inner;return root;};
+        for(let i=0;i<30;i++){const host=document.createElement('x-item');many.append(host);add(host,[common,off],'<i class=gone>hidden'+i+'</i><b>item'+i+'</b>');}
+        add(document.querySelector('x-own'),[common,own],'<i class=gone>shown</i>');
+        const written='<style>.away{display:none}/*'+'x'.repeat(400)+'*/</style><u class=away>unseen</u><u>word</u>';
+        for(let i=0;i<20;i++){const host=document.createElement('x-text');many.append(host);add(host,[],written);}
+        done();"#,
+        &[],
+    );
+    assert!(session.warnings.is_empty(), "{:?}", session.warnings);
+    let html = String::from_utf8(session.snapshot().unwrap()).unwrap();
+    assert_eq!(
+        html.matches(&".pad{color:red}\n".repeat(50)).count().min(1),
+        1
+    );
+    assert_eq!(html.matches("xxxxxxxx").count(), 50);
+    assert!(html.len() < 40_000, "{}", html.len());
+    let shown = text(&session);
+    assert!(
+        !shown.contains("hidden") && !shown.contains("unseen"),
+        "{shown}"
+    );
+    assert!(
+        shown.contains("item29") && shown.contains("shown"),
+        "{shown}"
+    );
+    assert_eq!(shown.matches("word").count(), 20);
+    // The next snapshot starts over and names nothing that is not in it.
+    assert_eq!(session.snapshot().unwrap(), html.into_bytes());
 }

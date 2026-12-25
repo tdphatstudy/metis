@@ -322,6 +322,34 @@ pub(super) fn to_html(
     }
     Ok(())
 }
+/// Shadow trees of one component hold the same `<style>` text; later ones name the first.
+fn share_styles(dom: &mut DomNode) {
+    use std::collections::{hash_map::Entry, HashMap};
+    const SMALL: usize = 256;
+    let mut seen: HashMap<String, usize> = HashMap::new();
+    let mut open = vec![dom];
+    while let Some(node) = open.pop() {
+        if node.tag == "style" && node.shadow_scope.is_some() && node.node_id > 0 {
+            let text: String = node.children.iter().map(|c| c.text.as_str()).collect();
+            if text.len() < SMALL {
+                continue;
+            }
+            match seen.entry(text) {
+                Entry::Vacant(first) => {
+                    first.insert(node.node_id);
+                }
+                Entry::Occupied(first) => {
+                    node.children.clear();
+                    node.attrs
+                        .insert("data-metis-same".into(), first.get().to_string());
+                }
+            }
+            continue;
+        }
+        open.extend(node.children.iter_mut().rev());
+    }
+}
+
 impl Session {
     pub fn snapshot(&self) -> Result<Vec<u8>> {
         Ok((*self.shared_snapshot()?).clone())
@@ -355,7 +383,8 @@ impl Session {
                 result => break result?,
             }
         };
-        let dom = decode_snapshot(rows).context("DOM structure rejected")?;
+        let mut dom = decode_snapshot(rows).context("DOM structure rejected")?;
+        share_styles(&mut dom);
         let mut output = String::new();
         to_html(&dom, &mut output, 0, &mut 0, self.snapshot_limit)
             .context("DOM to HTML conversion failed")?;
