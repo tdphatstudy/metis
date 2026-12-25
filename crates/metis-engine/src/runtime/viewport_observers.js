@@ -9,7 +9,7 @@
   const watching=new dom.Map(),waiting=new dom.Map();
   const following=new dom.Map();
   let targets=0,queued=false,dirty=false,version=-1,moved=false,early=false;
-  const MAX_TARGETS=256,MAX_CHECKS=2048;
+  const MAX_TARGETS=256,MAX_CHECKS=2048,MAX_LOOKUPS=256;
   // Turns a target without a place waits for the layout that gives it one.
   const PATIENCE=3;
   const records=new dom.WeakMap();
@@ -191,28 +191,35 @@
     }
   }
   function intersect(){
-    let remaining=dom.available();
-    if(!remaining || !waiting.size)return;
-    const batch=[];
+    let room=dom.available();
+    if(!room || !waiting.size)return;
+    // Finding a place costs time, so each observer has a share of what a turn may look up.
+    const ready=[],share=Math.max(room,Math.floor(MAX_LOOKUPS/waiting.size));
     for(const [observer,data] of waiting){
-      const entries=[];
+      let place=0,checks=share;
       for(const [target,wait] of data.pending){
+        if(--checks<0)break;
         const near=dom.reading()?dom.near(target):true;
         // The next layout says where it is. A list that watches its own new end would load
         // all of itself if that end counted as seen.
         if(near===null && ++wait.turns<=PATIENCE)continue;
-        data.pending.delete(target);
-        const known=data.observed.get(target),seen=near!==false;
-        known.seen=seen;known.away=!seen;known.row=dom.row(target);
-        entries.push(intersection(target,seen));
-        if(--remaining===0)break;
+        ready.push({observer,data,target,seen:near!==false,row:dom.row(target)??Infinity,place:place++});
       }
-      if(!data.pending.size)waiting.delete(observer);
-      if(entries.length)batch.push({observer,data,entries});
-      if(!remaining)break;
     }
-    for(const {observer,data,entries} of batch)
-      call(observer,data.callback,entries,'Intersection observer callback');
+    // The top of the page goes first, and no observer waits for all that another one watches.
+    ready.sort((a,b)=>a.row-b.row || a.place-b.place);
+    const batch=new dom.Map();
+    for(const {observer,data,target,seen,row} of ready){
+      if(seen && --room<0)continue;
+      data.pending.delete(target);
+      const known=data.observed.get(target);
+      known.seen=seen;known.away=!seen;known.row=row===Infinity?null:row;
+      if(!batch.has(observer))batch.set(observer,{data,entries:[]});
+      batch.get(observer).entries.push(intersection(target,seen));
+      if(!data.pending.size)waiting.delete(observer);
+    }
+    batch.forEach(({data,entries},observer)=>
+      call(observer,data.callback,entries,'Intersection observer callback'));
   }
   fields(ResizeObserverSize,['inlineSize','blockSize']);
   fields(ResizeObserverEntry,['target','contentRect','borderBoxSize','contentBoxSize','devicePixelContentBoxSize']);

@@ -498,3 +498,36 @@ fn a_list_that_watches_its_own_new_end_does_not_load_all_of_itself() {
     // Two screens ahead, and a little for what was seen before the reader's place was known.
     assert!((2..=4).contains(&last) && counts[10] == last, "{counts:?}");
 }
+
+#[test]
+fn the_top_of_the_page_does_not_wait_for_all_that_another_observer_watches() {
+    let mut s = session(
+        r#"
+        document.body.id='body';
+        document.body.insertAdjacentHTML('beforeend','<img id=late><img id=photo><div id=rest>'+'<i></i>'.repeat(200));
+        const far=new IntersectionObserver(()=>{}),log=[];
+        const photos=new IntersectionObserver(list=>{
+            for(const e of list)log.push(e.target.id);
+            result.textContent='log '+log.join(' ');
+        });
+        setTimeout(()=>{
+            for(const i of document.querySelectorAll('i'))far.observe(i);
+            photos.observe(late);photos.observe(photo);
+        },10);
+        "#,
+        80,
+    );
+    place(
+        &mut s,
+        &[
+            ("body", [0, 0, 80, 400]),
+            ("photo", [0, 2, 20, 5]),
+            ("rest", [0, 100, 80, 20]),
+            ("late", [0, 90, 20, 5]),
+        ],
+    );
+    s.tick(20).unwrap();
+    s.tick(40).unwrap();
+    assert!(text(&s).contains("log photo late"), "{}", text(&s));
+    assert!(s.warnings.is_empty(), "{:?}", s.warnings);
+}
