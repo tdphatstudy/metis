@@ -269,10 +269,13 @@ impl Breaker<'_, '_> {
                 (!piece.is_empty()).then_some(piece)
             })
         });
-        for piece in pieces {
-            let width = UnicodeWidthStr::width(piece);
+        for mut piece in pieces {
+            let mut width = UnicodeWidthStr::width(piece);
             if self.used > 0 && self.left + self.used + width > self.right {
                 self.newline();
+                // The space that kept it from a number stays behind with the number.
+                piece = piece.trim_start_matches(' ');
+                width = UnicodeWidthStr::width(piece);
             }
             if self.left + width <= self.right {
                 self.write(piece, style);
@@ -762,5 +765,16 @@ mod tests {
         assert_eq!(text, ["[15]", "△53"]);
         let numbers = [self::text("[8][9][10]")];
         assert_eq!(rows(&numbers, 5), ["[8]", "[9]", "[10]"]);
+        // The space between a number and its word does not make the word too long.
+        let button = [
+            Item::Marker {
+                text: "[18]".into(),
+                style: 0,
+                link: Some(0),
+                space_after: true,
+            },
+            self::text("More"),
+        ];
+        assert_eq!(rows(&button, 4), ["[18]", "More"]);
     }
 }
