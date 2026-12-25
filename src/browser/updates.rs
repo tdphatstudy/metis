@@ -222,24 +222,26 @@ impl<'a> App<'a> {
                             }
                         }
                         let mut after = r.after;
-                        if let Some(mut page) = reply.page {
-                            if r.outgrown {
-                                // Nothing to read, so nothing is lost by opening it again now.
-                                if crate::network::diagnose::blank(&page)
-                                    && t.id == self.tabs.focused_id
-                                    && matches!(self.mode, Mode::Browse)
-                                    && self.intent.pending.is_none()
-                                    && t.dirty_fields.is_empty()
-                                    && !t.posted_at(t.position)
-                                {
-                                    self.intent.pending =
-                                        Some(PendingNavigation::history(t.url.clone(), t.position));
-                                }
-                                page.warnings.push(
-                                    "A larger budget is available the next time this site opens"
-                                        .into(),
-                                );
+                        if r.outgrown {
+                            // The reply that says so may carry no page: a refused script need
+                            // not change anything.
+                            let shown = reply.page.as_ref().unwrap_or(&t.page);
+                            // Nothing to read, so nothing is lost by opening it again now.
+                            if crate::network::diagnose::blank(shown)
+                                && t.id == self.tabs.focused_id
+                                && matches!(self.mode, Mode::Browse)
+                                && self.intent.pending.is_none()
+                                && t.dirty_fields.is_empty()
+                                && !t.posted_at(t.position)
+                            {
+                                self.intent.pending =
+                                    Some(PendingNavigation::history(t.url.clone(), t.position));
                             }
+                            reply.page.as_mut().unwrap_or(&mut t.page).warnings.push(
+                                "A larger budget is available the next time this site opens".into(),
+                            );
+                        }
+                        if let Some(mut page) = reply.page {
                             let mut blocked_submit = false;
                             if let Some(After::Submit(target, submission, Some(from))) = &mut after
                             {
