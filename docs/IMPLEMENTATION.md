@@ -184,6 +184,9 @@ Since then, commits `03a2a62` to `a2a5ec0`, for the box layout unless noted:
 - An opened hint with nothing to show no longer wipes two cells of the page under it (`7a2576a`; "New" read "w" in the results of YouTube).
 - Scripts measure the box layout, and hear of scrolling (`tests/measuring.py`, `runtime/media_tests.rs`). Sixteen live pages kept their words; GitHub and YouTube vary by more between two runs of one build than between the builds.
 
+- Menus pinned to the side of the screen stand beside the page that leaves a margin for them, in the box layout (W3Schools, The Rust Programming Language, the mdBook guide). Without that margin they keep rows of their own.
+- Icon buttons take the name that `aria-labelledby` gives them, and rows whose words covered each other are parted (the commit bar of GitHub).
+
 At `70bd635` all 51 terminal tests of CI pass with either layout, and `tests/memory.py` peaks at 90 MB with either. At `a2a5ec0` the engine tests pass.
 
 The saved pages still differ from their baseline, which is unchanged. New since the four pages known before: github (words 654 to 606) and theverge (15 numbers without words), both already so at `b2c55ad`; nasa with scripts, whose missing words are slides Chrome does not show either; nodejs with scripts, whose saved copy lacks a file the page now asks for, while the live page is whole.

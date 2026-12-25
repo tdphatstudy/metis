@@ -374,6 +374,52 @@ fn covers_itself(tree: &Tree, items: &[usize]) -> bool {
     (1..places.len()).any(|at| (0..at).any(|earlier| cross(&places[at], &places[earlier])))
 }
 
+/// Columns pinned beside a page that left no margin for them get rows of their own.
+pub(super) fn unpin(tree: &mut Tree, root: usize, asides: &[usize]) -> bool {
+    let mut changed = false;
+    for &aside in asides {
+        // The columns its words take in each row, from the page's corner.
+        let mut taken: HashMap<i64, (i64, i64)> = HashMap::new();
+        let mut covered = false;
+        // The first round finds the column itself; the second everything else.
+        for own in [true, false] {
+            let mut open = vec![(root, 0.0, 0.0, false)];
+            while let Some((index, x, y, inside)) = open.pop() {
+                let node = &tree.nodes[index];
+                let inside = inside || index == aside;
+                let (x, y) = (x + node.layout.location.x, y + node.layout.location.y);
+                if let (Kind::Inline(inline), true) = (&node.kind, inside == own) {
+                    for line in &inline.lines {
+                        let row = y as i64 + line.y as i64;
+                        for fragment in &line.fragments {
+                            let text = fragment.text.trim_end();
+                            let wide = unicode_width::UnicodeWidthStr::width(text) as i64;
+                            let from = x as i64 + fragment.column as i64;
+                            if wide == 0 {
+                                continue;
+                            }
+                            if own {
+                                let span = taken.entry(row).or_insert((from, from + wide));
+                                *span = (span.0.min(from), span.1.max(from + wide));
+                            } else {
+                                covered |= taken
+                                    .get(&row)
+                                    .is_some_and(|span| from < span.1 && span.0 < from + wide);
+                            }
+                        }
+                    }
+                }
+                open.extend(node.children.iter().map(|&child| (child, x, y, inside)));
+            }
+        }
+        if covered {
+            tree.nodes[aside].style.size.height = taffy::Dimension::auto();
+            changed = true;
+        }
+    }
+    changed
+}
+
 /// Row, first column and the one after the last of some words.
 type Place = (i64, i64, i64);
 

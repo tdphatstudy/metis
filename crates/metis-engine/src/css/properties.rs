@@ -111,6 +111,7 @@ pub(super) fn apply_declarations(
             "min-width" => style.min_width = box_length(&value),
             "max-width" => style.max_width = box_length(&value),
             "height" => {
+                style.screen_high = value == "100%" || value.contains("vh");
                 style.height = spacing_capped(&value, true, 8);
                 style.picture.height = Some(box_length(&value));
             }

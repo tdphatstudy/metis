@@ -125,6 +125,8 @@ pub struct Style {
     pub picture: PictureSize,
     /// `position: fixed` pinned to the top edge (a `top` offset and no `bottom`).
     pub fixed: bool,
+    /// As tall as the screen.
+    pub screen_high: bool,
     pub has_top: bool,
     pub has_bottom: bool,
     pub has_left: bool,

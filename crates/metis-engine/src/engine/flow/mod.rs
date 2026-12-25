@@ -50,6 +50,9 @@ pub(super) fn render(document: Document<'_>, page: Page, width: usize) -> Result
         }
         builder.tree.compute(root, width);
     }
+    if adapt::unpin(&mut builder.tree, root, &builder.asides) {
+        builder.tree.compute(root, width);
+    }
     if adapt::fold_code(&mut builder.tree) {
         builder.tree.compute(root, width);
     }

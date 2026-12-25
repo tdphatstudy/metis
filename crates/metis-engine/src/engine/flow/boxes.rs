@@ -130,6 +130,10 @@ pub(super) struct Builder<'a> {
     late: bool,
     pub(super) pinned: Vec<usize>,
     window: Option<usize>,
+    /// Columns pinned beside the page, each in the holder that takes no rows from it.
+    pub(super) asides: Vec<usize>,
+    /// Inside of one.
+    aside: bool,
     has_main: bool,
     /// Inside a fixed layer that covers the page, or after an empty one (its backdrop).
     covering: bool,
@@ -301,6 +305,8 @@ impl<'a> Builder<'a> {
             late: false,
             pinned: Vec::new(),
             window: None,
+            asides: Vec::new(),
+            aside: false,
             has_main: false,
             covering: false,
             backdrop: false,
@@ -760,7 +766,14 @@ impl<'a> Builder<'a> {
         }
         // What is pinned to the bottom of the screen is read after the page, wherever the
         // markup has it (a cookie banner is often the first child of the body).
-        if css.fixed && css.has_bottom && !css.has_top && !self.late && self.later.len() < 4 {
+        let aside = self.is_aside(&css);
+        if css.fixed
+            && css.has_bottom
+            && !css.has_top
+            && !aside
+            && !self.late
+            && self.later.len() < 4
+        {
             self.later
                 .push((element.id(), Box::new(parent.clone()), depth));
             return Ok(());
@@ -847,7 +860,9 @@ impl<'a> Builder<'a> {
         let covering = self.covering;
         self.covering |= covers;
         self.nesting += 1;
+        self.aside |= aside;
         self.content(element, &css, &mut inner, depth)?;
+        self.aside &= !aside;
         self.nesting -= 1;
         self.covering = covering;
         self.close_run(&mut inner)?;
@@ -1194,6 +1209,8 @@ impl<'a> Builder<'a> {
                 self.tree.nodes[earlier].decor.popup = false;
                 flow.children.push(earlier);
             }
+        } else if self.is_aside(css) {
+            self.stand_beside(node, css, flow)?;
         } else if crate::css::Sheet::pins_to_top(css)
             && self.top.len() < 4
             && !holds_dialog(element)
@@ -1211,6 +1228,50 @@ impl<'a> Builder<'a> {
         } else {
             flow.children.push(node);
         }
+        Ok(())
+    }
+
+    /// A column pinned to the side of the screen for as long as the page is scrolled: the menu
+    /// of a manual. The page leaves a margin for it.
+    fn is_aside(&self, css: &Style) -> bool {
+        let narrow = match css.width {
+            Some(Length::Cells(cells)) => cells >= 8 && cells * 100 <= self.width * 45,
+            Some(Length::Percent(share)) => (8..=45).contains(&share),
+            _ => false,
+        };
+        let tall = css.screen_high || css.has_top && css.has_bottom;
+        css.fixed && narrow && tall && !css.invisible && !self.aside && self.asides.len() < 4
+    }
+
+    /// Puts such a column next to what follows it, or next to the text it comes after.
+    /// `adapt::unpin` gives it rows of its own if the page left no room.
+    fn stand_beside(&mut self, node: usize, css: &Style, flow: &mut Flow) -> Result<()> {
+        let mut holder = Box_::new(
+            taffy::Style {
+                display: taffy::Display::Flex,
+                size: taffy::Size {
+                    width: taffy::Dimension::percent(1.0),
+                    height: taffy::Dimension::length(0.0),
+                },
+                align_items: taffy::AlignItems::FLEX_START,
+                justify_content: if css.has_right && !css.has_left {
+                    taffy::JustifyContent::FLEX_END
+                } else {
+                    taffy::JustifyContent::FLEX_START
+                },
+                ..Default::default()
+            },
+            Kind::Flex,
+        );
+        holder.children.push(node);
+        let holder = self.add(holder)?;
+        self.asides.push(holder);
+        let chars = |&child: &usize| self.tree.nodes[child].decor.chars;
+        let text = (0..flow.children.len())
+            .max_by_key(|&at| chars(&flow.children[at]))
+            .filter(|&at| chars(&flow.children[at]) > 400);
+        flow.children
+            .insert(text.unwrap_or(flow.children.len()), holder);
         Ok(())
     }
 

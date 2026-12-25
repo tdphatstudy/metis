@@ -1272,3 +1272,53 @@ fn a_row_free_to_shrink_does_not_shrink_under_its_words() {
         }
     }
 }
+
+#[test]
+fn a_menu_pinned_to_the_side_stands_beside_the_page() {
+    let menu = |style: &str| {
+        format!("<div style='position:fixed;width:160px;{style}'>One<br>Two<br>Three<br>Four</div>")
+    };
+    let page = |body: &str| lay(&format!("<style>body{{margin:0}}</style>{body}"), 60).lines;
+    let main = "<div style='margin-left:180px'><p>First line</p><p>Second line</p></div>";
+    for style in [
+        "height:100%",
+        "height:100vh;left:0",
+        "top:0;bottom:0",
+        "top:0;height:calc(100vh - 60px)",
+    ] {
+        let rows = page(&format!("{}{main}", menu(style)));
+        let row = rows.iter().find(|row| row.contains("First")).unwrap();
+        assert!(
+            row.starts_with("One") || row.starts_with("Two"),
+            "{style}: {rows:?}"
+        );
+        assert!(
+            rows.iter().any(|row| row.trim_end() == "Four"),
+            "{style}: {rows:?}"
+        );
+    }
+    // At the right edge, and after the text in the page's source.
+    let long = "word ".repeat(120);
+    let rows = page(&format!(
+        "<header>Top</header><div style='margin-right:200px'>{long}</div>{}",
+        menu("right:0;height:100%")
+    ));
+    assert!(
+        rows[0].starts_with("Top") && !rows[0].contains("One"),
+        "{rows:?}"
+    );
+    assert!(
+        rows[1].starts_with("word") && rows[1].trim_end().ends_with("One"),
+        "{rows:?}"
+    );
+    // Without a margin for it, or as wide as a page of its own, it has rows of its own.
+    for body in [
+        format!("{}<p>First line</p>", menu("height:100%")),
+        format!("{}{main}", menu("height:100%;width:500px")),
+    ] {
+        let rows = page(&body);
+        let first = rows.iter().position(|row| row.contains("First")).unwrap();
+        let last = rows.iter().position(|row| row.contains("Four")).unwrap();
+        assert!(last < first, "{rows:?}");
+    }
+}
