@@ -1241,6 +1241,20 @@ impl<'a> Builder<'a> {
                         .is_some())
     }
 
+    /// Whether a laid out box puts words, pictures or links on the page.
+    fn shows(&self, index: usize) -> bool {
+        let node = &self.tree.nodes[index];
+        let words = match &node.kind {
+            Kind::Inline(inline) => inline.lines.iter().any(|line| {
+                !line.boxes.is_empty()
+                    || !line.links.is_empty()
+                    || line.fragments.iter().any(|f| !f.text.trim().is_empty())
+            }),
+            _ => false,
+        };
+        words || node.children.iter().any(|&child| self.shows(child))
+    }
+
     /// Takes the box out of the page: its place is marked, and it is painted there last. One
     /// too tall to be a menu is put back into the page instead.
     fn overlay(&mut self, mut node: Box_, css: &Style, flow: &mut Flow) -> Result<bool> {
@@ -1256,6 +1270,10 @@ impl<'a> Builder<'a> {
         let root = self.add(root)?;
         let width = self.width.saturating_sub(4).clamp(8, 60);
         self.tree.compute(root, width);
+        // A hint whose words are still hidden has room around them and nothing to show in it.
+        if !self.shows(panel) {
+            return Ok(true);
+        }
         if self.tree.nodes[panel].layout.size.height > MAX_OVERLAY_ROWS {
             self.tree.nodes[panel].style.float = taffy::Float::None;
             flow.children.push(panel);

@@ -329,6 +329,32 @@ fn a_skip_link_parked_outside_the_page_is_not_drawn() {
 }
 
 #[test]
+fn a_hint_whose_words_are_hidden_covers_nothing() {
+    let page = |inner: &str| {
+        lay_as(
+            &format!(
+                "<style>.off{{display:none}}</style><p style='margin:0'>Before</p><div role=tooltip style='position:absolute;\
+                 padding:16px 10px;background:#666'>{inner}</div><p style='margin:0'>New words here</p>"
+            ),
+            40,
+            None,
+            true,
+        )
+    };
+    let hidden = page("<span class=off>From the description</span>");
+    assert!(
+        hidden.text().contains("New words here"),
+        "{}",
+        hidden.text()
+    );
+    assert!(hidden.layers.is_empty());
+    // One that says something is still drawn over the page.
+    let shown = page("<span>From the description</span>");
+    assert_eq!(shown.layers.len(), 1);
+    assert!(shown.text().contains("From the description"));
+}
+
+#[test]
 fn a_closed_menu_out_of_the_flow_keeps_no_room() {
     let page = lay(
         "<style>body{margin:0}.row{display:flex}.d{position:relative}\
