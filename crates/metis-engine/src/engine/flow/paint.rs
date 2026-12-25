@@ -214,7 +214,9 @@ impl Painter<'_> {
         }
         if let Some(sides) = &node.decor.sides {
             let [top, right, bottom, left] = sides.each_ref().map(|side| side.cells());
-            if height > 0 && left + right < width && top + bottom <= height {
+            // A line down the page has no inside; a frame without one is not drawn.
+            let upright = width == 1 && [top, right, bottom, left] == [0, 0, 0, 1];
+            if height > 0 && (left + right < width || upright) && top + bottom <= height {
                 if self.page.borders.len() >= 10_000 {
                     bail!("Border complexity limit exceeded");
                 }

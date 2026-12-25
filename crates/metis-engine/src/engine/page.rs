@@ -101,6 +101,10 @@ pub struct Border {
     pub sides: [crate::css::BorderSide; 4],
 }
 impl Border {
+    /// A line down the page: one column, all of it the one side that is drawn.
+    pub(super) fn upright(&self) -> bool {
+        self.width == 1 && self.sides.each_ref().map(|side| side.cells()) == [0, 0, 0, 1]
+    }
     fn paint_cells(&self) -> Option<usize> {
         let rows = self.sides[0].cells().checked_add(self.sides[2].cells())?;
         let columns = self.sides[1].cells().checked_add(self.sides[3].cells())?;
@@ -265,6 +269,7 @@ impl Page {
                             })
                     })
                     || border.sides[1].cells() + border.sides[3].cells() >= border.width
+                        && !border.upright()
                     || border.sides[0].cells() + border.sides[2].cells() > border.height
                     || border.sides.iter().all(|side| side.cells() == 0)
             })

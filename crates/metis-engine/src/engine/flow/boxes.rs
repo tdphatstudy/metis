@@ -1097,6 +1097,30 @@ impl<'a> Builder<'a> {
                     ..Default::default()
                 };
             }
+            // An empty coloured box a few pixels thick is a line, not a stripe of cells.
+            let line = (inner.children.is_empty() && !css.positioned_outside_flow)
+                .then(|| css.thin.iter().position(|&thin| thin))
+                .flatten()
+                .filter(|_| sides.iter().all(|side| side.cells() == 0));
+            if let (Some(axis), Some(color)) = (line, &node.decor.background) {
+                sides[[3, 0][axis]] = crate::css::BorderSide {
+                    style: crate::css::BorderStyle::Solid,
+                    color: Some(color.clone()),
+                    ..Default::default()
+                };
+                let one = taffy::LengthPercentage::length(1.0);
+                let style = &mut node.style;
+                if axis == 0 {
+                    style.border.left = one;
+                    style.size.width = taffy::Dimension::length(1.0);
+                } else {
+                    style.border.top = one;
+                    style.size.height = taffy::Dimension::length(1.0);
+                    style.min_size.height = taffy::LengthPercentageAuto::length(1.0);
+                }
+                style.box_sizing = taffy::BoxSizing::BorderBox;
+                node.decor.background = None;
+            }
             node.decor.sides = frame(sides, css);
         }
         node.decor.heading = (matches!(tag, "h1" | "h2" | "h3" | "h4" | "h5" | "h6")

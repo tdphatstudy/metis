@@ -138,6 +138,8 @@ pub struct Style {
     pub has_top: bool,
     pub has_bottom: bool,
     pub has_left: bool,
+    /// No wider, or no higher, than a line a page draws: an empty box of a few pixels.
+    pub thin: [bool; 2],
     /// Where a script put a positioned box, in pixels from the corner of what holds it.
     pub spot: Option<(f32, f32)>,
     /// Boxes positioned inside this one are measured from its corner.

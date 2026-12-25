@@ -1770,3 +1770,33 @@ fn a_panel_stands_where_a_script_put_it() {
         assert_eq!(at(&page("absolute", style, 0)), None, "{style}");
     }
 }
+
+#[test]
+fn an_empty_box_a_few_pixels_thick_is_a_line() {
+    let page = lay(
+        "<style>.h{height:1px;background:#ccc}.v{width:2px;background:#ccc;align-self:stretch}</style>\
+         <p>Above<div class=h></div><p>Below\
+         <div style='display:flex'><i class=v></i>One</div>\
+         <div class=h>Words</div><div style='height:8px;background:#ccc'></div>",
+        40,
+    );
+    let lines =
+        |side: fn(&crate::engine::Border) -> bool| page.borders.iter().filter(|b| side(b)).count();
+    assert_eq!(lines(|b| b.sides[0].cells() == 1 && b.width == 40), 1);
+    assert_eq!(lines(|b| b.sides[3].cells() == 1 && b.width == 1), 1);
+    assert_eq!(page.borders.len(), 2, "{:?}", page.borders);
+    // Any other box without an inside is still refused.
+    for sides in [[0, 1, 0, 1], [1, 0, 0, 1], [0, 1, 0, 0], [0, 0, 0, 2]] {
+        let mut wrong = page.clone();
+        let border = wrong.borders.iter_mut().find(|b| b.width == 1).unwrap();
+        let line = border.sides[3].clone();
+        for (side, width) in border.sides.iter_mut().zip(sides) {
+            *side = line.clone();
+            side.width = width;
+        }
+        assert!(wrong.validate().is_err(), "{sides:?}");
+    }
+    let row = |text: &str| page.lines.iter().position(|l| l.contains(text)).unwrap();
+    assert_eq!(row("Below"), row("Above") + 2);
+    assert!(page.text().contains("Words"));
+}

@@ -403,6 +403,11 @@ impl Sheet {
         let icons = values.get("font-family").is_some_and(|v| icon_font(v));
         style.spot = script_spot(&values, element.value().attr("style"));
         let offscreen = style.spot.is_none() && is_offscreen(&values);
+        style.thin = ["width", "height"].map(|name| {
+            (values.get(name))
+                .and_then(|value| lengths::fixed_pixels(value))
+                .is_some_and(|size| size > 0.0 && size <= 3.0)
+        });
         style.holds_positioned = values.get("position").is_some_and(|v| v != "static")
             || values.get("transform").is_some_and(|v| v != "none");
         // Text of no size is a label for assistive technology. The box was measured for the icon
