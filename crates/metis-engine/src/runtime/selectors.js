@@ -345,6 +345,20 @@
     for (let i = 0; i < list.length; i++) if (matchComplex(node, list[i], list[i].parts.length - 1, scope, state)) return true;
     return false;
   }
+  // In CSS the end of the text closes whatever is still open: `[class^="a"` is a selector.
+  function close(source) {
+    let open = '', quote = '';
+    for (let i = 0; i < source.length; i++) {
+      const c = source[i];
+      if (c === '\\') { if (++i === source.length) return source; }
+      else if (quote) { if (c === quote) quote = ''; }
+      else if (c === '"' || c === "'") quote = c;
+      else if (c === '[' || c === '(') open = (c === '[' ? ']' : ')') + open;
+      else if (c === ']' || c === ')') { if (open[0] !== c) return source; open = open.slice(1); }
+      if (open.length > 64) return source;
+    }
+    return source + quote + open;
+  }
   function compile(text) {
     if (typeof text === 'symbol') throw new TypeError('Cannot convert a Symbol to DOMString');
     text = String(text);
@@ -357,8 +371,15 @@
     }
     let list = cache.get(source);
     if (!list) {
-      try { list = new Parser(source, {tokens: 0, positions: 0, complexes: 0}).list(); }
-      catch (error) {
+      const parse = text => new Parser(text, {tokens: 0, positions: 0, complexes: 0}).list();
+      try {
+        try { list = parse(source); }
+        catch (error) {
+          const closed = close(source);
+          if (closed === source) throw error;
+          list = parse(closed);
+        }
+      } catch (error) {
         if (error instanceof DOMException && error.name === 'SyntaxError') throw new DOMException('Invalid selector: ' + source.slice(0, 96), 'SyntaxError');
         throw error;
       }

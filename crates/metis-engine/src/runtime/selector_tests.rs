@@ -120,11 +120,12 @@ fn invalid_unsupported_and_over_budget_selectors_fail_even_on_empty_trees() {
         function reject(selector,name){for(const action of [()=>fragment.querySelector(selector),()=>root.querySelectorAll(selector),()=>root.matches(selector),()=>root.closest(selector)]){
           try{action();throw new Error('Accepted invalid selector');}catch(error){check(error.name===name,'Expected '+name+' for '+String(selector).slice(0,80)+' got '+error.name);}
         }}
-        for(const value of ['', ' ', '#', '#123', '.', '[x=', '[x="unterminated]', '[x!=y]', '[x=y z]', 'div >', '> div', 'div,,a', 'div/**/span', ':not()', ':not(.x,:unknown)', ':nth-child(2 n)', ':nth-child(2 of )', ':unknown', ':unknown()'])reject(value,'SyntaxError');
+        for(const value of ['', ' ', '#', '#123', '.', '[x=', '[x="cut\nhere"]', '[x!=y]', '[x=y z]', 'div >', '> div', 'div,,a', 'div/**/span', ':not()', ':not(.x,:unknown)', ':nth-child(2 n)', ':nth-child(2 of )', ':unknown', ':unknown()'])reject(value,'SyntaxError');
         for(const value of [':has()', ':has(:has(a))', ':has(a,)', ':has(>)'])reject(value,'SyntaxError');
         for(const value of [':lang(en)', ':valid', 'svg|a', '::before', ':is(.x,:lang(en))'])reject(value,'NotSupportedError');
         reject(Symbol('query'),'TypeError');reject('.x'.repeat(8193),'RangeError');reject('.x'.repeat(1030),'RangeError');
         reject(':not('.repeat(17)+'div'+')'.repeat(17),'RangeError');
+        check(root.querySelector('[x="unterminated]')===null && !root.matches('[x="unterminated]'),'closed at the end');
         check(typeof __metisSelectorFactory==='undefined','private factory leaked');
         "#,
     );
@@ -352,6 +353,24 @@ fn has_looks_below_and_after_an_element() {
         check(!document.getElementById('d').matches(':hover') && !document.body.matches(':active'),'nothing is pointed at');
         document.getElementById('b').append(document.createElement('b'));
         check(found('section:has(b)')==='a,b','after a change');
+        "#,
+    );
+}
+
+#[test]
+fn the_end_of_a_selector_closes_what_is_open() {
+    verify(
+        "<div id='host'><p id='a' class='go-Main'></p><p id='b' title='x)'></p></div>",
+        r#"
+        const found=selector=>Array.from(document.querySelectorAll(selector),node=>node.id).filter(id=>id==='a' || id==='b').join();
+        for(const [selector,expected] of [
+          ['[class^="go-Main"','a'],['[class^="go-Main','a'],['p[title','b'],['p:not([class','b'],['p:not(.go-Main','b'],
+          ["[title='x)'",'b'],['#host :is(p:not([title="x)"','a'],
+        ])check(found(selector)===expected,selector+' gave '+found(selector));
+        for(const wrong of ['[class^=','p:not(','p]','p)','[class="a"))','[a=b)','p[','"p','p:not(]','\\','['.repeat(500)]){
+          let seen='';try{document.querySelector(wrong);}catch(error){seen=error.name;}check(seen==='SyntaxError',wrong.slice(0,20)+' '+seen);
+        }
+        let deep='';try{document.querySelector('p:not('.repeat(100));}catch(error){deep=error.name;}check(deep==='RangeError','deep '+deep);
         "#,
     );
 }
