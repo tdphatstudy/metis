@@ -802,3 +802,25 @@ fn a_wordless_type_error_names_the_place_it_came_from() {
         "{warnings:?}"
     );
 }
+
+#[test]
+fn a_handler_that_is_not_a_script_costs_the_page_only_itself() {
+    let broken = r"<a onclick='f(\'>x</a>".repeat(40);
+    let source = format!(
+        "{broken}<a id=good onclick=\"this.textContent='pressed'\">good</a><p id=out>before</p>\
+         <script>const all=document.querySelectorAll('a');\
+         const inside=document.createElement('div');inside.innerHTML='<b onclick=\"(\">kept</b>';\
+         good.click();out.textContent='ran '+(all[0].onclick===null)+' '+good.textContent+' '\
+         +inside.textContent;</script>"
+    );
+    let session = Session::new(source.as_bytes(), &Default::default()).unwrap();
+    let page = crate::engine::render(&session.snapshot().unwrap(), 100).unwrap();
+    assert!(
+        page.text().contains("ran true pressed kept"),
+        "{}",
+        page.text()
+    );
+    // Forty of the same are told once.
+    assert_eq!(session.warnings.len(), 1, "{:?}", session.warnings);
+    assert!(session.warnings[0].contains("onclick skipped"));
+}

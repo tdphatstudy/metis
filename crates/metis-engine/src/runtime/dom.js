@@ -623,7 +623,13 @@
       childLists.set(node,[]); parents.set(node,null);
       appendParsedChildren(node,data.children,owner);
       if(buildingInitialTree && (data.computed_rules || data.admitted_inline_style))computedStyles.remember(node,data.computed_rules,data.admitted_inline_style);
-      if(!data.skipHandlers && node.attrs!==emptyAttributes)for(const [name,source] of Object.entries(node.attrs)){if(/^on[a-z]+$/.test(name)){const callback=new Function('event',source);node[name]=callback;let handlers=inlineHandlers.get(node);if(!handlers){handlers=new PrivateMap();inlineHandlers.set(node,handlers);}handlers.set(name,{source,callback});}}
+      if(!data.skipHandlers && node.attrs!==emptyAttributes)for(const [name,source] of Object.entries(node.attrs)){if(/^on[a-z]+$/.test(name)){const callback=handlerFrom(name,source);if(!callback)continue;node[name]=callback;let handlers=inlineHandlers.get(node);if(!handlers){handlers=new PrivateMap();inlineHandlers.set(node,handlers);}handlers.set(name,{source,callback});}}
+  }
+  // A handler that is not a script stands for none; the rest of the page goes on.
+  let unreadHandlers=0;
+  function handlerFrom(name,source){
+    try{return new Function('event',source);}
+    catch(error){if(unreadHandlers++<4)events.note('Attribute '+name+' skipped: '+events.messageOf(error));return null;}
   }
   class Node extends EventTarget {
     get baseURI(){nodeCheck(this);return baseAddress(nodeDocument(this));}

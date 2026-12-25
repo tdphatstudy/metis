@@ -755,6 +755,7 @@
   }
   const dispatchTrusted = (target, event) => dispatch(target, event, true);
   return {
+    messageOf,
     hasClick: target => weakGet(targets,target)?.clicks > 0,
     awaitsLoad: target => !!weakGet(targets,target)?.listeners.some(record => record.type === 'load' || record.type === 'error'),
     clickVersion: () => clickVersion, followsScroll: () => followsScroll,
