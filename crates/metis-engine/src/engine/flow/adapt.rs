@@ -4,6 +4,7 @@
 use super::inline::{extent, Item};
 use super::tree::{Kind, Tree};
 use crate::css::WhiteSpace;
+use std::collections::HashMap;
 
 /// A column this narrow cannot hold running text.
 const SQUEEZED: f32 = 12.0;
@@ -15,7 +16,8 @@ const COMFORT: usize = 30;
 /// Rewrites rows and grids whose items came out unreadable. Returns whether anything changed
 /// and the layout has to be computed again.
 pub(super) fn make_readable(tree: &mut Tree) -> bool {
-    let mut changed = fit_words(tree);
+    let grown = fit_words(tree);
+    let mut changed = !grown.is_empty();
     for index in 0..tree.nodes.len() {
         let node = &tree.nodes[index];
         let row = matches!(node.kind, Kind::Flex)
@@ -46,10 +48,12 @@ pub(super) fn make_readable(tree: &mut Tree) -> bool {
             tree.nodes[index].style.flex_wrap = taffy::FlexWrap::Wrap;
             for at in 0..tree.nodes[index].children.len() {
                 let child = tree.nodes[index].children[at];
+                let words = grown.get(&child).copied().unwrap_or(0.0);
                 let child = &mut tree.nodes[child];
                 let wanted = child.decor.chars.min(COMFORT).min(width.max(1.0) as usize);
                 if wanted > 0 {
-                    child.style.min_size.width = taffy::LengthPercentageAuto::length(wanted as f32);
+                    child.style.min_size.width =
+                        taffy::LengthPercentageAuto::length(words.max(wanted as f32));
                 }
                 child.style.flex_shrink = 1.0;
             }
@@ -64,14 +68,14 @@ pub(super) fn make_readable(tree: &mut Tree) -> bool {
 /// A link's number is wider than the picture or the icon it stands for, and one broken in two
 /// ("[1" over "3]") cannot be typed. A browser lets a word stick out of a button too small for
 /// it; here it would come out as "Settin" over "gs". Boxes whose stated width is narrower than
-/// what they hold grow to it.
-fn fit_words(tree: &mut Tree) -> bool {
+/// what they hold grow to it. Returns the new least width of each.
+fn fit_words(tree: &mut Tree) -> HashMap<usize, f32> {
     let parents = parents(tree);
     let edges = |node: &super::tree::Node| {
         let (padding, border) = (node.layout.padding, node.layout.border);
         padding.left + padding.right + border.left + border.right
     };
-    let mut changed = false;
+    let mut grown = HashMap::new();
     for index in 0..tree.nodes.len() {
         let Kind::Inline(inline) = &tree.nodes[index].kind else {
             continue;
@@ -113,7 +117,10 @@ fn fit_words(tree: &mut Tree) -> bool {
             }
             false
         };
-        let wanted = if word > width && width > 0.0 && stated(parents[index]) {
+        // Padding can leave a button no room at all; text without a number there is meant to be
+        // out of sight.
+        let shown = width > 0.0 || number > 0.0;
+        let wanted = if word > width && shown && stated(parents[index]) {
             number.max(word)
         } else {
             number
@@ -131,15 +138,16 @@ fn fit_words(tree: &mut Tree) -> bool {
                 taffy::BoxSizing::BorderBox => wanted,
                 taffy::BoxSizing::ContentBox => wanted - edges(node),
             };
-            node.style.min_size.width = taffy::LengthPercentageAuto::length(least);
-            changed = true;
+            let most = grown.entry(at).or_insert(0.0_f32);
+            *most = most.max(least);
+            node.style.min_size.width = taffy::LengthPercentageAuto::length(*most);
             at = parents[at];
             if let Some(outer) = tree.nodes.get(at) {
                 missing = wanted + edges(outer) - outer.layout.size.width;
             }
         }
     }
-    changed
+    grown
 }
 
 /// The box around each box; `usize::MAX` for the outermost.

@@ -950,3 +950,24 @@ fn a_clipped_box_still_sets_its_boxes_in_a_row_and_its_columns_side_by_side() {
         );
     }
 }
+
+#[test]
+fn an_icon_button_in_a_row_has_room_for_its_name_whatever_its_padding_leaves() {
+    for style in [
+        "padding:0",
+        "padding:0 16px",
+        "padding:0 16px;min-width:0;white-space:nowrap",
+    ] {
+        let html = format!(
+            "<style>body{{margin:0}}button{{width:40px;box-sizing:border-box;border:0;flex:none;{style}}}v{{display:flex}}</style>\
+             <div style='display:flex'><v><button data-metis-node-id=1 aria-label='Dislike this video'><i></i></button></v>\
+             <v><button data-metis-node-id=2 aria-label=Share><i></i></button></v></div>"
+        );
+        let page = lay(&html, 70);
+        let text = page.lines.join("\n");
+        assert!(
+            text.contains("[1]") && text.contains("Dislike") && text.contains("Share"),
+            "{style}: {text}"
+        );
+    }
+}
