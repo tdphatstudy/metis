@@ -2215,8 +2215,8 @@ impl<'a> Builder<'a> {
         let fixed = css.fixed_columns && css.width.is_some();
         let mut stated = vec![None; columns];
         for (_, column, wide, _, style, _) in cells.iter().filter(|cell| cell.0 == 0) {
-            for part in *column..(*column + *wide).min(columns) {
-                stated[part] = match style.width {
+            for part in stated.iter_mut().skip(*column).take(*wide) {
+                *part = match style.width {
                     Some(Length::Percent(share)) => Some(Length::Percent(share / *wide)),
                     Some(Length::Cells(cells)) if *wide == 1 => Some(Length::Cells(cells)),
                     _ => None,
