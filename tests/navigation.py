@@ -460,9 +460,11 @@ try:
                         break
                     time.sleep(0.1)
                 assert pathlib.Path(saved).read_bytes() == DATA
-                session.send(b'\x1b'); session.wait_for('Attachment count 1')
-                session.send(b'\r'); session.wait_for('Downloads ·'); session.wait_for('Completed')
-                session.send(b'\x1b'); session.wait_for('Attachment count 2')
+                session.send(b'\x1b'); session.wait_until(lambda: 'Downloads ·' not in session.screen_text() and 'Attachment count 1' in session.screen_text(), label='the page after closing downloads, count 1')
+                session.send(b'\r'); session.wait_for('Downloads ·')
+                # The first file is already listed as completed; quitting before the second is asks first.
+                session.wait_until(lambda: session.screen_text().count('Completed') == 2, label='both files completed')
+                session.send(b'\x1b'); session.wait_until(lambda: 'Downloads ·' not in session.screen_text() and 'Attachment count 2' in session.screen_text(), label='the page after closing downloads, count 2')
                 assert not any(path.startswith('/forbidden') or path.startswith('/later/') or path.startswith('/wrong/') for path, _ in server.requests)
             session.send(b'q'); assert session.process.wait(timeout=5) == 0
         finally:
