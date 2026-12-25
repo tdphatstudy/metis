@@ -624,6 +624,27 @@ impl<'a> Builder<'a> {
         })
     }
 
+    /// A small mark laid over a picture: the camera or the arrow in the corner of a photo. There
+    /// is no room for it on the picture here, and beside or below it says nothing.
+    fn is_badge(&self, element: ElementRef<'_>, css: &Style, flow: &Flow) -> bool {
+        let pictured = |items: &[Item]| items.iter().any(|i| matches!(i, Item::Picture(_)));
+        css.positioned_outside_flow
+            && matches!(css.width, Some(Length::Cells(1..=4)))
+            && !matches!(element.value().name(), "a" | "button" | "input" | "summary")
+            && element.value().attr("role").is_none()
+            && crate::html_tree::text(element).trim().is_empty()
+            && (pictured(&flow.run)
+                || flow.children.last().is_some_and(|&last| {
+                    matches!(&self.tree.nodes[last].kind,
+                        Kind::Inline(inline) if pictured(&inline.items))
+                }))
+            && !element
+                .descendants()
+                .filter_map(ElementRef::wrap)
+                .take(16)
+                .any(|e| matches!(e.value().name(), "a" | "button" | "input" | "video"))
+    }
+
     fn is_labelled(&mut self, input: ElementRef<'_>) -> bool {
         is_choice(input)
             && input
@@ -814,6 +835,9 @@ impl<'a> Builder<'a> {
             }
             _ => false,
         };
+        if self.is_badge(element, &css, flow) {
+            return Ok(());
+        }
         let atomic = !folded && inline(&css) && self.holds_blocks(element, &css);
         let block = atomic
             || flow.items

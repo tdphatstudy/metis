@@ -1648,3 +1648,31 @@ fn a_row_too_long_for_the_line_it_was_given_wraps_too() {
         assert!(page.contains(word), "{word} is lost:\n{page}");
     }
 }
+
+#[test]
+fn a_mark_in_the_corner_of_a_picture_is_not_a_picture_of_its_own() {
+    let page = |corner: &str| {
+        lay(
+            &format!(
+                "<style>.p{{position:relative;width:240px;height:160px}}\
+                 .i{{position:absolute;bottom:7px;left:5px;width:24px;height:24px}}\
+                 .i img{{width:100%;height:100%}}</style>\
+                 <div class=p><img src=/photo.jpg width=240 height=160>{corner}</div><p>Story"
+            ),
+            60,
+        )
+    };
+    let icon = "<img src=/camera.svg alt=camera>";
+    assert_eq!(
+        page(&format!("<span class=i>{icon}</span>")).images.len(),
+        1
+    );
+    // One that can be pressed, or says something, stays.
+    assert_eq!(
+        page(&format!("<span class=i><a href=/x>{icon}</a></span>"))
+            .images
+            .len(),
+        2
+    );
+    assert!(page("<span class=i>LIVE</span>").text().contains("LIVE"));
+}
