@@ -518,3 +518,33 @@ fn text_controls_keep_selection_offsets_during_keyboard_and_input_events() {
     "#,
     );
 }
+
+#[test]
+fn the_captions_of_a_player_are_tracks_without_loaded_cues() {
+    verify(
+        "<video id=v><track default src=/a.vtt srclang=en label=English><track kind=chapters></video><video id=w></video>",
+        r#"
+      const video=document.querySelector('#v'),list=video.textTracks,[first,second]=list;
+      check(list.length===2 && list===video.textTracks && list instanceof TextTrackList,'one live list');
+      check(first===document.querySelector('track').track && first.language==='en' && first.label==='English','the track of an element');
+      check(first.kind==='subtitles' && first.mode==='showing' && first.cues.length===0,'nothing was loaded');
+      check(second.kind==='chapters' && second.mode==='disabled' && second.cues===null,'a disabled track has no list');
+      second.mode='nonsense';check(second.mode==='disabled','unknown mode');
+      second.mode='hidden';check(second.cues.length===0,'hidden has one');
+      check(document.querySelector('track').readyState===HTMLTrackElement.NONE,'honest state');
+      document.querySelector('track').remove();check(video.textTracks.length===1 && list[1]===undefined,'removed');
+      const other=document.querySelector('#w'),track=other.addTextTrack('captions','Mine');
+      check(other.textTracks[0]===track && track.mode==='hidden','added by a script');
+      const late=new VTTCue(5,6,'<b>late</b>'),early=new VTTCue(1,2,'early');late.id='x';
+      track.addCue(late);track.addCue(early);
+      check(track.cues[0]===early && track.cues.getCueById('x')===late && late.track===track,'cues in order');
+      check(late.getCueAsHTML().textContent==='late','words of a cue');
+      track.removeCue(early);check(track.cues.length===1 && early.track===null,'taken out');
+      reject(()=>track.removeCue(early),'NotFoundError');reject(()=>track.addCue({}),'TypeError');
+      reject(()=>other.addTextTrack('music'),'TypeError');reject(()=>new TextTrack(),'TypeError');
+      reject(()=>new TextTrackList(),'TypeError');reject(()=>new VTTCue(1,2),'TypeError');
+      let refused='';try{for(let i=0;i<100;i++)other.addTextTrack('captions');}catch(e){refused=e.name;}
+      check(refused==='QuotaExceededError','tracks are bounded');
+    "#,
+    );
+}

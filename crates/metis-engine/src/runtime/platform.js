@@ -139,8 +139,78 @@
     const values=new WeakMap();
     getter(media,name,function(){return values.has(this)?values.get(this):value;},function(next){values.set(this,name==='srcObject'?next:Number(next));});
   }
-  getter(media,'textTracks',()=>Object.freeze([]));
-  method(media,'addTextTrack',()=>({mode:'disabled',cues:[],addCue(){},removeCue(){}}));
+  // Captions: the tracks of a player and the cues that a script adds. No file is loaded for
+  // them, so the cues of a <track> stay empty and its state says that nothing was read.
+  const secret={},made=(token,name)=>{if(token!==secret)throw new TypeError(`Illegal constructor: ${name}`);};
+  const CUES=10000,TRACKS=64,modes=['disabled','hidden','showing'],kinds=['subtitles','captions','descriptions','chapters','metadata'];
+  const refill=(list,items)=>{
+    for(let at=0;at<items.length;at++)define(list,at,{value:items[at],enumerable:true,configurable:true});
+    for(let at=items.length;at<list.length;at++)delete list[at];
+    define(list,'length',{value:items.length,configurable:true});
+    return list;
+  };
+  class TextTrackCue extends EventTarget{
+    constructor(start,end){super();this.id='';this.startTime=+start;this.endTime=+end;this.pauseOnExit=false;define(this,'track',{value:null,configurable:true,enumerable:true});}
+  }
+  class VTTCue extends TextTrackCue{
+    constructor(start,end,words){
+      need(arguments.length,3,'VTTCue');super(start,end);
+      Object.assign(this,{text:string(words),region:null,vertical:'',snapToLines:true,line:'auto',lineAlign:'start',position:'auto',positionAlign:'auto',size:100,align:'center'});
+    }
+    getCueAsHTML(){const part=document.createDocumentFragment();part.append(this.text.replace(/<[^>]*>/g,''));return part;}
+  }
+  class TextTrackCueList{
+    constructor(token){made(token,'TextTrackCueList');refill(this,[]);}
+    getCueById(id){id=string(id);return id===''?null:Array.prototype.find.call(this,cue=>cue.id===id)??null;}
+  }
+  class TextTrack extends EventTarget{
+    #kind;#label;#language;#id;#mode;#cues=[];#all=new TextTrackCueList(secret);#active=new TextTrackCueList(secret);
+    constructor(token,{kind,label,language,id,mode}){made(token,'TextTrack');super();this.#kind=kind;this.#label=label;this.#language=language;this.#id=id;this.#mode=mode;}
+    get kind(){return this.#kind;}get label(){return this.#label;}get language(){return this.#language;}get id(){return this.#id;}
+    get inBandMetadataTrackDispatchType(){return '';}
+    get mode(){return this.#mode;}set mode(value){value=string(value);if(modes.includes(value))this.#mode=value;}
+    get cues(){return this.#mode==='disabled'?null:this.#all;}
+    get activeCues(){return this.#mode==='disabled'?null:this.#active;}
+    addCue(cue){
+      if(!(cue instanceof TextTrackCue))throw new TypeError('addCue requires a cue');
+      cue.track?.removeCue(cue);
+      if(this.#cues.length>=CUES)throw new DOMException('Too many cues','QuotaExceededError');
+      let at=this.#cues.length;while(at && this.#cues[at-1].startTime>cue.startTime)at--;
+      this.#cues.splice(at,0,cue);define(cue,'track',{value:this,configurable:true,enumerable:true});refill(this.#all,this.#cues);
+    }
+    removeCue(cue){
+      const at=this.#cues.indexOf(cue);if(at<0)fail('NotFoundError');
+      this.#cues.splice(at,1);define(cue,'track',{value:null,configurable:true,enumerable:true});refill(this.#all,this.#cues);
+    }
+  }
+  class TextTrackList extends EventTarget{
+    constructor(token){made(token,'TextTrackList');super();refill(this,[]);}
+    getTrackById(id){id=string(id);return Array.prototype.find.call(this,track=>track.id===id)??null;}
+  }
+  for(const Type of [TextTrackCueList,TextTrackList])define(Type.prototype,Symbol.iterator,{value:Array.prototype.values,writable:true,configurable:true});
+  for(const Type of [TextTrackCue,VTTCue,TextTrackCueList,TextTrack,TextTrackList]){tag(Type);expose(Type.name,Type);}
+  const trackOf=new WeakMap(),trackLists=new WeakMap(),added=new WeakMap();
+  const trackFor=node=>{
+    if(!trackOf.has(node)){
+      const kind=lower(attr(node,'kind')??'subtitles');
+      trackOf.set(node,new TextTrack(secret,{kind:kinds.includes(kind)?kind:'metadata',label:attr(node,'label')??'',language:attr(node,'srclang')??'',id:attr(node,'id')??'',mode:attr(node,'default')===null?'disabled':'showing'}));
+    }
+    return trackOf.get(node);
+  };
+  getter(type('HTMLTrackElement'),'track',function(){return trackFor(this);});
+  getter(type('HTMLTrackElement'),'readyState',()=>0);
+  'NONE LOADING LOADED ERROR'.split(' ').forEach((name,index)=>{define(type('HTMLTrackElement'),name,{value:index,enumerable:true});define(classes.HTMLTrackElement,name,{value:index,enumerable:true});});
+  getter(media,'textTracks',function(){
+    if(!trackLists.has(this))trackLists.set(this,new TextTrackList(secret));
+    return refill(trackLists.get(this),[...children(this,'track').slice(0,TRACKS).map(trackFor),...added.get(this)??[]]);
+  });
+  method(media,'addTextTrack',function addTextTrack(kind,label='',language=''){
+    need(arguments.length,1,'addTextTrack');kind=string(kind);
+    if(!kinds.includes(kind))throw new TypeError('Unknown kind of text track');
+    const own=added.get(this)??[];if(own.length>=TRACKS)throw new DOMException('Too many tracks','QuotaExceededError');
+    const track=new TextTrack(secret,{kind,label:string(label),language:string(language),id:'',mode:'hidden'});
+    own.push(track);added.set(this,own);return track;
+  });
   'HAVE_NOTHING HAVE_METADATA HAVE_CURRENT_DATA HAVE_FUTURE_DATA HAVE_ENOUGH_DATA'.split(' ').forEach((name,index)=>{define(media,name,{value:index,enumerable:true});define(classes.HTMLMediaElement,name,{value:index,enumerable:true});});
 
   // Tables.
