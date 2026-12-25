@@ -205,12 +205,12 @@ impl Sheet {
                 }
                 _ => parent.text_align,
             },
-            white_space: if element.value().name() == "pre" {
-                WhiteSpace::Preserve
-            } else {
-                parent.white_space
+            white_space: match element.value().name() {
+                "pre" => WhiteSpace::Preserve,
+                "textarea" => WhiteSpace::PreserveWrap,
+                _ => parent.white_space,
             },
-            nowrap: parent.nowrap && element.value().name() != "pre",
+            nowrap: parent.nowrap && !matches!(element.value().name(), "pre" | "textarea"),
             background: parent.background.clone(),
             // The browser's own indents, at half their width.
             margin: match element.value().name() {

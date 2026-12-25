@@ -1419,3 +1419,16 @@ fn a_box_around_a_padded_button_has_room_for_its_first_word() {
     assert!(text.contains("[1] Next"), "{text}");
     assert!(text.lines().any(|line| line.contains("after")), "{text}");
 }
+
+#[test]
+fn what_a_text_area_holds_keeps_its_lines() {
+    let page = lay_as(
+        "<p>before</p><textarea>fn main() {\n    run();\n}</textarea><p>after   all</p>",
+        60,
+        None,
+        true,
+    );
+    let text = page.lines.join("\n");
+    assert!(text.contains("fn main() {\n    run();\n}"), "{text}");
+    assert!(text.contains("after all"), "{text}");
+}
