@@ -879,6 +879,7 @@ impl<'a> Builder<'a> {
             }
         }
         if !css.invisible {
+            node.decor.clips = css.clips;
             node.decor.background = css
                 .background
                 .as_deref()

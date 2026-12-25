@@ -168,6 +168,13 @@ pub(super) fn apply_declarations(
                 style.contains_floats |= value
                     .split_whitespace()
                     .any(|word| matches!(word, "hidden" | "clip" | "auto" | "scroll"));
+                // The shorthand comes first in name order, so `overflow-x` has the last word.
+                if name != "overflow-y" {
+                    style.clips = value
+                        .split_whitespace()
+                        .next()
+                        .is_some_and(|word| matches!(word, "hidden" | "clip"));
+                }
             }
             "z-index" => style.z_index = value.trim().parse().unwrap_or(0),
             // The count among the words of `columns`; a lone width keeps one column.

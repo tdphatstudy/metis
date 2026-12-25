@@ -750,3 +750,46 @@ fn long_code_with_nothing_beside_it_stays_whole() {
         assert!(page.iter().any(|row| row.contains(code)), "{page:?}");
     }
 }
+
+#[test]
+fn the_slides_a_carousel_cuts_off_do_not_cover_what_is_beside_it() {
+    let pictures = || {
+        ["/a.png", "/b.png", "/c.png"]
+            .into_iter()
+            .map(|name| (name.to_owned(), (300, 100)))
+            .collect::<Pictures>()
+    };
+    let html = |overflow: &str| {
+        let slides: String = ["a", "b", "c"]
+            .iter()
+            .map(|name| {
+                format!("<div style='flex:0 0 300px'><a href=/{name}><img src=/{name}.png alt=''></a></div>")
+            })
+            .collect();
+        format!(
+            "<style>body{{margin:0}}</style><div style='display:flex'>\
+             <div style='width:300px;{overflow}'><div style='display:flex'>{slides}</div></div>\
+             <p>beside</p></div><p>below</p>"
+        )
+    };
+    let drawn = |page: &Page| page.images.iter().filter(|image| image.width > 0).count();
+    let page = lay_with(&html("overflow:hidden"), 100, Some(pictures()));
+    assert_eq!(drawn(&page), 1, "{:?}", page.images);
+    let text = page.lines.join("\n");
+    assert!(text.contains("beside") && !text.contains("[2]"), "{text}");
+    // They can still be listed and opened, from the row they would stand on.
+    let below = page
+        .lines
+        .iter()
+        .position(|row| row.contains("below"))
+        .unwrap();
+    assert_eq!((page.links.len(), page.images.len()), (3, 3));
+    assert!(page.links.iter().all(|link| link.line < below));
+    // Without the clipping a browser shows them, and so does Metis.
+    let page = lay_with(&html(""), 100, Some(pictures()));
+    assert_eq!(drawn(&page), 3, "{:?}", page.images);
+    // Words are never dropped: their row wraps.
+    let words = "<div style='overflow:hidden;width:200px;display:flex'><p style='flex:0 0 200px'>first slide words</p><p style='flex:0 0 200px'>second slide words</p></div>";
+    let text = rows(words, 60).join("\n");
+    assert!(text.contains("first") && text.contains("second"), "{text}");
+}

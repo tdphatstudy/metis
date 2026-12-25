@@ -241,18 +241,18 @@ impl Breaker<'_, '_> {
         };
         // A number is never split: what follows it goes on the next row instead.
         let pieces = pieces.into_iter().flat_map(|piece| {
-            let marker = piece
-                .strip_prefix('[')
-                .and_then(|rest| rest.find(']'))
-                .map(|end| end + 2)
-                .filter(|&end| piece[1..end - 1].bytes().all(|b| b.is_ascii_digit()));
-            match marker {
-                Some(end) => [Some(&piece[..end]), Some(&piece[end..])],
-                None => [Some(piece), None],
-            }
-            .into_iter()
-            .flatten()
-            .filter(|piece| !piece.is_empty())
+            let mut rest = piece;
+            std::iter::from_fn(move || {
+                let end = rest
+                    .strip_prefix('[')
+                    .and_then(|after| after.find(']'))
+                    .map(|end| end + 2)
+                    .filter(|&end| rest[1..end - 1].bytes().all(|b| b.is_ascii_digit()))
+                    .unwrap_or(rest.len());
+                let (piece, after) = rest.split_at(end);
+                rest = after;
+                (!piece.is_empty()).then_some(piece)
+            })
         });
         for piece in pieces {
             let width = UnicodeWidthStr::width(piece);
@@ -743,5 +743,7 @@ mod tests {
             })
             .collect();
         assert_eq!(text, ["[15]", "△53"]);
+        let numbers = [self::text("[8][9][10]")];
+        assert_eq!(rows(&numbers, 5), ["[8]", "[9]", "[10]"]);
     }
 }

@@ -104,6 +104,8 @@ pub struct Style {
     pub column_count: u8,
     /// `overflow` other than visible, or `flow-root`: the box is as tall as its floats.
     pub contains_floats: bool,
+    /// What runs past its sides is not shown, and no scrolling brings it back.
+    pub clips: bool,
     /// `text-align`: 0 start, 1 centre, 2 end.
     pub text_align: u8,
     pub italic: bool,

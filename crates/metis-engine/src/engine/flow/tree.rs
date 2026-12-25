@@ -36,6 +36,8 @@ pub(super) struct Decor {
     pub(super) divided: bool,
     /// An inline box with blocks inside: it sits beside its neighbours as one piece.
     pub(super) atomic: bool,
+    /// `overflow: hidden`: what lies past its sides is not shown.
+    pub(super) clips: bool,
     /// Placed by `position`, outside the flow a browser would give its neighbours.
     pub(super) positioned: bool,
 }

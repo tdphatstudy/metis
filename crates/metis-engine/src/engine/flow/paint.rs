@@ -162,13 +162,32 @@ impl Painter<'_> {
         Ok(())
     }
 
-    fn paint(&mut self, index: usize, x: usize, y: usize, pinned: &[usize]) -> Result<()> {
+    /// `clip` holds the columns that boxes around this one let through.
+    fn paint(
+        &mut self,
+        index: usize,
+        x: usize,
+        y: usize,
+        pinned: &[usize],
+        clip: (usize, usize),
+    ) -> Result<()> {
         let tree = self.tree;
         let node = &tree.nodes[index];
         let cell = |value: f32| value.round().max(0.0) as usize;
         let x = x + cell(node.layout.location.x);
         let y = y + cell(node.layout.location.y);
         let (width, height) = (cell(node.layout.size.width), cell(node.layout.size.height));
+        // The slides of a carousel stand in a row that its box cuts off. Pictures past that
+        // edge would cover what is beside it; words there are given a row of their own instead.
+        if width > 0 && node.decor.chars == 0 && (x >= clip.1 || x + width <= clip.0) {
+            self.pass_over(index, y);
+            return Ok(());
+        }
+        let clip = if node.decor.clips && width > 0 {
+            (clip.0.max(x), clip.1.min(x + width))
+        } else {
+            clip
+        };
         if pinned.contains(&index) && height > 0 {
             self.dock = Some(self.dock.map_or(y, |dock| dock.min(y)));
         }
@@ -225,12 +244,45 @@ impl Painter<'_> {
             }
         }
         for &child in &node.children {
-            self.paint(child, x, y, pinned)?;
+            self.paint(child, x, y, pinned, clip)?;
         }
         if node.decor.divided {
             self.divide(index, x, y, width)?;
         }
         Ok(())
+    }
+
+    /// Keeps the links and pictures of a box that is not drawn where the box would be: they can
+    /// still be listed and opened.
+    fn pass_over(&mut self, index: usize, y: usize) {
+        let tree = self.tree;
+        let node = &tree.nodes[index];
+        if let Kind::Inline(inline) = &node.kind {
+            for &link in inline.lines.iter().flat_map(|line| &line.links) {
+                if let Some(link) = self.page.links.get_mut(link) {
+                    link.line = y;
+                }
+            }
+            for item in &inline.items {
+                let (image, videos) = match item {
+                    Item::Picture(picture) => (picture.image, picture.videos.clone()),
+                    Item::Anchor(Anchor::Image(image)) => (Some(*image), 0..0),
+                    Item::Anchor(Anchor::Video(video)) => (None, *video..*video + 1),
+                    _ => continue,
+                };
+                for video in videos {
+                    if let Some(video) = self.page.videos.get_mut(video) {
+                        video.line = y;
+                    }
+                }
+                if let Some(image) = image.and_then(|image| self.page.images.get_mut(image)) {
+                    image.line = y;
+                }
+            }
+        }
+        for &child in &node.children {
+            self.pass_over(child, y);
+        }
     }
 
     /// Rules the columns of a painted table on every row that says something.
@@ -296,7 +348,7 @@ impl Painter<'_> {
         for row in line..line + height {
             self.canvas.write(row, column, &" ".repeat(width), 0)?;
         }
-        self.paint(overlay.root, column, line, &[])
+        self.paint(overlay.root, column, line, &[], (0, usize::MAX))
     }
 
     fn line(&mut self, items: &[Item], line: &Line, x: usize, row: usize) -> Result<()> {
@@ -390,7 +442,7 @@ pub(super) fn paint(
         popup: None,
         dock: None,
     };
-    painter.paint(root, 0, 0, pinned)?;
+    painter.paint(root, 0, 0, pinned, (0, usize::MAX))?;
     let width = tree.nodes[root].layout.size.width.max(0.0) as usize;
     for overlay in overlays {
         painter.overlay(overlay, width)?;
