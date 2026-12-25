@@ -125,14 +125,34 @@ pub(super) fn is_offscreen(values: &HashMap<String, String>) -> bool {
         if let Some(percent) = value.strip_suffix('%') {
             return percent.trim().parse::<f32>().is_ok_and(|n| n <= -100.0);
         }
-        value
-            .strip_suffix("px")
-            .and_then(|n| n.trim().parse::<f32>().ok())
-            .is_some_and(|n| n <= -1000.0)
+        super::lengths::fixed_pixels(value).is_some_and(|n| n <= -1000.0)
     };
     if ["left", "top"]
         .iter()
         .any(|side| values.get(*side).is_some_and(|v| far(v)))
+    {
+        return true;
+    }
+    // A closed drawer waits beside the window by its own width.
+    let pixels = |name: &str| {
+        values
+            .get(name)
+            .and_then(|v| super::lengths::fixed_pixels(v))
+    };
+    let drawn_in = |side: &str, size: &str| {
+        pixels(side)
+            .zip(pixels(size))
+            .is_some_and(|(offset, size)| size > 0.0 && offset <= -size)
+    };
+    if values.get("position").is_some_and(|p| p == "fixed")
+        && [
+            ("left", "width"),
+            ("right", "width"),
+            ("top", "height"),
+            ("bottom", "height"),
+        ]
+        .into_iter()
+        .any(|(side, size)| drawn_in(side, size))
     {
         return true;
     }

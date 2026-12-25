@@ -1345,3 +1345,36 @@ fn a_box_drawn_by_a_label_that_is_a_row_stays_with_its_words() {
     assert_eq!(page.lines.len(), 2, "{text}");
     assert!(page.borders.is_empty(), "{:?}", page.borders);
 }
+
+#[test]
+fn what_waits_outside_the_window_is_not_shown() {
+    let shown = |css: &str| {
+        lay_as(
+            &format!("<div style='{css}'>Menu words</div><p>Page</p>"),
+            60,
+            None,
+            true,
+        )
+        .lines
+        .join("\n")
+        .contains("Menu words")
+    };
+    for css in [
+        "position:fixed;left:-625rem;top:0",
+        "position:absolute;left:-999em",
+        "position:fixed;left:-280px;width:280px;top:0",
+        "position:fixed;right:-20rem;width:300px",
+        "position:fixed;bottom:-64px;height:4rem",
+    ] {
+        assert!(!shown(css), "{css}");
+    }
+    for css in [
+        "position:fixed;left:-20px;width:280px;top:0",
+        "position:absolute;left:-280px;width:280px",
+        "position:fixed;left:0;width:280px",
+        "position:relative;left:-625rem",
+        "position:fixed;left:-0px;width:0",
+    ] {
+        assert!(shown(css), "{css}");
+    }
+}
