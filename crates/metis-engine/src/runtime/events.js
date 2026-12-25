@@ -527,7 +527,6 @@
     altitudeAngle: value => value === undefined ? Math.PI / 2 : coordinate(value), azimuthAngle: coordinate,
     pointerType: value => value === undefined ? '' : domString(value), isPrimary: value => !!value,
   };
-  // Terminal activation sends plain clicks. Pages construct these events themselves.
   class PointerEvent extends MouseEvent {
     constructor(type, options = {}) {
       if (!arguments.length) throw new TypeError('PointerEvent requires a type');

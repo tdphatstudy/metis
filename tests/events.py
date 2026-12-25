@@ -12,7 +12,7 @@ PAGE = b'''<!doctype html><title>Event fixture</title><div id="outer"><a id="act
     alternate.addEventListener('click',()=>trace.push('alternate capture'),true);
     outer.addEventListener('click',()=>trace.push('outer bubble'));
     alternate.addEventListener('click',()=>trace.push('alternate bubble'));
-    action.addEventListener('click',event=>{trace.push('target');if(count===0)alternate.appendChild(action);if(!event.isTrusted)throw new Error('native event lost trust');if(!(event instanceof MouseEvent) || !(event instanceof UIEvent) || event.view!==window || event.detail!==0 || !event.composed || event.button!==0 || event.buttons!==0)throw new Error('native MouseEvent data');});
+    action.addEventListener('click',event=>{trace.push('target');if(count===0)alternate.appendChild(action);if(!event.isTrusted)throw new Error('native event lost trust');if(!(event instanceof MouseEvent) || !(event instanceof UIEvent) || event.view!==window || event.detail!==1 || !event.composed || event.button!==0 || event.buttons!==0)throw new Error('native MouseEvent data');});
     action.addEventListener('click',()=>{throw new Error('listener boom recovered');});
     action.addEventListener('click',()=>{action.textContent='Count '+(++count);});
     window.addEventListener('click',function(event){if(this!==window || event.currentTarget!==window || event.target!==action)throw new Error('wrong window identity');trace.push('window bubble');out.textContent=trace.join(' / ');event.preventDefault();});

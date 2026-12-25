@@ -1101,6 +1101,40 @@
     return 0;
   }
   methodOf(Element.prototype,'getBoundingClientRect',function getBoundingClientRect(){return measuredRect(this);});
+  // The one pointer there is: the reader's press on an action, from its start to its click.
+  const POINTER=1;
+  let pointer=null;
+  function pointerNamed(id){
+    if(!pointer || !pointer.down || id!==POINTER)throw new DOMException('No active pointer with this id','NotFoundError');
+    return pointer;
+  }
+  methodOf(Element.prototype,'setPointerCapture',function setPointerCapture(pointerId){elementName(this);pointerNamed(+pointerId).captured=this;});
+  methodOf(Element.prototype,'releasePointerCapture',function releasePointerCapture(pointerId){
+    elementName(this);const held=pointerNamed(+pointerId);
+    if(held.captured===this)held.captured=null;
+  });
+  methodOf(Element.prototype,'hasPointerCapture',function hasPointerCapture(pointerId){elementName(this);return !!pointer && pointer.down && +pointerId===POINTER && pointer.captured===this;});
+  function pointerEvent(node,type,pressed){
+    const at=view(node),clientX=at.x+at.width/2,clientY=at.y+at.height/2;
+    const init={bubbles:true,cancelable:true,composed:true,view:globalThis,detail:type==='pointerdown' || type==='pointerup'?0:1,
+      clientX,clientY,screenX:clientX,screenY:clientY,button:0,buttons:pressed?1:0};
+    if(type==='mousedown' || type==='mouseup')return new MouseEvent(type,init);
+    return new PointerEvent(type,assignObject(init,{pointerId:POINTER,pointerType:'mouse',isPrimary:true,pressure:pressed?0.5:0}));
+  }
+  // One step of a press before its click. What a page does with it shows by the next one.
+  function pressStep(node,type){
+    if(type==='pointerdown')pointer={node,down:true,captured:null,quiet:false,kept:false};
+    const held=pointer;
+    if(!held || held.node!==node || held.quiet && (type==='mousedown' || type==='mouseup'))return;
+    const down=type==='pointerdown' || type==='mousedown';
+    const allowed=events.dispatchTrusted(down?node:held.captured??node,pointerEvent(node,type,down));
+    if(type==='pointerdown')held.quiet=!allowed;
+    if(type==='mousedown'){
+      held.kept=!allowed;
+      if(allowed && focusable(node))changeFocus(node);
+    }
+    if(type==='pointerup'){held.down=false;held.captured=null;}
+  }
   methodOf(Element.prototype,'getClientRects',function getClientRects(){
     const rect=measuredRect(this);
     return rect.width || rect.height?[rect]:[];
@@ -3019,6 +3053,11 @@
       styleVersion++;
       events.dispatchTrusted(node,new Event(width && height?'load':'error'));
     },
+    press(id,type){
+      const node=nodeById(id);if(!node)throw new Error('Unknown event target');
+      xhr.activate();lastUse=now;moves=0;
+      pressStep(node,type);
+    },
     event(id,type,value){
       const node=nodeById(id);if(!node)throw new Error('Unknown event target');
       xhr.activate();lastUse=now;moves=0;
@@ -3026,9 +3065,10 @@
       // A submit names the button that caused it, not a value.
       const submitter=type==='submit' && given?nodeById(Number(value))??null:null;
       if(given && type!=='submit')node.value=value;
-      if(type==='click' && focusable(node))changeFocus(node);
+      const kept=pointer?.node===node && pointer.kept;pointer=null;
+      if(type==='click' && !kept && focusable(node))changeFocus(node);
       const event=type==='click'
-        ? new MouseEvent(type,{bubbles:true,cancelable:true,composed:true,view:globalThis,detail:0})
+        ? pointerEvent(node,type,false)
         : type==='submit' ? new SubmitEvent(type,{bubbles:true,cancelable:true,submitter})
         : new Event(type,{bubbles:true});
       if(type==='click')popovers.dismiss(node);

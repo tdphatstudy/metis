@@ -47,6 +47,8 @@ Scripts cannot wait for the reader. `alert`, `confirm` and `prompt` return at on
 
 ## HTML and layout
 
+With scripts running, an element that is not a link, button or field is a numbered action too when a script hears its click and it has a control's role (`button`, `link`, `tab`, `menuitem`, `option`, `checkbox`, `radio`, `switch`, `treeitem`), a place in the tab order, an `onclick` attribute or a `cursor: pointer` of its own. `aria-checked` shows as `[x]` or `[ ]`. Wrappers around real controls, `aria-disabled` elements and texts over 300 characters are not. Pressing any action sends `pointerdown`, `mousedown`, `pointerup`, `mouseup` and `click` at the middle of the element, as a mouse would, and `setPointerCapture` works during the press. No hover, drag or touch events are sent.
+
 With an active runtime, the first direct `<summary>` of a `<details>` is a numbered action. Enter and a mouse click send a cancelable click to that summary. If allowed, the action toggles `open`. Closed sections omit the body from layout, including its numbered links, media previews and fixed bars. A missing summary or unavailable runtime leaves in-flow text readable. Metis does not generate a default summary or implement exclusive groups via `name`.
 
 Home and Bookmarks have no page URL. Alt+Left reloads the last visited web page at its saved row. Bookmarks are absolute links and can be opened with Enter, `L` or `O`. A fixed top bar takes up terminal rows and offsets the corresponding top padding on the body. Active linked stylesheets participate in the same positioning pass as inline styles.
@@ -135,7 +137,7 @@ An element with an identifier-like `id`, or a form, image, embed or object with 
 
 A script, stylesheet or module hint whose address, nonce or integrity value is longer than 8,192 bytes or contains control characters is skipped with a page warning. A form whose address is longer than that, or that has a field over 65,536 bytes, is shown but cannot be submitted.
 
-A successful JavaScript module response with an empty body is a valid module for both static imports and `import()`. Refused or failed loads still reject. A module can also be a `data:` address of up to 256 KiB, 64 per document, when the page's policy allows such scripts.
+A successful JavaScript module response with an empty body is a valid module for both static imports and `import()`. Refused or failed loads still reject. A module can also be a `data:` address of up to 256 KiB, 64 per document, when the page's policy allows such scripts. Classic scripts can be `data:` addresses of the same size, in the page or added by a script, under the page's policy and `integrity`.
 
 A visible video occupies a label and any actual controls or fallback text. If its containing box would add more than four empty rows for the player, layout omits that extra height. Hidden video and ordinary text boxes retain the usual height rules.
 

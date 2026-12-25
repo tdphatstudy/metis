@@ -38,7 +38,6 @@
     getter(Type,property,function(){return tokens(this,name);},function(value){put(this,name,string(value));});
   methods(element,{
     webkitMatchesSelector:element.matches,
-    setPointerCapture(){},releasePointerCapture(){},hasPointerCapture(){return false;},
     async requestFullscreen(){throw new TypeError('Fullscreen is not available');},
     requestPointerLock(){return Promise.reject(new DOMException('Pointer lock is not available','NotSupportedError'));},
     getElementsByTagNameNS(namespace,name){need(arguments.length,2,'getElementsByTagNameNS');return named(this,namespace,name);},

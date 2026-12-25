@@ -190,6 +190,21 @@ impl Session {
         self.rearm_collection();
         self.context.with(|ctx| -> Result<bool> {
             let bridge = self.bridge.clone().restore(&ctx)?;
+            if kind == "click" {
+                // As a pointer does it: many menus open when it goes down.
+                let press: rquickjs::Function = bridge.get("press")?;
+                for step in ["pointerdown", "mousedown", "pointerup", "mouseup"] {
+                    let pressed = press.call::<_, ()>((target, step));
+                    if pressed.is_err() {
+                        ctx.catch();
+                    }
+                    Self::ensure_budget(&self.deadline)?;
+                    pressed?;
+                    // What the step set off is done before the next one arrives.
+                    Self::drain_background_jobs(&ctx, self.deadline.get(), &mut 100)?;
+                    Self::ensure_budget(&self.deadline)?;
+                }
+            }
             let event: rquickjs::Function = bridge.get(method)?;
             let result = event.call::<_, rquickjs::Value>((target, kind, value));
             if result.is_err() {

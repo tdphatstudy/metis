@@ -306,7 +306,7 @@ fn bridge_events_are_trusted_but_public_dispatch_cannot_create_trust() {
         document.addEventListener('DOMContentLoaded',event=>{if(!event.isTrusted || event.target!==document)throw new Error('lifecycle trust');});
         window.addEventListener('load',event=>{if(!event.isTrusted || event.target!==window)throw new Error('window lifecycle trust');});
         target.addEventListener('click',event=>{
-          if(event.isTrusted && (!(event instanceof MouseEvent) || !(event instanceof UIEvent) || event.view!==window || event.detail!==0 || !event.composed || event.button!==0 || event.buttons!==0))throw new Error('native activation MouseEvent data');
+          if(event.isTrusted && (!(event instanceof MouseEvent) || !(event instanceof UIEvent) || event.view!==window || event.detail!==1 || !event.composed || event.button!==0 || event.buttons!==0))throw new Error('native activation MouseEvent data');
           if(event.isTrusted){event.preventDefault();nativeEvent=event;result.textContent='Trusted native click';}
           else result.textContent='Synthetic click stays untrusted';
         });
@@ -917,4 +917,52 @@ fn one_listener_for_the_whole_page_serves_what_shows_a_pointer() {
     let node = drawn_both(&session)[1].links[0].node_id.unwrap();
     session.event(node, "click", None).unwrap();
     assert!(drawn_both(&session)[1].text().contains("[1]Chosen"));
+}
+
+#[test]
+fn a_press_sends_what_a_pointer_does_and_then_the_click() {
+    let html = b"<div id=menu role=button tabindex=0>Menu</div><p id=log></p>\
+        <input id=field><button id=tool>Bold</button><button id=quiet>Quiet</button>\
+        <script>const seen=[];let step=0;\
+        const say=e=>{seen.push(e.type+':'+e.detail+':'+e.buttons+(e.isTrusted?'':'!')+(e.pointerType||''));\
+          Promise.resolve().then(()=>{log.textContent=seen.join(' ')+' '+(++step);});};\
+        for(const type of ['pointerdown','mousedown','pointerup','mouseup','click'])menu.addEventListener(type,say);\
+        menu.addEventListener('pointerdown',e=>{menu.setPointerCapture(e.pointerId);\
+          if(!menu.hasPointerCapture(1))throw new Error('capture');});\
+        menu.addEventListener('click',()=>{if(menu.hasPointerCapture(1))throw new Error('released');\
+          try{menu.setPointerCapture(1);}catch(e){seen.push(e.name);}});\
+        tool.onmousedown=e=>e.preventDefault();tool.onclick=()=>{log.textContent=document.activeElement.id;};\
+        quiet.onpointerdown=e=>e.preventDefault();\
+        quiet.onmousedown=quiet.onmouseup=()=>{log.textContent='not quiet';};\
+        quiet.onclick=()=>{log.textContent+=' clicked';};</script>";
+    let mut session = Session::new(html, &Default::default()).unwrap();
+    assert!(session.warnings.is_empty(), "{:?}", session.warnings);
+    let node = |session: &Session, id: &str| -> usize {
+        let html = String::from_utf8(session.snapshot().unwrap()).unwrap();
+        let document = scraper::Html::parse_document(&html);
+        let selector = scraper::Selector::parse(&format!("#{id}")).unwrap();
+        let found = document.select(&selector).next().unwrap();
+        found.attr("data-metis-node-id").unwrap().parse().unwrap()
+    };
+    let log = |session: &Session| drawn_both(session)[1].text();
+    let press = |session: &mut Session, id: &str| {
+        let target = node(session, id);
+        session.event(target, "click", None).unwrap();
+        assert!(session.warnings.is_empty(), "{:?}", session.warnings);
+    };
+    press(&mut session, "menu");
+    let text = log(&session);
+    assert!(
+        text.contains(
+            "pointerdown:0:1mouse mousedown:1:1 pointerup:0:0mouse mouseup:1:0 click:1:0mouse \
+             NotFoundError 5"
+        ),
+        "{text}"
+    );
+    // A toolbar button that keeps the caret in the field keeps it.
+    press(&mut session, "field");
+    press(&mut session, "tool");
+    assert!(log(&session).contains("field"), "{}", log(&session));
+    press(&mut session, "quiet");
+    assert!(log(&session).contains("field clicked"), "{}", log(&session));
 }
