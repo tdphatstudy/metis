@@ -2557,6 +2557,16 @@ fn many_small_stylesheets_leave_room_for_scripts() {
     let (css, js, _) = listed(&format!("{}{}", styles(60), scripts(60)));
     assert_eq!((css, js), (16, 16));
     assert_eq!(listed(&scripts(700)).1, 32);
+    // Scripts the broker will refuse, of another site and without `crossorigin`, take none.
+    let refused: String = (0..20)
+        .map(|i| format!("<script src='https://ads.invalid/{i}.js'></script>"))
+        .collect();
+    let (css, js, names) = listed(&format!("{refused}{}{}", styles(60), scripts(4)));
+    assert_eq!((css, js), (28, 4));
+    assert!(!names.iter().any(|name| name.contains("ads")), "{names:?}");
+    let (css, js, names) = listed(&format!("{refused}{}{}", styles(10), scripts(4)));
+    assert_eq!((css, js), (10, 22), "{names:?}");
+    assert!(names.contains(&"/3.js".to_owned()));
     // Styles for another medium wait behind the ones in use.
     let print = "<link rel=stylesheet media=print href='/print.css'>";
     assert!(listed(&format!("{print}{}", styles(3)))

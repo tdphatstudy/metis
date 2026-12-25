@@ -297,7 +297,9 @@ impl Sheet {
                 .and_then(|v| super::lengths::fixed_pixels(v))
                 .is_some_and(|n| (0.0..=1.0).contains(&n))
         };
-        if values.get("position").is_some_and(|p| p == "absolute")
+        if values
+            .get("position")
+            .is_some_and(|p| matches!(p.as_str(), "absolute" | "fixed"))
             && tiny("width")
             && tiny("height")
         {
@@ -578,5 +580,8 @@ fn spoken_only(element: ElementRef<'_>) -> bool {
                     && !matches!(parent.value().name(), "a" | "button" | "input" | "select")
             })
     });
-    jump || heading || names_region
+    // The value a drawn control sends with its form: neither seen nor read out.
+    let carrier = matches!(el.name(), "input" | "select" | "textarea")
+        && el.attr("aria-hidden") == Some("true");
+    jump || heading || names_region || carrier
 }

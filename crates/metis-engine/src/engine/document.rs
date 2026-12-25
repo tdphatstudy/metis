@@ -238,8 +238,10 @@ fn survey(
             list.push(resource);
         }
     };
-    // Styles whose media does not apply now: the first to go when there are too many files.
+    // Styles whose media does not apply now, and scripts of another site that did not ask for
+    // its permission, which the broker refuses: the first to go when there are too many files.
     let mut idle = std::collections::HashSet::new();
+    let page_url = url::Url::parse(document_url).ok();
     // Styles that several shadow trees use are written once, in the first of them.
     let shared_styles: std::collections::HashMap<&str, scraper::ElementRef<'_>> =
         if parsed.has_scopes {
@@ -334,6 +336,18 @@ fn survey(
             }
             "script" if crate::html_tree::script_kind(node.value()).is_some() => {
                 if let Some(src) = node.value().attr("src") {
+                    let module = node
+                        .value()
+                        .attr("type")
+                        .is_some_and(|v| v.eq_ignore_ascii_case("module"));
+                    let cors = module || node.value().attr("crossorigin").is_some();
+                    let elsewhere = || {
+                        let target = url::Url::parse(&base_url).ok()?.join(src).ok()?;
+                        Some(target.origin() != page_url.as_ref()?.origin())
+                    };
+                    if !cors && elsewhere() == Some(true) {
+                        idle.insert(src.to_owned());
+                    }
                     {
                         admit(
                             &mut requested,
@@ -346,11 +360,7 @@ fn survey(
                                     .value()
                                     .attr("crossorigin")
                                     .is_some_and(|v| v.eq_ignore_ascii_case("use-credentials")),
-                                cors: node.value().attr("crossorigin").is_some()
-                                    || node
-                                        .value()
-                                        .attr("type")
-                                        .is_some_and(|v| v.eq_ignore_ascii_case("module")),
+                                cors,
                             },
                         );
                     }
@@ -396,26 +406,32 @@ const LISTED: usize = 512;
 
 /// The files to load when a page names more than it may. Many small stylesheets must not leave
 /// no place for its scripts, nor the other way round: each kind is sure of half, takes what the
-/// other leaves, and keeps its first files. The order of the page is kept.
+/// other leaves, and keeps its first files. Those in `idle`, of no use as the page stands, get
+/// the places nobody else wants. The order of the page is kept.
 fn share_places(listed: Vec<Resource>, idle: &std::collections::HashSet<String>) -> Vec<Resource> {
     if listed.len() <= FILES {
         return listed;
     }
-    let scripts = listed.iter().filter(|file| file.script).count();
-    let styles = listed.len() - scripts;
+    let waits = |file: &Resource| idle.contains(&file.target);
+    let ready = |script: bool| {
+        let files = listed.iter().filter(|file| !waits(file));
+        files.filter(|file| file.script == script).count()
+    };
+    let (styles, scripts) = (ready(false), ready(true));
     let mut places = [
         styles.min((FILES - scripts.min(FILES)).max(FILES / 2)),
         scripts.min((FILES - styles.min(FILES)).max(FILES / 2)),
     ];
-    let waits = |file: &Resource| !file.script && idle.contains(&file.target);
+    let mut left = FILES - places[0] - places[1];
     let mut chosen = vec![false; listed.len()];
-    for late in [false, true] {
-        for (file, chosen) in listed.iter().zip(&mut chosen) {
-            let places = &mut places[usize::from(file.script)];
-            if waits(file) == late && *places > 0 {
-                *places -= 1;
-                *chosen = true;
-            }
+    for (file, chosen) in listed.iter().zip(&mut chosen) {
+        let places = match waits(file) {
+            true => &mut left,
+            false => &mut places[usize::from(file.script)],
+        };
+        if *places > 0 {
+            *places -= 1;
+            *chosen = true;
         }
     }
     let mut chosen = chosen.into_iter();

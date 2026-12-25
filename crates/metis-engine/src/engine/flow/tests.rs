@@ -1603,3 +1603,23 @@ fn a_label_centred_beside_two_lines_stands_on_the_first() {
         1
     );
 }
+
+#[test]
+fn the_field_behind_a_drawn_control_is_not_drawn_again() {
+    let hidden = "position:fixed;top:0;left:0;width:1px;height:1px;margin:-1px;\
+                  overflow:hidden;clip-path:inset(50%)";
+    let page = |rest: &str| {
+        rows(
+            &format!(
+                "<style>body{{margin:0}}</style><p>Tag <button>latest</button></p>\
+                 <input {rest} tabindex=-1 value=latest style='{hidden}'>"
+            ),
+            60,
+        )
+    };
+    let shown = page("aria-hidden=true").join("\n");
+    assert_eq!(shown.matches("latest").count(), 1, "{shown}");
+    // One that is read out is all some readers have: it stays.
+    let shown = page("").join("\n");
+    assert_eq!(shown.matches("latest").count(), 2, "{shown}");
+}
