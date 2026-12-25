@@ -478,18 +478,21 @@ impl Broker {
             return false;
         };
         let request = &cached.request;
+        let added = cached
+            .dynamic_script_bytes
+            .load(std::sync::atomic::Ordering::Relaxed);
         let scripts = request
             .script_sources
             .values()
             .map(String::len)
             .sum::<usize>()
-            + cached
-                .dynamic_script_bytes
-                .load(std::sync::atomic::Ordering::Relaxed);
+            + added;
+        // Stylesheets come out of the same allowance as the scripts a page adds.
+        let loaded = request.resource_size() + added;
         let failed = page.is_some_and(|page| page.script_failed) && scripts >= LARGE_SITE;
         cached.method == reqwest::Method::GET
             && request.limits.mode == crate::limits::ResourceMode::Standard
-            && (failed || cached.outgrown || scripts > request.limits.resource_bytes)
+            && (failed || cached.outgrown || loaded > request.limits.resource_bytes)
             && url::Url::parse(&cached.url).is_ok_and(|url| crate::admin::raise(&url, &self.limits))
     }
 }

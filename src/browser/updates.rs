@@ -224,6 +224,17 @@ impl<'a> App<'a> {
                         let mut after = r.after;
                         if let Some(mut page) = reply.page {
                             if r.outgrown {
+                                // Nothing to read, so nothing is lost by opening it again now.
+                                if crate::network::diagnose::blank(&page)
+                                    && t.id == self.tabs.focused_id
+                                    && matches!(self.mode, Mode::Browse)
+                                    && self.intent.pending.is_none()
+                                    && t.dirty_fields.is_empty()
+                                    && !t.posted_at(t.position)
+                                {
+                                    self.intent.pending =
+                                        Some(PendingNavigation::history(t.url.clone(), t.position));
+                                }
                                 page.warnings.push(
                                     "A larger budget is available the next time this site opens"
                                         .into(),

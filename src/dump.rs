@@ -10,6 +10,8 @@ use std::{
 
 /// How long a page with timers or pending requests gets to show its content.
 const SETTLE: Duration = Duration::from_secs(5);
+/// The same for a page that has shown nothing yet, as applications that load themselves do.
+const SETTLE_BLANK: Duration = Duration::from_secs(15);
 
 /// Run the page's background work as the browser would, until it is quiet.
 fn settle(
@@ -17,9 +19,12 @@ fn settle(
     mut page: Box<crate::engine::Page>,
     width: usize,
 ) -> Box<crate::engine::Page> {
-    let until = Instant::now() + SETTLE;
+    let start = Instant::now();
     let mut ticks = 0;
-    while page.has_timers && Instant::now() < until {
+    while page.has_timers
+        && (start.elapsed() < SETTLE
+            || start.elapsed() < SETTLE_BLANK && network::diagnose::blank(&page))
+    {
         std::thread::sleep(Duration::from_millis(100));
         match broker.command(crate::protocol::Command::Tick { width }) {
             Ok(reply) => {

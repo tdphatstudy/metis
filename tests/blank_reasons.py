@@ -22,6 +22,9 @@ def site(other_port):
         '/refused': (200, {}, refused),
         # Blank until a script over the 2 MB Standard budget has run.
         '/big': (200, {}, '<title>Big</title><p id=r></p><script src="/big.js"></script>'),
+        # Neither file is over the budget; the stylesheet and the added script together are.
+        '/styled': (200, {}, '<title>Styled</title><link rel=stylesheet href="/big.css"><p id=r></p><script>'
+                    'const s=document.createElement("script");s.src="/late.js";document.body.append(s);</script>'),
         '/ordinary': (403, {}, '<h1>Forbidden</h1><p>Members only</p>'),
     }
 
@@ -36,6 +39,12 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == '/big.js':
             data = (b'document.getElementById("r").textContent="big script ran";\n'
                     + (b'//' + b'x' * 78 + b'\n') * 30000)
+        if self.path in ('/big.css', '/late.js'):
+            data = b'/*' + b'x' * 1_200_000 + b'*/'
+            if self.path == '/late.js':
+                data += b'document.getElementById("r").textContent="late script ran"'
+            else:
+                kind = 'text/css'
         if self.path == '/app.js':
             data = b'document.body.textContent = "the app ran"'
         self.send_response(status)
@@ -93,14 +102,16 @@ with tempfile.TemporaryDirectory(prefix='metis-why-') as data, \
             session.close()
 
         # A page that only fits the larger budget gets it without being asked, once.
-        session = Session(data, extra_args=['--profile', 'auto', base + '/big'])
-        try:
-            session.wait_for('big script ran', 40)
-            session.wait_for('· Expanded ›')
-            session.send(b'q')
-            assert session.wait_exit() == 0
-        finally:
-            session.close()
+        for path, shown in [('/big', 'big script ran'), ('/styled', 'late script ran')]:
+            with tempfile.TemporaryDirectory(prefix='metis-why-') as fresh:
+                session = Session(fresh, extra_args=['--profile', 'auto', base + path])
+                try:
+                    session.wait_for(shown, 40)
+                    session.wait_for('· Expanded ›')
+                    session.send(b'q')
+                    assert session.wait_exit() == 0
+                finally:
+                    session.close()
     finally:
         server.shutdown()
         other.shutdown()

@@ -97,7 +97,14 @@ pub(crate) fn reason(page: &Page) -> Option<String> {
     page.warnings
         .iter()
         .find(|w| w.starts_with("Script ") && w.contains(": "))
-        .or_else(|| page.console.iter().find(|line| line.contains("Error: ")))
+        .or_else(|| {
+            page.console.iter().find(|line| {
+                line.contains("Error: ")
+                    && !["debug:", "log:", "info:", "trace:"]
+                        .iter()
+                        .any(|calm| line.starts_with(calm))
+            })
+        })
         .map(|line| {
             let line: String = line.chars().take(200).collect();
             format!("a script of the page failed: {line}")
@@ -234,7 +241,7 @@ mod tests {
         assert!(reason(&many).unwrap().contains("(32)"));
         let mut thrown = page(&["JavaScript not executed yet"]);
         thrown.console = vec![
-            "ready".into(),
+            "debug: Error: retrying".into(),
             "ReferenceError: WebAssembly is not defined".into(),
         ];
         assert!(reason(&thrown)

@@ -339,7 +339,7 @@ fn run(
         if let Some(response) = broker.take_download() {
             download = downloads.prepared(response).ok();
         }
-        let outgrown = ticked
+        let outgrown = (ticked || navigation)
             && broker.raise_outgrown(result.as_ref().ok().and_then(|reply| reply.page.as_ref()));
         if results
             .send(Response {
