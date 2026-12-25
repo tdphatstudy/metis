@@ -248,9 +248,9 @@ wide with only its left side.
 
 Checked on this tree (debug build unless noted): 914 Rust tests, clippy, 51 interface tests with
 each layout except `videos.py`, `memory.py` (peak 90,136 KiB), TodoMVC 8/8. `videos.py` failed in
-both full runs on the Sixel rate (1.7 and 2.0 pictures per second, 3 wanted) and passed twice
-alone (3.0 and 4.0); the optimized build draws 8.0. No code of it changed in this stretch, and the
-debug margin is too thin to trust. Against the build before this stretch, no saved page lost
+both full runs on the Sixel rate. The test was the slow part: it copied all output so far for
+each piece it read. Read properly, the debug build draws 5.0 pictures per second (3 wanted) and
+the optimized one 15.3, twice each. Against the build before this stretch, no saved page lost
 words, in either layout, with or without scripts. The mean layout score stays 88.2. Not run:
 hosted CI, the four distributions, a real terminal window, real sign-ins.
 

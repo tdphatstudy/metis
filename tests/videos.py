@@ -41,10 +41,12 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers();self.wfile.write(body.encode())
     def log_message(self,*_):pass
 def drain(s,seconds):
-    end=time.monotonic()+seconds
+    # Joined once at the end: adding each piece to all the output so far copied so much that the
+    # test read slower than Metis draws, and measured itself.
+    end=time.monotonic()+seconds;chunks=[]
     while time.monotonic()<end:
-        if select.select([s.master],[],[],.02)[0]:
-            chunk=os.read(s.master,65536);s.output+=chunk;s.screen_bytes+=chunk
+        if select.select([s.master],[],[],.02)[0]:chunks.append(os.read(s.master,65536))
+    s.output+=b''.join(chunks);s.screen_bytes+=b''.join(chunks)
 
 def frame(s):
     match=re.search(r'Frame (\d+)/(\d+)',s.screen_text());return int(match[1])if match else 0
@@ -129,7 +131,7 @@ try:
             s=boot(data);peak=0
             try:
                 enter(s,base,'/smooth.webm');s.wait_for('Video preview · Playing',timeout=20);begin=s.screen_bytes.count(start);clock=time.monotonic()
-                while time.monotonic()-clock<3:drain(s,.1);peak=max(peak,rss(s.process.pid)[0])
+                while time.monotonic()-clock<3:drain(s,.5);peak=max(peak,rss(s.process.pid)[0])
                 rate=(s.screen_bytes.count(start)-begin)/3
                 # Unoptimized builds encode Sixel at about a quarter of the speed of the video.
                 assert rate>=(3 if kind=='sixel'else 10),f'{kind}: {rate:.1f} pictures per second'
