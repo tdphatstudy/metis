@@ -124,11 +124,14 @@
   number(type('HTMLOListElement'),'start',1,-2147483648);number(type('HTMLLIElement'),'value',0,-2147483648);
   number(type('HTMLTableCellElement'),'colSpan',1,1);number(type('HTMLTableCellElement'),'rowSpan',1);number(type('HTMLTableColElement'),'span',1,1);
 
-  // The page is not told how its pictures fared: the broker loads them for the terminal alone.
+  // A picture is loaded for the terminal when it comes near the view. A page that listens for
+  // it learns its size then, as in any browser; until then the picture is not complete.
   const picture=type('HTMLImageElement');
-  getter(picture,'complete',function(){return !attr(this,'src') && !attr(this,'srcset');});
+  getter(picture,'complete',function(){return !attr(this,'src') && !attr(this,'srcset') || !!env.pictureState(this);});
   getter(picture,'currentSrc',function(){return this.src;});
-  for(const name of ['naturalWidth','naturalHeight','x','y'])getter(picture,name,function(){return 0;});
+  getter(picture,'naturalWidth',function(){return env.pictureState(this)?.width??0;});
+  getter(picture,'naturalHeight',function(){return env.pictureState(this)?.height??0;});
+  for(const name of ['x','y'])getter(picture,name,function(){return 0;});
   getter(picture,'crossOrigin',function(){const value=attr(this,'crossorigin');return value===null?null:lower(value)==='use-credentials'?'use-credentials':'anonymous';},function(value){if(value==null)apply(drop,this,['crossorigin']);else put(this,'crossorigin',string(value));});
   method(picture,'decode',function decode(){return this.src?Promise.resolve():Promise.reject(new DOMException('The image has no source','EncodingError'));});
   const media=type('HTMLMediaElement'),emptyRanges=Object.freeze({length:0,start(){fail('IndexSizeError');},end(){fail('IndexSizeError');}});

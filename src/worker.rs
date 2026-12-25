@@ -302,6 +302,8 @@ struct Document {
     interaction: Option<Interaction>,
     /// Sizes of the pictures that arrived so far; `None` when none are shown.
     pictures: Option<Rc<engine::Pictures>>,
+    /// Pictures on the page just laid out whose file is here, for the scripts waiting for them.
+    arrived: Vec<(usize, u32, u32)>,
 }
 /// How long after a user action a script may still move the view to what it opened,
 /// as long as browsers keep transient activation.
@@ -429,6 +431,7 @@ impl Document {
             last_page_cost: Duration::ZERO,
             interaction: None,
             pictures,
+            arrived: Vec::new(),
         })
     }
     fn set_suspended(&mut self, suspended: bool, now: Instant) {
@@ -657,7 +660,17 @@ impl Document {
         self.last_page_end = Some(Instant::now());
         page.warnings.extend(warnings);
         page.script_failed = std::mem::take(&mut self.script_failed);
-        page.has_timers = pending;
+        self.arrived.clear();
+        if let (Some(_), Some(known)) = (&self.vm, &self.pictures) {
+            let here = page.awaited.iter().filter_map(|(node, source)| {
+                let (width, height) = known.get(source)?;
+                Some((*node, *width, *height))
+            });
+            self.arrived.extend(here);
+        }
+        // They are told on the next turn, so there has to be one.
+        self.last_pending = pending || !self.arrived.is_empty();
+        page.has_timers = self.last_pending;
         Ok(Some(page))
     }
 }
@@ -995,7 +1008,13 @@ pub fn run(memory_mb: usize, mode: crate::limits::ResourceMode) -> Result<()> {
                 Command::Tick { width } => {
                     let doc = document.as_mut().context("No active document")?;
                     let elapsed = doc.started.elapsed().as_millis().min(u32::MAX as u128) as u32;
-                    script_http = doc.advance(|vm| vm.tick(elapsed));
+                    let arrived = std::mem::take(&mut doc.arrived);
+                    script_http = doc.advance(|vm| {
+                        if !arrived.is_empty() {
+                            vm.pictures_arrived(&arrived)?;
+                        }
+                        vm.tick(elapsed)
+                    });
                     let mut page = doc.page(width, true)?;
                     doc.follow_focus(&mut page)?;
                     // A snapshot failure can discard the realm during this

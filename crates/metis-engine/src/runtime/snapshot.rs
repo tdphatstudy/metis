@@ -13,6 +13,8 @@ pub(super) struct DomNode {
     pub(super) shadow_scope: Option<usize>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(super) clickable: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(super) awaited: bool,
     #[serde(default)]
     pub(super) text: String,
     #[serde(default)]
@@ -248,9 +250,13 @@ pub(super) fn to_html(
         if node.clickable {
             out.push_str(" data-metis-click");
         }
+        if node.awaited {
+            out.push_str(" data-metis-load");
+        }
         for (key, value) in &node.attrs {
             if key == "data-metis-node-id"
                 || key == "data-metis-click"
+                || key == "data-metis-load"
                 || key.eq_ignore_ascii_case("data-metis-scope")
                 || (node.attribute_namespaces.contains_key(key) && !key.contains(':'))
             {

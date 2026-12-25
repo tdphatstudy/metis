@@ -1117,6 +1117,24 @@ fn intersection_observer_reports_every_target_visible_once_and_asynchronously() 
 }
 
 #[test]
+fn observer_entries_have_their_fields_on_the_prototype_and_an_area_when_seen() {
+    // Pages replace an observer whose entries lack them there, and fetch pictures only for
+    // targets that cover some of the view.
+    let source = "<!doctype html><img id='a'><img id='gone' style='display:none'><p id='out'>pending</p><script>\
+        const has=(type,...names)=>names.every(name=>name in type.prototype);\
+        let text=[has(IntersectionObserverEntry,'intersectionRatio','isIntersecting','target'),has(ResizeObserverEntry,'contentRect','borderBoxSize')].join();\
+        try{IntersectionObserverEntry.prototype.intersectionRatio;}catch(error){text+=' '+error.name;}\
+        new IntersectionObserver(entries=>{for(const e of entries)text+=' '+e.target.id+(e.intersectionRect.height>0 && e.intersectionRect.width>0);}).observe(a);\
+        new IntersectionObserver(entries=>{for(const e of entries)text+=' '+e.target.id+e.intersectionRect.height;}).observe(gone);\
+        setTimeout(()=>{out.textContent=text;},0);\
+        </script>";
+    let (html, warnings) = execute(source.as_bytes()).unwrap();
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let text = crate::engine::render(&html, 120).unwrap().text();
+    assert!(text.contains("true,true TypeError atrue gone0"), "{text}");
+}
+
+#[test]
 fn nodes_compare_by_value_with_isequalnode_and_by_identity_with_issamenode() {
     verify(
         r#"<div id="a" class="x" data-k="1"><p>text<!--note--></p><span>two</span></div>

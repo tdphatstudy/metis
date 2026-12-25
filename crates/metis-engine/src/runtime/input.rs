@@ -78,6 +78,27 @@ impl Session {
             Self::drain_errors(&bridge, &mut self.warnings, &mut self.console)
         })
     }
+    /// Tells the page that files it waits for are here, by node, with their size in pixels;
+    /// no size means that the picture cannot be shown.
+    pub fn pictures_arrived(&mut self, list: &[(usize, u32, u32)]) -> Result<()> {
+        #[cfg(test)]
+        let _test_vm = isolate_test_vm();
+        self.reset_deadline();
+        self.context.with(|ctx| -> Result<_> {
+            let bridge = self.bridge.clone().restore(&ctx)?;
+            let arrived: rquickjs::Function = bridge.get("pictureArrived")?;
+            for picture in list {
+                let result = arrived.call::<_, ()>(*picture);
+                if result.is_err() {
+                    ctx.catch();
+                }
+                Self::ensure_budget(&self.deadline)?;
+                result?;
+                jobs::checkpoint(&ctx, &self.deadline)?;
+            }
+            Self::drain_errors(&bridge, &mut self.warnings, &mut self.console)
+        })
+    }
     pub fn set_field(&mut self, field: &crate::protocol::FieldUpdate) -> Result<bool> {
         #[cfg(test)]
         let _test_vm = isolate_test_vm();

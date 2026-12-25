@@ -556,6 +556,7 @@
   const events=eventFactory(DOMException,{
     now:()=>now,window:globalThis,
     isWindow:value=>value===globalThis,
+    isImage:value=>value instanceof Node && value.tag==='img',
     isMessageSource:value=>value===globalThis || !!messaging?.isPort(value),
     isMessagePort:value=>!!messaging?.isPort(value),
     parent(target,event,origin,composed){
@@ -1352,6 +1353,13 @@
       apply(elementSetAttribute,this,[dimension,(+value>>>0)+'']);
     },
   });
+  // How pictures fared: the source each one had when its file arrived, and the size of that.
+  const pictures=new PrivateWeakMap();
+  const pictureKey=node=>(node.attrs.src??'')+'\n'+(node.attrs.srcset??'');
+  function pictureState(node){
+    const state=pictures.get(node);
+    return state && state.key===pictureKey(node)?state:null;
+  }
   function checkImage(node){
     const name=elementNames.get(node);
     if(name?.namespaceURI!==HTML_NS || name.localName!=='img')throw new TypeError('Illegal HTMLImageElement invocation');
@@ -2674,6 +2682,8 @@
           data.node_id=ids.get(node);data.tag=node.tag;data.namespace=name?.namespaceURI??null;data.prefix=name?.prefix??null;
           data.text=name?'':node.text;
           if(frame.click && node.tag==='a')data.clickable=true;
+          // A script waits to hear that this picture is here.
+          if(node.tag==='img' && events.awaitsLoad(node) && !pictureState(node))data.awaited=true;
           data.attrs=node.attrs;data.attribute_namespaces=attributeNamespaces.get(node);
           if(adoptedSheet){
             if(shared===undefined)snapshotSheets.set(adoptedSheet,data.node_id);
@@ -2744,7 +2754,7 @@
   let lastUse=-Infinity;
   installPlatform({
     DOMException,events,lists,string:domString,lower:selectors.lower,isHTML,HTML:HTML_NS,collect:collectElements,fail,tokens:tokensOf,
-    note:events.note,classes:htmlElements.classes,origin:locationParts.origin,secure:secureContext,active:()=>now-lastUse<5000,
+    pictureState,note:events.note,classes:htmlElements.classes,origin:locationParts.origin,secure:secureContext,active:()=>now-lastUse<5000,
     resolveURL:(node,value)=>resolveReflectedURL(node,value,false),
     blobs:{
       publish(blob,origin){if(blob===null || typeof blob!=='object' || !blobs.bytes(blob))throw new TypeError('createObjectURL requires a Blob');return blobs.publish(blob,origin);},
@@ -2847,6 +2857,13 @@
     editControl(id,kind,value){
       xhr.activate();lastUse=now;
       return controls.edit(nodeById(id),kind,value);
+    },
+    pictureArrived(id,width,height){
+      const node=nodeById(id);
+      if(!node || node.tag!=='img' || pictureState(node))return;
+      pictures.set(node,{key:pictureKey(node),width,height});
+      styleVersion++;
+      events.dispatchTrusted(node,new Event(width && height?'load':'error'));
     },
     event(id,type,value){
       const node=nodeById(id);if(!node)throw new Error('Unknown event target');

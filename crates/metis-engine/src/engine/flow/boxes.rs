@@ -1485,8 +1485,10 @@ impl<'a> Builder<'a> {
         let style = self.paint(css);
         // An icon beside a control's own words says nothing they do not.
         let spare = self.source.pictures.is_none() && icon_beside_words(element, css);
-        let source =
-            picture_source(element).filter(|_| !css.invisible && self.page.images.len() < 128);
+        // A script shows this one when its file is here, so the file is asked for unseen.
+        let awaited = self.source.pictures.is_some() && el.attr("data-metis-load").is_some();
+        let source = picture_source(element)
+            .filter(|_| (!css.invisible || awaited) && self.page.images.len() < 128);
         let Some(source) = source else {
             return self.say(flow, &label, css);
         };
@@ -1495,7 +1497,10 @@ impl<'a> Builder<'a> {
             .source
             .pictures
             .as_deref()
-            .is_some_and(|known| unmeasured(known, &source, css));
+            .is_some_and(|known| unmeasured(known, &source, css) || awaited);
+        if awaited {
+            self.wait_for(el, &source);
+        }
         let index = self.page.images.len();
         self.page.images.push(Image {
             target: source.clone(),
@@ -1506,6 +1511,10 @@ impl<'a> Builder<'a> {
             width: 0,
             height: 0,
         });
+        if css.invisible {
+            flow.run.push(Item::Anchor(Anchor::Image(index)));
+            return self.say(flow, &label, css);
+        }
         if spare {
             flow.run.push(Item::Anchor(Anchor::Image(index)));
             return;
@@ -1522,6 +1531,13 @@ impl<'a> Builder<'a> {
                 videos: 0..0,
             })),
         );
+    }
+
+    fn wait_for(&mut self, el: &scraper::node::Element, source: &str) {
+        let node = el.attr("data-metis-node-id").and_then(|id| id.parse().ok());
+        self.page
+            .awaited
+            .extend(node.map(|node| (node, source.to_owned())));
     }
 
     /// A player: its title, and where pictures can be drawn a box with a number to start it.

@@ -8,6 +8,17 @@
   const watching=new dom.Map(),waiting=new dom.Map();
   let targets=0,queued=false,dirty=false,version=-1;
   const MAX_TARGETS=256;
+  const records=new dom.WeakMap();
+  // The fields are read through the prototype, where pages look for them to tell a complete
+  // observer from one they must replace.
+  function fields(type,names){
+    for(const name of names)define(type.prototype,name,{get(){return state(records,this)[name];},enumerable:true,configurable:true});
+  }
+  function record(type,values){
+    const entry=Object.create(type.prototype);
+    records.set(entry,values);
+    return entry;
+  }
   function state(map,object){
     const data=map.get(object);
     if(!data)throw new TypeError('Illegal observer receiver');
@@ -59,14 +70,12 @@
     }
   }
   function resizeEntry(target,{width,height}){
-    const size=freeze(Object.assign(Object.create(ResizeObserverSize.prototype),{
-      inlineSize:width,blockSize:height,
-    }));
+    const size=record(ResizeObserverSize,{inlineSize:width,blockSize:height});
     const box=freeze([size]);
-    return freeze(Object.assign(Object.create(ResizeObserverEntry.prototype),{
+    return record(ResizeObserverEntry,{
       target,contentRect:new Rect(0,0,width,height),contentBoxSize:box,
       borderBoxSize:box,devicePixelContentBoxSize:box,
-    }));
+    });
   }
   function resizePending(){
     return targets>0 && (dirty || version!==dom.version());
@@ -138,11 +147,14 @@
       const entries=[];
       for(const [target] of data.pending){
         data.pending.delete(target);
-        const {width,height}=dom.measure(target),rect=new Rect(0,0,width,height);
-        entries.push(freeze(Object.assign(Object.create(IntersectionObserverEntry.prototype),{
+        // What is reported as seen covers at least a cell: a page that waits for a visible
+        // area before it fetches a picture would never do so for an unmeasured box.
+        const {width,height,omitted}=dom.measure(target);
+        const rect=omitted?new Rect(0,0,0,0):new Rect(0,0,Math.max(width,10),Math.max(height,16));
+        entries.push(record(IntersectionObserverEntry,{
           target,isIntersecting:true,intersectionRatio:1,time:dom.time(),
           boundingClientRect:rect,intersectionRect:rect,rootBounds:null,
-        })));
+        }));
         if(--remaining===0)break;
       }
       if(!data.pending.size)waiting.delete(observer);
@@ -152,6 +164,9 @@
     for(const {observer,data,entries} of batch)
       call(observer,data.callback,entries,'Intersection observer callback');
   }
+  fields(ResizeObserverSize,['inlineSize','blockSize']);
+  fields(ResizeObserverEntry,['target','contentRect','borderBoxSize','contentBoxSize','devicePixelContentBoxSize']);
+  fields(IntersectionObserverEntry,['time','rootBounds','boundingClientRect','intersectionRect','isIntersecting','intersectionRatio','target']);
   const classes={ResizeObserver,ResizeObserverEntry,ResizeObserverSize,IntersectionObserver,IntersectionObserverEntry};
   for(const type of Object.values(classes))
     define(type.prototype,Symbol.toStringTag,{value:type.name,configurable:true});

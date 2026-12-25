@@ -307,7 +307,7 @@
     +'transition:none;transition-property:none;transition-duration:0s;transition-delay:0s;transition-timing-function:ease;animation:none;animation-name:none;animation-duration:0s;animation-delay:0s;animation-iteration-count:1;animation-direction:normal;animation-fill-mode:none;animation-play-state:running;animation-timing-function:ease;-webkit-line-clamp:none').split(';').map(entry=>entry.split(':')));
   function measure(node){
     const result=resolved(node);
-    return {width:result?.width??0,height:result?.height??0};
+    return {width:result?.width??0,height:result?.height??0,omitted:!result || result.omitted};
   }
   return {remember,getComputedStyle,measure};
 })

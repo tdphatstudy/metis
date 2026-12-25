@@ -59,6 +59,9 @@ pub struct Page {
     pub layers: Vec<Layer>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub popup: Option<Popup>,
+    /// Pictures a script waits for, by node and source. It stays with the renderer.
+    #[serde(skip)]
+    pub awaited: Vec<(usize, String)>,
 }
 impl Page {
     /// The link entry that opens or activates a DOM node, directly or through its form.

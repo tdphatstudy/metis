@@ -487,14 +487,26 @@ impl Layout {
         }
         if tag == "img" {
             let mut drawn = false;
-            if !style.invisible && self.page.images.len() < 128 {
+            // A script shows this one when its file is here, so the file is asked for unseen.
+            let awaited = self.pictures.is_some() && el.attr("data-metis-load").is_some();
+            if (!style.invisible || awaited) && self.page.images.len() < 128 {
                 if let Some(source) = fragment::picture_source(element) {
                     let target = safe_text(&source).replace(['\n', '\t'], "");
-                    let place = self.picture(&target, el.attr("alt").unwrap_or(""), style)?;
+                    let place = if style.invisible {
+                        None
+                    } else {
+                        self.picture(&target, el.attr("alt").unwrap_or(""), style)?
+                    };
+                    if awaited {
+                        let node = el.attr("data-metis-node-id").and_then(|id| id.parse().ok());
+                        self.page
+                            .awaited
+                            .extend(node.map(|node| (node, target.clone())));
+                    }
                     drawn = place.is_some();
                     let (line, column, width, height) =
                         place.unwrap_or((self.page.lines.len(), 0, 0, 0));
-                    let ask = !drawn && self.unmeasured(&target, style);
+                    let ask = awaited || !drawn && self.unmeasured(&target, style);
                     self.page.images.push(Image {
                         target,
                         ask,

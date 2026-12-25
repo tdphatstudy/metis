@@ -39,6 +39,12 @@ PAGES = {
     '/window': '<title>Window</title><h1>Article</h1><p><a href=/>Behind</a></p>' + FILLER
                + '<div id=w style="position:fixed;inset:0"><div role=dialog aria-modal=true style="width:300px"><h2>Subscribe</h2><p>Letters every day</p>'
                '<button id=no>No thanks</button></div></div><script>document.getElementById("no").onclick=()=>document.getElementById("w").remove()</script>',
+    # Faded in by a script when the file is here, as many sites and libraries do.
+    '/fade': '<title>Fade</title><style>.f{opacity:0}.f.in{opacity:1}</style><h1>Gallery</h1><p id=o>waiting</p><p id=q></p>'
+             '<img id=a class=f src=/late.png alt="Late one" width=80 height=80><img id=b class=f src=/gone.png alt="Lost one" width=80 height=80><p>Below them</p>'
+             '<script>const say=t=>{o.textContent+=" "+t};q.textContent="before "+a.complete+a.naturalWidth;'
+             'a.addEventListener("load",e=>{a.className="f in";say("loaded "+a.naturalWidth+"x"+a.naturalHeight+a.complete+e.isTrusted)});'
+             'a.onerror=()=>say("wrong");b.onload=()=>say("wrong");b.onerror=()=>say("failed "+b.naturalWidth)</script>',
     '/player': '<title>Player</title><h1>Films</h1><video src=/film.webm poster=/logo.png title="First film" width=320 height=180></video><p>Below</p>',
 }
 
@@ -138,6 +144,12 @@ try:
             # The policy of the page holds for them too, also across a redirect.
             open_page(s, base, '/blocked', 'Moved picture'); read(s, .6)
             assert 'Moved picture' in s.screen_text() and '/elsewhere.png' not in asked
+            # A page that waits for its pictures is told how they fared, once each.
+            open_page(s, base, '/fade', 'before false0')
+            s.wait_until(lambda: 'loaded 160x160truetrue' in s.screen_text() and 'failed 0' in s.screen_text(), label='page told about its pictures')
+            s.wait_until(lambda: blocks(s, row(s, 'Below them') - 2) >= 4, label='picture faded in')
+            read(s, .5)
+            assert s.screen_text().count('loaded') == 1 and 'wrong' not in s.screen_text(), s.screen_text()
             # The window takes the keys until it is closed, by its own button or by Esc.
             open_page(s, base, '/window', 'Letters every day')
             assert row(s, 'Letters') > 5 and row(s, 'Row 3') is not None, s.screen_text()
