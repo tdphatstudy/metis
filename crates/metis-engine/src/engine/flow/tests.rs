@@ -1479,3 +1479,20 @@ fn an_icon_too_small_to_draw_leaves_the_words_beside_it_alone() {
     let (_, images) = text(32);
     assert!(images[0].width >= 3 && images[0].height >= 2, "{images:?}");
 }
+
+#[test]
+fn a_positioned_link_in_a_column_stays_in_that_column() {
+    let page = lay_as(
+        "<style>.f{display:flex;flex-direction:column;position:relative;width:400px;height:64px}\
+         .f a{position:absolute;right:8px;top:3px}</style>\
+         <div style='display:flex'><div class=f><p>Search here</p><a href=/p>Powered by it</a></div>\
+         <div><a href=/l>Log in</a></div></div>",
+        90,
+        None,
+        true,
+    );
+    let text = page.lines.join("\n");
+    let at = |word: &str| page.lines.iter().find_map(|line| line.find(word)).unwrap();
+    assert!(at("Powered by it") + "Powered by it".len() <= 40, "{text}");
+    assert!(at("Log in") >= 40, "{text}");
+}

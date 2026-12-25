@@ -1085,7 +1085,12 @@ impl<'a> Builder<'a> {
         node.children = inner.children;
         // A positioned button or link takes no track of a row: it gets a line to itself.
         node.decor.positioned = css.positioned_outside_flow;
-        if node.style.display == taffy::Display::Flex {
+        let column = matches!(
+            node.style.flex_direction,
+            taffy::FlexDirection::Column | taffy::FlexDirection::ColumnReverse
+        );
+        // In a column it has one already.
+        if node.style.display == taffy::Display::Flex && !column {
             for &child in &node.children {
                 let child = &mut self.tree.nodes[child];
                 if child.decor.positioned && child.decor.action {
