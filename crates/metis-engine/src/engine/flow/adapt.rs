@@ -265,3 +265,77 @@ fn separate(tree: &mut Tree, index: usize) -> bool {
     }
     touching
 }
+
+/// Items of a grid may share a cell, set apart by a few pixels or by where they align in it.
+/// In cells those differences vanish and one item's words cover the other's: the later one
+/// goes below. Items without words (a picture under a caption) are left as they are.
+pub(super) fn part_words(tree: &mut Tree) -> bool {
+    let mut changed = false;
+    for index in 0..tree.nodes.len() {
+        if !matches!(tree.nodes[index].kind, Kind::Grid) {
+            continue;
+        }
+        let items: Vec<usize> = tree.nodes[index]
+            .children
+            .iter()
+            .copied()
+            .filter(|&child| tree.nodes[child].decor.chars > 0)
+            .take(24)
+            .collect();
+        // How far down each item was moved, to stack three in one cell.
+        let mut moved = vec![0.0_f32; items.len()];
+        let places: Vec<_> = items.iter().map(|&item| words(tree, item)).collect();
+        for at in 1..items.len() {
+            let under: Vec<usize> = (0..at)
+                .filter(|&earlier| cross(&places[at], &places[earlier]))
+                .collect();
+            for &earlier in &under {
+                let node = &mut tree.nodes[items[earlier]];
+                node.style.align_self = Some(taffy::AlignItems::START);
+                moved[at] = moved[at].max(moved[earlier] + node.layout.size.height);
+            }
+            if !under.is_empty() {
+                let style = &mut tree.nodes[items[at]].style;
+                style.align_self = Some(taffy::AlignItems::START);
+                style.margin.top = taffy::LengthPercentageAuto::length(moved[at]);
+                changed = true;
+            }
+        }
+    }
+    changed
+}
+
+/// Row, first column and the one after the last of some words.
+type Place = (i64, i64, i64);
+
+fn cross(some: &[Place], others: &[Place]) -> bool {
+    some.iter()
+        .any(|a| others.iter().any(|b| a.0 == b.0 && a.1 < b.2 && b.1 < a.2))
+}
+
+/// Where the words of a box lie, from its container's corner.
+fn words(tree: &Tree, index: usize) -> Vec<Place> {
+    let mut found = Vec::new();
+    let mut open = vec![(index, 0.0, 0.0, 0)];
+    while let Some((index, x, y, depth)) = open.pop() {
+        if found.len() >= 256 || depth > 64 {
+            break;
+        }
+        let node = &tree.nodes[index];
+        let (x, y) = (x + node.layout.location.x, y + node.layout.location.y);
+        if let Kind::Inline(inline) = &node.kind {
+            for line in inline.lines.iter().take(64) {
+                for fragment in &line.fragments {
+                    let text = fragment.text.trim_end();
+                    if !text.trim().is_empty() {
+                        let from = x as i64 + fragment.column as i64;
+                        let wide = unicode_width::UnicodeWidthStr::width(text) as i64;
+                        found.push((y as i64 + line.y as i64, from, from + wide));
+                    }
+                }
+            }
+        }
+        open.extend(node.children.iter().map(|&child| (child, x, y, depth + 1)));
+    }
+    found
+}

@@ -17,6 +17,7 @@ use crate::css::{Align, Length, Style, WhiteSpace};
 use anyhow::{bail, Result};
 use ego_tree::NodeRef;
 use scraper::{node::Node, ElementRef};
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use unicode_width::UnicodeWidthStr;
 
@@ -103,6 +104,10 @@ pub(super) struct Builder<'a> {
     labels: Option<crate::forms::Labels>,
     /// Markers waiting for the content they belong to.
     pending: Vec<Item>,
+    /// The checkboxes and radio buttons that a label names, by their id.
+    choices: Option<HashMap<String, ego_tree::NodeId>>,
+    /// Those that are drawn at their label, being out of sight themselves.
+    labelled: HashSet<ego_tree::NodeId>,
     /// A box whose words the waiting number of the link laid over it goes to.
     card: Option<ego_tree::NodeId>,
     /// How many boxes there were when each link was listed.
@@ -276,6 +281,8 @@ impl<'a> Builder<'a> {
             labels: None,
             pending: Vec::new(),
             card: None,
+            choices: None,
+            labelled: HashSet::new(),
             linked_at: Vec::new(),
             last_item: None,
             top: Vec::new(),
@@ -573,6 +580,62 @@ impl<'a> Builder<'a> {
                 })
     }
 
+    /// The checkboxes and radio buttons that some label names by their id.
+    fn choices(&mut self, element: ElementRef<'_>) -> &HashMap<String, ego_tree::NodeId> {
+        self.choices.get_or_insert_with(|| {
+            let root = element.ancestors().last().unwrap_or(*element);
+            let all = || root.descendants().filter_map(ElementRef::wrap);
+            let named: HashSet<&str> = all()
+                .filter(|label| label.value().name() == "label")
+                .filter_map(|label| label.value().attr("for"))
+                .take(1_024)
+                .collect();
+            let mut found = HashMap::new();
+            for input in all().filter(|input| is_choice(*input)) {
+                if let Some(id) = input.value().attr("id").filter(|id| named.contains(id)) {
+                    found.entry(id.to_owned()).or_insert(input.id());
+                }
+            }
+            found
+        })
+    }
+
+    fn is_labelled(&mut self, input: ElementRef<'_>) -> bool {
+        is_choice(input)
+            && input
+                .value()
+                .attr("id")
+                .is_some_and(|id| self.choices(input).get(id) == Some(&input.id()))
+    }
+
+    /// The checkbox or radio button of a label that the page keeps out of sight: it paints
+    /// the label as a switch, a tab or a menu button, and pressing that is the only way.
+    fn unseen_choice<'n>(&mut self, label: ElementRef<'n>, css: &Style) -> Option<ElementRef<'n>> {
+        let choice = match label.value().attr("for") {
+            Some(id) => {
+                let node = *self.choices(label).get(id)?;
+                ElementRef::wrap(label.tree().get(node)?)?
+            }
+            None => label
+                .descendants()
+                .take(64)
+                .filter_map(ElementRef::wrap)
+                .find(|input| is_choice(*input))?,
+        };
+        if menu_toggle_name(choice).is_some()
+            || choice.value().attr("disabled").is_some()
+            || self.labelled.contains(&choice.id())
+        {
+            return None;
+        }
+        // The dots of a slide show are labels too, and their empty boxes would tell nothing.
+        if crate::html_tree::text(label).trim().is_empty() {
+            return None;
+        }
+        let style = self.own_style(choice, css);
+        (style.hidden || style.invisible || style.tucked).then_some(choice)
+    }
+
     /// The summary that stands for a closed disclosure of a page that runs scripts.
     fn closed_summary<'n>(&self, element: ElementRef<'n>) -> Option<ElementRef<'n>> {
         let el = element.value();
@@ -665,6 +728,11 @@ impl<'a> Builder<'a> {
         }
         if css.contents {
             return self.children(element, &css, flow, depth);
+        }
+        if self.labelled.contains(&element.id())
+            || (css.tucked || css.invisible) && self.is_labelled(element)
+        {
+            return Ok(());
         }
         // What is pinned to the bottom of the screen is read after the page, wherever the
         // markup has it (a cookie banner is often the first child of the body).
@@ -764,6 +832,12 @@ impl<'a> Builder<'a> {
         flow: &mut Flow,
         depth: usize,
     ) -> Result<()> {
+        if element.value().name() == "label" && !css.invisible {
+            if let Some(choice) = self.unseen_choice(element, css) {
+                self.labelled.insert(choice.id());
+                self.marks(choice, css, flow)?;
+            }
+        }
         let label = self.marks(element, css, flow)?;
         let seen = self.seen;
         let icon_column = matches!(css.width, Some(Length::Cells(1..=8)));
@@ -2053,6 +2127,14 @@ impl<'a> Builder<'a> {
         flow.children.push(grid);
         Ok(())
     }
+}
+
+fn is_choice(input: ElementRef<'_>) -> bool {
+    let el = input.value();
+    el.name() == "input"
+        && el.attr("type").is_some_and(|kind| {
+            kind.eq_ignore_ascii_case("checkbox") || kind.eq_ignore_ascii_case("radio")
+        })
 }
 
 /// The box that an empty link is laid over, when that box already says the link's name: naming

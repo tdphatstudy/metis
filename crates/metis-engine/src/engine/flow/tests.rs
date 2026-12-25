@@ -5,10 +5,16 @@ fn lay(html: &str, width: usize) -> Page {
 }
 
 fn lay_with(html: &str, width: usize, pictures: Option<Pictures>) -> Page {
+    lay_as(html, width, pictures, false)
+}
+
+/// `live`: as a page whose scripts run, where every control can be used in place.
+fn lay_as(html: &str, width: usize, pictures: Option<Pictures>, live: bool) -> Page {
     let mut parsed =
         ParsedDocument::parse(html.as_bytes(), crate::limits::ResourceMode::Standard).unwrap();
     parsed.new_layout = true;
     parsed.pictures = pictures.map(std::rc::Rc::new);
+    parsed.live = live;
     let none = Default::default();
     let sources = crate::css_import::Sources {
         raw: &none,
@@ -1024,4 +1030,78 @@ fn grid_items_stand_where_justify_and_place_put_them() {
     assert_eq!(column("", "place-self:center"), 18);
     // What cannot be read changes nothing.
     assert_eq!(column("justify-items:sideways", "justify-self:12px"), 0);
+}
+
+#[test]
+fn a_switch_drawn_by_its_label_can_be_pressed_there() {
+    let page = |hidden: &str| {
+        lay_as(
+            &format!(
+                "<style>input{{{hidden}}}</style>\
+                 <nav><input id=menu type=checkbox data-metis-node-id=5><label for=menu>Show more</label>\
+                 <label for=menu>Again</label></nav>\
+                 <p><label><input type=radio name=look checked data-metis-node-id=6><span>Dark theme</span></label></p>\
+                 <input id=lone type=checkbox data-metis-node-id=7>\
+                 <input id=dot type=radio data-metis-node-id=8 style='display:none'><label for=dot></label>"
+            ),
+            60,
+            None,
+            true,
+        )
+    };
+    for hidden in [
+        "display:none",
+        "visibility:hidden",
+        "position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(1px,1px,1px,1px)",
+    ] {
+        let page = page(hidden);
+        let text = page.lines.join("\n");
+        assert!(text.contains("[1][ ]Show more"), "{hidden}: {text}");
+        assert!(text.contains("[2][x]Dark theme"), "{hidden}: {text}");
+        assert_eq!(page.links[0].node_id, Some(5), "{hidden}");
+        assert_eq!(page.links[1].node_id, Some(6), "{hidden}");
+        // One number for one switch, however many labels it has.
+        assert_eq!(
+            page.links
+                .iter()
+                .filter(|link| link.node_id == Some(5))
+                .count(),
+            1,
+            "{text}"
+        );
+        assert!(
+            text.contains("Again") && !text.contains("]Again"),
+            "{hidden}: {text}"
+        );
+    }
+    // One in plain sight keeps its own place, once.
+    let page = page("margin:0");
+    let ids: Vec<_> = page.links.iter().map(|link| link.node_id).collect();
+    assert_eq!(ids, [Some(5), Some(6), Some(7)]);
+}
+
+#[test]
+fn words_of_items_that_share_a_grid_cell_do_not_cover_each_other() {
+    let page = lay(
+        "<style>body{margin:0}nav{display:grid;grid-template-columns:1fr}nav>*{grid-column:1;grid-row:1}.end{align-self:end;margin:4px 0 0}</style>\
+         <nav><b>Site name</b><p class=end>News Opinion Sport</p><i>Show more</i></nav><p>Story</p>",
+        40,
+    );
+    let text = page.lines.join("\n");
+    let row = |words: &str| {
+        page.lines
+            .iter()
+            .position(|line| line.contains(words))
+            .unwrap_or_else(|| panic!("{words} is covered: {text}"))
+    };
+    assert!(row("Site name") < row("News Opinion Sport"), "{text}");
+    assert!(row("News Opinion Sport") < row("Show more"), "{text}");
+    assert!(row("Show more") < row("Story"), "{text}");
+    // Items at two ends of one cell are both readable where they are.
+    let apart = lay(
+        "<style>body{margin:0}nav{display:grid;grid-template-columns:1fr}nav>*{grid-column:1;grid-row:1}</style>\
+         <nav><b>Site name</b><i style='justify-self:end'>Menu</i></nav>",
+        40,
+    );
+    assert!(apart.lines[0].starts_with("Site name") && apart.lines[0].ends_with("Menu"));
 }

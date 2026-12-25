@@ -99,6 +99,8 @@ pub struct Style {
     pub grid_start: i32,
     pub grid_end: i32,
     pub positioned_outside_flow: bool,
+    /// Shrunk to a pixel out of the flow: there for screen readers, not to be seen.
+    pub tucked: bool,
     /// `float`: 0 none, 1 left, 2 right. Runs of floats are laid out as a row.
     pub float_side: u8,
     /// `inline-flex` or `inline-grid`: neighbours share a row while they fit.

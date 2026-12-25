@@ -37,6 +37,9 @@ pub(super) fn render(document: Document<'_>, page: Page, width: usize) -> Result
     if adapt::make_readable(&mut builder.tree) {
         builder.tree.compute(root, width);
     }
+    if adapt::part_words(&mut builder.tree) {
+        builder.tree.compute(root, width);
+    }
     if adapt::keep_apart(&mut builder.tree) {
         builder.tree.compute(root, width);
     }

@@ -303,6 +303,7 @@ impl Sheet {
         {
             values.remove("width");
             values.remove("height");
+            style.tucked = true;
             // Beside other text in the same parent it is a spoken duplicate
             // ("Fork 16.7k (16.7k)"), which a sighted terminal reader does not need.
             let own = crate::html_tree::text(element).trim().len();
