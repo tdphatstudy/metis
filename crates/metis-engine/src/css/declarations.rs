@@ -10,6 +10,9 @@ pub(super) enum Value {
     Gap(String, usize),
     Flex(String, usize),
     Background(String),
+    /// The first picture of a background; `true` for one in a `style` attribute, whose address
+    /// is relative to the page. Those of a sheet are relative to a file that is not known here.
+    Backdrop(String, bool),
     Border(String, usize),
     BorderSides(String, usize, &'static str),
 }
@@ -23,6 +26,7 @@ impl Value {
             | Self::Gap(v, _)
             | Self::Flex(v, _)
             | Self::Background(v)
+            | Self::Backdrop(v, _)
             | Self::Border(v, _)
             | Self::BorderSides(v, _, _) => v,
         }
@@ -46,6 +50,14 @@ impl Value {
             let substituted = crate::css_variables::resolve(text, variables)?;
             return crate::css_rules::value(&substituted);
         }
+        if let Self::Backdrop(text, page) = self {
+            // An address keeps its capitals.
+            return Some(if text.to_ascii_lowercase().contains("var(") {
+                backdrop(&crate::css_variables::resolve(text, variables)?, *page)
+            } else {
+                backdrop(text, *page)
+            });
+        }
         let value = if self.raw().to_ascii_lowercase().contains("var(") {
             let substituted = crate::css_variables::resolve(self.raw(), variables)?;
             crate::css_rules::value(&substituted)?.to_ascii_lowercase()
@@ -54,7 +66,9 @@ impl Value {
         };
         match self {
             Self::Direct(_) | Self::Text(_) => Some(value),
-            Self::BlockSpacing(_) => unreachable!("handled before resolving the raw value"),
+            Self::BlockSpacing(_) | Self::Backdrop(..) => {
+                unreachable!("handled before resolving the raw value")
+            }
             Self::Border(_, component) => Some(border_shorthand(&value)?[*component].clone()),
             Self::BorderSides(_, side, component) => {
                 let words = border_words(&value);
@@ -270,7 +284,19 @@ pub(super) fn declarations(text: &str) -> Vec<(String, Value, bool)> {
                 "text-decoration-line"
             };
             result.push((longhand.into(), Value::Direct(value), important));
+        } else if name == "background-image" {
+            result.push((name, Value::Backdrop(value, false), important));
         } else if name == "background" {
+            result.push((
+                "background-image".into(),
+                Value::Backdrop(value.clone(), false),
+                important,
+            ));
+            result.push((
+                "background-size".into(),
+                Value::Direct(backdrop_size(&value).into()),
+                important,
+            ));
             result.push((
                 "background-color".into(),
                 Value::Background(value),
@@ -382,6 +408,7 @@ pub(super) fn declarations(text: &str) -> Vec<(String, Value, bool)> {
                 | "fill"
                 | "stroke"
                 | "background-color"
+                | "background-size"
                 | "background"
                 | "grid-template-columns"
                 | "grid-template-rows"
@@ -451,4 +478,49 @@ fn logical(name: &str) -> Option<(&'static str, &'static [&'static str])> {
         _ => return None,
     };
     Some((base, sides))
+}
+
+/// The size that a `background` shorthand gives its picture.
+fn backdrop_size(value: &str) -> &'static str {
+    let value = value.to_ascii_lowercase();
+    let after = value
+        .rsplit_once('/')
+        .map_or("", |(_, size)| size.trim_start());
+    ["cover", "contain"]
+        .into_iter()
+        .find(|word| after.starts_with(word))
+        .unwrap_or("auto")
+}
+
+/// The address of the first picture of a background, or nothing.
+fn backdrop(value: &str, page: bool) -> String {
+    const LONGEST: usize = 131_072;
+    let Some(start) = value.to_ascii_lowercase().find("url(") else {
+        return String::new();
+    };
+    let rest = value[start + 4..].trim_start();
+    let address = match rest.chars().next() {
+        Some(quote @ ('"' | '\'')) => rest[1..].split(quote).next(),
+        _ => rest.split(')').next(),
+    };
+    let address = address.unwrap_or("").trim();
+    let lower = address.get(..8).unwrap_or(address).to_ascii_lowercase();
+    let whole = ["http://", "https://", "data:"]
+        .iter()
+        .any(|scheme| lower.starts_with(scheme));
+    if address.len() > LONGEST || address.contains('\\') || !(whole || page) {
+        return String::new();
+    }
+    address.to_owned()
+}
+/// Marks the pictures of a `style` attribute as relative to the page.
+pub(super) fn of_the_page(
+    mut declarations: Vec<(String, Value, bool)>,
+) -> Vec<(String, Value, bool)> {
+    for (_, value, _) in &mut declarations {
+        if let Value::Backdrop(_, page) = value {
+            *page = true;
+        }
+    }
+    declarations
 }

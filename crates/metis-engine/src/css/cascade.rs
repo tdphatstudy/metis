@@ -68,6 +68,12 @@ impl Sheet {
             && element.value().attr("tabindex") == Some("-1")
             && (element.children().next().is_none() || has_visible_twin(element))
         {
+            // The preview of a card, beside the link that is its title.
+            style.preview = style.backdrop.is_some()
+                && style.backdrop_fits
+                && !style.hidden
+                && !style.positioned_outside_flow
+                && has_visible_twin(element);
             style.hidden = true;
         }
         // A "stretched link" (an empty absolutely positioned anchor covering a card) has no box in
@@ -236,7 +242,7 @@ impl Sheet {
             .value()
             .attr("style")
             .filter(|_| inline_allowed)
-            .map(declarations);
+            .map(|text| super::declarations::of_the_page(declarations(text)));
         // Borrowed from the rules: a page applies hundreds of thousands of declarations.
         let mut values = Cascaded::new();
         if !self.rules.is_empty() {

@@ -39,6 +39,12 @@ pub struct Style {
     /// `fill` and `stroke` (inherited), as the stylesheets give them to parts of a drawing.
     pub paints: Option<std::rc::Rc<[Option<String>; 2]>>,
     pub background: Option<String>,
+    /// The address of a background picture, and whether it is fitted to its box: one that is not
+    /// is a pattern or a part of a sheet of icons.
+    pub backdrop: Option<std::rc::Rc<str>>,
+    pub backdrop_fits: bool,
+    /// Hidden for repeating the link beside it, but with a background picture to show.
+    pub preview: bool,
     pub bold: bool,
     /// `list-style: none` (inherited): list items draw no marker.
     pub no_marker: bool,

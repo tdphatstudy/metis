@@ -270,6 +270,15 @@ fn repeats_words(element: ElementRef<'_>, label: &str) -> bool {
             .is_some_and(|control| words(&crate::html_tree::text(control)) == said)
 }
 
+/// Many pictures, in a box that shows no words: a layer that moves behind the page, not a bar above it.
+fn is_wall(element: ElementRef<'_>) -> bool {
+    let pictures = element
+        .descendants()
+        .filter_map(ElementRef::wrap)
+        .filter(|child| matches!(child.value().name(), "img" | "svg" | "video"));
+    pictures.take(4).count() == 4
+}
+
 /// A picture without a name that is at most 20px on one side and outside of any control: old pages
 /// push things apart with them, and a mark in its place would only look like a list.
 fn is_spacer(element: ElementRef<'_>, css: &Style, known: Option<&(u32, u32)>) -> bool {
@@ -785,7 +794,7 @@ impl<'a> Builder<'a> {
                 self.page.canvas.background = root;
             }
         }
-        if css.hidden {
+        if css.hidden && !(css.preview && self.source.pictures.is_some()) {
             return Ok(());
         }
         let closed = element
@@ -981,6 +990,7 @@ impl<'a> Builder<'a> {
             "table" => self.table(element, css, flow, depth)?,
             "select" => {}
             "svg" if self.drawing(element, css, flow) => {}
+            _ if css.backdrop.is_some() && self.backdrop(element, css, flow) => {}
             _ => self.children(element, css, flow, depth)?,
         }
         if self.card == Some(element.id()) {
@@ -1359,6 +1369,8 @@ impl<'a> Builder<'a> {
             }
         } else if self.is_aside(css) {
             self.stand_beside(node, css, flow)?;
+        } else if css.fixed && !inner.action && inner.spoken == 0 && is_wall(element) {
+            self.banners.push(node);
         } else if crate::css::Sheet::pins_to_top(css)
             && self.top.len() < 4
             && !holds_dialog(element)
@@ -1784,7 +1796,7 @@ impl<'a> Builder<'a> {
                 return Ok(self.name(element).or(disclosure.map(|_| "Details".into())));
             }
         }
-        if tag == "a" && !css.invisible && !self.is_repeat(element) {
+        if tag == "a" && !css.invisible && !css.preview && !self.is_repeat(element) {
             if let Some(target) = el.attr("href").filter(|s| s.len() <= 8192) {
                 let link = Link {
                     target: safe_text(target).replace(['\n', '\t'], ""),
@@ -1954,6 +1966,67 @@ impl<'a> Builder<'a> {
                 videos: 0..0,
             })),
         );
+    }
+
+    /// The background picture of a box of known size with nothing in it, such as the preview of
+    /// a video. Words could not be read over one, so any other box goes without.
+    fn backdrop(&mut self, element: ElementRef<'_>, css: &Style, flow: &mut Flow) -> bool {
+        let Some(source) = css.backdrop.clone().filter(|_| css.backdrop_fits) else {
+            return false;
+        };
+        let sized = |side: Option<Option<Length>>| matches!(side.flatten(), Some(Length::Cells(_)));
+        let (wide, high) = (sized(css.picture.width), sized(css.picture.height));
+        let known = wide && high || (wide || high) && css.picture.ratio.is_some();
+        let empty = || {
+            element.children().all(|child| match child.value() {
+                Node::Text(text) => text.trim().is_empty(),
+                node => !node.is_element(),
+            })
+        };
+        if css.invisible
+            || css.positioned_outside_flow
+            || !known
+            || self.page.images.len() >= 128
+            || !empty()
+        {
+            return false;
+        }
+        let source = safe_text(&source).replace(['\n', '\t'], "");
+        let shown = self.source.pictures.as_deref().is_some_and(|known| {
+            picture_cells(known, &source, css, None, self.width.max(2)).is_some()
+        });
+        if !shown {
+            return false;
+        }
+        let label = clean(element.value().attr("aria-label").unwrap_or(""), 80);
+        let index = self.page.images.len();
+        self.page.images.push(Image {
+            target: source.clone(),
+            ask: false,
+            label: if label.is_empty() {
+                "Image".into()
+            } else {
+                label.clone()
+            },
+            line: 0,
+            column: 0,
+            width: 0,
+            height: 0,
+        });
+        let style = self.paint(css);
+        self.emit(
+            flow,
+            Item::Picture(std::boxed::Box::new(Picture {
+                source,
+                size: css.picture,
+                max_width: css.max_width,
+                label,
+                style,
+                image: Some(index),
+                videos: 0..0,
+            })),
+        );
+        true
     }
 
     /// A drawing that is part of the page, such as most logos. False when it is left to its

@@ -2056,3 +2056,87 @@ fn a_spacer_picture_leaves_no_mark() {
     assert!(page("<img src=/a.gif width=12 height=12 alt=Star>").contains("Star"));
     assert!(page("<a href=/x><img src=/a.gif width=12 height=12></a>").contains("[1]"));
 }
+
+#[test]
+fn a_background_picture_fitted_to_an_empty_box_is_drawn() {
+    let pictures = |html: &str| {
+        let page = lay_with(html, 80, Some(Pictures::new()));
+        let images = page.images.iter();
+        images
+            .map(|i| (i.target.clone(), i.width, i.height))
+            .collect::<Vec<_>>()
+    };
+    let size = "width:160px;height:96px";
+    let expected = |target: &str| vec![(target.to_owned(), 16, 5)];
+    let a = format!("<a href=/v style='display:block;{size};background-image:url(/Movie.JPG);background-size:cover'></a>");
+    // The number of the link stands beside it in the same box.
+    assert_eq!(pictures(&a), [("/Movie.JPG".to_owned(), 13, 4)]);
+    let b = format!(
+        "<div style='{size};background:#eee url(\"b.png\") center / contain no-repeat'></div>"
+    );
+    assert_eq!(pictures(&b), expected("b.png"));
+    // An address in a sheet is relative to its file, so only a whole one is used.
+    let sheet = |address: &str| {
+        format!("<style>.p{{{size};background-size:cover;--p:url({address});background-image:var(--p)}}</style><div class=p></div>")
+    };
+    assert_eq!(
+        pictures(&sheet("https://cdn.example/A.png")),
+        expected("https://cdn.example/A.png")
+    );
+    assert!(pictures(&sheet("a.png")).is_empty());
+    let style = format!("{size};background-image:url(/a.png)");
+    for none in [
+        // A pattern, words over it, no size, laid over something else, and taken back.
+        format!("<div style='{style}'></div>"),
+        format!("<div style='{style};background-size:20px'></div>"),
+        format!("<div style='{style};background-size:cover'>Words</div>"),
+        "<div style='background:url(/a.png) 0 0/cover'></div>".to_owned(),
+        format!("<div style='{style};background-size:cover;position:absolute'></div>"),
+        format!("<div style='{style};background:red'></div>"),
+        format!("<div style='{style};background-size:cover;visibility:hidden'></div>"),
+        format!("<div style='{size};background-size:cover;background-image:linear-gradient(red,blue)'></div>"),
+        format!("<div style='{size};background-size:cover;background-image:url('></div>"),
+    ] {
+        assert!(pictures(&none).is_empty(), "{none}");
+    }
+    let page = lay_with(&a, 80, Some(Pictures::new()));
+    assert_eq!(page.links.len(), 1);
+    assert_eq!(page.images[0].column, 3);
+}
+
+#[test]
+fn the_preview_beside_a_title_is_drawn_without_a_number() {
+    let html = "<style>body{margin:0}.p{display:block;width:128px;aspect-ratio:16/9;background-size:cover}</style>\
+        <div style='display:flex'><a class=p href=/v aria-hidden=true tabindex=-1 style='background-image:url(/v.jpg)'></a>\
+        <a href=/v>The title</a></div>";
+    let page = lay_with(html, 60, Some(Pictures::new()));
+    assert_eq!((page.links.len(), page.images.len()), (1, 1));
+    assert_eq!((page.images[0].column, page.images[0].width), (0, 13));
+    assert!(page.lines[0].contains("[1]The title"), "{:?}", page.lines);
+    // Where nothing is drawn it takes no room.
+    assert!(rows(html, 60)[0].starts_with("[1]The title"));
+}
+
+#[test]
+fn a_wall_of_pictures_behind_the_page_is_not_put_above_it() {
+    let page = |inside: &str| {
+        rows(
+            &format!(
+                "<style>body{{margin:0}}.f{{position:fixed;top:0;left:0;width:300px}}</style>\
+                 <div class=f>{inside}</div><h1>Title</h1><p>Words</p>"
+            ),
+            60,
+        )
+    };
+    let at = |rows: &[String], word: &str| rows.iter().position(|row| row.contains(word));
+    let logos = "<div><img src=/a.png alt=Acme></div>".repeat(4);
+    // Captions that are not shown yet are no words.
+    let later = "<p style='position:absolute;opacity:0;pointer-events:none'>Later</p>";
+    let wall = page(&format!("{logos}{later}"));
+    assert!(at(&wall, "Title") < at(&wall, "Acme"), "{wall:?}");
+    // A bar has words or something to press.
+    let bar = page(&format!("{logos}<b>Shop</b>"));
+    assert!(at(&bar, "Shop") < at(&bar, "Title"), "{bar:?}");
+    let links = page(&format!("<a href=/>{logos}</a>"));
+    assert!(at(&links, "Acme") < at(&links, "Title"), "{links:?}");
+}

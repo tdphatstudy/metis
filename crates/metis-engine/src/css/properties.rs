@@ -400,6 +400,13 @@ pub(super) fn apply_declarations(
                     }
                 }
             }
+            "background-image" => {
+                style.backdrop = (!value.is_empty()).then(|| value.as_str().into());
+            }
+            "background-size" => {
+                style.backdrop_fits =
+                    matches!(value.as_str(), "cover" | "contain" | "100%" | "100% 100%");
+            }
             "fill" | "stroke" => {
                 let paint = match value.as_str() {
                     "none" | "transparent" => Some("none".to_owned()),

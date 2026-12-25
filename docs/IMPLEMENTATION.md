@@ -349,6 +349,15 @@ emulated terminal on stripe.com, edition.cnn.com, github.com/features and
 vercel.com. The mean layout score stayed at 88.2 and no page's score changed.
 Not seen in a real terminal window.
 
+### Background pictures, captions and walls of logos (2026-12-26)
+
+Seen in the emulated terminal: the video previews on react.dev; svelte.dev, whose
+own error page replaced it because a script read `video.textTracks[0]`; and
+ycombinator.com, where a fixed layer of 32 logos stood above the page and is now
+at its end. Such a layer has at least four pictures and shows no words and
+nothing to press. The mean layout score stayed at 88.3 and no page's score
+changed.
+
 ### Old markup and icon names (2026-12-26)
 
 `bgcolor`, `<font color>` and `<body text>` give colours, below any rule. In the
