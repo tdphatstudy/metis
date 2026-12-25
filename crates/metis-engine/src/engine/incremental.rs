@@ -2,7 +2,7 @@
 //! conservative: any ambiguity leaves the normal HTML parser in charge.
 use super::{Layout, ParsedDocument, Result, TextRun, TextStyle};
 use ego_tree::NodeId;
-use scraper::{ElementRef, Node};
+use scraper::{ElementRef, Html, Node};
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
 #[derive(Default)]
@@ -38,7 +38,9 @@ impl Wrapped {
 impl ParsedDocument {
     /// Only a VM snapshot emits the canonical element identifiers below.
     pub fn parse_snapshot(html: &[u8], mode: crate::limits::ResourceMode) -> Result<Self> {
-        let mut parsed = Self::parse(html, mode)?;
+        let mut parsed = Self::build(html, mode, |text| {
+            super::snapshot_tree::read(text).unwrap_or_else(|| Html::parse_document(text))
+        })?;
         parsed.live = true;
         parsed.has_scopes = std::str::from_utf8(html)?.contains(" data-metis-scope=\"");
         if parsed.cacheable() {

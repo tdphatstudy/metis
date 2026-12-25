@@ -19,6 +19,7 @@ use postprocess::{
 };
 mod scopes;
 mod sizing;
+mod snapshot_tree;
 mod table;
 use table::Cells;
 #[cfg(test)]

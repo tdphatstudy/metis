@@ -303,25 +303,7 @@ pub(super) fn to_html(
         // Template contents stay in the VM. The bridge counts them in its
         // depth and node limits before discarding their content for layout.
     }
-    if is_element
-        && !matches!(
-            qualified_name.as_str(),
-            "area"
-                | "base"
-                | "br"
-                | "col"
-                | "embed"
-                | "hr"
-                | "img"
-                | "input"
-                | "link"
-                | "meta"
-                | "param"
-                | "source"
-                | "track"
-                | "wbr"
-        )
-    {
+    if is_element && !crate::html_tree::is_void(&qualified_name) {
         out.push_str("</");
         out.push_str(&qualified_name);
         out.push('>');

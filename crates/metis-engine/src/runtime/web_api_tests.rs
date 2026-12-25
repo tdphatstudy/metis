@@ -476,3 +476,26 @@ fn performance_tells_how_far_the_page_has_come() {
         &[],
     );
 }
+
+#[test]
+fn controls_a_script_puts_inside_each_other_leave_the_rest_of_the_page_in_place() {
+    let session = page(
+        "<div id=outer><div id=box></div><p id=under>under</p></div><p>last</p>",
+        "const make=(tag,...inside)=>{const el=document.createElement(tag);el.append(...inside);return el;};
+         box.append(make('button','One ',make('div',make('button','Two'))),
+                    make('a','Three ',make('div',make('a','Four'))),
+                    make('p','Five ',make('div','Six')));",
+        &[],
+    );
+    let html = session.snapshot().unwrap();
+    let parsed = crate::engine::ParsedDocument::parse_snapshot(&html, Default::default()).unwrap();
+    for nested in [
+        "#box > button > div > button",
+        "#box > a > div > a",
+        "#box > p > div",
+        "#outer > #under",
+    ] {
+        let query = scraper::Selector::parse(nested).unwrap();
+        assert_eq!(parsed.select_count(&query), 1, "{nested}");
+    }
+}

@@ -81,11 +81,19 @@ pub struct ParsedDocument {
 
 impl ParsedDocument {
     pub fn parse(html: &[u8], mode: crate::limits::ResourceMode) -> Result<Self> {
+        Self::build(html, mode, Html::parse_document)
+    }
+
+    pub(super) fn build(
+        html: &[u8],
+        mode: crate::limits::ResourceMode,
+        read: impl Fn(&str) -> Html,
+    ) -> Result<Self> {
         if html.len() > mode.page_bytes_ceiling() {
             bail!("HTML exceeds input limit");
         }
         let text = String::from_utf8_lossy(html);
-        let document = Html::parse_document(&text);
+        let document = read(&text);
         let nodes = document.tree.nodes().count();
         if nodes > MAX_NODES {
             bail!("DOM node limit exceeded");
@@ -116,6 +124,11 @@ impl ParsedDocument {
             bytes: html.len(),
             nodes,
         })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn select_count(&self, query: &scraper::Selector) -> usize {
+        self.document.select(query).count()
     }
 
     /// Keep the last good snapshot and its style scopes after a script failure.

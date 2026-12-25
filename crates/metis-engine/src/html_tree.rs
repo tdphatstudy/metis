@@ -29,6 +29,27 @@ pub(crate) fn text(node: ElementRef<'_>) -> String {
 
 /// Layout and the JavaScript realm must agree on the first eligible base.
 /// A denied first href does not allow a later element to take its place.
+/// Elements that have no content and no end tag.
+pub(crate) fn is_void(name: &str) -> bool {
+    matches!(
+        name,
+        "area"
+            | "base"
+            | "br"
+            | "col"
+            | "embed"
+            | "hr"
+            | "img"
+            | "input"
+            | "link"
+            | "meta"
+            | "param"
+            | "source"
+            | "track"
+            | "wbr"
+    )
+}
+
 pub(crate) fn base_href(document: &scraper::Html) -> Option<&str> {
     document
         .select(&scraper::Selector::parse("base[href]").expect("static selector"))
