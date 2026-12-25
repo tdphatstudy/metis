@@ -169,7 +169,7 @@ Box layout:
 - A box whose stated width is narrower than a word or a link number in it grows to it. A launcher in the corner takes one row.
 - `b1184c8` broke long lines of code at the edge of their box, on the wrong ground that a screen cannot be scrolled sideways. `tests/borders.py` and `tests/ux.py` failed for it. Since `c4103ea` code is broken only where another box stands to its right, and the unit test that had been changed with it has its old expectation back.
 
-Since then, commits `03a2a62` to `70bd635`, for the box layout unless noted:
+Since then, commits `03a2a62` to `a2a5ec0`, for the box layout unless noted:
 
 - Pages that wait for `load` or `error` on their pictures get it once the picture arrives, in both layouts (`tests/pictures.py`, `/fade`). Entries of IntersectionObserver keep their fields on the prototype. YouTube search shows its thumbnails for both reasons.
 - Boxes in a line inside an `overflow: hidden` block share a row, and its columns stand side by side.
@@ -179,12 +179,17 @@ Since then, commits `03a2a62` to `70bd635`, for the box layout unless noted:
 - Items of one grid cell whose words would cover each other are stacked. This is a terminal rule in `adapt.rs`; it changes vnexpress and tailwindcss among the saved pages, and the Guardian's menu.
 - A checkbox or radio button hidden behind its label is numbered at the label, so menus and tabs made with CSS alone can be used. `[ ]` is never cut in two.
 - A closed `<details>` set in a line stays in it.
+- Both layouts: a page runs 1024 of its scripts instead of 100, and says so past that. tailwindcss.com sends its data in 170 inline scripts and had lost its text since `7cd66b2`, which let it start its own code; it shows about 1100 words again. No test had caught this: the saved pages with scripts (`render_quality.py run --js`) did, and had not been run after that commit.
+
+At `70bd635` all 51 terminal tests of CI pass with either layout, and `tests/memory.py` peaks at 90 MB with either. At `a2a5ec0` the engine tests pass.
+
+The saved pages still differ from their baseline, which is unchanged. New since the four pages known before: github (words 654 to 606) and theverge (15 numbers without words), both already so at `b2c55ad`; nasa with scripts, whose missing words are slides Chrome does not show either; nodejs with scripts, whose saved copy lacks a file the page now asks for, while the live page is whole.
 
 The mean layout score over 45 saved pages is 87.8 for the box layout and 85.5 for the first one. That is short of the 10 points task 3.9 asks for, so the first layout stays the default.
 
 Expectations changed because they contradicted the standard: `performance` is no longer frozen; a module browser never runs `nomodule` scripts; a selector may end inside an open bracket or quote; `XMLSerializer` writes the namespace.
 
-Open: Bing, twitch.tv, discord.com, chat.zalo.me and tailwindcss.com show no or almost no text in `--dump`. Bing needs more than the 64 requests a document may make; Discord needs WebAssembly. The causes of the others are not confirmed.
+Open: Bing, twitch.tv and chat.zalo.me show no or almost no text in `--dump`, and neither does the login page of Discord. Bing needs more than the 64 requests a document may make; Discord needs WebAssembly. Twitch and Zalo have scripts from another origin refused (82 and 14 warnings); whether that is all they need is not confirmed.
 
 ## Open evidence since the alpha
 
