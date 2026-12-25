@@ -14,23 +14,29 @@ const PROSE: usize = 24;
 const COMFORT: usize = 30;
 
 /// Rewrites rows and grids whose items came out unreadable. Returns whether anything changed
-/// and the layout has to be computed again. `parted` keeps the ones already seen to: a row that
-/// got room for its words can push the row around it over the edge, which is seen next time.
-pub(super) fn make_readable(tree: &mut Tree, parted: &mut HashSet<usize>) -> bool {
-    // Looking again: only the rows around those that changed, and only for covered words.
-    let around: Option<HashSet<usize>> = (!parted.is_empty()).then(|| {
-        let parents = parents(tree);
-        let mut around = HashSet::new();
-        for &index in parted.iter() {
-            let mut at = parents[index];
-            while at != usize::MAX && around.insert(at) {
-                at = parents[at];
-            }
+/// and the layout has to be computed again. `touched` gathers the boxes that were given room.
+pub(super) fn make_readable(tree: &mut Tree, touched: &mut HashSet<usize>) -> bool {
+    part(tree, touched, None)
+}
+
+/// Room given inside a row can push the row around it over its neighbours: those whose words
+/// now cover each other are parted too.
+pub(super) fn uncover(tree: &mut Tree, touched: &mut HashSet<usize>) -> bool {
+    let parents = parents(tree);
+    let mut around = HashSet::new();
+    for &index in touched.iter() {
+        let mut at = index;
+        while at != usize::MAX && around.insert(at) {
+            at = parents[at];
         }
-        around
-    });
+    }
+    !around.is_empty() && part(tree, touched, Some(around))
+}
+
+fn part(tree: &mut Tree, touched: &mut HashSet<usize>, around: Option<HashSet<usize>>) -> bool {
     let grown = fit_words(tree);
     let mut changed = !grown.is_empty();
+    touched.extend(grown.keys());
     for index in 0..tree.nodes.len() {
         let node = &tree.nodes[index];
         let row = matches!(node.kind, Kind::Flex)
@@ -38,7 +44,7 @@ pub(super) fn make_readable(tree: &mut Tree, parted: &mut HashSet<usize>) -> boo
                 node.style.flex_direction,
                 taffy::FlexDirection::Row | taffy::FlexDirection::RowReverse
             );
-        if !row && !matches!(node.kind, Kind::Grid) || parted.contains(&index) {
+        if !row && !matches!(node.kind, Kind::Grid) {
             continue;
         }
         let width = node.layout.size.width;
@@ -68,15 +74,32 @@ pub(super) fn make_readable(tree: &mut Tree, parted: &mut HashSet<usize>) -> boo
             continue;
         }
         changed = true;
-        parted.insert(index);
+        touched.insert(index);
         if row {
             let mut least = 0.0_f32;
+            let reach: Vec<usize> = match around {
+                Some(_) => tree.nodes[index]
+                    .children
+                    .iter()
+                    .map(|&child| {
+                        let left = tree.nodes[child].layout.location.x as i64;
+                        let ends = words(tree, child).into_iter().map(|place| place.2 - left);
+                        ends.max().unwrap_or(0).max(0) as usize
+                    })
+                    .collect(),
+                None => Vec::new(),
+            };
             tree.nodes[index].style.flex_wrap = taffy::FlexWrap::Wrap;
             for at in 0..tree.nodes[index].children.len() {
                 let child = tree.nodes[index].children[at];
                 let words = grown.get(&child).copied().unwrap_or(0.0);
                 let child = &mut tree.nodes[child];
-                let wanted = child.decor.chars.min(COMFORT).min(width.max(1.0) as usize);
+                let wanted = match around {
+                    // Its words as they were laid out: nothing less keeps them clear.
+                    Some(_) => reach.get(at).copied().unwrap_or(0),
+                    None => child.decor.chars.min(COMFORT),
+                };
+                let wanted = wanted.min(width.max(1.0) as usize);
                 if wanted > 0 {
                     let wanted = words.max(wanted as f32);
                     child.style.min_size.width = taffy::LengthPercentageAuto::length(wanted);
@@ -243,8 +266,12 @@ pub(super) fn fold_code(tree: &mut Tree) -> bool {
 
 /// Gives words that ended up touching a cell between them. Runs on a finished layout, so that
 /// rows which have just wrapped are seen too.
-pub(super) fn keep_apart(tree: &mut Tree) -> bool {
-    (0..tree.nodes.len()).fold(false, |changed, index| separate(tree, index) | changed)
+pub(super) fn keep_apart(tree: &mut Tree, touched: &mut HashSet<usize>) -> bool {
+    let rows: Vec<usize> = (0..tree.nodes.len())
+        .filter(|&index| separate(tree, index))
+        .collect();
+    touched.extend(&rows);
+    !rows.is_empty()
 }
 
 /// How far right of its own edge the text in a box reaches.
@@ -358,13 +385,23 @@ fn cross(some: &[Place], others: &[Place]) -> bool {
 /// Where the words of a box lie, from its container's corner.
 fn words(tree: &Tree, index: usize) -> Vec<Place> {
     let mut found = Vec::new();
-    let mut open = vec![(index, 0.0, 0.0, 0)];
-    while let Some((index, x, y, depth)) = open.pop() {
+    let mut open = vec![(index, 0.0, 0.0, (f32::MIN, f32::MAX), 0)];
+    while let Some((index, x, y, clip, depth)) = open.pop() {
         if found.len() >= 256 || depth > 64 {
             break;
         }
         let node = &tree.nodes[index];
         let (x, y) = (x + node.layout.location.x, y + node.layout.location.y);
+        // Pictures that a box around them cuts off are not drawn (`paint`).
+        let width = node.layout.size.width;
+        if width > 0.0 && node.decor.chars == 0 && (x >= clip.1 || x + width <= clip.0) {
+            continue;
+        }
+        let clip = if node.decor.clips && width > 0.0 {
+            (clip.0.max(x), clip.1.min(x + width))
+        } else {
+            clip
+        };
         if let Kind::Inline(inline) = &node.kind {
             for line in inline.lines.iter().take(64) {
                 for fragment in &line.fragments {
@@ -377,7 +414,11 @@ fn words(tree: &Tree, index: usize) -> Vec<Place> {
                 }
             }
         }
-        open.extend(node.children.iter().map(|&child| (child, x, y, depth + 1)));
+        open.extend(
+            node.children
+                .iter()
+                .map(|&child| (child, x, y, clip, depth + 1)),
+        );
     }
     found
 }

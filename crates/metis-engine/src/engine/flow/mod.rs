@@ -34,17 +34,20 @@ pub(super) fn render(document: Document<'_>, page: Page, width: usize) -> Result
     let mut builder = boxes::Builder::new(page, source);
     let root = builder.build(document.html.tree.root(), width)?;
     builder.tree.compute(root, width);
-    let mut parted = std::collections::HashSet::new();
-    for _ in 0..3 {
-        if !adapt::make_readable(&mut builder.tree, &mut parted) {
-            break;
-        }
+    let mut touched = std::collections::HashSet::new();
+    if adapt::make_readable(&mut builder.tree, &mut touched) {
         builder.tree.compute(root, width);
     }
     if adapt::part_words(&mut builder.tree) {
         builder.tree.compute(root, width);
     }
-    if adapt::keep_apart(&mut builder.tree) {
+    if adapt::keep_apart(&mut builder.tree, &mut touched) {
+        builder.tree.compute(root, width);
+    }
+    for _ in 0..2 {
+        if !adapt::uncover(&mut builder.tree, &mut touched) {
+            break;
+        }
         builder.tree.compute(root, width);
     }
     if adapt::fold_code(&mut builder.tree) {
