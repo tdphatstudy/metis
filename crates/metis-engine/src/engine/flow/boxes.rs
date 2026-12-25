@@ -686,7 +686,13 @@ impl<'a> Builder<'a> {
             }
         }
         flow.action |= matches!(tag, "a" | "button");
-        let css = self.own_style(element, parent);
+        let mut css = self.own_style(element, parent);
+        // A box to tick is three cells wide, however few pixels the page gives it.
+        if is_choice(element) {
+            let tight = |width: Option<Length>| matches!(width, Some(Length::Cells(0..=2)));
+            css.width = css.width.filter(|_| !tight(css.width));
+            css.max_width = css.max_width.filter(|_| !tight(css.max_width));
+        }
         if tag == "html" {
             self.page.canvas = self.canvas(&css);
         } else if tag == "body" {
@@ -757,14 +763,34 @@ impl<'a> Builder<'a> {
         self.backdrop |= covers && crate::html_tree::text(element).trim().is_empty();
         let floated = css.float_side != 0 && !css.positioned_outside_flow;
         // A card or chip that holds blocks cannot be part of a line of text.
-        let atomic = (css.inline_box || css.inline_block) && self.holds_blocks(element, &css);
+        // A closed disclosure in a line shows its summary there, which is a box by itself only
+        // in a disclosure that is one.
+        let inline = |style: &Style| style.inline_box || style.inline_block;
+        let closed_in_line = |box_: &Self, summary: ElementRef<'_>, style: &Style| {
+            inline(style) && !box_.holds_blocks(summary, style)
+        };
+        let folded = match tag {
+            "details" => self
+                .closed_summary(element)
+                .is_some_and(|summary| closed_in_line(self, summary, &css)),
+            "summary" => {
+                element
+                    .parent()
+                    .and_then(ElementRef::wrap)
+                    .and_then(|details| self.closed_summary(details))
+                    == Some(element)
+                    && closed_in_line(self, element, parent)
+            }
+            _ => false,
+        };
+        let atomic = !folded && inline(&css) && self.holds_blocks(element, &css);
         let block = atomic
             || flow.items
             || floated
             || css.fixed
             || tag == "table"
             || matches!(tag, "td" | "th") && css.borders.iter().any(|side| side.cells() > 0)
-            || css.block.unwrap_or_else(|| is_block_tag(tag)) && !css.inline_box;
+            || css.block.unwrap_or_else(|| is_block_tag(tag)) && !css.inline_box && !folded;
         if !block {
             if css.margin[3] > 0 || action_padding(element, &css, 3) {
                 flow.run.push(Item::Space);
@@ -1560,14 +1586,19 @@ impl<'a> Builder<'a> {
                 }
             }
         };
-        // Its brackets and value are one unit.
+        // Its brackets and value are one unit; a box to tick is never cut in two.
         let style = self.paint(css);
+        let space = if is_choice(element) {
+            WhiteSpace::Preserve
+        } else {
+            WhiteSpace::PreserveWrap
+        };
         self.emit(
             flow,
             Item::Text {
                 text: format!("[{}]", clean(display, 240)),
                 style,
-                space: WhiteSpace::PreserveWrap,
+                space,
             },
         );
     }

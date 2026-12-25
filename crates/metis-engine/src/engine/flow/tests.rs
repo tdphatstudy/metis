@@ -1105,3 +1105,45 @@ fn words_of_items_that_share_a_grid_cell_do_not_cover_each_other() {
     );
     assert!(apart.lines[0].starts_with("Site name") && apart.lines[0].ends_with("Menu"));
 }
+
+#[test]
+fn a_box_to_tick_is_never_cut_in_two() {
+    for style in ["width:20px", "width:10px;padding:0", "max-width:5px"] {
+        let page = lay(
+            &format!("<style>body{{margin:0}}input{{{style}}}</style><div style='display:flex'><input type=checkbox><span>Flex</span></div>\
+                <div><input type=radio checked> Plain</div>"),
+            40,
+        );
+        let text = page.lines.join("\n");
+        assert!(
+            text.contains("[ ]") && text.contains("[x]"),
+            "{style}: {text}"
+        );
+        assert!(
+            text.contains("Flex") && !text.contains("]Fl]"),
+            "{style}: {text}"
+        );
+    }
+}
+
+#[test]
+fn a_closed_disclosure_set_in_a_line_stays_in_it() {
+    let page = |style: &str| {
+        lay_as(
+            &format!(
+                "<style>body{{margin:0}}details{{{style}}}</style><div>13 hours ago | \
+                 <details><summary data-metis-node-id=4>caches</summary><ul><li>Archive</ul></details> | 21 comments</div>"
+            ),
+            60,
+            None,
+            true,
+        )
+        .lines
+    };
+    assert_eq!(
+        page("display:inline-block"),
+        ["13 hours ago | [1]+ caches | 21 comments"]
+    );
+    // By itself it is a box of its own.
+    assert_eq!(page("").len(), 3);
+}
