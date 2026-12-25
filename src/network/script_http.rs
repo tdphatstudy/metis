@@ -593,14 +593,14 @@ impl Job {
             }
             (text.into_owned(), None)
         };
-        if self
-            .request
-            .script
-            .as_ref()
+        let script = self.request.script.as_ref();
+        let sheet = self.request.stylesheet.as_ref();
+        if script
             .and_then(|script| script.integrity.as_deref())
+            .or_else(|| sheet.and_then(|sheet| sheet.integrity.as_deref()))
             .is_some_and(|integrity| !crate::csp::integrity_matches(integrity, &text))
         {
-            bail!("Dynamic script integrity mismatch");
+            bail!("Dynamic resource integrity mismatch");
         }
         Ok(ScriptHttpResult {
             id: self.request.id,

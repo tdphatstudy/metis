@@ -6,15 +6,28 @@ impl Session {
             Some(request) => Ok(Some(request)),
             // Module loads wait behind everything the page itself asked for.
             None => {
+                self.collect_module_scripts()?;
                 self.graph.collect_imports();
                 self.run_ready_waiting()?;
                 self.graph.collect_imports();
-                if std::mem::take(&mut self.graph.capped) {
+                if self.graph.capped && !self.graph.told {
+                    self.graph.told = true;
                     self.warnings.push(crate::protocol::TOO_MANY_MODULES.into());
                 }
                 Ok(self.graph.next_request())
             }
         }
+    }
+    fn collect_module_scripts(&mut self) -> Result<()> {
+        let graph = &mut self.graph;
+        self.context.with(|ctx| -> Result<()> {
+            let bridge = self.bridge.clone().restore(&ctx)?;
+            let take: rquickjs::Function = bridge.get("takeModuleScript")?;
+            while let Some(script) = take.call::<_, Option<String>>(())? {
+                graph.add_script(serde_json::from_str(&script)?);
+            }
+            Ok(())
+        })
     }
     pub(super) fn take_page_script_http(
         &self,
@@ -140,6 +153,7 @@ impl Session {
             self.context.with(|ctx| -> Result<()> {
                 let bridge = self.bridge.clone().restore(&ctx)?;
                 let settle: rquickjs::Function = bridge.get("settleImport")?;
+                let finish: rquickjs::Function = bridge.get("finishModuleScript")?;
                 let known = shared.declared.borrow().contains(&entry.address);
                 let linked = if known {
                     Ok(())
@@ -149,6 +163,10 @@ impl Session {
                 let outcome = linked.and_then(|()| shared.resume_import(&ctx, &entry.address));
                 Self::ensure_budget(&self.deadline).context("dynamic import")?;
                 match outcome {
+                    Ok(promise) if entry.element => {
+                        let none = rquickjs::Undefined;
+                        finish.call::<_, ()>((entry.id, promise, none))?;
+                    }
                     Ok(promise) => settle.call::<_, ()>((entry.id, promise))?,
                     Err(error) => {
                         let value = if matches!(error, rquickjs::Error::Exception) {
@@ -161,6 +179,8 @@ impl Session {
                             graph.want(needs.clone());
                             entry.needs = needs;
                             graph.imports.push(entry);
+                        } else if entry.element {
+                            finish.call::<_, ()>((entry.id, rquickjs::Null, value))?;
                         } else {
                             let fail: rquickjs::Function = bridge.get("failImport")?;
                             fail.call::<_, ()>((entry.id, entry.address.as_str(), value))?;

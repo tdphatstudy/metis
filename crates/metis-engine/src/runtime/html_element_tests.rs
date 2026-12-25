@@ -192,7 +192,7 @@ fn title_script_anchor_and_body_text_have_distinct_live_semantics_without_snapsh
       const nested=document.createElement('b');nested.textContent='Nested';title.append(nested,' tail');check(title.text==='New title tail' && title.textContent==='New titleNested tail','title uses child text');
       document.body.text='red';check(document.body.getAttribute('text')==='red' && document.body.textContent.includes('Visible'),'body text reflects color without replacing children');
       const anchor=document.createElement('a');anchor.append('Link ',nested);check(anchor.text==='Link Nested','anchor uses descendant text');anchor.text='<Literal &>';check(anchor.children.length===0 && anchor.textContent==='<Literal &>','anchor setter uses text nodes');
-      const script=document.createElement('script');script.text='globalThis.unexpectedScript=1';script.append(nested);document.body.append(script);check(script.text==='globalThis.unexpectedScript=1' && typeof unexpectedScript==='undefined','script text stays inert and excludes element descendants');
+      const script=document.createElement('script');script.text='globalThis.unexpectedScript=1';script.append(nested);document.body.append(script);check(script.text==='globalThis.unexpectedScript=1' && unexpectedScript===1,'an added script runs its own text without element descendants');
       const clone=script.cloneNode(true);check(clone.text===script.text && clone.childNodes.length===2,'script clone has no duplicated text');
       check(!Object.hasOwn(script,'text') && !Object.hasOwn(title,'text') && !Object.hasOwn(document.body,'text'),'raw node storage does not shadow HTML IDL properties');
       title.text=null;check(title.text==='null','DOMString null conversion');

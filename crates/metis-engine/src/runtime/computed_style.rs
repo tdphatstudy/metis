@@ -79,6 +79,43 @@ impl Styles<'_> {
     }
 }
 
+/// What a page's rules may take in all.
+pub(super) const RULES: usize = 3072;
+pub(super) const BYTES: usize = 393_216;
+/// Properties outside the ones that decide sizes and visibility are taken only while more
+/// than this is left, so that they never push those out.
+const EXTRA_RULES: usize = 2048;
+const EXTRA_BYTES: usize = 262_144;
+
+/// Custom properties, and what scripts usually read before they place or show something.
+fn worth_reading(name: &str) -> bool {
+    name.starts_with("--")
+        || [
+            "margin", "padding", "border", "overflow", "flex", "align-", "justify-", "gap",
+            "text-", "font-", "grid-", "inset",
+        ]
+        .iter()
+        .any(|start| name.starts_with(start))
+        || matches!(
+            name,
+            "top"
+                | "right"
+                | "bottom"
+                | "left"
+                | "z-index"
+                | "float"
+                | "transform"
+                | "cursor"
+                | "pointer-events"
+                | "letter-spacing"
+                | "vertical-align"
+                | "row-gap"
+                | "column-gap"
+                | "object-fit"
+                | "aspect-ratio"
+        )
+}
+
 fn collect(
     source: &str,
     media: &mut Vec<String>,
@@ -102,6 +139,8 @@ fn collect(
             continue;
         }
         let mut declarations = String::new();
+        let extra = *remaining > EXTRA_RULES && *bytes > EXTRA_BYTES;
+        let mut count = 0;
         for (name, value, important) in css_rules::declarations(&rule.body) {
             let name = name.to_ascii_lowercase();
             if !matches!(
@@ -125,7 +164,8 @@ fn collect(
                     | "max-width"
                     | "max-height"
                     | "content"
-            ) || value.len() > 128
+            ) && !(extra && worth_reading(&name))
+                || value.len() > 128
                 || value.is_empty()
                 || value.contains([';', '{', '}'])
                 || (name == "content" && !(value.starts_with('"') && value.ends_with('"')))
@@ -139,7 +179,10 @@ fn collect(
                 declarations.push_str("!important");
             }
             declarations.push(';');
-            if declarations.len() > 2048 {
+            count += 1;
+            if declarations.len() > if name.starts_with("--") { 32_768 } else { 2048 }
+                || count == 500
+            {
                 break;
             }
         }

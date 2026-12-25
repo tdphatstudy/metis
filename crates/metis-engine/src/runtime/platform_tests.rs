@@ -20,6 +20,29 @@ fn run(body: &str) -> String {
 const DONE: &str = "document.getElementById('result').textContent='verified';";
 
 #[test]
+fn intl_segments_text_into_letters_words_and_sentences() {
+    let text = run(&format!(
+        r#"
+        const split=(value,granularity)=>[...new Intl.Segmenter('en',{{granularity}}).segment(value)];
+        const texts=(value,granularity)=>split(value,granularity).map(part=>part.segment).join('|');
+        check(texts('Tie\u0302\u0301ng'),'T|i|e\u0302\u0301|n|g');
+        check(split('\u{{1F468}}\u200D\u{{1F469}}\u200D\u{{1F467}}\u{{1F44D}}\u{{1F3FD}}\u{{1F1FB}}\u{{1F1F3}}\u{{1F1FB}}\u{{1F1F3}}\u2764\uFE0F').length,5);
+        check(split('한국어').length,3);
+        check(texts("Don't pay 3.50, bạn!",'word'),"Don't| |pay| |3.50|,| |bạn|!");
+        check(split('Hi, you','word').filter(part=>part.isWordLike).map(part=>part.index).join(),'0,4');
+        check(texts('One. Two? v1.2 is out!\nEnd','sentence'),'One. |Two? |v1.2 is out!\n|End');
+        const segments=new Intl.Segmenter().segment('ab\u0301c');
+        check(segments.containing(2).index,1);check(segments.containing(4),undefined);
+        check(split('').length,0);check(split('\ud800x').length,2);
+        check(split('a'.repeat(20000)).length,20000);check(split('a'.repeat(200000),'word').length,1);
+        check(new Intl.Segmenter('vi').resolvedOptions().granularity,'grapheme');
+        fails('RangeError',()=>new Intl.Segmenter('en',{{granularity:'line'}}));
+        {DONE}"#
+    ));
+    assert!(text.contains("verified"), "{text}");
+}
+
+#[test]
 fn intl_formats_numbers_for_the_claimed_locales() {
     let text = run(&format!(
         r#"

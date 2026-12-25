@@ -58,6 +58,10 @@ pub(super) fn install<'js>(
     ctx.globals().set("__metisCookies", cookies)?;
     let sockets: rquickjs::Function = ctx.eval(include_str!("sockets.js"))?;
     ctx.globals().set("__metisSockets", sockets)?;
+    let platform: rquickjs::Function = ctx.eval(include_str!("platform.js"))?;
+    ctx.globals().set("__metisPlatform", platform)?;
+    let streams: rquickjs::Function = ctx.eval(include_str!("streams.js"))?;
+    ctx.globals().set("__metisStreams", streams)?;
     let fetch: rquickjs::Function = ctx.eval(include_str!("fetch.js"))?;
     ctx.globals().set("__metisFetchFactory", fetch)?;
     let animations: rquickjs::Function = ctx.eval(include_str!("animations.js"))?;

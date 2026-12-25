@@ -126,20 +126,44 @@ fn supported_shorthands_expand_reflect_and_remove_without_resetting_other_styles
 }
 
 #[test]
-fn pending_variables_keep_case_and_reject_unrepresentable_partial_mutations() {
+fn a_script_that_changes_one_property_keeps_the_others_and_reads_what_applies() {
+    verify(
+        "<style>:root{--gap:2rem;--deep:var(--gap)}.x{padding-left:var(--deep);transition:opacity .3s;text-align:center;overflow:hidden}</style>\
+         <div id='target' class='x' style='position:absolute;top:0;inset-inline:1px;flex:1 1 0%;transform:translateX(-100%);width:calc(100% - 2px);background:url(a.png) no-repeat;--open:1'><b id='in'>kept</b></div>",
+        r#"
+        const target=document.getElementById('target'),style=target.style;
+        style.color='red';
+        for(const part of ['top: 0','inset-inline: 1px','flex: 1 1 0%','transform: translateX(-100%)','width: calc(100% - 2px)','background: url(a.png) no-repeat','--open: 1','color: red'])
+          check(target.getAttribute('style').includes(part+';'),part+' was lost');
+        style.zIndex=3;style.cssFloat='left';style.webkitLineClamp='2';style.overflow='hidden auto';style.inset='0 1px';
+        check(style.zIndex==='3' && style.float==='left' && style.WebkitLineClamp==='2' && style.overflowY==='auto' && style.left==='1px','set by script');
+        check('transform' in style && !('fictional' in style),'feature detection');
+        style.width='-3px';style.width='3bananas';check(style.width==='calc(100% - 2px)','invalid stays out');
+        const read=getComputedStyle(target),inner=getComputedStyle(document.getElementById('in'));
+        check(read.paddingLeft==='32px' && read.getPropertyValue('--deep')==='2rem' && read.paddingRight==='0px','variables');
+        check(read.transform==='translateX(-100%)' && read.zIndex==='3' && read.overflow==='hidden auto','own values');
+        check(read.transitionDuration==='0s' && read.getPropertyValue('--none')==='','nothing to wait for');
+        check(inner.textAlign==='center' && inner.transform==='none' && inner.getPropertyValue('--open')==='1','inherited');
+        document.documentElement.style.setProperty('--a','var(--b)');document.documentElement.style.setProperty('--b','var(--a)');
+        target.style.paddingLeft='var(--a, 5px)';check(getComputedStyle(target).paddingLeft==='5px','a cycle falls back');
+        "#,
+    );
+}
+
+#[test]
+fn pending_variables_keep_case_and_give_way_to_one_side() {
     let page = verify(
         "<div id='target' style='--Tone:blue;--tone:red;--Space:1ch 2ch;padding:var(--Space)!important;padding:var(--Other);color:var(--Tone)'>Variable style</div>",
         r#"
         const style=document.getElementById('target').style;
         check(style.getPropertyValue('--Tone')==='blue' && style.getPropertyValue('--tone')==='red','custom names case');
         check(style.padding==='var(--Space)' && style.paddingLeft==='' && style.getPropertyPriority('padding-left')==='important','pending shorthand reflection');
-        const before=style.cssText;let rejected=0;
-        for(const change of [()=>style.setProperty('padding-left','3ch'),()=>style.removeProperty('padding-left')]){
-          try{change();}catch(error){if(error instanceof DOMException && error.name==='NotSupportedError')rejected++;else throw error;}
-        }
-        check(rejected===2 && style.cssText===before,'unsupported partial pending mutation is atomic');
+        const before=style.cssText;style.removeProperty('padding-left');
+        check(style.cssText===before,'one side cannot be taken out of a pending shorthand');
+        style.setProperty('padding-left','3ch','important');
+        check(style.paddingLeft==='3ch' && style.cssText.endsWith('padding-left: 3ch !important;') && style.padding==='','one side can follow it');
         style.setProperty('--Tone','lime');check(style.color==='var(--Tone)','specified value remains uncomputed');
-        check(style.removeProperty('padding')==='var(--Space)','whole pending shorthand removable');
+        style.removeProperty('padding');check(style.paddingLeft==='' && !style.cssText.includes('padding'),'whole pending shorthand removable');
         style.padding='1ch';
         check(style.paddingLeft==='1ch' && style.getPropertyPriority('padding')==='','ordinary style can replace pending declaration');
         "#,
@@ -160,7 +184,8 @@ fn malformed_values_and_utf8_declaration_limits_leave_existing_styles_intact() {
         style.color='not-a-color';style.width='-1px';style.setProperty('color','rgb(');
         check(style.cssText===baseline,'invalid values cannot replace earlier style');
         function reject(change,type){const before=style.cssText;try{change();throw new Error('quota accepted');}catch(error){check(error instanceof type,'wrong quota/conversion error');}check(style.cssText===before,'failed mutation changed style');}
-        reject(()=>style.setProperty('--Text','界'.repeat(1366)),RangeError);
+        style.setProperty('--Text','界'.repeat(1366));
+        check(style.cssText===baseline,'a value over the limit is ignored like an invalid one');
         reject(()=>style.setProperty('--Depth','('.repeat(16)+'x'+')'.repeat(16)),RangeError);
         reject(()=>style.cssText='--x:'+('a'.repeat(65536)),RangeError);
         reject(()=>style.setProperty('color',Symbol('value')),TypeError);

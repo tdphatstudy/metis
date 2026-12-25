@@ -150,6 +150,15 @@ impl Shared {
     }
 }
 
+/// A `<script type=module src>` that a script added to the page.
+#[derive(serde::Deserialize)]
+pub(super) struct ModuleScript {
+    pub id: u32,
+    pub address: String,
+    pub nonce: Option<String>,
+    pub integrity: Option<String>,
+}
+
 /// An entry module waiting for one address before it can be declared again.
 pub(super) struct Waiting {
     pub name: String,
@@ -161,6 +170,8 @@ pub(super) struct Waiting {
 /// An `import()` whose module, or one of its static imports, has not arrived.
 pub(super) struct PendingImport {
     pub id: u32,
+    /// A `<script type=module>` that a script added, rather than a call.
+    pub element: bool,
     pub address: String,
     pub needs: String,
 }
@@ -175,8 +186,12 @@ pub(super) struct Graph {
     next_id: u32,
     pub waiting: Vec<Waiting>,
     pub imports: Vec<PendingImport>,
-    /// A module was turned away for being one too many, and nothing has said so yet.
+    /// What the element that asked for an address says about it: its nonce and integrity.
+    claims: HashMap<String, (Option<String>, Option<String>)>,
+    /// A module was turned away for being one too many.
     pub capped: bool,
+    /// The page's warnings say so.
+    pub told: bool,
 }
 
 impl Graph {
@@ -191,7 +206,9 @@ impl Graph {
             next_id: SCRIPT_HTTP_IDS + 1,
             waiting: Vec::new(),
             imports: Vec::new(),
+            claims: HashMap::new(),
             capped: false,
+            told: false,
         }
     }
 
@@ -218,10 +235,40 @@ impl Graph {
             self.want(address.clone());
             self.imports.push(PendingImport {
                 id,
+                element: false,
                 needs: address.clone(),
                 address,
             });
         }
+    }
+
+    /// Load and run a module script that was added to the page.
+    pub fn add_script(&mut self, script: ModuleScript) {
+        let mut address = script.address;
+        if let Some(end) = address.find('#') {
+            address.truncate(end);
+        }
+        let known = self.known.contains(&address);
+        if known && script.integrity.is_some() {
+            // It arrived without that check, and cannot be checked any more.
+            address = format!("{address}#integrity-not-checked");
+            self.shared.failed.borrow_mut().insert(address.clone());
+            self.known.insert(address.clone());
+        } else if !known {
+            self.claims
+                .insert(address.clone(), (script.nonce, script.integrity));
+        }
+        let source = self.shared.sources.borrow().get(&address).cloned();
+        if let Some(source) = source {
+            self.hint(&address, &source);
+        }
+        self.want(address.clone());
+        self.imports.push(PendingImport {
+            id: script.id,
+            element: true,
+            needs: address.clone(),
+            address,
+        });
     }
 
     /// Prefetch the literal specifiers a source mentions so siblings load in parallel rounds.
@@ -242,6 +289,7 @@ impl Graph {
         let id = self.next_id;
         self.next_id += 1;
         self.in_flight.insert(id, address.clone());
+        let (nonce, integrity) = self.claims.remove(&address).unwrap_or_default();
         Some(ScriptHttpRequest {
             id,
             method: "GET".into(),
@@ -259,8 +307,8 @@ impl Graph {
             omit_credentials: false,
             include_credentials: false,
             script: Some(ScriptLoad {
-                nonce: None,
-                integrity: None,
+                nonce,
+                integrity,
                 allow_embedding: false,
                 module: true,
             }),
@@ -294,9 +342,10 @@ impl Graph {
     }
 }
 
-/// String literals that follow `from`, `import` or `import(`: `import a from "./x.js"`,
-/// `export * from './y.js'`, `import "./z.js"`, `import("./w.js")`. Comments and strings are not
-/// parsed, so this can over-report; callers treat every result as a hint only.
+/// String literals that follow `from` or `import`: `import a from "./x.js"`,
+/// `export * from './y.js'`, `import "./z.js"`. A call, `import("./w.js")`, names a part of an
+/// application that may never be opened, and is left until it is made. Comments and strings are
+/// not parsed, so this can over-report; callers treat every result as a hint only.
 fn import_literals(source: &str) -> Vec<String> {
     let bytes = source.as_bytes();
     let bytes = &bytes[..bytes.len().min(MAX_HINT_SCAN)];
@@ -321,7 +370,7 @@ fn import_literals(source: &str) -> Vec<String> {
             continue;
         }
         let mut cursor = at;
-        while cursor < bytes.len() && matches!(bytes[cursor], b' ' | b'\t' | b'\n' | b'\r' | b'(') {
+        while cursor < bytes.len() && matches!(bytes[cursor], b' ' | b'\t' | b'\n' | b'\r') {
             cursor += 1;
         }
         let Some(&quote) = bytes.get(cursor) else {
@@ -352,13 +401,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn literal_scan_finds_static_and_dynamic_specifiers_and_skips_identifiers() {
+    fn literal_scan_finds_static_specifiers_and_skips_calls_and_identifiers() {
         let found = import_literals(
             "import a from './a.js'; export * from \"../b.js\"; import './c.js'; \
              const x = import('./d.js'); const platform = 'from.js'; obj.import('./e.js'); \
              import{f}from\"./f.js\";",
         );
-        assert_eq!(found, ["./a.js", "../b.js", "./c.js", "./d.js", "./f.js"]);
+        assert_eq!(found, ["./a.js", "../b.js", "./c.js", "./f.js"]);
     }
 
     #[test]

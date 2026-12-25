@@ -1,0 +1,262 @@
+use super::*;
+
+const HELPERS: &str = r#"<script>
+const same=(actual,expected)=>{if(!Object.is(actual,expected))throw new Error(JSON.stringify(actual)+' is not '+JSON.stringify(expected));};
+const fails=(name,run)=>{try{run();}catch(error){if(error.name===name)return;throw error;}throw new Error('accepted, expected '+name);};
+const refuses=async(name,promise)=>{try{await promise;}catch(error){if(error.name===name)return;throw error;}throw new Error('accepted, expected '+name);};
+const done=text=>{document.getElementById('result').textContent=text??'verified';};
+</script>"#;
+
+/// The session after a script ran over `fixture`, and a few turns of its timers.
+fn page(fixture: &str, script: &str, headers: &[String]) -> Session {
+    let html = format!("<p id=result>pending</p>{fixture}{HELPERS}<script>{script}</script>");
+    let mut session = Session::new_policy(
+        html.as_bytes(),
+        &Default::default(),
+        "https://page.invalid/dir/page",
+        headers,
+        &Default::default(),
+    )
+    .unwrap();
+    for step in 1..=5 {
+        session.tick(step * 100).unwrap();
+    }
+    session
+}
+fn text(session: &Session) -> String {
+    crate::engine::render(&session.snapshot().unwrap(), 100)
+        .unwrap()
+        .text()
+}
+fn verify(fixture: &str, script: &str) {
+    let session = page(fixture, script, &[]);
+    assert!(session.warnings.is_empty(), "{:?}", session.warnings);
+    assert!(text(&session).contains("verified"), "{}", text(&session));
+}
+
+#[test]
+fn streams_read_pipe_tee_and_carry_errors() {
+    verify(
+        "",
+        r#"(async()=>{
+        const from=(...parts)=>new ReadableStream({start(c){for(const part of parts)c.enqueue(part);c.close();}});
+        const all=async stream=>{const parts=[];for await(const part of stream)parts.push(part);return parts;};
+        same((await all(from(1,2,3))).join(),'1,2,3');
+        let pulls=0;
+        const lazy=new ReadableStream({pull(c){if(++pulls>3)c.close();else c.enqueue(pulls);}});
+        const reader=lazy.getReader();
+        same(lazy.locked,true);fails('TypeError',()=>lazy.getReader());
+        same((await reader.read()).value,1);reader.releaseLock();
+        same((await all(lazy)).join(),'2,3');
+        const [left,right]=from('a','b').tee();
+        same((await all(left)).join('')+(await all(right)).join(''),'abab');
+        const upper=new TransformStream({transform(part,c){c.enqueue(part.toUpperCase());},flush(c){c.enqueue('!');}});
+        same((await all(from('x','y').pipeThrough(upper))).join(''),'XY!');
+        const bytes=new TextEncoder().encode('Tiếng Việt');
+        const halves=from(bytes.slice(0,4),bytes.slice(4)).pipeThrough(new TextDecoderStream());
+        same((await all(halves)).join(''),'Tiếng Việt');
+        const written=[];let closed=false;
+        await from(1,2).pipeTo(new WritableStream({write(part){written.push(part);},close(){closed=true;}}));
+        same(written.join()+closed,'1,2true');
+        let reason;
+        const cancelled=new ReadableStream({cancel(why){reason=why;}});
+        await cancelled.cancel('enough');same(reason,'enough');
+        const broken=new ReadableStream({start(c){c.error(new RangeError('lost'));}});
+        await refuses('RangeError',broken.getReader().read());
+        await refuses('RangeError',new ReadableStream({pull(){throw new RangeError('no');}}).getReader().read());
+        await refuses('RangeError',from(1).pipeTo(new WritableStream({write(){throw new RangeError('full');}})));
+        done();
+        })().catch(error=>done(error.name+': '+error.message+' '+error.stack));"#,
+    );
+}
+
+#[test]
+fn bodies_are_streams_and_blobs_have_addresses() {
+    verify(
+        "",
+        r#"(async()=>{
+        const response=new Response('hello');
+        same(response.body instanceof ReadableStream,true);same(response.bodyUsed,false);
+        const reader=response.body.getReader();
+        same(new TextDecoder().decode((await reader.read()).value),'hello');same((await reader.read()).done,true);
+        same(response.bodyUsed,true);
+        const made=new Response(new ReadableStream({start(c){c.enqueue(new TextEncoder().encode('{"a":'));c.enqueue(new TextEncoder().encode('1}'));c.close();}}));
+        same((await made.clone().json()).a,1);same((await made.json()).a,1);
+        await refuses('TypeError',made.text());
+        await refuses('TypeError',new Response(new ReadableStream({start(c){c.enqueue('text');c.close();}})).text());
+        same(new Response(null).body,null);
+        const blob=new Blob(['from a blob'],{type:'text/plain'}),address=URL.createObjectURL(blob);
+        same(address.startsWith('blob:https://page.invalid/'),true);
+        const read=await fetch(address);
+        same(await read.text(),'from a blob');same(read.headers.get('content-type'),'text/plain');
+        URL.revokeObjectURL(address);
+        await refuses('TypeError',fetch(address));
+        fails('TypeError',()=>URL.createObjectURL({}));
+        const form=await new Response(new URLSearchParams({q:'tìm'})).formData();same(form.get('q'),'tìm');
+        done();
+        })().catch(error=>done(error.name+': '+error.message+' '+error.stack));"#,
+    );
+}
+
+#[test]
+fn form_controls_report_what_is_wrong_and_reset() {
+    verify(
+        r#"<form id=f><label for=mail>Mail</label><input id=mail type=email name=mail required value=start>
+        <input id=age type=number min=18 max=99 step=1><input id=code pattern="[A-Z]{3}"><input id=site type=url>
+        <input id=agree type=checkbox required><textarea id=note>first</textarea>
+        <select id=pick required><option value="">Pick<option value=a>A</select><input id=off required disabled><button id=go>Go</button></form>"#,
+        r#"
+        const get=id=>document.getElementById(id),form=get('f'),mail=get('mail'),age=get('age');
+        same(mail.validity.typeMismatch,true);same(mail.validity.valid,false);same(mail.validity instanceof ValidityState,true);
+        mail.value='ban@page.invalid';same(mail.checkValidity(),true);mail.value='';same(mail.validity.valueMissing,true);
+        same(mail.validationMessage,'Please fill out this field.');mail.value='a@b';
+        age.value='17';same(age.validity.rangeUnderflow,true);age.value='100';same(age.validity.rangeOverflow,true);
+        age.value='18.5';same(age.validity.stepMismatch,true);age.value='20';same(age.validity.valid,true);
+        age.stepUp(5);same(age.value,'25');age.stepDown(50);same(age.value,'18');same(age.valueAsNumber,18);
+        get('code').value='abc';same(get('code').validity.patternMismatch,true);get('code').value='ABC';same(get('code').checkValidity(),true);
+        get('site').value='not a url';same(get('site').validity.typeMismatch,true);get('site').value='';
+        same(get('off').willValidate,false);same(get('off').checkValidity(),true);
+        const invalid=[];form.addEventListener('invalid',event=>invalid.push(event.target.id),true);
+        same(form.checkValidity(),false);same(invalid.join(),'agree,pick');
+        get('agree').click();get('pick').value='a';same(form.checkValidity(),true);
+        mail.setCustomValidity('Taken');same(form.checkValidity(),false);same(mail.validationMessage,'Taken');mail.setCustomValidity('');
+        same(mail.labels[0].control,mail);same(mail.defaultValue,'start');get('note').value='changed';
+        form.addEventListener('reset',event=>{if(form.dataset.keep)event.preventDefault();});
+        form.dataset.keep='1';form.reset();same(mail.value,'a@b');delete form.dataset.keep;form.reset();
+        same(mail.value,'start');same(get('note').value,'first');same(get('agree').checked,false);same(get('pick').value,'');same(age.value,'');
+        const date=document.createElement('input');date.type='date';date.value='2026-12-25';
+        same(date.valueAsDate.toISOString(),'2026-12-25T00:00:00.000Z');date.stepUp();same(date.value,'2026-12-26');
+        mail.type='text';mail.value='abcdef';mail.setRangeText('XY',1,3);same(mail.value,'aXYdef');fails('IndexSizeError',()=>mail.setRangeText('',3,1));
+        same(form.method,'get');same(form.action,'https://page.invalid/dir/page');same(get('pick').size,0);same(mail.maxLength,-1);
+        done();"#,
+    );
+}
+
+#[test]
+fn documents_answer_the_questions_pages_ask() {
+    verify(
+        "<div id=box role=tab part='a b'><a name=here href='/x' rel='noopener next'>one</a>two</div><table id=t><tr><td>1</table>",
+        r#"
+        same(document.hasFocus(),true);same(document.scrollingElement,document.documentElement);
+        same(document.getElementsByName('here').length,1);same(document.links.length,1);same(document.execCommand('copy'),false);
+        const box=document.getElementById('box'),link=box.firstChild;
+        same(box.role,'tab');box.ariaExpanded='true';same(box.getAttribute('aria-expanded'),'true');box.ariaExpanded=null;same(box.hasAttribute('aria-expanded'),false);
+        same(box.part.contains('b'),true);link.relList.add('nofollow');same(link.rel,'noopener next nofollow');
+        same(document.createElement('link').relList.supports('modulepreload'),true);fails('TypeError',()=>box.classList.supports('x'));
+        same(box.tabIndex,-1);same(link.tabIndex,0);same(box.isContentEditable,false);box.contentEditable='true';same(link.isContentEditable,true);
+        fails('SyntaxError',()=>{box.contentEditable='maybe';});
+        const attribute=document.createAttribute('data-x');attribute.value='1';box.setAttributeNode(attribute);
+        same(box.dataset.x,'1');same(box.getAttributeNode('data-x'),attribute);fails('InUseAttributeError',()=>link.setAttributeNode(attribute));
+        box.removeAttributeNode(attribute);same(box.hasAttribute('data-x'),false);
+        const nodes=document.createNodeIterator(box,NodeFilter.SHOW_TEXT),seen=[];
+        for(let node;(node=nodes.nextNode());)seen.push(node.data);same(seen.join(),'one,two');same(nodes.previousNode().data,'two');same(nodes.previousNode().data,'one');same(nodes.previousNode(),null);
+        const table=document.getElementById('t'),row=table.insertRow();row.insertCell().textContent='2';
+        same(table.rows.length,2);same(row.rowIndex,1);same(row.cells[0].cellIndex,0);table.deleteRow(0);same(table.rows.length,1);fails('IndexSizeError',()=>table.insertRow(9));
+        table.createTHead().insertRow();same(table.rows[0].parentNode.localName,'thead');same(table.tBodies.length,1);
+        box.append('three');box.normalize();same(box.childNodes.length,2);same(box.lastChild.data,'twothree');
+        same(box.checkVisibility(),true);box.style.display='none';same(link.checkVisibility(),false);
+        same(new XMLSerializer().serializeToString(link),link.outerHTML);
+        same(new DOMMatrix('matrix(1, 0, 0, 1, 5, 6)').translate(1,1).e,6);same(window.opener,null);same(window.length,0);
+        same(visualViewport.width,innerWidth);same(origin,'https://page.invalid');
+        done();"#,
+    );
+}
+
+#[test]
+fn ranges_take_put_and_wrap_content() {
+    verify(
+        "<div id=box>ab<b>cd<i>ef</i></b><u>gh</u>ij</div>",
+        r#"
+        const box=document.getElementById('box'),html=box.innerHTML,range=document.createRange();
+        const span=()=>{range.setStart(box.querySelector('b').firstChild,1);range.setEnd(box.lastChild,1);};
+        const show=part=>{const holder=document.createElement('p');holder.append(part);return holder.innerHTML;};
+        span();same(show(range.cloneContents()),'<b>d<i>ef</i></b><u>gh</u>i');same(box.innerHTML,html);
+        same(show(range.extractContents()),'<b>d<i>ef</i></b><u>gh</u>i');same(box.innerHTML,'ab<b>c</b>j');same(range.collapsed,true);
+        range.insertNode(document.createElement('hr'));same(box.innerHTML,'ab<b>c</b><hr>j');
+        range.setStart(box.firstChild,1);range.setEnd(box.firstChild,2);range.surroundContents(document.createElement('mark'));same(box.innerHTML,'a<mark>b</mark><b>c</b><hr>j');
+        range.setStart(box.querySelector('mark').firstChild,0);range.setEnd(box.querySelector('b').firstChild,1);
+        fails('InvalidStateError',()=>range.surroundContents(document.createElement('s')));
+        range.selectNodeContents(box);range.deleteContents();same(box.innerHTML,'');
+        done();"#,
+    );
+}
+
+#[test]
+fn device_questions_are_answered_and_refused_honestly() {
+    verify(
+        "",
+        r#"(async()=>{
+        same((await navigator.permissions.query({name:'geolocation'})).state,'denied');
+        await refuses('NotAllowedError',navigator.clipboard.writeText('secret'));
+        await refuses('NotAllowedError',navigator.clipboard.readText());
+        await refuses('NotFoundError',navigator.mediaDevices.getUserMedia({audio:true}));
+        await refuses('TypeError',document.body.requestFullscreen());
+        same(await new Promise(resolve=>navigator.geolocation.getCurrentPosition(()=>resolve(0),error=>resolve(error.code))),1);
+        const order=[];
+        await Promise.all([navigator.locks.request('one',async()=>{order.push(1);await scheduler.yield();order.push(2);}),navigator.locks.request('one',()=>order.push(3))]);
+        same(order.join(),'1,2,3');
+        const first=new BroadcastChannel('news'),second=new BroadcastChannel('news');
+        const heard=new Promise(resolve=>{second.onmessage=event=>resolve(event.data.text);});
+        first.onmessage=()=>done('heard itself');first.postMessage({text:'hi'});same(await heard,'hi');
+        first.close();fails('InvalidStateError',()=>first.postMessage(1));
+        same(await scheduler.postTask(()=>7),7);
+        done();
+        })().catch(error=>done(error.name+': '+error.message));"#,
+    );
+}
+
+#[test]
+fn a_page_opens_windows_only_after_a_person_acts() {
+    let session = page(
+        "",
+        "same(window.open('https://other.invalid/'),null);window.open('');fails('SyntaxError',()=>window.open('https://['));done();",
+        &[],
+    );
+    assert!(text(&session).contains("verified"));
+    assert_eq!(session.warnings.len(), 2, "{:?}", session.warnings);
+    assert!(session.warnings[0].contains("blocked"));
+}
+
+#[test]
+fn written_markup_and_added_inline_scripts_run_under_the_policy() {
+    let body = r#"
+        document.write('<p id=written>written</p><script>window.fromWrite=1<\/script>');
+        same(document.getElementById('written').textContent,'written');same(window.fromWrite,1);
+        const script=document.createElement('script');script.textContent='window.current=document.currentScript;window.count=(window.count||0)+1;';
+        same(window.count,undefined);document.body.append(script);same(window.count,1);same(window.current,script);
+        document.body.append(script);same(window.count,1);
+        const data=document.createElement('script');data.type='application/json';data.textContent='{"a":1}';document.body.append(data);
+        const holder=document.createElement('div');holder.innerHTML='<script>window.inert=1<\/script>';document.body.append(holder);same(window.inert,undefined);
+        done();"#;
+    verify("", body);
+    let blocked = page(
+        "",
+        "const script=document.createElement('script');script.textContent='window.ran=1';document.body.append(script);\
+         const other=document.createElement('script');other.setAttribute('nonce','abc');other.textContent='window.allowed=1';document.body.append(other);\
+         done(String(window.ran)+window.allowed);",
+        &[],
+    );
+    assert!(text(&blocked).contains("11"));
+    let html = "<p id=result>pending</p><script nonce=abc>\
+        const add=(nonce,text)=>{const script=document.createElement('script');if(nonce)script.setAttribute('nonce',nonce);script.textContent=text;document.body.append(script);};\
+        add('','window.ran=1');add('wrong','window.ran=1');add('abc','window.allowed=1');\
+        document.getElementById('result').textContent=window.ran+' '+window.allowed;</script>";
+    let session = Session::new_policy(
+        html.as_bytes(),
+        &Default::default(),
+        "https://page.invalid/",
+        &["script-src 'nonce-abc'".into()],
+        &Default::default(),
+    )
+    .unwrap();
+    assert!(
+        text(&session).contains("undefined 1"),
+        "{} {:?}",
+        text(&session),
+        session.warnings
+    );
+    assert!(session
+        .warnings
+        .iter()
+        .any(|w| w.contains("blocked by CSP")));
+}

@@ -146,6 +146,22 @@ impl Policy {
             )
         })
     }
+    /// Whether an inline script needs no permission of its own, else the nonces that give one.
+    pub(crate) fn inline_scripts(&self) -> (bool, Vec<&str>) {
+        let nonces = self.policies.iter().flat_map(|policy| {
+            Self::list(policy, &["script-src-elem", "script-src", "default-src"])
+                .into_iter()
+                .flatten()
+                .filter_map(|source| source.strip_prefix("'nonce-")?.strip_suffix('\''))
+        });
+        (
+            self.inline("", true, false, None),
+            nonces
+                .filter(|nonce| self.inline("", true, false, Some(nonce)))
+                .take(16)
+                .collect(),
+        )
+    }
     pub fn eval(&self) -> bool {
         self.policies.iter().all(|policy| {
             Self::sandbox(policy, "allow-scripts")

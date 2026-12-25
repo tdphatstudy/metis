@@ -445,8 +445,8 @@ impl Session {
                 resources: sources.styles.raw,
                 expanded,
                 unrestricted_inline: policy.unrestricted_style_attributes(),
-                remaining_rules: 2048,
-                remaining_bytes: 262144,
+                remaining_rules: computed_style::RULES,
+                remaining_bytes: computed_style::BYTES,
             },
             &script_indices,
         )
@@ -571,6 +571,10 @@ impl Session {
             ctx.globals().set(
                 "__metisStyleAttributesAllowed",
                 policy.unrestricted_style_attributes(),
+            )?;
+            ctx.globals().set(
+                "__metisInlineScripts",
+                serde_json::to_string(&policy.inline_scripts())?,
             )?;
             let initial_tree = serde_json::to_string(&dom)?;
             drop(dom);
@@ -862,6 +866,8 @@ mod template_tests;
 mod traversal_tests;
 #[cfg(test)]
 mod warm_tests;
+#[cfg(test)]
+mod web_api_tests;
 
 #[cfg(test)]
 mod tests {
@@ -899,7 +905,7 @@ mod tests {
             try{navigator.languages.push('unexpected');}catch(e){if(e instanceof TypeError)rejected++;}
             check(rejected===3,'construct/brand/frozen guards');
             navigator.userAgent='pretend browser';check(navigator.userAgent.startsWith('Metis/'),'read-only identity');
-            check(typeof __metisEnvironment==='undefined' && typeof navigator.clipboard==='undefined','no leaked state or fake capabilities');
+            check(typeof __metisEnvironment==='undefined' && typeof navigator.serviceWorker==='undefined' && typeof Worker==='undefined' && typeof WebAssembly==='undefined','no leaked state or fake capabilities');
             check(navigator.sendBeacon('https://different.invalid/beacon','text')===false,'cross-origin beacon denied');
             for(const action of [()=>navigator.sendBeacon(),()=>navigator.sendBeacon('file:///tmp'),()=>Navigator.prototype.sendBeacon.call({},'/beacon')]){
                 try{action();throw new Error('invalid beacon accepted');}catch(e){if(!(e instanceof TypeError))throw e;}
@@ -1536,6 +1542,59 @@ mod tests {
         );
         assert_eq!(requested.len(), 2, "each address is asked for once");
         assert!(warnings.is_empty(), "{warnings:?}");
+    }
+
+    #[test]
+    fn a_module_script_that_a_script_adds_runs_with_its_imports_and_fires_load_or_error() {
+        let html = br#"
+            <base href="https://example.test/app/">
+            <p id="r">waiting</p>
+            <script>
+                const seen=[],out=document.getElementById('r');
+                onerror=message=>{seen.push('window error');show();return true;};
+                const show=()=>{out.textContent=seen.slice().sort().join(', ');};
+                function add(src,type,integrity){
+                    const script=document.createElement('script');script.type=type;script.async=true;
+                    if(integrity)script.integrity=integrity;
+                    script.onload=()=>{seen.push('load '+src);show();};
+                    script.onerror=()=>{seen.push('error '+src);show();};
+                    script.src=src;document.head.appendChild(script);
+                }
+                add('entry.js','module');add('entry.js#again','Module');add('gone.js','module');
+                add('throws.js','module');add('entry.js','module','sha256-AAAA');add('http://[bad','module');
+                add('data.json','application/json');
+            </script>
+        "#;
+        let at = |name: &str| format!("https://example.test/app/{name}");
+        let lazy = BTreeMap::from([
+            (
+                at("entry.js"),
+                "import {deep} from './deep.js';globalThis.runs=(globalThis.runs||0)+1;seen.push('ran '+deep+runs+(document.currentScript===null)+(this===undefined));show();".into(),
+            ),
+            (at("deep.js"), "export const deep='D';".into()),
+            (at("throws.js"), "throw new Error('no');".into()),
+        ]);
+        let (out, warnings, requested) = execute_with_broker(html, &BTreeMap::new(), &lazy);
+        assert!(
+            out.contains(
+                "error entry.js, error gone.js, error http://[bad, load entry.js, \
+                 load entry.js#again, load throws.js, ran D1truetrue, window error"
+            ),
+            "{out} {warnings:?}"
+        );
+        assert_eq!(requested.len(), 4, "{requested:?}");
+        // Without a handler the reader learns why the module stopped.
+        let html = br#"<base href="https://example.test/app/"><p>x</p><script>
+            const s=document.createElement('script');s.type='module';s.src='late.js';document.head.append(s);
+        </script>"#;
+        let lazy = BTreeMap::from([(at("late.js"), "await 0;missing();".into())]);
+        let (_, warnings, _) = execute_with_broker(html, &BTreeMap::new(), &lazy);
+        assert!(
+            warnings
+                .iter()
+                .any(|w| w.starts_with("Module script: ") && w.contains("missing")),
+            "{warnings:?}"
+        );
     }
 
     #[test]

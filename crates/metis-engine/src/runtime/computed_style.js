@@ -85,7 +85,7 @@
         }
       }
     }
-    generation={tree,revision,width,height,sheets,index,cache:new NativeWeakMap()};
+    generation={tree,revision,width,height,sheets,index,cache:new NativeWeakMap(),winners:new NativeWeakMap()};
     return generation;
   }
   function cascade(element,scope,pseudo,state){
@@ -159,7 +159,8 @@
     const root=parent?baseRoot:font,records=new NativeMap();
     function put(name,value){records.set(name,{name,value,priority:''});}
     function read(name,fallback){
-      const value=winners.get(name)?.value;
+      let value=winners.get(name)?.value;
+      if(value?.includes('var('))value=substitute(node,value,state,0);
       if(value==='inherit' || (inherited.has(name) && (!value || value==='unset')))
         return parent?.records.get(name)?.value??fallback;
       return !value || value==='unset' || value==='initial' || value==='revert' || value==='revert-layer'?fallback:value;
@@ -215,6 +216,7 @@
       if(at!==dom.document())return null;
       scope=chain[chain.length-1];
     }
+    state.scope=scope;
     for(let i=chain.length-1;i>=0;i--){
       result=compute(chain[i],scope,result,'',state);
       result.scope=scope;
@@ -237,11 +239,72 @@
     if(!objects){objects=new NativeMap();apply(set,views,[node,objects]);}
     let view=objects.get(name);
     if(!view){
-      view=styles.computed(()=>resolved(node,name)?.records??new NativeMap());
+      view=styles.computed(()=>resolved(node,name)?.records??new NativeMap(),key=>lookup(node,key,name));
       objects.set(name,view);
     }
     return view;
   }
+  // Properties that nothing here computes ahead: what the cascade says, else the initial value.
+  function winnersOf(node,pseudo,state){
+    if(pseudo)return cascade(node,state.scope,pseudo,state);
+    let winners=state.winners.get(node);
+    if(!winners){winners=cascade(node,state.scope,'',state);state.winners.set(node,winners);}
+    return winners;
+  }
+  function variable(node,name,state,depth){
+    for(let at=node,steps=0;dom.isElement(at) && steps<MAX_DEPTH;at=dom.parent(at),steps++){
+      const value=winnersOf(at,'',state).get(name)?.value;
+      if(value===undefined || value==='inherit' || value==='unset')continue;
+      return value==='initial'?'':substitute(at,value,state,depth+1);
+    }
+    return '';
+  }
+  function lookup(node,name,pseudo=''){
+    const result=resolved(node,pseudo);
+    // Nothing moves in a terminal, so a script never has a transition to wait for.
+    const initial=initials.get(name)??'';
+    if(!result || /^(?:-webkit-)?(?:transition|animation)/.test(name))return initial;
+    const state=current();
+    if(name.startsWith('--')){const value=variable(node,name,state,0);return value==='unset'?'':value;}
+    for(let at=node,steps=0;dom.isElement(at) && steps<MAX_DEPTH;at=dom.parent(at),steps++){
+      let value=winnersOf(at,pseudo,state).get(name)?.value;pseudo='';
+      if(value!==undefined)value=substitute(at,value,state,0);
+      if(value==='initial' || value==='revert')return initial;
+      if(value===undefined || value==='unset' || value==='inherit'){
+        if(value==='inherit' || passedOn.has(name))continue;
+        return initial;
+      }
+      const size=length(value,result.font,result.root,null,state);
+      return size===null || !/[a-z]$/i.test(value)?value:pxString(size);
+    }
+    return initial;
+  }
+  // var() with its fallback, as far as the limits on one value go.
+  function substitute(node,value,state,depth){
+    for(let from=0,count=0;count<32;count++){
+      const start=value.indexOf('var(',from);
+      if(start<0)return value;
+      let end=start+4,open=1,comma=-1;
+      for(;end<value.length && open;end++){
+        const c=value[end];
+        if(c==='(')open++;else if(c===')')open--;else if(c===',' && open===1 && comma<0)comma=end;
+      }
+      const name=value.slice(start+4,comma<0?end-1:comma).trim();
+      let part=depth<8 && name.startsWith('--')?variable(node,name,state,depth):'';
+      if((!part || part==='unset') && comma>=0 && depth<8)part=substitute(node,value.slice(comma+1,end-1).trim(),state,depth+1);
+      if(!part || part==='unset')return 'unset';
+      value=value.slice(0,start)+part+value.slice(end);from=start+part.length;
+      if(value.length>4096)return 'unset';
+    }
+    return value;
+  }
+  const passedOn=new Set('cursor text-align text-align-last text-transform text-indent text-shadow text-wrap letter-spacing word-spacing word-break word-wrap overflow-wrap hyphens tab-size writing-mode quotes font-family font-style font-variant font-stretch list-style list-style-type list-style-position list-style-image border-collapse border-spacing caption-side pointer-events fill stroke stroke-width caret-color accent-color color-scheme orphans widows user-select -webkit-text-fill-color'.split(' '));
+  const initials=new NativeMap(('margin-top:0px;margin-right:0px;margin-bottom:0px;margin-left:0px;padding-top:0px;padding-right:0px;padding-bottom:0px;padding-left:0px;border-top-width:0px;border-right-width:0px;border-bottom-width:0px;border-left-width:0px;border-top-style:none;border-right-style:none;border-bottom-style:none;border-left-style:none;border-top-color:currentcolor;border-right-color:currentcolor;border-bottom-color:currentcolor;border-left-color:currentcolor;border-radius:0px;'
+    +'top:auto;right:auto;bottom:auto;left:auto;z-index:auto;float:none;clear:none;order:0;cursor:auto;transform:none;transform-origin:0px 0px;translate:none;scale:none;rotate:none;perspective:none;filter:none;backdrop-filter:none;mix-blend-mode:normal;will-change:auto;contain:none;content-visibility:visible;clip:auto;clip-path:none;resize:none;zoom:1;appearance:none;overflow-x:visible;overflow-y:visible;overflow-wrap:normal;scroll-behavior:auto;scroll-snap-type:none;touch-action:auto;pointer-events:auto;user-select:auto;'
+    +'flex-direction:row;flex-grow:0;flex-shrink:1;flex-basis:auto;flex-wrap:nowrap;align-items:normal;align-content:normal;align-self:auto;justify-content:normal;justify-items:normal;justify-self:auto;row-gap:normal;column-gap:normal;grid-template-columns:none;grid-template-rows:none;grid-template-areas:none;grid-auto-flow:row;grid-auto-rows:auto;grid-auto-columns:auto;grid-row-start:auto;grid-row-end:auto;grid-column-start:auto;grid-column-end:auto;column-count:auto;'
+    +'text-align:start;text-transform:none;text-decoration:none;text-decoration-line:none;text-indent:0px;text-overflow:clip;text-shadow:none;letter-spacing:normal;word-spacing:0px;word-break:normal;hyphens:manual;tab-size:8;vertical-align:baseline;writing-mode:horizontal-tb;font-family:monospace;font-style:normal;font-variant:normal;font-stretch:100%;list-style-type:disc;list-style-position:outside;list-style-image:none;'
+    +'background-image:none;background-position:0% 0%;background-size:auto;background-repeat:repeat;background-attachment:scroll;box-shadow:none;outline-width:0px;outline-style:none;outline-color:currentcolor;border-collapse:separate;border-spacing:0px;object-fit:fill;object-position:50% 50%;aspect-ratio:auto;color-scheme:normal;accent-color:auto;'
+    +'transition:none;transition-property:none;transition-duration:0s;transition-delay:0s;transition-timing-function:ease;animation:none;animation-name:none;animation-duration:0s;animation-delay:0s;animation-iteration-count:1;animation-direction:normal;animation-fill-mode:none;animation-play-state:running;animation-timing-function:ease;-webkit-line-clamp:none').split(';').map(entry=>entry.split(':')));
   function measure(node){
     const result=resolved(node);
     return {width:result?.width??0,height:result?.height??0};

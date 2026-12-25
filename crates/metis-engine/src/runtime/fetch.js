@@ -321,70 +321,64 @@
     }
     return apply(replace,value,[/[\uD800-\uDFFF]/gu,'\uFFFD']);
   }
-  // The broker delivers a complete, bounded body. Expose that snapshot as
-  // a single chunk. Keep reader locks separate from clonable body records.
-  const streams=new WeakMap(), readers=new WeakMap();
-  function unavailable(state) { return state.used || readers.has(state); }
+  // The broker delivers a complete, bounded body, which a stream hands out as one chunk. A
+  // body given as a stream is read to its end when asked for as a whole.
+  const streams=adapters.streams({TextEncoder,TextDecoder}),{ReadableStream}=streams.classes;
+  const STREAM_LIMIT=8388608;
+  function used(state) { return state.used || !!state.external && streams.disturbed(state.stream); }
+  function unavailable(state) { return used(state) || !!state.stream && streams.locked(state.stream); }
   function bodyStream(state) {
     if(state.body===null)return null;
-    if(streams.has(state))return streams.get(state);
-    const stream={
-      get locked() { return readers.has(state); },
-      getReader(options) {
-        if(options?.mode!==undefined)throw new TypeError('Only default readers are supported');
-        if(readers.has(state))throw new TypeError('Body is locked');
-        let finish,fail;
-        const closed=new PromiseType((resolve,reject)=>{finish=resolve;fail=reject;});
-        if(state.used)finish();
-        const reader={
-          closed,
-          async read() {
-            if(readers.get(state)!==reader)throw new TypeError('Reader released');
-            if(state.used)return {done:true,value:undefined};
-            state.used=true;
-            try {
-              const value=new Bytes(arrayBody(state.body));
-              finish();
-              return {done:false,value};
-            } catch(error) { fail(error);throw error; }
-          },
-          async cancel() {
-            if(readers.get(state)!==reader)throw new TypeError('Reader released');
-            state.used=true;
-            finish();
-          },
-          releaseLock() {
-            if(readers.get(state)!==reader)return;
-            readers.delete(state);
-            if(!state.used)fail(new TypeError('Reader released'));
-          }
-        };
-        readers.set(state,reader);
-        return reader;
+    state.stream??=new ReadableStream({
+      pull(controller) {
+        if(!state.used) {
+          state.used=true;
+          const value=new Bytes(arrayBody(state.body));
+          if(apply(byteLength,value,[]))controller.enqueue(value);
+        }
+        controller.close();
       },
-      async cancel() {
-        if(readers.has(state))throw new TypeError('Body is locked');
-        state.used=true;
-      },
-      async *[Symbol.asyncIterator]() {
-        const reader=stream.getReader();
-        try {
-          const result=await reader.read();
-          if(!result.done)yield result.value;
-        } finally { reader.releaseLock(); }
-      }
-    };
-    streams.set(state,stream);
-    return stream;
+      cancel() { state.used=true; },
+    },{highWaterMark:0});
+    return state.stream;
+  }
+  async function drain(stream) {
+    const reader=stream.getReader(),chunks=[];
+    let size=0;
+    for(;;) {
+      const {value,done}=await reader.read();
+      if(done)break;
+      if(typeof value==='string' || !bodyBytes(value))throw new TypeError('Body chunks must be bytes');
+      const bytes=viewBytes(value);size+=apply(byteLength,bytes,[]);
+      if(size>STREAM_LIMIT || chunks.length>=65536)throw new RangeError('Body limit');
+      chunks.push(bytes);
+    }
+    const whole=new Bytes(size);let offset=0;
+    for(const chunk of chunks){apply(setBytes,whole,[chunk,offset]);offset+=apply(byteLength,chunk,[]);}
+    return apply(byteBuffer,whole,[]);
+  }
+  // A second reader of the same body: a copy of the record, or the other half of its stream.
+  function copied(state) {
+    if(!state.external)return {...state,stream:undefined};
+    const [mine,theirs]=state.stream.tee();
+    state.stream=mine;
+    return {...state,stream:theirs};
   }
   function consume(state, convert) {
     if (unavailable(state)) return PromiseType.reject(new TypeError('Body locked or consumed'));
+    if (state.external) return drain(state.stream).then(convert);
     if (state.body !== null) state.used = true;
     return PromiseType.resolve(state.body ?? '').then(convert);
   }
   function consumeBlob(state) {
     const type=checked(headers,state.headers).values.get('content-type') ?? '';
     return consume(state,value=>adapters.blob(arrayBody(value),type));
+  }
+  async function formData(state) {
+    const type=checked(headers,state.headers).values.get('content-type') ?? '';
+    const text=await consume(state,textBody);
+    if(!/^application\/x-www-form-urlencoded/i.test(type))throw new TypeError('Unsupported form encoding');
+    return adapters.formData(text);
   }
   const formType='application/x-www-form-urlencoded;charset=UTF-8';
   class Request {
@@ -422,30 +416,46 @@
     get redirect() { return checked(requests,this).redirect; }
     get signal() { return checked(requests,this).signal; }
     get body() { return bodyStream(checked(requests,this)); }
-    get bodyUsed() { return checked(requests,this).used; }
+    get bodyUsed() { return used(checked(requests,this)); }
     text() { return consume(checked(requests,this),textBody); }
     arrayBuffer() { return consume(checked(requests,this),arrayBody); }
     bytes() { return consume(checked(requests,this),value=>new Bytes(arrayBody(value))); }
     blob() { return consumeBlob(checked(requests,this)); }
+    formData() { return formData(checked(requests,this)); }
     json() { return consume(checked(requests,this),value=>parse(textBody(value))); }
     clone() {
       const state=checked(requests,this);
       if (unavailable(state)) throw new TypeError('Body locked or consumed');
       const result=Object.create(Request.prototype);
-      requests.set(result,{...state,headers:new Headers(state.headers)});
+      requests.set(result,{...copied(state),headers:new Headers(state.headers)});
       return result;
     }
   }
   class Response {
     constructor(body = null, init = {}) {
       const status=+(init.status ?? 200), statusText=string(init.statusText ?? '');
-      const encoded=adapters.encodedBody(body);
-      body=encoded ?? bodyText(body);
+      const external=streams.is(body)?body:undefined;
+      if(external && (streams.locked(external) || streams.disturbed(external)))throw new TypeError('Body locked or consumed');
+      const blob=external?null:adapters.blobBody(body);
+      const encoded=external || blob?null:adapters.encodedBody(body);
+      body=external?emptyBytes:blob?blob.bytes:encoded ?? bodyText(body);
       if (!Number.isInteger(status) || status<200 || status>599 || /[\r\n]/.test(statusText)
         || (body !== null && [204,205,304].includes(status))) throw new TypeError('Invalid response');
       const list=new Headers(init.headers);
       if (typeof body==='string' && !list.has('content-type')) list.set('content-type',encoded===null?'text/plain;charset=UTF-8':formType);
-      responses.set(this,{status,statusText,body,headers:list,url:'',type:'default',redirected:false,used:false});
+      if (blob?.type && !list.has('content-type')) list.set('content-type',blob.type);
+      responses.set(this,{status,statusText,body,headers:list,url:'',type:'default',redirected:false,used:false,external:!!external,stream:external});
+    }
+    static error() {
+      const result=Object.create(Response.prototype),list=new Headers();
+      headers.get(list).immutable=true;
+      responses.set(result,{status:0,statusText:'',body:null,headers:list,url:'',type:'error',redirected:false,used:false});
+      return result;
+    }
+    static redirect(url,status=302) {
+      status=+status;
+      if(![301,302,303,307,308].includes(status))throw new RangeError('Invalid redirect status');
+      return new Response(null,{status,headers:{location:adapters.requestURL(string(url)).url}});
     }
     static json(data,init={}) {
       const body=stringify(data);
@@ -462,18 +472,19 @@
     get type() { return checked(responses,this).type; }
     get redirected() { return checked(responses,this).redirected; }
     get body() { return bodyStream(checked(responses,this)); }
-    get bodyUsed() { return checked(responses,this).used; }
+    get bodyUsed() { return used(checked(responses,this)); }
     text() { return consume(checked(responses,this),textBody); }
     json() { return consume(checked(responses,this),value=>parse(textBody(value))); }
     arrayBuffer() { return consume(checked(responses,this),arrayBody); }
     bytes() { return consume(checked(responses,this),value=>new Bytes(arrayBody(value))); }
     blob() { return consumeBlob(checked(responses,this)); }
+    formData() { return formData(checked(responses,this)); }
     clone() {
       const state=checked(responses,this);
       if (unavailable(state)) throw new TypeError('Body locked or consumed');
       const result=Object.create(Response.prototype), list=new Headers(state.headers);
       headers.get(list).immutable=headers.get(state.headers).immutable;
-      responses.set(result,{...state,headers:list});
+      responses.set(result,{...copied(state),headers:list});
       return result;
     }
   }
@@ -483,6 +494,11 @@
       const request=new Request(input,init), state=checked(requests,request), xhr=new XHR();
       const signal=checked(signalStates,state.signal);
       if(signal.aborted){reject(signal.reason);return;}
+      if(/^blob:/i.test(state.url)){
+        const blob=state.method==='GET'?adapters.blobAt(state.url):null;
+        if(blob)resolve(new Response(blob));else reject(new TypeError('Network request failed'));
+        return;
+      }
       adapters.open(xhr,state.method,state.address);
       if(state.mode==='same-origin')restrictOrigin(xhr);
       if(state.credentials==='omit')omitCredentials(xhr);
@@ -516,6 +532,6 @@
   }
   for (const Type of [Headers,Request,Response,AbortSignal,AbortController,TextEncoder,TextDecoder])
     Object.defineProperty(Type.prototype,Symbol.toStringTag,{value:Type.name,configurable:true});
-  return {globals:{fetch,Headers,Request,Response,AbortSignal,AbortController,TextEncoder,TextDecoder},
+  return {globals:{fetch,Headers,Request,Response,AbortSignal,AbortController,TextEncoder,TextDecoder,...streams.classes},
     bodyBytes,decodeUtf8,encodeUtf8:value=>new Bytes(arrayBody(encoderInput(value)))};
 })

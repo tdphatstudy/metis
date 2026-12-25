@@ -1,5 +1,5 @@
 // In-memory Blob, File and FileReader. The bytes live in the document's JS heap;
-// there is no file access and no blob: URL, stream or upload support.
+// there is no file access or upload support.
 ((DOMException, events, text) => {
   'use strict';
   const {Event,EventTarget,dispatchTrusted,defineHandlers}=events,{encodeUtf8,decodeUtf8,string}=text;
@@ -88,5 +88,15 @@
   for(const target of [FileReader,FileReader.prototype])for(const [name,value] of [['EMPTY',0],['LOADING',1],['DONE',2]])
     Object.defineProperty(target,name,{value,enumerable:true});
   for(const Type of [Blob,File,FileReader])Object.defineProperty(Type.prototype,Symbol.toStringTag,{value:Type.name,configurable:true});
-  return {classes:{Blob,File,FileReader},bytes:blob=>contents.get(blob)};
+  // Addresses of blobs work inside this page only: for fetch, not for navigation.
+  const addresses=new Map(),identify=crypto.randomUUID.bind(crypto);
+  function publish(blob,origin){
+    bytesOf(blob);
+    if(addresses.size>=256)throw new RangeError('Blob address limit');
+    const url='blob:'+origin+'/'+identify();
+    addresses.set(url,blob);
+    return url;
+  }
+  return {classes:{Blob,File,FileReader},bytes:blob=>contents.get(blob),publish,
+    revoke:url=>{addresses.delete(url.split('#')[0]);},at:url=>addresses.get(url.split('#')[0])??null};
 })

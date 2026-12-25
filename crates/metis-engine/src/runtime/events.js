@@ -116,6 +116,7 @@
     const label = context === 'Timer callback' || context === 'Microtask callback' ? context :
       context === 'Mutation observer callback' ? 'Mutation observer callback' :
       context === 'Custom element constructor' || context === 'Custom element reaction' ? context :
+      context === 'Module script' || context === 'Script' ? context :
       context === 'reportError' ? 'Reported error' : 'Event listener';
     errors.push(label + ': ' + text);
   }
@@ -594,6 +595,7 @@
   function register(target) {
     // Keep the brand for every DOM node. Most nodes never receive a listener.
     weakSet(targets, target, null);
+    return target;
   }
   class EventTarget {
     constructor() { register(this); }

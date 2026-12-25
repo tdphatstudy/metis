@@ -156,14 +156,14 @@ class Handler(BaseHTTPRequestHandler):
             other = f'http://localhost:{self.server.server_port}'.encode()
             body += b'''<p class="added-hide">A rule added later should hide this</p><script nonce="boot">
                 const seen={};
-                const add=(name,href)=>{const link=document.createElement('link');link.rel='stylesheet';
-                    const done=type=>{seen[name]=type;if(Object.keys(seen).length===3)
-                        document.getElementById('result').textContent='Added styles '+seen.same+' '+seen.kind+' '+seen.other;};
+                const add=(name,href,integrity)=>{const link=document.createElement('link');link.rel='stylesheet';if(integrity)link.integrity=integrity;
+                    const done=type=>{seen[name]=type;if(Object.keys(seen).length===4)
+                        document.getElementById('result').textContent='Added styles '+seen.same+' '+seen.kind+' '+seen.other+' '+seen.checked;};
                     link.onload=()=>done('load');link.onerror=()=>done('error');link.href=href;document.head.append(link);};
-                add('same','/added.css');add('kind','/added.txt');add('other','OTHER/never-added.css');
+                add('same','/added.css');add('kind','/added.txt');add('checked','/checked.css','sha256-wrong');add('other','OTHER/never-added.css');
                 </script>'''.replace(b'OTHER', other)
-        if self.path in ['/added.css', '/added.txt']:
-            mime = 'text/css' if self.path == '/added.css' else 'text/plain'
+        if self.path in ['/added.css', '/added.txt', '/checked.css']:
+            mime = 'text/plain' if self.path == '/added.txt' else 'text/css'
             body = b'.added-hide{display:none}' if self.path == '/added.css' else b'h1{display:none}'
         if self.path == '/huge.css':
             mime = 'text/css'
@@ -265,7 +265,7 @@ try:
                     if path == '/template-inert':
                         expected = 'Template boundaries verified'
                     if path == '/dynamic-style':
-                        expected = 'Added styles load error error'
+                        expected = 'Added styles load error error error'
                     s.wait_for(expected)
                     assert 'OVERBUDGET SCRIPT RAN' not in s.screen_text()
                     if path == '/repeat':
@@ -278,7 +278,7 @@ try:
                         assert server.requests[before:] == ['/dynamic-embed', '/embeddable.js'], server.requests[before:]
                     if path == '/dynamic-style':
                         s.wait_until(lambda: 'A rule added later' not in s.screen_text(), label='the added rule applied')
-                        assert server.requests[before] == path and sorted(server.requests[before + 1:]) == ['/added.css', '/added.txt'], server.requests[before:]
+                        assert server.requests[before] == path and sorted(server.requests[before + 1:]) == ['/added.css', '/added.txt', '/checked.css'], server.requests[before:]
                     if path == '/other-origin':
                         assert 'Cross-origin stylesheet should hide this' not in s.screen_text()
                         assert 'Ungranted stylesheet should hide this' not in s.screen_text()

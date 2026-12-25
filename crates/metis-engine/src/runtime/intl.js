@@ -564,6 +564,46 @@
   }
   define(ListFormat,'ListFormat');
 
+  // What a reader calls one letter, then words around it. Scripts written without spaces
+  // have no dictionary here: each Han or kana sign is its own word.
+  const EXTEND='[\\p{M}\\p{Emoji_Modifier}\\u200C\\uFE0F\\u20E3\\u{E0020}-\\u{E007F}]';
+  const GRAPHEME=`\\r\\n|\\p{Regional_Indicator}{2}|\\p{Extended_Pictographic}${EXTEND}*(?:\\u200D\\p{Extended_Pictographic}${EXTEND}*)*\\u200D?|[\\u1100-\\u115F]*(?:[\\uAC00-\\uD7A3]|[\\u1160-\\u11A7]+)[\\u1160-\\u11FF]*${EXTEND}*|[^](?:${EXTEND}|\\u200D)*`;
+  const LETTER='(?:(?![\\p{Script=Han}\\p{Script=Hiragana}\\p{Script=Katakana}])[\\p{L}\\p{N}\\p{M}_])';
+  const PIECES={
+    grapheme:GRAPHEME,
+    word:`${LETTER}+(?:['’.:·,]${LETTER}+)*|[^\\S\\r\\n]+|${GRAPHEME}`,
+    sentence:'(?:[^.!?。！？\\r\\n]|[.!?]+(?=[^\\s.!?。！？"\'”’)\\]]))*(?:\\r\\n|[\\r\\n]|[.!?]+["\'”’)\\]]*(?:\\s+|$)|[.!?。！？]+["\'”’)\\]]*\\s*|$)',
+  };
+  const WORDLIKE=/[\p{L}\p{N}]/u;
+  class Segments{
+    #text;#kind;
+    constructor(text,kind){this.#text=text;this.#kind=kind;}
+    *[Symbol.iterator](){
+      const text=this.#text,kind=this.#kind,piece=new RegExp(PIECES[kind],'uy');
+      for(let index=0;index<text.length;){
+        piece.lastIndex=index;
+        const segment=piece.exec(text)?.[0] || text[index];
+        yield {segment,index,input:text,...(kind==='word'?{isWordLike:WORDLIKE.test(segment)}:{})};
+        index+=segment.length;
+      }
+    }
+    containing(at){
+      at=Math.trunc(Number(at)) || 0;
+      if(at<0 || at>=this.#text.length)return undefined;
+      for(const part of this)if(at<part.index+part.segment.length)return part;
+    }
+  }
+  class Segmenter{
+    #o;
+    constructor(locales,settings){
+      const s=options(settings);
+      this.#o={locale:resolve(locales),granularity:choice(s,'granularity',['grapheme','word','sentence'],'grapheme')};
+    }
+    segment(text){return new Segments(String(text),this.#o.granularity);}
+    resolvedOptions(){return {...this.#o};}
+  }
+  define(Segmenter,'Segmenter');
+
   const strip=text=>text.normalize('NFD').replace(/[̀-ͯ]/g,'').replace(/đ/g,'d').replace(/Đ/g,'D');
   class Collator{
     #o;#bound;
@@ -609,7 +649,7 @@
   for(const [name,constructor] of Object.entries({NumberFormat,DateTimeFormat,Collator})){
     const exposed=callable(constructor);hide(constructor.prototype,'constructor',exposed);hide(Intl,name,exposed);
   }
-  for(const [name,constructor] of Object.entries({PluralRules,RelativeTimeFormat,ListFormat,DisplayNames,Locale}))hide(Intl,name,constructor);
+  for(const [name,constructor] of Object.entries({PluralRules,RelativeTimeFormat,ListFormat,DisplayNames,Segmenter,Locale}))hide(Intl,name,constructor);
   hide(Intl,'getCanonicalLocales',function getCanonicalLocales(locales){return canonicalList(locales);});
   hide(Intl,'supportedValuesOf',function supportedValuesOf(key){
     key=String(key);
