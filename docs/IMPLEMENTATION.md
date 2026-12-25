@@ -222,6 +222,41 @@ The first layout is still the default. Still blank or plain: pages of more than 
 purpose. Not run on this tree: hosted CI, the four distributions, a real terminal window,
 real sign-ins.
 
+### Component libraries, menus and scripted controls, 2026-12-26
+
+Found on Facebook, Instagram, X, Radix, react-select, shadcn/ui, MUI and DigitalOcean, each
+reduced to a small page with a test:
+
+- Scripts written into their own `data:` address run, in the page and when added later.
+- Elements that a script made into a control have a number. A press is the whole pointer
+  sequence, so menus that open on `pointerdown` do.
+- DOM members stand on the interfaces the standard gives them: a library that read the native
+  `nextElementSibling` getter from `Element.prototype` took the page down. `window.event`,
+  `which`, `pageX`/`offsetX`, and the rest of `XMLHttpRequest` (`upload`, `progress`, `blob`).
+- A panel is drawn where a script placed it (box layout). Escape reaches the page while
+  something is open, then closes the last popover or modal dialog. A field with suggestions
+  tells the page that it was opened.
+- One invalid handler attribute no longer costs the page its scripts; translucent colours are
+  painted once; dividers of a pixel or two are lines; text for nobody is left out.
+- When more than 16 scripts cannot all load within the 32 files, stylesheets go first.
+
+Expectations changed on purpose: a trusted click has `detail` 1 (was 0); the example of an
+unusable script reference is an over-long address (a `data:` script is valid now); 60 styles
+with 60 scripts share the places 28 and 4 (was 16 and 16); `style` is read from
+`HTMLElement.prototype`. `Page::validate` accepts one new shape of border, a box one column
+wide with only its left side.
+
+Checked on this tree (debug build unless noted): 914 Rust tests, clippy, 51 interface tests with
+each layout except `videos.py`, `memory.py` (peak 90,136 KiB), TodoMVC 8/8. `videos.py` failed in
+both full runs on the Sixel rate (1.7 and 2.0 pictures per second, 3 wanted) and passed twice
+alone (3.0 and 4.0); the optimized build draws 8.0. No code of it changed in this stretch, and the
+debug margin is too thin to trust. Against the build before this stretch, no saved page lost
+words, in either layout, with or without scripts. The mean layout score stays 88.2. Not run:
+hosted CI, the four distributions, a real terminal window, real sign-ins.
+
+The limits behind pages that still do not work are unchanged and need a decision: 32 files,
+64 script requests, scripts of another site without permission to be embedded.
+
 ## Open evidence since the alpha
 
 The following checks cover development builds. The alpha requirements above retain their original status.
