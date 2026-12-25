@@ -368,6 +368,7 @@ fn split_body(result: &crate::protocol::ScriptHttpResult) -> Result<(String, Opt
         redirected: result.redirected,
         cors: result.cors,
         muted_script_errors: result.muted_script_errors,
+        opaque: result.opaque,
         bytes_base64: None,
     };
     Ok((serde_json::to_string(&fields)?, Some(bytes)))

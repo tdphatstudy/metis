@@ -381,6 +381,9 @@
     return adapters.formData(text);
   }
   const formType='application/x-www-form-urlencoded;charset=UTF-8';
+  // What `no-cors` may say about itself: no more than a form could.
+  const plain = (name,value) => value.length<=128 && (name==='accept' || name==='accept-language' || name==='content-language' ||
+    name==='content-type' && /^(?:application\/x-www-form-urlencoded|multipart\/form-data|text\/plain)\s*(?:;|$)/i.test(value));
   class Request {
     constructor(input, init = {}) {
       if (!arguments.length) throw new TypeError('Request requires an input');
@@ -393,8 +396,12 @@
       const mode = init.mode ?? source?.mode ?? 'cors';
       const credentials = init.credentials ?? source?.credentials ?? 'same-origin';
       const redirect = init.redirect ?? source?.redirect ?? 'follow';
-      if (!['cors','same-origin'].includes(mode) || !['same-origin','omit','include'].includes(credentials) || redirect !== 'follow')
+      if (!['cors','same-origin','no-cors'].includes(mode) || !['same-origin','omit','include'].includes(credentials) ||
+          !['follow','error','manual'].includes(redirect) || mode==='no-cors' && !['GET','HEAD','POST'].includes(method))
         throw new TypeError('Unsupported request options');
+      const cache = init.cache ?? source?.cache ?? 'default';
+      if (!['default','no-store','reload','no-cache','force-cache','only-if-cached'].includes(cache) || cache==='only-if-cached' && mode!=='same-origin')
+        throw new TypeError('Invalid cache mode');
       const signal=init.signal===null ? new AbortSignal(signalToken)
         : init.signal ?? source?.signal ?? new AbortSignal(signalToken);
       checked(signalStates,signal);
@@ -406,7 +413,10 @@
       const list = new Headers(init.headers ?? source?.headers);
       if (typeof body==='string' && !list.has('content-type')) list.set('content-type',encoded===null?'text/plain;charset=UTF-8':formType);
       if (source?.body !== null && source && supplied == null) source.used = true;
-      requests.set(this,{address,url,method,body,headers:list,mode,credentials,redirect,signal,used:false});
+      if (mode === 'no-cors') for (const [name,value] of [...checked(headers,list).values]) if (!plain(name,value)) list.delete(name);
+      const details = {cache,integrity:string(init.integrity ?? source?.integrity ?? ''),keepalive:!!(init.keepalive ?? source?.keepalive),
+        referrerPolicy:string(init.referrerPolicy ?? source?.referrerPolicy ?? '')};
+      requests.set(this,{address,url,method,body,headers:list,mode,credentials,redirect,signal,...details,used:false});
     }
     get url() { return checked(requests,this).url; }
     get method() { return checked(requests,this).method; }
@@ -415,6 +425,13 @@
     get credentials() { return checked(requests,this).credentials; }
     get redirect() { return checked(requests,this).redirect; }
     get signal() { return checked(requests,this).signal; }
+    get cache() { return checked(requests,this).cache; }
+    get integrity() { return checked(requests,this).integrity; }
+    get keepalive() { return checked(requests,this).keepalive; }
+    get referrer() { checked(requests,this); return 'about:client'; }
+    get referrerPolicy() { return checked(requests,this).referrerPolicy; }
+    get destination() { checked(requests,this); return ''; }
+    get duplex() { checked(requests,this); return 'half'; }
     get body() { return bodyStream(checked(requests,this)); }
     get bodyUsed() { return used(checked(requests,this)); }
     text() { return consume(checked(requests,this),textBody); }
@@ -501,6 +518,7 @@
       }
       adapters.open(xhr,state.method,state.address);
       if(state.mode==='same-origin')restrictOrigin(xhr);
+      if(state.mode==='no-cors' || state.redirect!=='follow')adapters.unread(xhr,state.mode==='no-cors',state.redirect);
       if(state.credentials==='omit')omitCredentials(xhr);
       if(state.credentials==='include')xhr.withCredentials=true;
       xhr.responseType='arraybuffer';
@@ -515,6 +533,11 @@
           }
           headers.get(list).immutable=true;
           const result=Object.create(Response.prototype);
+          if (adapters.isOpaque(xhr)) {
+            responses.set(result,{status:0,statusText:'',body:null,headers:list,url:'',type:state.redirect==='manual' ? 'opaqueredirect' : 'opaque',redirected:false,used:false});
+            resolve(result);
+            return;
+          }
           const body=state.method==='HEAD'||[204,205,304].includes(xhr.status) ? null : xhr.response;
           const decoded=body===null ? null : decodedText(xhr);
           if(decoded!==null)decodedTexts.set(body,decoded);

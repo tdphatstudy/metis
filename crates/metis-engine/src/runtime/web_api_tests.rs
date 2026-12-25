@@ -166,7 +166,7 @@ fn documents_answer_the_questions_pages_ask() {
         table.createTHead().insertRow();same(table.rows[0].parentNode.localName,'thead');same(table.tBodies.length,1);
         box.append('three');box.normalize();same(box.childNodes.length,2);same(box.lastChild.data,'twothree');
         same(box.checkVisibility(),true);box.style.display='none';same(link.checkVisibility(),false);
-        same(new XMLSerializer().serializeToString(link),link.outerHTML);
+        same(new XMLSerializer().serializeToString(link),link.outerHTML.replace('<a ','<a xmlns="http://www.w3.org/1999/xhtml" '));
         same(new DOMMatrix('matrix(1, 0, 0, 1, 5, 6)').translate(1,1).e,6);same(window.opener,null);same(window.length,0);
         same(visualViewport.width,innerWidth);same(origin,'https://page.invalid');
         done();"#,
@@ -342,4 +342,64 @@ fn components_share_the_text_of_their_styles() {
     assert_eq!(shown.matches("word").count(), 20);
     // The next snapshot starts over and names nothing that is not in it.
     assert_eq!(session.snapshot().unwrap(), html.into_bytes());
+}
+
+#[test]
+fn node_lists_and_collections_follow_the_tree() {
+    page(
+        "<ul id=list><li class=x name=one>1</li><li class=x>2</li><li class=x>3</li></ul><form id=f name=login><input name=q><select id=s><option>a</option><option>b</option></select></form><table id=t><tr><td>1</td><td>2</td></tr></table>",
+        r#"
+        const byClass=document.getElementsByClassName('x'),byTag=list.getElementsByTagName('LI'),fixed=document.querySelectorAll('li');
+        check([byClass,byTag,list.children,document.forms,f.elements,t.rows,t.rows[0].cells].every(l=>l instanceof HTMLCollection && !Array.isArray(l) && l.map===undefined && l.forEach===undefined),'collections');
+        check([fixed,list.childNodes,document.getElementsByName('q'),f.elements[0].labels].every(l=>l instanceof NodeList && !(l instanceof HTMLCollection) && typeof l.item==='function' && typeof l.forEach==='function'),'node lists');
+        check(String(fixed)==='[object NodeList]' && String(byTag)==='[object HTMLCollection]' && fixed.constructor===NodeList,'names');
+        check(fixed.item(0)===fixed[0] && fixed.item(9)===null && fixed[9]===undefined && byTag.item(-1)===null,'item');
+        check([...byClass].length===3 && Array.prototype.slice.call(byTag,1).length===2 && Object.keys(fixed).join()==='0,1,2' && Object.keys(byTag).join()==='0,1,2' && 2 in byTag && !(3 in byTag),'indexes');
+        check(byTag.one===byTag[0] && byTag.namedItem('one')===byTag[0] && document.forms.login===f && document.forms.nothing===undefined,'names of items');
+        check(list.children===list.children && list.childNodes===list.childNodes && document.forms===document.forms && t.rows===t.rows,'identity');
+        // What a page does to a list never reaches the tree.
+        list.childNodes.length=0;try{list.childNodes[0]=null;}catch{}delete list.childNodes[0];
+        try{Array.prototype.splice.call(list.childNodes,0,2);}catch{}
+        check(list.childNodes.length===3 && list.firstChild.textContent==='1','tree is safe');
+        // The usual loop that empties a live list ends.
+        let turns=0;while(byClass.length && turns<10){byClass[0].classList.remove('x');turns++;}
+        check(turns===3 && byClass.length===0 && fixed.length===3,'live by class');
+        while(list.children.length && turns<20){list.removeChild(list.children[0]);turns++;}
+        check(turns===6 && byTag.length===0 && fixed.length===3 && fixed[0].parentNode===null,'live children');
+        s.options[2]=new Option('c');s.options[0]=null;s.options[1]=new Option('z');
+        check([...s.options].map(o=>o.text).join()==='b,z','options by index');
+        s.value='z';check(s.selectedOptions.length===1 && s.selectedOptions[0].text==='z','selected');
+        for(const wrong of [()=>new NodeList(),()=>new HTMLCollection(),()=>NodeList.prototype.length,()=>fixed.item()]){let threw=false;try{wrong();}catch(error){threw=error instanceof TypeError;}check(threw,String(wrong));}
+        NodeList.prototype.last=function(){return this[this.length-1];};check(fixed.last()===fixed[2],'prototype additions');
+        done();"#,
+        &[],
+    );
+}
+
+#[test]
+fn xml_is_read_and_written_with_its_namespaces() {
+    page(
+        "<div id=here></div>",
+        r#"
+        const read=(text,type='application/xml')=>new DOMParser().parseFromString(text,type),write=node=>new XMLSerializer().serializeToString(node);
+        const feed=read(`<?xml version="1.0"?><!DOCTYPE rss [<!ENTITY big "x">]><!-- top --><rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom"><channel><title>A &amp; B &#233;</title><atom:link href="/feed" rel='self'/><item><link>https://a.example/1</link><description><![CDATA[<b>bold</b>]]></description></item></channel></rss>`);
+        const item=feed.querySelector('item');
+        check(feed.contentType==='application/xml' && feed.documentElement.tagName==='rss' && feed.documentElement.getAttribute('version')==='2.0','root');
+        check(feed.querySelector('title').textContent==='A & B é' && item.querySelector('link').textContent==='https://a.example/1' && item.querySelector('description').textContent==='<b>bold</b>','text');
+        check(feed.getElementsByTagNameNS('http://www.w3.org/2005/Atom','link').length===1 && feed.getElementsByTagName('atom:link')[0].prefix==='atom' && feed.querySelector('title').namespaceURI===null,'namespaces');
+        const again=read(write(feed));check(again.querySelector('description').textContent==='<b>bold</b>' && write(again)===write(feed),'round trip '+write(feed));
+        const drawing=read('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 2 2"><path d="M0 0"/></svg>','image/svg+xml');
+        check(drawing.documentElement instanceof SVGElement && drawing.contentType==='image/svg+xml' && !drawing.querySelector('parsererror'),'svg');
+        here.append(document.importNode(drawing.documentElement,true));check(here.querySelector('path').namespaceURI==='http://www.w3.org/2000/svg','import');
+        const made=document.createElementNS('http://www.w3.org/2000/svg','svg');made.append(document.createElementNS('http://www.w3.org/2000/svg','g'));made.setAttribute('title','a"<b>');
+        check(write(made)==='<svg xmlns="http://www.w3.org/2000/svg" title="a&quot;&lt;b&gt;"><g/></svg>',write(made));
+        const part=document.createElement('p');part.innerHTML='a<br>b&nbsp;c';check(write(part)==='<p xmlns="http://www.w3.org/1999/xhtml">a<br />b\u00a0c</p>',write(part));
+        for(const wrong of ['','<a>','<a></b>','<a/><b/>','text','<a x=1/>','<a x="1" x="2"/>','<a>&big;</a>','<a>&</a>','<p:a/>','<a b="<"/>','<!DOCTYPE a [<!ENTITY big "x">]><a>&big;</a>']){
+          const result=read(wrong);check(result.querySelector('parsererror') && result.documentElement.localName==='parsererror','accepted '+wrong);
+        }
+        const fails=(run,name)=>{let seen='';try{run();}catch(error){seen=error.name;}check(seen===name,name+' '+seen);};
+        fails(()=>read('<a>'.repeat(300)),'QuotaExceededError');fails(()=>read('x'.repeat(2e6)),'QuotaExceededError');fails(()=>read('<a/>','text/plain'),'TypeError');
+        done();"#,
+        &[],
+    );
 }

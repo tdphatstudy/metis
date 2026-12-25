@@ -63,6 +63,7 @@ jobs:
           python3 tests/limits.py
           python3 tests/resources.py
           python3 tests/script_http.py
+          python3 tests/fetch_modes.py
           python3 tests/commands.py
           python3 tests/usability.py
           python3 tests/faults.py

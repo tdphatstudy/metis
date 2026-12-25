@@ -2,10 +2,11 @@
 // any page script, so what they capture here is the platform's own.
 ((env, window, document) => {
   'use strict';
-  const {DOMException,events,string,lower,isHTML,HTML,collect,fail,tokens,controls,note,classes}=env;
+  const {DOMException,events,lists,string,lower,isHTML,HTML,collect,fail,tokens,controls,note,classes}=env;
   const define=Object.defineProperty,apply=Reflect.apply,own=Object.getOwnPropertyDescriptor;
   const {Event,UIEvent,MouseEvent,EventTarget,dispatchTrusted}=events;
   const getter=(target,name,get,set)=>define(target,name,{get,set,enumerable:true,configurable:true});
+  const collection=(target,name,entries)=>getter(target,name,function(){return lists.keep(this,name,lists.HTMLCollection,()=>entries(this));});
   const method=(target,name,value)=>define(target,name,{value,writable:true,enumerable:true,configurable:true});
   const methods=(target,table)=>{for(const name of Object.keys(table))method(target,name,table[name]);};
   const tag=(Type,name=Type.name)=>define(Type.prototype,Symbol.toStringTag,{value:name,configurable:true});
@@ -53,7 +54,7 @@
   });
   function named(root,namespace,name){
     namespace=namespace===''?null:namespace;name=string(name);
-    return [...root.getElementsByTagName('*')].filter(node=>(namespace==='*' || node.namespaceURI===namespace) && (name==='*' || node.localName===name));
+    return lists.live(lists.HTMLCollection,()=>[...root.getElementsByTagName('*')].filter(node=>(namespace==='*' || node.namespaceURI===namespace) && (name==='*' || node.localName===name)));
   }
   const node=Node.prototype;
   methods(node,{
@@ -146,8 +147,8 @@
   const rowsOf=owner=>isHTML(owner,'table')?[...children(owner,'thead').flatMap(part=>children(part,'tr')),...[...owner.children].flatMap(part=>isHTML(part,'tr')?[part]:isHTML(part,'tbody')?children(part,'tr'):[]),...children(owner,'tfoot').flatMap(part=>children(part,'tr'))]:children(owner,'tr');
   const place=(length,index)=>{index=index===undefined?-1:index|0;if(index<-1 || index>length)fail('IndexSizeError');return index===-1?length:index;};
   const cut=(list,index)=>{index|=0;if(index===-1)index=list.length-1;else if(index<-1 || index>=list.length)fail('IndexSizeError');list[index]?.remove();};
-  getter(table,'rows',function(){return rowsOf(this);});getter(section,'rows',function(){return rowsOf(this);});
-  getter(table,'tBodies',function(){return children(this,'tbody');});
+  collection(table,'rows',rowsOf);collection(section,'rows',rowsOf);
+  collection(table,'tBodies',owner=>children(owner,'tbody'));
   for(const [property,name] of [['caption','caption'],['tHead','thead'],['tFoot','tfoot']]){
     const first=owner=>children(owner,name)[0]??null;
     const add=(owner,part)=>{if(name==='caption')owner.prepend(part);else if(name==='tfoot')owner.append(part);else owner.insertBefore(part,[...owner.children].find(child=>!isHTML(child,'caption','colgroup'))??null);return part;};
@@ -169,14 +170,15 @@
     insertRow(index){const rows=rowsOf(this),at=place(rows.length,index),added=document.createElement('tr');this.insertBefore(added,rows[at]??null);return added;},
     deleteRow(index){need(arguments.length,1,'deleteRow');cut(rowsOf(this),index);},
   });
-  getter(row,'cells',function(){return children(this,'td','th');});
+  const cellsOf=owner=>children(owner,'td','th');
+  collection(row,'cells',cellsOf);
   getter(row,'rowIndex',function(){const owner=this.closest('table');return owner?rowsOf(owner).indexOf(this):-1;});
   getter(row,'sectionRowIndex',function(){return this.parentElement?children(this.parentElement,'tr').indexOf(this):-1;});
   methods(row,{
-    insertCell(index){const cells=this.cells,at=place(cells.length,index),added=document.createElement('td');this.insertBefore(added,cells[at]??null);return added;},
-    deleteCell(index){need(arguments.length,1,'deleteCell');cut(this.cells,index);},
+    insertCell(index){const cells=cellsOf(this),at=place(cells.length,index),added=document.createElement('td');this.insertBefore(added,cells[at]??null);return added;},
+    deleteCell(index){need(arguments.length,1,'deleteCell');cut(cellsOf(this),index);},
   });
-  getter(cell,'cellIndex',function(){return isHTML(this.parentElement,'tr')?this.parentElement.cells.indexOf(this):-1;});
+  getter(cell,'cellIndex',function(){return isHTML(this.parentElement,'tr')?cellsOf(this.parentElement).indexOf(this):-1;});
 
   // Form controls: labels, limits and validation.
   const input=type('HTMLInputElement'),area=type('HTMLTextAreaElement'),select=type('HTMLSelectElement'),form=type('HTMLFormElement');
@@ -191,13 +193,13 @@
   getter(label,'control',function(){return controlOf(this);});
   getter(label,'form',function(){return controlOf(this)?.form??null;});
   for(const name of ['HTMLButtonElement','HTMLInputElement','HTMLMeterElement','HTMLOutputElement','HTMLProgressElement','HTMLSelectElement','HTMLTextAreaElement'])
-    getter(type(name),'labels',function(){return labelable(this)?[...this.getRootNode().querySelectorAll('label')].filter(node=>controlOf(node)===this):null;});
+    getter(type(name),'labels',function(){return labelable(this)?lists.keep(this,'labels',lists.NodeList,()=>[...this.getRootNode().querySelectorAll('label')].filter(node=>controlOf(node)===this)):null;});
   getter(input,'list',function(){const id=attr(this,'list');const found=id?this.getRootNode().querySelector('#'+CSS.escape(id)):null;return isHTML(found,'datalist')?found:null;});
-  getter(classes.HTMLDataListElement.prototype,'options',function(){return [...this.querySelectorAll('option')];});
+  collection(classes.HTMLDataListElement.prototype,'options',owner=>[...owner.querySelectorAll('option')]);
   const mixed=new WeakSet();
   getter(input,'indeterminate',function(){return mixed.has(this);},function(value){if(value)mixed.add(this);else mixed.delete(this);});
   getter(area,'type',()=>'textarea');getter(area,'textLength',function(){return this.value.length;});
-  getter(fieldset,'type',()=>'fieldset');getter(fieldset,'elements',function(){return [...this.querySelectorAll('button,fieldset,input,object,output,select,textarea')];});
+  getter(fieldset,'type',()=>'fieldset');collection(fieldset,'elements',owner=>[...owner.querySelectorAll('button,fieldset,input,object,output,select,textarea')]);
   getter(output,'type',()=>'output');getter(output,'value',function(){return this.textContent;},function(value){this.textContent=string(value);});
   for(const name of ['HTMLProgressElement','HTMLMeterElement']){
     const real=(node,key,fallback)=>{const value=parseFloat(attr(node,key)??'');return Number.isFinite(value)?value:fallback;};
@@ -332,9 +334,9 @@
   });
 
   // Document.
-  getter(page,'links',function(){return [...this.querySelectorAll('a[href],area[href]')];});
-  getter(page,'anchors',function(){return [...this.querySelectorAll('a[name]')];});
-  getter(page,'applets',()=>[]);getter(page,'plugins',function(){return this.embeds;});
+  collection(page,'links',owner=>[...owner.querySelectorAll('a[href],area[href]')]);
+  collection(page,'anchors',owner=>[...owner.querySelectorAll('a[name]')]);
+  collection(page,'applets',()=>[]);getter(page,'plugins',function(){return this.embeds;});
   getter(page,'scrollingElement',function(){return this.documentElement;});
   getter(page,'rootElement',function(){const root=this.documentElement;return root?.localName==='svg'?root:null;});
   for(const name of ['charset','inputEncoding'])getter(page,name,function(){return this.characterSet;});
@@ -343,7 +345,7 @@
   getter(page,'designMode',()=>'off',()=>{});
   methods(page,{
     hasFocus(){return this===document;},
-    getElementsByName(name){need(arguments.length,1,'getElementsByName');name=string(name);return [...this.querySelectorAll('[name]')].filter(node=>attr(node,'name')===name);},
+    getElementsByName(name){need(arguments.length,1,'getElementsByName');name=string(name);return lists.live(lists.NodeList,()=>[...this.querySelectorAll('[name]')].filter(node=>attr(node,'name')===name));},
     getElementsByTagNameNS(namespace,name){need(arguments.length,2,'getElementsByTagNameNS');return named(this,namespace,name);},
     execCommand(){return false;},queryCommandSupported(){return false;},queryCommandEnabled(){return false;},queryCommandState(){return false;},queryCommandValue(){return '';},
     async exitFullscreen(){throw new TypeError('Not in fullscreen');},exitPointerLock(){},
@@ -459,12 +461,37 @@
     deleteFromDocument(){if(this.rangeCount)this.getRangeAt(0).deleteContents();},
     modify(){},
   });
+  // Well-formed XML: every element says its namespace where the one around it does not.
+  const quote=value=>value.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+  const quoted=value=>quote(value).replace(/"/g,'&quot;').replace(/\t/g,'&#9;').replace(/\n/g,'&#10;').replace(/\r/g,'&#13;');
+  const inline=new Set('area base br col embed hr img input link meta param source track wbr'.split(' '));
+  function writeXML(node,scope,depth,out){
+    if(depth>256)fail('NotSupportedError');
+    const kind=node.nodeType;
+    if(kind===9 || kind===11){for(const child of node.childNodes)writeXML(child,scope,depth+1,out);return;}
+    if(kind===3)out.push(quote(node.data));
+    else if(kind===4)out.push('<![CDATA['+node.data+']]>');
+    else if(kind===8)out.push('<!--'+node.data+'-->');
+    else if(kind===10)out.push('<!DOCTYPE '+node.name+(node.publicId?' PUBLIC "'+node.publicId+'" "'+node.systemId+'"':node.systemId?' SYSTEM "'+node.systemId+'"':'')+'>');
+    if(kind!==1)return;
+    const {prefix,localName,namespaceURI}=node,name=prefix?prefix+':'+localName:localName,inner={__proto__:null,...scope},own=[];
+    for(const {name:key,value} of node.attributes){
+      if(key==='xmlns'){if((value||null)!==namespaceURI && !prefix)continue;inner['']=value||null;}
+      else if(key.startsWith('xmlns:'))inner[key.slice(6)]=value;
+      own.push(' '+key+'="'+quoted(value)+'"');
+    }
+    if((inner[prefix??'']??null)!==namespaceURI && prefix!=='xml'){
+      inner[prefix??'']=namespaceURI;own.unshift(' xmlns'+(prefix?':'+prefix:'')+'="'+quoted(namespaceURI??'')+'"');
+    }
+    out.push('<'+name+own.join(''));
+    const parts=node.localName==='template' && node.content?node.content.childNodes:node.childNodes;
+    if(!parts.length && (namespaceURI!==HTML || inline.has(localName))){out.push(namespaceURI===HTML?' />':'/>');return;}
+    out.push('>');for(const child of parts)writeXML(child,inner,depth+1,out);out.push('</'+name+'>');
+  }
   class XMLSerializer{serializeToString(node){
     need(arguments.length,1,'serializeToString');
-    if(node.nodeType===1)return node.outerHTML;
-    const holder=document.createElement('div');
-    if(node.nodeType===9)return [...node.childNodes].map(child=>child.nodeType===10?'<!DOCTYPE '+child.name+'>':this.serializeToString(child)).join('');
-    holder.append(node.cloneNode(true));return holder.innerHTML;
+    if(!(node instanceof Node))throw new TypeError('serializeToString requires a node');
+    const out=[];writeXML(node,{__proto__:null},0,out);return out.join('');
   }}
   tag(XMLSerializer);expose('XMLSerializer',XMLSerializer);
   for(const name of ['HTMLDocument','XMLDocument'])expose(name,class extends Document{static get name(){return name;}static [Symbol.hasInstance](value){return value instanceof Document && (value.contentType==='text/html')===(name==='HTMLDocument');}});

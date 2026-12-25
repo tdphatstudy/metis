@@ -602,7 +602,8 @@ fn mutation_node_lists_can_be_read_later_without_following_the_live_tree() {
         check(insertion.addedNodes[0]===child && insertion.addedNodes.length===1,'delayed static insertion');
         check(removal.removedNodes.item(0)===child && removal.removedNodes.length===1,'delayed static removal');
         check(insertion.addedNodes===insertion.addedNodes,'stable list identity');
-        check(Object.isFrozen(insertion.addedNodes) && insertion.removedNodes!==removal.addedNodes,'independent immutable lists');
+        try{insertion.addedNodes[0]=null;}catch{}insertion.addedNodes.length=0;
+        check(insertion.addedNodes[0]===child && insertion.addedNodes.length===1 && insertion.removedNodes!==removal.addedNodes,'independent immutable lists');
         document.getElementById('mutation-result').textContent='Mutation behavior verified';
         "#,
     );

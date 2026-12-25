@@ -447,6 +447,8 @@ impl Graph {
             }),
             stylesheet: None,
             media_probe: false,
+            no_cors: false,
+            redirect: Default::default(),
         })
     }
 

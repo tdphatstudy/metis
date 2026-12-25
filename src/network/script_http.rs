@@ -5,7 +5,7 @@ use super::{
     request_base, resource_encoding, Broker, Exchange, ScriptPost,
 };
 use crate::protocol::{
-    ScriptHttpRequest, ScriptHttpResult, MODULE_LOADS_PER_DOCUMENT, SCRIPT_HTTP_IDS,
+    Redirects, ScriptHttpRequest, ScriptHttpResult, MODULE_LOADS_PER_DOCUMENT, SCRIPT_HTTP_IDS,
     SCRIPT_HTTP_RESPONSE_LIMIT, SCRIPT_LOAD_LIMIT,
 };
 use anyhow::{bail, Context, Result};
@@ -111,6 +111,8 @@ struct Job {
     logins: Arc<super::auth::Credentials>,
     policy: crate::csp::Policy,
     cors: bool,
+    /// Sent to another origin without asking it: its answer stays here.
+    opaque: bool,
     embedding: bool,
     allowance: Allowance,
     abandoned: Arc<AtomicBool>,
@@ -356,11 +358,20 @@ impl Broker {
         };
         if !admitted
             || (cross_origin
-                && ((!request.allow_cors && !embedding && !linked)
+                && ((!request.allow_cors && !request.no_cors && !embedding && !linked)
                     || (document.scheme() == "https" && target.scheme() != "https")
                     || private_network_blocked(&document, &target)))
         {
             bail!("Script HTTP target blocked");
+        }
+        // Without a grant the page may send only what a form could.
+        if request.no_cors
+            && request
+                .headers
+                .iter()
+                .any(|(name, value)| name == "range" || needs_preflight(name, value))
+        {
+            bail!("Script HTTP header blocked");
         }
         if request.changes_state() {
             let fingerprint = ScriptPost {
@@ -385,7 +396,8 @@ impl Broker {
             client: self.clients.for_document(&document, credentials).clone(),
             jar: credentials.then(|| Arc::new(self.cookies.fork(Some(&cached.url), false))),
             logins: self.logins.clone(),
-            cors: cross_origin && !embedding && !linked,
+            opaque: cross_origin && request.no_cors,
+            cors: cross_origin && !request.no_cors && !embedding && !linked,
             embedding,
             request,
             mode: cached.request.limits.mode,
@@ -456,9 +468,13 @@ impl Job {
             && !loading_style
             && !self.request.media_probe;
         let (policy, allowed) = (self.policy.clone(), self.origin.clone());
+        let (redirects, moved) = (self.request.redirect, Arc::new(AtomicBool::new(false)));
+        let noticed = moved.clone();
         let answer = exchange
             .follow(move |next| {
+                noticed.store(true, Ordering::Release);
                 if !follows
+                    || redirects != Redirects::Follow
                     || http_url(next).is_err()
                     || next.origin() != allowed
                     || !policy.connect(next)
@@ -467,11 +483,19 @@ impl Job {
                 }
                 Ok(())
             })
-            .send()?;
+            .send();
+        // The page asked to be told of a redirect, not where it leads.
+        if answer.is_err() && redirects == Redirects::Manual && moved.load(Ordering::Acquire) {
+            return Ok(self.unread());
+        }
+        let answer = answer?;
         let (response, redirected) = (answer.response, answer.redirected);
         http_url(response.url())?;
         if response.url().origin() != target_origin {
             bail!("Script HTTP response origin mismatch");
+        }
+        if self.opaque {
+            return Ok(self.unread());
         }
         if self.cors
             && !cors_grants(
@@ -616,7 +640,15 @@ impl Job {
             redirected,
             cors: self.cors,
             muted_script_errors: self.embedding,
+            opaque: false,
         })
+    }
+    fn unread(&self) -> ScriptHttpResult {
+        ScriptHttpResult {
+            id: self.request.id,
+            opaque: true,
+            ..Default::default()
+        }
     }
     /// Charge bytes as they arrive: transfers of one document share an allowance,
     /// and failed or truncated reads still spend it.

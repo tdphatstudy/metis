@@ -7,8 +7,7 @@
   const method = (proto, name, value) => define(proto, name, {value, writable:true, configurable:true, enumerable:true});
   const select = types.HTMLSelectElement.prototype, option = types.HTMLOptionElement.prototype;
   const form = types.HTMLFormElement.prototype;
-  const options = new dom.WeakMap(), selected = new dom.WeakMap(), controls = new dom.WeakMap();
-  const lists = new dom.WeakMap();
+  const {HTMLCollection} = dom.lists, node = self => dom.lists.owner(self);
   function requireTag(node, tag) {
     if (!isHTML(node,tag)) throw new TypeError('Illegal '+tag+' receiver');
   }
@@ -21,67 +20,21 @@
     requireTag(node,'select');
     return collect(node, child => isHTML(child,'option') && owner(child)===node);
   }
-  function getList(self) {
-    const record=lists.get(self);
-    if(!record) throw new TypeError('Illegal collection receiver');
-    return record;
-  }
-  function named(entries,name) {
-    if(name!=='') for(const el of entries)
-      if(el.attrs.id===name || el.attrs.name===name) return el;
-    return null;
-  }
-  class HTMLCollection {
-    constructor() { throw new TypeError('Illegal constructor'); }
-    get length() { return getList(this).entries().length; }
-    item(index) {
-      if(!arguments.length) throw new TypeError('An index is required');
-      return getList(this).entries()[+index>>>0] ?? null;
-    }
-    namedItem(name) {
-      if(!arguments.length) throw new TypeError('A name is required');
-      return named(getList(this).entries(),string(name));
-    }
-    *[Symbol.iterator]() { yield* getList(this).entries(); }
-  }
   class HTMLFormControlsCollection extends HTMLCollection {}
   class HTMLOptionsCollection extends HTMLCollection {
     get length() { return super.length; }
-    set length(value) { setLength(getList(this).node,value); }
-    get selectedIndex() { return getIndex(getList(this).node); }
-    set selectedIndex(value) { setIndex(getList(this).node,value); }
-    add(element,before=null) { add(getList(this).node,element,before); }
+    set length(value) { setLength(node(this),value); }
+    get selectedIndex() { return getIndex(node(this)); }
+    set selectedIndex(value) { setIndex(node(this),value); }
+    add(element,before=null) { add(node(this),element,before); }
     remove(index) {
       if(!arguments.length) throw new TypeError('An index is required');
-      remove(getList(this).node,index);
+      remove(node(this),index);
     }
   }
-  const hasInstance=Function.prototype[Symbol.hasInstance], array=Array.isArray;
-  define(HTMLCollection,Symbol.hasInstance,{value:function(value){
-    return (this===HTMLCollection && array(value)) || apply(hasInstance,this,[value]);
-  }});
-  for(const type of [HTMLCollection, HTMLFormControlsCollection, HTMLOptionsCollection])
+  for(const type of [HTMLFormControlsCollection, HTMLOptionsCollection])
     define(type.prototype,Symbol.toStringTag,{value:type.name,configurable:true});
-  const NativeProxy=Proxy, reflectGet=Reflect.get, reflectHas=Reflect.has;
-  const numeric=key=>typeof key==='string' && /^(0|[1-9][0-9]*)$/.test(key);
-  function live(map,node,type,entries) {
-    let collection=map.get(node);
-    if(collection) return collection;
-    collection=new NativeProxy(create(type.prototype),{
-      get(target,key,receiver) {
-        if(numeric(key)) return entries()[Number(key)];
-        if(typeof key==='string' && !reflectHas(target,key)) return named(entries(),key) ?? undefined;
-        return reflectGet(target,key,receiver);
-      },
-      has(target,key) {
-        if(numeric(key)) return Number(key)<entries().length;
-        return reflectHas(target,key) || (typeof key==='string' && named(entries(),key)!==null);
-      },
-    });
-    lists.set(collection,{node, entries});
-    map.set(node,collection);
-    return collection;
-  }
+  const live=(kind,node,type,entries,extra)=>dom.lists.keep(node,kind,type,entries,extra);
 
   function add(node,element,before) {
     requireTag(node,'select');
@@ -92,6 +45,15 @@
       if(element===before) return;
     }
     dom.insert(before ? parent(before) : node,element,before??null);
+  }
+  // `options[i] = option` replaces or appends, and null removes.
+  function put(node,index,value) {
+    if(value===null || value===undefined) return remove(node,index);
+    if(!isHTML(value,'option')) throw new TypeError('Expected an option');
+    const old=choices(node)[index];
+    if(old===value) return;
+    if(old) { dom.insert(parent(old),value,old); dom.detach(old); }
+    else { setLength(node,index); dom.insert(node,value,null); }
   }
   function remove(node,index) {
     const child=choices(node)[+index|0];
@@ -116,11 +78,11 @@
   }
   attribute(select,'options',function(){
     requireTag(this,'select');
-    return live(options,this,HTMLOptionsCollection,()=>choices(this));
+    return live('options',this,HTMLOptionsCollection,()=>choices(this),{assign:(index,value)=>put(this,index,value)});
   });
   attribute(select,'selectedOptions',function(){
     requireTag(this,'select');
-    return live(selected,this,HTMLCollection,()=>selectedOptions(this));
+    return live('selected',this,HTMLCollection,()=>selectedOptions(this),{volatile:true});
   });
   attribute(select,'selectedIndex',function(){return getIndex(this);},function(n){setIndex(this,n);});
   attribute(select,'length',function(){return choices(this).length;},function(n){setLength(this,n);});
@@ -180,7 +142,7 @@
   });
   attribute(form,'elements',function(){
     requireTag(this,'form');
-    return live(controls,this,HTMLFormControlsCollection,()=>collect(dom.root(this),node=>
+    return live('controls',this,HTMLFormControlsCollection,()=>collect(dom.root(this),node=>
       isHTML(node,'input','textarea','button','select','fieldset','output','object') &&
       !(isHTML(node,'input') && dom.inputType(node)==='image') && formOf(node)===this));
   });

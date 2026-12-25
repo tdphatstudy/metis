@@ -1,5 +1,6 @@
 (() => {
   'use strict';
+  const listFactory=globalThis.__metisListFactory;delete globalThis.__metisListFactory;
   const formControlsFactory=globalThis.__metisFormControlsFactory;delete globalThis.__metisFormControlsFactory;
   const computedStyleFactory=globalThis.__metisComputedStyleFactory;delete globalThis.__metisComputedStyleFactory;
   const styleAttributesAllowed=globalThis.__metisStyleAttributesAllowed;delete globalThis.__metisStyleAttributesAllowed;
@@ -293,7 +294,7 @@
       if(name!==id)try{name=decodeURIComponent(name);}catch{return false;}
       return name===id && apply(elementById,document,[id])===node;
     },
-  },node=>elementNames.has(node));
+  },node=>elementNames.has(node),childrenOf,node=>childElements(node));
   const fail=name=>{throw new DOMException(name,name);};
   const snapshotName=/^[A-Za-z][A-Za-z0-9-]*$/;
   function snapshotSafe(node){return node.nodeType!==1 || snapshotName.test(node.localName) && (node.prefix===null || snapshotName.test(node.prefix));}
@@ -511,6 +512,15 @@
     documentElements.set(root,index);
     return index;
   }
+  const lists=listFactory({string:domString,attribute:readSelectorAttribute,version:()=>treeVersion+styleVersion,WeakMap:PrivateWeakMap});
+  const childElements=node=>{
+    const elements=[],children=childrenOf(node);
+    for(let i=0;i<children.length;i++)if(elementNames.has(children[i]))elements[elements.length]=children[i];
+    return elements;
+  };
+  const liveTags=(root,tag)=>{tag=domString(tag);return lists.live(lists.HTMLCollection,()=>elementsByTag(root,tag));};
+  const liveClasses=(root,names)=>{names=domString(names);return lists.live(lists.HTMLCollection,()=>elementsByClass(root,names));};
+  const documentList=(root,tag)=>lists.keep(root,tag,lists.HTMLCollection,()=>elementsByTag(root,tag));
   function elementsByTag(root,tag) {
     tag=domString(tag);
     const html=documents.get(nodeDocument(root))?.html,folded=html?selectors.lower(tag):tag;
@@ -566,7 +576,7 @@
   });
   messaging=messagingFactory(DOMException,events,cloneMessage);
   const media=mediaFactory(DOMException,events,viewportColumns,viewportRows);
-  const mutations=mutationFactory(DOMException,observerMultiplier,{isNode:node=>ids.has(node),parent:parentOf,reportError:events.reportError});
+  const mutations=mutationFactory(DOMException,observerMultiplier,{isNode:node=>ids.has(node),parent:parentOf,reportError:events.reportError,list:lists.fixed});
   const styles=styleFactory(DOMException,selectors.compile);
   function readTextValue(){if(!textValues.has(this))throw new TypeError('Illegal CharacterData invocation');return textValues.get(this);}
   function updateTextValue(node,value,offset,removed,inserted){
@@ -619,7 +629,7 @@
     constructor(){throw new TypeError('Illegal constructor');}
     get nodeType() { return nodeTypes[this.tag] ?? (this.tag.startsWith('#')?0:1); }
     get nodeName() { return this.nodeType===1?this.tagName:this.nodeType===10?this.text:this.nodeType===7?this.target:this.tag; }
-    get childNodes(){nodeCheck(this);return childrenOf(this);}
+    get childNodes(){nodeCheck(this);return lists.keep(this,'childNodes',lists.NodeList,()=>childrenOf(this));}
     get firstChild() { return childrenOf(this)[0] || null; }
     get lastChild() { return childrenOf(this)[childrenOf(this).length-1] || null; }
     get previousSibling() { const siblings=childrenOf(parentOf(this));return siblings?.[siblings.indexOf(this)-1] || null; }
@@ -923,8 +933,8 @@
     get namespaceURI(){return elementName(this).namespaceURI;}
     get localName(){return elementName(this).localName;}
     get prefix(){return elementName(this).prefix;}
-    getElementsByTagName(tag){elementName(this);if(!arguments.length)throw new TypeError('getElementsByTagName requires a name');return elementsByTag(this,tag);}
-    getElementsByClassName(value){elementName(this);if(!arguments.length)throw new TypeError('getElementsByClassName requires names');return elementsByClass(this,value);}
+    getElementsByTagName(tag){elementName(this);if(!arguments.length)throw new TypeError('getElementsByTagName requires a name');return liveTags(this,tag);}
+    getElementsByClassName(value){elementName(this);if(!arguments.length)throw new TypeError('getElementsByClassName requires names');return liveClasses(this,value);}
   }
   class HTMLElement extends Element {
     constructor(){return customs.constructElement(new.target);}
@@ -1565,7 +1575,7 @@
     const tree=state.tree||{tag:'#document'};
     const result=allocateNode(Type,assignObject({},tree,{children:[]}),null);
     const implementation=createObject(DOMImplementation.prototype);implementations.set(implementation,result);
-    documents.set(result,{html:!!state.html,url:state.url||'about:blank',view:state.view||null,implementation,readyState:state.view?'loading':'complete',templateOwner:!!state.templateOwner,templateDocument:null});
+    documents.set(result,{html:!!state.html,type:state.type,url:state.url||'about:blank',view:state.view||null,implementation,readyState:state.view?'loading':'complete',templateOwner:!!state.templateOwner,templateDocument:null});
     for(const child of tree.children || [])apply(insertNode,result,[makeNode(child,result),null]);
     return result;
   }
@@ -1595,7 +1605,7 @@
       parentChildren(this);
       if(!arguments.length)throw new TypeError('querySelectorAll requires a selector');
       const match=selectors.compile(selector)(documents.has(this)?firstElement(this):this);
-      return collectElements(this,match);
+      return lists.fixed(collectElements(this,match));
     },
     querySelector(selector){
       parentChildren(this);
@@ -1614,9 +1624,8 @@
       return visit(this);
     },
     get children(){
-      const elements=[],children=parentChildren(this);
-      for(let i=0;i<children.length;i++)if(elementNames.has(children[i]))elements[elements.length]=children[i];
-      return elements;
+      parentChildren(this);
+      return lists.keep(this,'children',lists.HTMLCollection,()=>childElements(this));
     },
     get childElementCount(){
       let count=0;
@@ -1649,16 +1658,15 @@
     get hidden(){return documentData(this).view===null;}
     // HTML documents expose every element through one stable live collection. Pages compare values with it, so it must never be undefined.
     get all(){const state=documentData(this);return state.html?(state.all??=makeAllCollection(this)):undefined;}
-    // Same snapshot semantics as getElementsByTagName here; pages iterate them (Array.from(document.scripts)).
-    get scripts(){const state=documentData(this);return state.html?elementsByTag(this,'script'):undefined;}
-    get images(){const state=documentData(this);return state.html?elementsByTag(this,'img'):undefined;}
-    get forms(){const state=documentData(this);return state.html?elementsByTag(this,'form'):undefined;}
-    get embeds(){const state=documentData(this);return state.html?elementsByTag(this,'embed'):undefined;}
+    get scripts(){const state=documentData(this);return state.html?documentList(this,'script'):undefined;}
+    get images(){const state=documentData(this);return state.html?documentList(this,'img'):undefined;}
+    get forms(){const state=documentData(this);return state.html?documentList(this,'form'):undefined;}
+    get embeds(){const state=documentData(this);return state.html?documentList(this,'embed'):undefined;}
     get currentScript(){documentData(this);return this===document ? runningDynamicScript??initialScripts.get(scriptState.index)??null : null;}
     get implementation(){return documentData(this).implementation;}
     get URL(){return documentData(this).url;}
     get documentURI(){return this.URL;}
-    get contentType(){return documentData(this).html?'text/html':'application/xml';}
+    get contentType(){const state=documentData(this);return state.html?'text/html':state.type??'application/xml';}
     get characterSet(){documentData(this);return 'UTF-8';}
     // The broker sends no Referer to scripts' view of the world, and nothing here is a cross-site frame.
     get referrer(){documentData(this);return '';}
@@ -1723,8 +1731,8 @@
       }
       return nodeById(index.get(id))??null;
     }
-    getElementsByTagName(tag){documentData(this);if(arguments.length<1)throw new TypeError('getElementsByTagName requires a name');return elementsByTag(this,tag);}
-    getElementsByClassName(names){documentData(this);if(arguments.length<1)throw new TypeError('getElementsByClassName requires names');return elementsByClass(this,names);}
+    getElementsByTagName(tag){documentData(this);if(arguments.length<1)throw new TypeError('getElementsByTagName requires a name');return liveTags(this,tag);}
+    getElementsByClassName(names){documentData(this);if(arguments.length<1)throw new TypeError('getElementsByClassName requires names');return liveClasses(this,names);}
     importNode(node,options=false){
       documentData(this);if(arguments.length<1)throw new TypeError('importNode requires a node');nodeCheck(node);if(node.nodeType===9)fail('NotSupportedError');
       let deep;
@@ -1775,13 +1783,13 @@
   events.defineHandlers(Document.prototype,['visibilitychange']);
   defineProperty(Document.prototype,'styleSheets',{get(){
     if(this!==document)return [];
-    return this.querySelectorAll('style').map(node=>styleSheets.sheet(node));
+    return [...this.querySelectorAll('style')].map(node=>styleSheets.sheet(node));
   },enumerable:true,configurable:true});
   const fragments=htmlFragmentFactory(htmlParser,DOMException,{
     name:elementName,type:node=>apply(nativeNodeType,node,[]),text:node=>textValues.get(node),
     children:childrenOf,parent:parentOf,attrs:node=>node.attrs,
     content:node=>templates.get(node),owner:nodeDocument,isHTML:node=>documentData(nodeDocument(node)).html,
-    string:domString,inertDocument:()=>createDocument({html:true,url:locations.location.href}),
+    string:domString,inertDocument:()=>createDocument({html:true,url:locations.location.href}),xmlDocument:type=>createDocument({html:false,type,url:locations.location.href}),
     make:makeNode,createFragment:owner=>allocateNode(DocumentFragment,{tag:'#document-fragment'},owner),
     append:(parent,node)=>apply(insertNode,parent,[node,null]),replace:replaceAll,allocated:()=>count,
   });
@@ -1886,7 +1894,7 @@
     excluded:excludedControl,click:node=>apply(activateClick,node,[]),
     enabled:enabledOption,optionValue,
     value:nativeValue,checked:nativeChecked,
-    isHTML,collect:collectElements,parent:parentOf,formOf,selectedOptions,inputType,root:rootOf,
+    lists,isHTML,collect:collectElements,parent:parentOf,formOf,selectedOptions,inputType,root:rootOf,
     string:domString,fail,noSelection,setChoice,WeakMap:PrivateWeakMap,insert:insertInternal,detach:detachNode,
     isElement:node=>elementNames.has(node),makeOption:()=>makeNode(elementData(HTML_NS,'option'),document),
   });
@@ -2179,7 +2187,7 @@
   }
   globalThis.XMLHttpRequest=xhr.XMLHttpRequest;
   const fetchPlatform=fetchFactory(xhr.XMLHttpRequest,xhr.wasRedirected,xhr.isCors,xhr.decodedText,xhr.restrictOrigin,xhr.omitCredentials,domString,DOMException,events,{
-    requestURL:value=>requestURL(value),open:xhr.openCaptured,timeout:(callback,delay)=>scheduleTimeout(callback,delay),
+    requestURL:value=>requestURL(value),open:xhr.openCaptured,unread:xhr.unread,isOpaque:xhr.isOpaque,timeout:(callback,delay)=>scheduleTimeout(callback,delay),
     encodedBody:value=>queryParams.encodedBody(value),
     blob:(bytes,type)=>new blobs.classes.Blob([bytes],{type}),
     blobBody:value=>value!==null && typeof value==='object' && blobs.bytes(value)?{bytes:blobs.bytes(value).slice().buffer,type:value.type}:null,
@@ -2291,14 +2299,7 @@
     defineProperty(Document.prototype,'fonts',{get(){documentData(this);return fonts;},enumerable:true,configurable:true});
     globalThis.FontFaceSet=FontFaceSet;
   }
-  // Query results are arrays, so the collection constructors only need to answer instanceof for them and
-  // accept the prototype polyfills pages install (NodeList.prototype.forEach=Array.prototype.forEach).
-  for(const name of ['NodeList']){
-    const ctor=function(){throw new TypeError('Illegal constructor');};
-    Object.defineProperty(ctor,'name',{value:name});
-    Object.defineProperty(ctor,Symbol.hasInstance,{value:value=>Array.isArray(value)});
-    Object.defineProperty(globalThis,name,{value:ctor,writable:true,configurable:true});
-  }
+  Object.defineProperty(globalThis,'NodeList',{value:lists.NodeList,writable:true,configurable:true});
   // A terminal has no pixel geometry beyond the viewport scale, so the screen is the window.
   const screenObject={
     get width(){return media.width();},get height(){return media.height();},
@@ -2731,7 +2732,7 @@
   }
   let lastUse=-Infinity;
   installPlatform({
-    DOMException,events,string:domString,lower:selectors.lower,isHTML,HTML:HTML_NS,collect:collectElements,fail,tokens:tokensOf,
+    DOMException,events,lists,string:domString,lower:selectors.lower,isHTML,HTML:HTML_NS,collect:collectElements,fail,tokens:tokensOf,
     note:events.note,classes:htmlElements.classes,origin:locationParts.origin,secure:secureContext,active:()=>now-lastUse<5000,
     resolveURL:(node,value)=>resolveReflectedURL(node,value,false),
     blobs:{

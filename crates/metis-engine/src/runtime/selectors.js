@@ -1,4 +1,4 @@
-((DOMException, attribute, defined, states, isElement) => {
+((DOMException, attribute, defined, states, isElement, nodes, elements) => {
   'use strict';
   const lower = text => text.replace(/[A-Z]/g, c => c.toLowerCase());
   const space = c => c !== undefined && /[\t\n\f\r ]/.test(c);
@@ -187,7 +187,7 @@
         const key = id + (type ? ':' + node.tag : '');
         let group = positions.get(key);
         if (!group) {
-          const siblings = node.parentNode ? node.parentNode.children : [node];
+          const siblings = node.parentNode ? elements(node.parentNode) : [node];
           const selected = siblings.filter(sibling => (!type || sibling.tag === node.tag) && (!filter || matchList(sibling, filter, scope, state)));
           group = {indices: new Map(selected.map((sibling, index) => [sibling, index + 1])), length: selected.length};
           positions.set(key, group);
@@ -219,7 +219,7 @@
       if (name === 'root') return {match: node => node.parentNode?.nodeType === 9};
       // Keep interoperable :empty behavior: nonempty text, including whitespace,
       // affects emptiness, while comments and processing instructions do not.
-      if (name === 'empty') return {match: node => !node.childNodes.some(child => child.nodeType === 1 || ((child.nodeType === 3 || child.nodeType === 4) && child.text.length > 0))};
+      if (name === 'empty') return {match: node => !nodes(node).some(child => child.nodeType === 1 || ((child.nodeType === 3 || child.nodeType === 4) && child.text.length > 0))};
       if (['first-child','last-child','only-child','first-of-type','last-of-type','only-of-type'].includes(name)) {
         const type = name.endsWith('of-type');
         const first = this.nth(type ? 'nth-of-type' : 'nth-child', '1');
@@ -332,12 +332,12 @@
       while (pending.length) {
         const node = pending.pop();
         if (matchComplex(node, complex, last, scope, state)) return true;
-        const children = node.children;
+        const children = elements(node);
         for (let i = children.length - 1; i >= 0; i--) pending.push(children[i]);
       }
       return false;
     };
-    if (!beside) return search(anchor.children);
+    if (!beside) return search(elements(anchor));
     for (let next = anchor.nextElementSibling; next; next = next.nextElementSibling) if (search([next])) return true;
     return false;
   }

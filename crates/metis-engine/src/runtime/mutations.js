@@ -183,15 +183,6 @@
     for (let index = 0; index < source.length; index++) append(copy, source[index]);
     return copy;
   }
-  function staticNodes(source) {
-    const result = [];
-    if (source) for (let index = 0; index < source.length; index++) append(result,source[index]);
-    define(result, 'item', {value(index) {
-      if (!arguments.length) throw new NativeTypeError('item requires an index');
-      return result[+index >>> 0] || null;
-    }});
-    return freeze(result);
-  }
   class MutationRecord { constructor() { throw new NativeTypeError('Illegal constructor'); } }
   for (const name of ['type', 'target', 'previousSibling', 'nextSibling', 'attributeName', 'attributeNamespace', 'oldValue']) {
     define(MutationRecord.prototype, name, {get() { return record(this)[name]; }, enumerable: true, configurable: true});
@@ -204,7 +195,7 @@
         let lists = get(materializedNodes, this);
         if (!lists) { lists = create(null); set(materializedNodes, this, lists); }
         if (lists[name] === undefined) {
-          lists[name] = staticNodes(state[name]);
+          lists[name] = adapters.list(state[name] ?? []);
           state[name] = null;
         }
         return lists[name];

@@ -150,6 +150,111 @@
     }
     const output=serialize(container,{treeAdapter:adapter,scriptingEnabled:true});if(output.length>MAX_TEXT*2)quota();return output;
   }
+  // A small XML reader: namespaces, comments, CDATA and the built-in entities. A DOCTYPE is passed
+  // over, so a document cannot define entities that grow or name other files.
+  const XML='http://www.w3.org/XML/1998/namespace',XMLNS='http://www.w3.org/2000/xmlns/';
+  const entities={__proto__:null,lt:'<',gt:'>',amp:'&',quot:'"',apos:"'"};
+  function parseXML(source,type){
+    if(source.length>MAX_TEXT)quota();
+    const owner=dom.xmlDocument(type);
+    try{readXML(source,owner);return owner;}
+    catch(error){
+      if(error instanceof DOMException)throw error;
+      const failed=dom.xmlDocument(type),PARSER='http://www.mozilla.org/newlayout/xml/parsererror.xml';
+      const root=dom.make({tag:'parsererror',namespace:PARSER,attrs:create(null),skipHandlers:true},failed);
+      dom.append(failed,root);
+      dom.append(root,dom.make({tag:'#text',text:'XML Parsing Error: '+error.message},failed));
+      return failed;
+    }
+  }
+  function readXML(source,owner){
+    let at=0,nodes=0,root=false;
+    const bad=message=>{throw new SyntaxError(message+' at line '+(source.slice(0,at).split('\n').length));};
+    const until=(end,what)=>{const stop=source.indexOf(end,at);if(stop<0)bad('Unfinished '+what);const text=source.slice(at,stop);at=stop+end.length;return text;};
+    const decode=text=>{
+      if(!text.includes('&'))return text;
+      return text.replace(/&([^;&]{0,40});?/g,(all,name)=>{
+        if(!all.endsWith(';'))bad('Stray &');
+        const code=/^#(?:x([0-9a-f]{1,6})|([0-9]{1,7}))$/i.exec(name);
+        if(code){const value=code[1]?parseInt(code[1],16):+code[2];if(!value || value>0x10ffff || value>=0xd800 && value<=0xdfff)bad('Invalid character');return String.fromCodePoint(value);}
+        if(entities[name]===undefined)bad('Unknown entity '+name);
+        return entities[name];
+      });
+    };
+    const name=/[A-Za-z_][\w.-]*(?::[A-Za-z_][\w.-]*)?/y,space=/[ \t\r\n]*/y;
+    const read=pattern=>{pattern.lastIndex=at;const found=pattern.exec(source);if(!found)bad('Unexpected character');at=pattern.lastIndex;return found[0];};
+    const split=(qualified,scope,element)=>{
+      const colon=qualified.indexOf(':');
+      if(colon<0)return [null,qualified,element?scope['']??null:null];
+      const prefix=qualified.slice(0,colon);
+      if(prefix==='xml')return [prefix,qualified.slice(4),XML];
+      if(!scope[prefix])bad('Unknown prefix '+prefix);
+      return [prefix,qualified.slice(colon+1),scope[prefix]];
+    };
+    const open=[{node:owner,scope:create(null)}];
+    const add=data=>{if(++nodes+dom.allocated()+2>MAX_NODES)quota();const node=dom.make(data,owner);dom.append(open[open.length-1].node,node);return node;};
+    if(source.charCodeAt(0)===0xfeff)at=1;
+    if(/^<\?xml[ \t\r\n]/.test(source.slice(at,at+6)))until('?>','declaration');
+    while(at<source.length){
+      const {scope}=open[open.length-1],inside=open.length>1;
+      if(source[at]!=='<'){
+        const stop=source.indexOf('<',at),text=source.slice(at,stop<0?source.length:stop);
+        if(inside)add({tag:'#text',text:decode(text.replace(/\r\n?/g,'\n'))});
+        else if(text.trim())bad('Text outside the root element');
+        at+=text.length;continue;
+      }
+      if(source.startsWith('<!--',at)){at+=4;add({tag:'#comment',text:until('-->','comment')});continue;}
+      if(source.startsWith('<![CDATA[',at)){if(!inside)bad('CDATA outside the root element');at+=9;add({tag:'#cdata-section',text:until(']]>','CDATA')});continue;}
+      if(source.startsWith('<?',at)){at+=2;until('?>','instruction');continue;}
+      if(source.startsWith('<!DOCTYPE',at)){
+        if(root)bad('Misplaced DOCTYPE');
+        at+=9;let depth=0,quote='';
+        for(;;at++){
+          const c=source[at];if(c===undefined)bad('Unfinished DOCTYPE');
+          if(quote){if(c===quote)quote='';}else if(c==='"' || c==="'")quote=c;
+          else if(c==='[')depth++;else if(c===']')depth--;else if(c==='>' && depth<=0)break;
+        }
+        at++;continue;
+      }
+      if(source.startsWith('</',at)){
+        at+=2;const closing=read(name);read(space);
+        if(!inside || open.pop().name!==closing)bad('Mismatched tag '+closing);
+        if(source[at++]!=='>')bad('Unfinished tag');
+        continue;
+      }
+      at++;const qualified=read(name);
+      if(!inside && root)bad('Extra content after the root element');
+      const written=[],known=create(null);let inner=scope,empty=false;
+      for(;;){
+        const before=at;read(space);
+        if(source[at]==='>'){at++;break;}
+        if(source.startsWith('/>',at)){at+=2;empty=true;break;}
+        if(at===before)bad('Missing space');
+        const key=read(name);read(space);if(source[at++]!=='=')bad('Attribute without a value');
+        read(space);const quote=source[at++];if(quote!=='"' && quote!=="'")bad('Unquoted attribute');
+        const raw=until(quote,'attribute');if(raw.includes('<'))bad('Unescaped <');
+        if(known[key])bad('Repeated attribute '+key);
+        known[key]=true;if(written.length>=1000)quota();
+        const value=decode(raw.replace(/[\t\r\n]/g,' '));written[written.length]=[key,value];
+        if(key==='xmlns' || key.startsWith('xmlns:')){
+          if(inner===scope)inner=Object.assign(create(null),scope);
+          inner[key==='xmlns'?'':key.slice(6)]=value||null;
+        }
+      }
+      const [prefix,local,namespace]=split(qualified,inner,true),attrs=create(null),attribute_namespaces=create(null);
+      if(!/^[A-Za-z][A-Za-z0-9-]*$/.test(local) || prefix && !/^[A-Za-z][A-Za-z0-9-]*$/.test(prefix))throw new DOMException('Element name is outside the supported snapshot subset','NotSupportedError');
+      for(const [key,value] of written){
+        attrs[key]=value;
+        if(key==='xmlns' || key.startsWith('xmlns:'))attribute_namespaces[key]=[XMLNS,key==='xmlns'?key:key.slice(6)];
+        else if(key.includes(':')){const part=split(key,inner,false);attribute_namespaces[key]=[part[2],part[1]];}
+      }
+      const node=add({tag:local,namespace,prefix,attrs,attribute_namespaces,skipHandlers:true});
+      root=true;
+      if(!empty){if(open.length>=MAX_DEPTH)quota();open.push({node,scope:inner,name:qualified});}
+    }
+    if(open.length>1)bad('Unclosed '+open[open.length-1].name);
+    if(!root)bad('No root element');
+  }
   const receivers=new WeakSet(),valid=WeakSet.prototype.has,register=WeakSet.prototype.add;
   class DOMParser {
     constructor(){apply(register,receivers,[this]);}
@@ -159,7 +264,7 @@
       source=dom.string(source);type=dom.string(type);
       if(type!=='text/html'){
         if(['text/xml','application/xml','application/xhtml+xml','image/svg+xml'].includes(type))
-          throw new DOMException('XML documents are unsupported','NotSupportedError');
+          return parseXML(source,type);
         throw new TypeError('Invalid document MIME type');
       }
       if(source.length>MAX_TEXT)quota();

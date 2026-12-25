@@ -80,7 +80,7 @@ fn fragment_replacement_batches_observation_and_failed_admission_preserves_old_c
         r#"
       const host=document.createElement('div'),old=document.createElement('button');host.append(old);let calls=0;old.addEventListener('click',()=>calls++);
       const records=[],observer=new MutationObserver(batch=>records.push(...batch));observer.observe(host,{childList:true});
-      host.innerHTML='<p>First</p><p>Second</p>';const added=host.childNodes.slice(),batch=observer.takeRecords();
+      host.innerHTML='<p>First</p><p>Second</p>';const added=[...host.childNodes],batch=observer.takeRecords();
       check(batch.length===1 && batch[0].removedNodes[0]===old && batch[0].addedNodes.length===2 && batch[0].addedNodes[0]===added[0],'one replacement mutation with actual nodes');
       check(old.parentNode===null,'old children detached');old.dispatchEvent(new Event('click'));check(calls===1,'detached listener retained');
       reject(()=>{host.innerHTML='x'.repeat(1048577);},'QuotaExceededError');
@@ -228,7 +228,7 @@ fn dom_parser_rejects_unknown_types_and_excessive_depth_without_partial_insertio
         reject(()=>parser.parseFromString('a'),'TypeError');
         reject(()=>parser.parseFromString.call({},'a','text/html'),'TypeError');
         reject(()=>parser.parseFromString('a','bogus'),'TypeError');
-        reject(()=>parser.parseFromString('<x/>','text/xml'),'NotSupportedError');
+        reject(()=>parser.parseFromString('<x_y/>','text/xml'),'NotSupportedError');
         reject(()=>parser.parseFromString('<div>'.repeat(260),'text/html'),'QuotaExceededError');
         reject(()=>parser.parseFromString('x'.repeat(1048577),'text/html'),'QuotaExceededError');
         check(!document.querySelector('div') && typeof __metisHTMLParser==='undefined','unchanged document');

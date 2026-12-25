@@ -636,3 +636,24 @@ fn text_that_does_not_wrap_keeps_its_line_where_it_can() {
     );
     assert_eq!(narrow, ["Getting", "started", "today"]);
 }
+
+#[test]
+fn long_code_wraps_instead_of_running_under_the_column_beside_it() {
+    let page = rows(
+        "<style>body{margin:0}main{display:flex}pre{flex:1 1 0;min-width:0;overflow-x:auto;margin:0}aside{flex:0 0 200px}</style>\
+         <main><pre><code>fn main() {\n    <b>let</b> serialized = serde_json::to_string(&amp;point).unwrap();\n}</code></pre><aside>beside</aside></main>",
+        50,
+    );
+    let text = page.join("\n");
+    let code: String = page
+        .iter()
+        .map(|row| row.chars().take(30).collect::<String>())
+        .collect();
+    let code: String = code.split_whitespace().collect();
+    assert!(
+        code.contains("letserialized=serde_json::to_string(&point).unwrap();}"),
+        "{text}"
+    );
+    assert!(page[0].ends_with("beside"), "{text}");
+    assert!(page[2].starts_with("      "), "{text}");
+}

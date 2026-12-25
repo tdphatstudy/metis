@@ -463,6 +463,54 @@ pub struct ScriptHttpRequest {
     pub stylesheet: Option<StylesheetLoad>,
     #[serde(default)]
     pub media_probe: bool,
+    /// `mode: 'no-cors'`: sent as a form or picture would be, and never read by the page.
+    #[serde(default)]
+    pub no_cors: bool,
+    #[serde(default)]
+    pub redirect: Redirects,
+}
+/// What a page wants done when the answer sends its request elsewhere.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Redirects {
+    #[default]
+    Follow,
+    Error,
+    Manual,
+}
+/// Headers that belong to the browser. The Fetch standard's list, with the ones that change
+/// the method or the browser's name.
+fn reserved_header(name: &str) -> bool {
+    matches!(
+        name,
+        "accept-charset"
+            | "accept-encoding"
+            | "access-control-request-headers"
+            | "access-control-request-method"
+            | "access-control-request-private-network"
+            | "connection"
+            | "content-length"
+            | "cookie"
+            | "cookie2"
+            | "date"
+            | "dnt"
+            | "expect"
+            | "host"
+            | "keep-alive"
+            | "origin"
+            | "referer"
+            | "set-cookie"
+            | "te"
+            | "trailer"
+            | "transfer-encoding"
+            | "upgrade"
+            | "user-agent"
+            | "via"
+            | "x-http-method"
+            | "x-http-method-override"
+            | "x-method-override"
+    ) || name.starts_with("proxy-")
+        || name.starts_with("sec-")
 }
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -564,23 +612,27 @@ impl ScriptHttpRequest {
                         .as_ref()
                         .is_some_and(|value| value.len() > 4096)
             })
+            || (self.no_cors
+                && (!matches!(self.method.as_str(), "GET" | "HEAD" | "POST")
+                    || self.allow_cors
+                    || self.script.is_some()
+                    || self.stylesheet.is_some()
+                    || self.media_probe))
             || self
                 .base
                 .as_deref()
                 .is_some_and(|base| !script_http_url_valid(base, false))
             || self.headers.len() > 16
             || self.headers.iter().any(|(name, value)| {
-                let allowed = matches!(name.as_str(), "accept" | "content-type" | "authorization")
-                    || (name == "content-encoding"
-                        && self.changes_state()
-                        && self.body_is_base64
-                        && value.eq_ignore_ascii_case("gzip"))
-                    || (name == "range" && self.method == "GET" && valid_byte_range(value))
-                    || (name.starts_with("x-")
-                        && !matches!(
-                            name.as_str(),
-                            "x-http-method" | "x-http-method-override" | "x-method-override"
-                        ));
+                let allowed = match name.as_str() {
+                    "content-encoding" => {
+                        self.changes_state()
+                            && self.body_is_base64
+                            && value.eq_ignore_ascii_case("gzip")
+                    }
+                    "range" => self.method == "GET" && valid_byte_range(value),
+                    name => !reserved_header(name),
+                };
                 !allowed
                     || name.len() > 64
                     || value.len() > 2048
@@ -628,6 +680,9 @@ pub struct ScriptHttpResult {
     pub cors: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub muted_script_errors: bool,
+    /// Answered, but nothing about the answer may reach the page.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub opaque: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bytes_base64: Option<String>,
 }
@@ -1257,8 +1312,27 @@ mod tests {
             script: None,
             stylesheet: None,
             media_probe: false,
+            no_cors: false,
+            redirect: Default::default(),
         };
         assert!(request.validate().is_ok());
+        // Applications name their own headers; only the browser's are out of reach.
+        for header in [
+            "rsc",
+            "next-router-state-tree",
+            "if-none-match",
+            "csrf-token",
+        ] {
+            request.headers.insert(header.into(), "1".into());
+            assert!(request.validate().is_ok(), "{header}");
+            request.headers.remove(header);
+        }
+        request.no_cors = true;
+        assert!(request.validate().is_ok());
+        request.method = "PUT".into();
+        assert!(request.validate().is_err());
+        request.method = "POST".into();
+        request.no_cors = false;
         request.document_url = Some("https://fixture.invalid/a".into());
         assert!(request.validate().is_err());
         request.base = Some("assets/".into());
@@ -1279,6 +1353,12 @@ mod tests {
             "origin",
             "x-http-method-override",
             "content-encoding",
+            "host",
+            "referer",
+            "user-agent",
+            "sec-fetch-site",
+            "proxy-authorization",
+            "transfer-encoding",
         ] {
             request.headers.insert(header.into(), "forged".into());
             assert!(request.validate().is_err(), "{header}");

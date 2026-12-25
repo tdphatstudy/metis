@@ -548,10 +548,10 @@ fn html_name_and_attribute_folding_follow_document_adoption() {
         check(child instanceof HTMLElement && child.tagName==='MiXeD' && child.getAttribute('DATA')==='upper' && child.getAttribute('data')==='lower','HTML namespace in XML keeps case');
         check(xml.getElementsByTagName('MiXeD')[0]===child && xml.getElementsByTagName('mixed').length===0,'XML document literal lookup');
         document.body.append(child);check(child.ownerDocument===document && child.tagName==='MIXED' && child.getAttribute('DATA')==='lower','adoption changes HTML folding behavior');
-        check(document.getElementsByTagName('mixed').includes(child),'HTML document tag folding');
+        check([...document.getElementsByTagName('mixed')].includes(child),'HTML document tag folding');
         root.append(child);check(child.ownerDocument===xml && child.tagName==='MiXeD' && child.getAttribute('DATA')==='upper','XML re-adoption preserves stored names');
         const prefixed=document.createElementNS(htmlNS,'sample:div');document.body.append(prefixed);
-        check(document.getElementsByTagName('sample:div').includes(prefixed) && !document.getElementsByTagName('div').includes(prefixed),'qualified HTML lookup uses full name');
+        check([...document.getElementsByTagName('sample:div')].includes(prefixed) && ![...document.getElementsByTagName('div')].includes(prefixed),'qualified HTML lookup uses full name');
         const imported=document.importNode(root,{selfOnly:false});check(imported.childNodes.length===1 && imported.ownerDocument===document && imported.firstChild.ownerDocument===document,'dictionary import clones descendants');
         check(document.importNode(root,{selfOnly:true}).childNodes.length===0,'dictionary import selfOnly');
         reject(()=>document.importNode(root,{customElementRegistry:{}}),'NotSupportedError');
@@ -918,7 +918,7 @@ fn descendant_queries_skip_non_elements_without_losing_tree_order() {
         r#"
       const root=document.getElementById('root');
       check(root.querySelector('div,b')===document.getElementById('first'),'first match');
-      check(root.querySelectorAll('div,b').map(node=>node.id).join(',')==='first,second,third','preorder');
+      check([...root.querySelectorAll('div,b')].map(node=>node.id).join(',')==='first,second,third','preorder');
       check(root.getElementsByTagName('*').length===4,'all active elements');
       check(document.getElementById('inert')===null && root.querySelector('#inert')===null,'template isolation');
     "#,
@@ -1176,10 +1176,10 @@ fn repeated_document_scans_do_not_share_arrays_or_retain_detached_elements() {
     verify(
         "<div class='first' id='first'><span class='inside'></span></div><div id='second'></div>",
         r#"
-        const scan=()=>document.getElementsByTagName('*');
+        const scan=()=>[...document.getElementsByTagName('*')];
         const original=scan(),first=document.getElementById('first'),second=document.getElementById('second');
         const n=original.length;
-        const tags=()=>document.getElementsByTagName('SPAN');
+        const tags=()=>[...document.getElementsByTagName('SPAN')];
         const exposed=tags();
         check(exposed.length===1 && exposed[0]===first.firstChild,'tag case');
         exposed.splice(0);
@@ -1196,7 +1196,7 @@ fn repeated_document_scans_do_not_share_arrays_or_retain_detached_elements() {
         const other=document.implementation.createHTMLDocument('other');
         other.body.appendChild(first);
         check(!scan().includes(first) && scan().length===n-2 && tags().length===0,'detach subtree on adoption');
-        check(other.getElementsByTagName('*').includes(first),'adopt');
+        check([...other.getElementsByTagName('*')].includes(first),'adopt');
         const fragment=document.createDocumentFragment();
         fragment.append(first);
         second.replaceChildren(fragment);

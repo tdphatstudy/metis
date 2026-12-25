@@ -596,8 +596,15 @@ impl Session {
             )?;
             let bridge = build_dom.call::<_, rquickjs::Object>(());
             if bridge.is_err() {
-                ctx.catch();
+                let error = ctx.catch();
                 Self::ensure_budget(&deadline).context("DOM bootstrap failed")?;
+                let detail = error.as_exception().and_then(|e| e.message());
+                let detail = crate::engine::safe_text(&detail.unwrap_or_default());
+                bail!(
+                    "DOM bootstrap failed: {}{}",
+                    detail.chars().take(180).collect::<String>(),
+                    Self::failure_place(&error)
+                );
             }
             let bridge = bridge.context("DOM bootstrap failed")?;
             if !policy.eval() {

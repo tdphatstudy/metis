@@ -9,7 +9,11 @@
   const parse = JSON.parse, keys = Object.keys, create = Object.create;
   const replace = String.prototype.replace;
   const Bytes = Uint8Array;
-  const bigint = BigInt;
+  const bigint = BigInt, own = Object.hasOwn;
+  const reserved = create(null);
+  for (const name of ('accept-charset accept-encoding access-control-request-headers access-control-request-method access-control-request-private-network ' +
+    'connection content-length cookie cookie2 date dnt expect host keep-alive origin referer set-cookie te trailer transfer-encoding upgrade user-agent via ' +
+    'x-http-method x-http-method-override x-method-override').split(' ')) reserved[name] = true;
   const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
   const lengthOf=Object.getOwnPropertyDescriptor(Object.getPrototypeOf(Bytes.prototype),'length').get;
   function encodeBytes(bytes) {
@@ -118,8 +122,8 @@
       }
       if(name==='content-encoding' && ((state.method==='GET'||state.method==='HEAD') || !/^gzip$/i.test(value) ||
           state.requestHeaders[name]!==undefined))fail('Unsupported request encoding','NotSupportedError');
-      if (name !== 'accept' && name !== 'content-type' && name !== 'content-encoding' && name !== 'range' && name !== 'authorization' &&
-          !(name.startsWith('x-') && name !== 'x-http-method' && name !== 'x-http-method-override' && name !== 'x-method-override')) return;
+      // Headers that belong to the browser are left out without a word, as the standard says.
+      if (own(reserved,name) || name.startsWith('proxy-') || name.startsWith('sec-')) return;
       const combined = state.requestHeaders[name] === undefined ? value : state.requestHeaders[name] + ', ' + value;
       if (name.length > 64 || combined.length > 2048 || (state.requestHeaders[name] === undefined && keys(state.requestHeaders).length >= 16))
         fail('Request header limit','QuotaExceededError');
@@ -161,7 +165,7 @@
       define(queue,queue.length,{value:{
         id,method:state.method,target,base,document_url,headers:state.requestHeaders,body,body_is_base64:bytes!==null,
         timeout_ms:state.timeout,interactive,binary:state.type==='arraybuffer',
-        allow_cors:!state.sameOrigin,omit_credentials:state.omitCredentials===true,include_credentials:state.credentials
+        allow_cors:!state.sameOrigin && !state.noCors,no_cors:!!state.noCors,redirect:state.redirect ?? 'follow',omit_credentials:state.omitCredentials===true,include_credentials:state.credentials
       },writable:true,configurable:true});
       fire(this,'loadstart');
     }
@@ -197,7 +201,8 @@
     const xhr = apply(get,active,[result.id]);
     if (!xhr) return;
     const state = data(xhr);
-    if (result.status) {
+    if (result.status || result.opaque) {
+      state.opaque = !!result.opaque;
       state.status = result.status; state.statusText = result.status_text; state.url = result.url; state.redirected = result.redirected;
       state.cors = result.cors;
       for (const key of keys(result.headers)) state.headers[key] = result.headers[key];
@@ -215,13 +220,15 @@
     }
     invalidate(state);state.ready = 4;fire(xhr,'readystatechange');
     if (state.ready !== 4 || state.id) return;
-    fire(xhr,result.status ? 'load' : result.timed_out ? 'timeout' : 'error');
+    fire(xhr,result.status || result.opaque ? 'load' : result.timed_out ? 'timeout' : 'error');
     if (state.ready === 4 && !state.id) fire(xhr,'loadend');
   }
   return {
     XMLHttpRequest,openCaptured,wasRedirected:request=>data(request).redirected,isCors:request=>data(request).cors,
     // The body as text, decoded outside the page. Only for a caller that never shares the bytes.
     decodedText:request=>data(request).decoded,
+    unread:(request,noCors,redirect)=>{const state=data(request);state.noCors=noCors;state.redirect=redirect;},
+    isOpaque:request=>data(request).opaque===true,
     restrictOrigin:request=>{data(request).sameOrigin=true;},
     omitCredentials:request=>{data(request).omitCredentials=true;},
     beacon(target,body) {

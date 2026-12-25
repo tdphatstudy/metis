@@ -4,7 +4,7 @@ fn verify(fixture: &str, script: &str) {
     let source = format!(
         "<!doctype html>{fixture}<p id='selector-result'>pending</p><script>\
          const check=(value,message)=>{{if(!value)throw new Error(message);}};\
-         const ids=nodes=>nodes.map(node=>node.id).join(',');\
+         const ids=nodes=>[...nodes].map(node=>node.id).join(',');\
          {script}\
          document.getElementById('selector-result').textContent='Selector behavior verified';\
          </script>"
@@ -186,7 +186,7 @@ fn supported_queries_agree_with_the_layout_selector_library() {
         })
         .collect();
     let script = format!(
-        "for(const [query,expected] of {}){{check(ids(document.querySelectorAll(query).filter(node=>node.id))===expected,'Layout/DOM disagreement: '+query);}}",
+        "for(const [query,expected] of {}){{check(ids([...document.querySelectorAll(query)].filter(node=>node.id))===expected,'Layout/DOM disagreement: '+query);}}",
         serde_json::to_string(&cases).unwrap()
     );
     verify(&fixture, &script);

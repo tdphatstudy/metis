@@ -125,6 +125,10 @@ struct Breaker<'a, 'r> {
     longest: usize,
     /// Cells the rows after a list marker are indented by, to stand under its text.
     hang: usize,
+    /// What `hang` is outside a line of code.
+    margin: usize,
+    /// No text yet on the current line of code: its indentation is still open.
+    fresh: bool,
 }
 
 impl Breaker<'_, '_> {
@@ -147,6 +151,12 @@ impl Breaker<'_, '_> {
     }
     fn break_line(&mut self) {
         self.place();
+        self.end_row();
+    }
+    /// Ends a line of the source, not one that was only too long.
+    fn end_row(&mut self) {
+        self.hang = self.margin;
+        self.fresh = true;
         self.newline();
     }
     fn fits(&self, width: usize) -> bool {
@@ -304,7 +314,7 @@ impl Breaker<'_, '_> {
         self.space = None;
         for (index, row) in text.split('\n').enumerate() {
             if index > 0 {
-                self.newline();
+                self.end_row();
             }
             let row = row.strip_suffix('\r').unwrap_or(row);
             // An empty row between others is part of the text, not spacing to be closed up.
@@ -322,7 +332,7 @@ impl Breaker<'_, '_> {
                         1
                     };
                     // Spaces at the end of a full row hang there.
-                    if !wraps || self.left + self.used + cells <= self.right {
+                    if self.left + self.used + cells <= self.right {
                         self.write(&" ".repeat(cells), style);
                     }
                 } else if !grapheme.chars().any(char::is_control) {
@@ -338,10 +348,16 @@ impl Breaker<'_, '_> {
         }
         let width = UnicodeWidthStr::width(word);
         self.longest = self.longest.max(width.min(WORD_FLOOR));
-        if wraps && self.used > 0 && self.left + self.used + width > self.right {
+        // Lines that ask not to wrap still do in a box too narrow for them: a screen cannot be
+        // scrolled sideways, and what stands beside the box would cover them. The rest of the
+        // line is set in under its own indentation, to be told from the next one.
+        if !wraps && std::mem::take(&mut self.fresh) {
+            self.hang = self.margin + self.used + 2;
+        }
+        if self.used > 0 && self.left + self.used + width > self.right {
             self.newline();
         }
-        if !wraps || self.left + width <= self.right {
+        if self.left + width <= self.right {
             self.write(word, style);
         } else {
             self.cut(word, style);
@@ -372,6 +388,12 @@ pub(super) fn break_lines(
     width: usize,
     room: &mut Room<'_>,
 ) -> (Vec<Line>, usize) {
+    let margin = match items.first() {
+        Some(Item::Marker {
+            text, link: None, ..
+        }) => UnicodeWidthStr::width(text.trim_end()) + 1,
+        _ => 0,
+    };
     let mut breaker = Breaker {
         lines: Vec::new(),
         line: Line::default(),
@@ -383,12 +405,9 @@ pub(super) fn break_lines(
         glued: false,
         room,
         longest: 0,
-        hang: match items.first() {
-            Some(Item::Marker {
-                text, link: None, ..
-            }) => UnicodeWidthStr::width(text.trim_end()) + 1,
-            _ => 0,
-        },
+        hang: margin,
+        margin,
+        fresh: true,
     };
     breaker.open();
     for (index, item) in items.iter().enumerate() {
@@ -673,7 +692,9 @@ mod tests {
                 WhiteSpace::Preserve
             },
         };
-        assert_eq!(rows(&[pre(false)], 5), ["  let x = 1;", "    y"]);
+        assert_eq!(rows(&[pre(false)], 40), ["  let x = 1;", "    y"]);
+        // The rest of a line of code too long for its box stands under it, set in.
+        assert_eq!(rows(&[pre(false)], 10), ["  let x = ", "    1;", "    y"]);
         assert_eq!(rows(&[pre(true)], 8), ["  let x ", "= 1;", "    y"]);
         // Code in a sentence that keeps its own spaces stays apart from the words around it.
         let code = Item::Text {
