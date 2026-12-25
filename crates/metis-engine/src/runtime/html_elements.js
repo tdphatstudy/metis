@@ -362,5 +362,7 @@
     set(value){check(this,'HTMLAnchorElement');apply(dom.textSet,this,[dom.domString(value)]);},
   });
   const isModal=node=>dom.get(node,'open')!==null && dialogs.get(node)?.modal===true;
-  return {classes,FileList,type,validName,valueChanged,closeDialog,isModal};
+  // What Escape does to a modal dialog, unless the page objects.
+  const escapeDialog=node=>{if(isModal(node) && dom.dialogCancel(node))closeDialog(node);};
+  return {classes,FileList,type,validName,valueChanged,closeDialog,isModal,escapeDialog};
 })

@@ -15,7 +15,9 @@ use borders::{
 };
 use declarations::{declarations, valid_keyword, Value};
 pub(crate) use heuristics::is_launcher;
-use heuristics::{has_visible_twin, icon_font, is_decorative_copy, is_offscreen, is_row_in_card};
+use heuristics::{
+    has_visible_twin, icon_font, is_decorative_copy, is_offscreen, is_row_in_card, script_spot,
+};
 use lengths::{box_length, flex_parts, length, named_tracks, spacing, spacing_capped, tracks};
 use scraper::{ElementRef, Selector};
 use serde::{Deserialize, Serialize};
@@ -136,6 +138,10 @@ pub struct Style {
     pub has_top: bool,
     pub has_bottom: bool,
     pub has_left: bool,
+    /// Where a script put a positioned box, in pixels from the corner of what holds it.
+    pub spot: Option<(f32, f32)>,
+    /// Boxes positioned inside this one are measured from its corner.
+    pub holds_positioned: bool,
     pub has_right: bool,
     pub column_gap: usize,
     pub row_gap: usize,

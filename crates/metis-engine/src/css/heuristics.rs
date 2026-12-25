@@ -182,6 +182,46 @@ pub(super) fn is_offscreen(values: &HashMap<String, String>) -> bool {
     })
 }
 
+/// Where a script put a menu or a hint: its `style` attribute names a corner in pixels, with
+/// `left` and `top`, a translation or both. Menu libraries work these out from the place of the
+/// button that opens the menu.
+pub(super) fn script_spot(
+    values: &HashMap<String, String>,
+    inline: Option<&str>,
+) -> Option<(f32, f32)> {
+    let position = values.get("position")?;
+    if position != "fixed" && position != "absolute" {
+        return None;
+    }
+    let inline = inline?.to_ascii_lowercase();
+    if !["left", "top", "inset", "transform", "translate"]
+        .iter()
+        .any(|name| inline.contains(name))
+    {
+        return None;
+    }
+    let side = |name: &str| super::lengths::fixed_pixels(values.get(name)?);
+    let (mut x, mut y) = (side("left")?, side("top")?);
+    if let Some(moved) = values.get("transform").filter(|value| *value != "none") {
+        let moved = moved.to_ascii_lowercase();
+        let (function, rest) = moved.trim().split_once('(')?;
+        let mut amounts = rest.split_once(')')?.0.split(',');
+        let mut next = || super::lengths::fixed_pixels(amounts.next()?);
+        match function.trim() {
+            "translate" | "translate3d" => {
+                x += next()?;
+                y += next().unwrap_or(0.0);
+            }
+            "translatex" => x += next()?,
+            "translatey" => y += next()?,
+            _ => return None,
+        }
+    }
+    // Beside the widest screen is where a page parks what it hides.
+    let shown = (0.0..2400.0).contains(&x) && (0.0..1_000_000.0).contains(&y);
+    (shown && (x > 0.0 || y > 0.0)).then_some((x, y))
+}
+
 /// Whether the first family of a `font-family` list is an icon font.
 pub(super) fn icon_font(value: &str) -> bool {
     let first = value

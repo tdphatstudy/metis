@@ -304,6 +304,8 @@ struct Document {
     interaction: Option<Interaction>,
     /// Sizes of the pictures that arrived so far; `None` when none are shown.
     pictures: Option<Rc<engine::Pictures>>,
+    /// Where the reader is, as last told to the page.
+    row: usize,
     /// Pictures on the page just laid out whose file is here, for the scripts waiting for them.
     arrived: Vec<(usize, u32, u32)>,
 }
@@ -434,6 +436,7 @@ impl Document {
             last_page_cost: Duration::ZERO,
             interaction: None,
             pictures,
+            row: 0,
             arrived: Vec::new(),
         })
     }
@@ -635,6 +638,7 @@ impl Document {
             parsed.detach_runtime();
         }
         parsed.pictures.clone_from(&self.pictures);
+        parsed.row = self.row;
         parsed.new_layout = self.request.new_layout;
         let mut page = engine::render_parsed_view(
             &parsed,
@@ -1022,6 +1026,7 @@ pub fn run(memory_mb: usize, mode: crate::limits::ResourceMode) -> Result<()> {
                     doc.only_moved = row.is_some() && !doc.last_pending;
                     let elapsed = doc.started.elapsed().as_millis().min(u32::MAX as u128) as u32;
                     let arrived = std::mem::take(&mut doc.arrived);
+                    doc.row = row.map_or(doc.row, |row| row.min(engine::MAX_LINES));
                     script_http = doc.advance(|vm| {
                         if !arrived.is_empty() {
                             vm.pictures_arrived(&arrived)?;
@@ -1048,7 +1053,10 @@ pub fn run(memory_mb: usize, mode: crate::limits::ResourceMode) -> Result<()> {
                     width,
                 } => {
                     if target > engine::MAX_NODES
-                        || !matches!(kind.as_str(), "click" | "input" | "change" | "submit")
+                        || !matches!(
+                            kind.as_str(),
+                            "click" | "input" | "change" | "submit" | "escape"
+                        )
                         || value.as_ref().is_some_and(|v| v.len() > 65_536)
                     {
                         bail!("Invalid DOM event");

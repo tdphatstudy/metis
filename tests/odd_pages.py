@@ -12,13 +12,19 @@ DIALOG = """<title>Dialog</title><button id=open>Open settings</button><p id=out
 <dialog id=box><p>Pick a colour</p><form method=dialog><button value=red>Red</button><button value=blue>Blue</button></form></dialog>
 <script>document.getElementById('open').onclick=()=>box.showModal();
 box.onclose=()=>{out.textContent='Chosen '+box.returnValue+' '+confirm('Really?');};</script>"""
+MENU = """<title>Menu</title><button id=open>Actions</button><p id=out>Idle</p>
+<script>const open_=document.getElementById('open');
+open_.onclick=()=>{const m=document.createElement('div');m.setAttribute('role','menu');
+m.style.cssText='position:absolute;left:200px;top:64px;border:1px solid';m.innerHTML='<button>Rename</button><button>Delete</button>';
+document.body.append(m);const close=e=>{if(e.key!=='Escape')return;m.remove();out.textContent='Closed by '+e.key;removeEventListener('keydown',close);};
+addEventListener('keydown',close);};</script>"""
 requests = []
 
 
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         requests.append(self.path)
-        body = (ODD if self.path == '/odd' else DIALOG).encode()
+        body = {'/odd': ODD, '/menu': MENU}.get(self.path, DIALOG).encode()
         self.send_response(200)
         self.send_header('Content-Type', 'text/html')
         self.send_header('Content-Length', str(len(body)))
@@ -66,5 +72,16 @@ with tempfile.TemporaryDirectory() as folder, ThreadingHTTPServer(('127.0.0.1', 
         assert requests == ['/odd', '/dialog'], requests
     finally:
         session.close()
+    session = Session(folder, extra_args=['--profile', 'work', base + '/menu'])
+    try:
+        session.wait_for('Idle')
+        session.send(b'1\r')
+        session.wait_for('Rename')
+        # Escape reaches the page, which puts its menu away.
+        session.send(b'\x1b')
+        session.wait_for('Closed by Escape')
+        session.wait_until(lambda: 'Rename' not in session.screen_text(), label='menu closed')
+    finally:
+        session.close()
         server.shutdown()
-print('PASS: odd resource and form tags, script dialogs and dismissed prompts')
+print('PASS: odd resource and form tags, script dialogs, dismissed prompts and Escape in a menu')

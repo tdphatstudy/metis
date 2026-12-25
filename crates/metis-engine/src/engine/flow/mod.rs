@@ -19,6 +19,7 @@ pub(super) struct Document<'a> {
     pub(super) links: &'a links::Index,
     pub(super) pictures: Option<Rc<Pictures>>,
     pub(super) live: bool,
+    pub(super) row: usize,
 }
 
 /// Lays `document` out `width` cells wide. `page` carries what its head said.
@@ -30,6 +31,7 @@ pub(super) fn render(document: Document<'_>, page: Page, width: usize) -> Result
         links: document.links,
         pictures: document.pictures,
         live: document.live,
+        row: document.row,
     };
     let mut builder = boxes::Builder::new(page, source);
     let root = builder.build(document.html.tree.root(), width)?;

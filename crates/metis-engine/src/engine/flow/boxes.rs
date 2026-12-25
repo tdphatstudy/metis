@@ -42,6 +42,7 @@ pub(super) struct Source<'a> {
     pub(super) pictures: Option<Rc<Pictures>>,
     /// Scripts run on the page: its buttons and disclosures can be used.
     pub(super) live: bool,
+    pub(super) row: usize,
 }
 
 /// The content of one box while its children are walked.
@@ -137,6 +138,8 @@ pub(super) struct Builder<'a> {
     has_main: bool,
     /// Inside a fixed layer that covers the page, or after an empty one (its backdrop).
     covering: bool,
+    /// Boxes around this place that others are positioned in.
+    holders: usize,
     backdrop: bool,
     pub(super) overlays: Vec<Overlay>,
 }
@@ -146,6 +149,8 @@ pub(super) struct Overlay {
     pub(super) anchor: usize,
     pub(super) root: usize,
     pub(super) right: bool,
+    /// The column and row that a script worked out for it.
+    pub(super) spot: Option<(usize, usize)>,
 }
 
 /// Whether anything of this run would be seen or can be acted on.
@@ -309,6 +314,7 @@ impl<'a> Builder<'a> {
             aside: false,
             has_main: false,
             covering: false,
+            holders: 0,
             backdrop: false,
             overlays: Vec::new(),
         }
@@ -886,7 +892,9 @@ impl<'a> Builder<'a> {
         self.covering |= covers;
         self.nesting += 1;
         self.aside |= aside;
+        self.holders += usize::from(css.holds_positioned);
         self.content(element, &css, &mut inner, depth)?;
+        self.holders -= usize::from(css.holds_positioned);
         self.aside &= !aside;
         self.nesting -= 1;
         self.covering = covering;
@@ -1375,8 +1383,18 @@ impl<'a> Builder<'a> {
         self.add(row)
     }
 
+    /// Where a script wants a box that is measured from the page or the screen. One held at its
+    /// bottom as well is a column of the page, not a menu.
+    fn spot(&self, css: &Style) -> Option<(f32, f32)> {
+        css.spot
+            .filter(|_| self.source.live && !css.has_bottom && (css.fixed || self.holders == 0))
+    }
+
     /// A menu, tooltip or small dialog that a page opened over its content.
     fn pops_over(&self, element: ElementRef<'_>, css: &Style) -> bool {
+        if self.spot(css).is_some() && !css.invisible {
+            return true;
+        }
         let popped = element.value().attr("data-metis-popover").is_some();
         self.source.live
             && css.positioned_outside_flow
@@ -1436,6 +1454,10 @@ impl<'a> Builder<'a> {
             flow.children.push(panel);
             return Ok(false);
         }
+        let spot = self.spot(css).map(|(x, y)| {
+            let row = if css.fixed { self.source.row } else { 0 };
+            ((x / 10.0) as usize, (y / 16.0).round() as usize + row)
+        });
         let marker = taffy::Style {
             display: taffy::Display::Block,
             ..Default::default()
@@ -1446,6 +1468,7 @@ impl<'a> Builder<'a> {
             anchor,
             root,
             right: css.has_right && !css.has_left,
+            spot,
         });
         Ok(true)
     }

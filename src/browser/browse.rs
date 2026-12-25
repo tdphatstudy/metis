@@ -113,10 +113,12 @@ impl<'a> App<'a> {
                 _ => {}
             }
         }
+        let width = terminal.size()?.width as usize;
         let t = &mut self.tabs.list[self.tabs.active];
         match k.key.code {
             KeyCode::Esc if t.popup.is_some() => {
                 t.dismiss_popup();
+                escape(&self.net.tx, t, width);
                 self.status = "Window closed · its text is at the end of the page".into();
             }
             KeyCode::Char('v') => {
@@ -333,6 +335,10 @@ impl<'a> App<'a> {
             KeyCode::Char('N') => t.find(*k.viewport, Step::Previous, &mut self.status),
             // Esc clears the search highlight; an ordinary Esc has nothing else to do here.
             KeyCode::Esc if !t.search.query.is_empty() => t.search = Search::default(),
+            // A menu that the page opened.
+            KeyCode::Esc if !t.page.layers.is_empty() => {
+                escape(&self.net.tx, t, width);
+            }
             KeyCode::Char('[' | ']') if !k.ctrl => {
                 self.status = t.jump_heading(*k.viewport, k.key.code == KeyCode::Char(']'));
             }
@@ -460,6 +466,17 @@ impl<'a> App<'a> {
             self.intent.pending = Some(PendingNavigation::address(address));
         }
     }
+}
+
+/// Lets the page close what it has open. A page without scripts has nothing to tell.
+fn escape(tx: &mpsc::SyncSender<Request>, tab: &mut Tab, width: usize) {
+    let command = crate::protocol::Command::Event {
+        target: 0,
+        kind: "escape".into(),
+        value: None,
+        width,
+    };
+    send_command(tx, tab, command, None);
 }
 
 #[cfg(test)]

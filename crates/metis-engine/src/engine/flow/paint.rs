@@ -351,7 +351,16 @@ impl Painter<'_> {
             .place(self.root, overlay.anchor, 0, 0)
             .unwrap_or_default();
         let most = page_width.saturating_sub(width);
-        let column = if overlay.right { most } else { x.min(most) };
+        let (x, line) = match overlay.spot {
+            // Never further down than the page itself.
+            Some((x, row)) => {
+                let rows = self.tree.nodes[self.root].layout.size.height.max(0.0) as usize;
+                (x, row.min(rows))
+            }
+            None => (x, line),
+        };
+        let right = overlay.right && overlay.spot.is_none();
+        let column = if right { most } else { x.min(most) };
         if width == 0 || height == 0 || self.page.layers.len() >= 64 {
             return Ok(());
         }

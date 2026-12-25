@@ -1122,6 +1122,22 @@
     return new PointerEvent(type,assignObject(init,{pointerId:POINTER,pointerType:'mouse',isPrimary:true,pressure:pressed?0.5:0}));
   }
   // One step of a press before its click. What a page does with it shows by the next one.
+  // Closes what is open, as a reader expects: the page is asked first, then its last panel or
+  // modal dialog goes.
+  function pressEscape(){
+    xhr.activate();lastUse=now;moves=0;
+    const target=()=>focusedElement ?? document.body ?? document.documentElement;
+    const init={key:'Escape',code:'Escape',keyCode:27,bubbles:true,cancelable:true,composed:true,view:globalThis};
+    const node=target();if(!node)return false;
+    const allowed=events.dispatchTrusted(node,new events.KeyboardEvent('keydown',init));
+    if(allowed && !popovers.escape()){
+      const modal=collectElements(document,child=>isHTML(child,'dialog') && htmlElements.isModal(child)).pop();
+      if(modal)htmlElements.escapeDialog(modal);
+    }
+    const after=target();
+    if(after)events.dispatchTrusted(after,new events.KeyboardEvent('keyup',init));
+    return !allowed;
+  }
   function pressStep(node,type){
     if(type==='pointerdown')pointer={node,down:true,captured:null,quiet:false,kept:false};
     const held=pointer;
@@ -3089,6 +3105,7 @@
       pressStep(node,type);
     },
     event(id,type,value){
+      if(type==='escape')return pressEscape();
       const node=nodeById(id);if(!node)throw new Error('Unknown event target');
       xhr.activate();lastUse=now;moves=0;
       const given=value!==null && value!==undefined;

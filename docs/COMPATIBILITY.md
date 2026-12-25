@@ -41,6 +41,8 @@ All databases of one origin share 256 KiB of serialized text, and a commit over 
 
 The `popover` attribute (`auto`, `hint`, `manual`) works with `showPopover`, `hidePopover`, `togglePopover`, `popovertarget` buttons, and the `beforetoggle` and `toggle` events. An open panel is drawn over the page near its place in the document, not where CSS anchors would put it. Opening another automatic panel or clicking elsewhere closes it; Esc does not reach it.
 
+In the new layout (`METIS_LAYOUT=new`) a positioned box whose `style` attribute gives `left` and `top` or a translation in pixels is drawn over the page at that place, as menu libraries expect. One also held at the bottom, or moved by a share of its own size, stays in the flow. While a menu, panel or window is open, Esc reaches the page as a trusted `keydown` and `keyup`; unless a script prevents it, the last popover closes, else the last modal dialog after its `cancel` event.
+
 Scripts cannot wait for the reader. `alert`, `confirm` and `prompt` return at once as if dismissed (`undefined`, `false` and `null`), and their text appears in the page diagnostics (F8).
 
 `console` output is kept for diagnostics: F8 and `--dump --trace` show the first 199 lines, each at most 500 characters. Strings, numbers and an error's name, message and stack are printed; other objects appear as `[object]` without running their code.

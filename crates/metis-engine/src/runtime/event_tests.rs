@@ -966,3 +966,45 @@ fn a_press_sends_what_a_pointer_does_and_then_the_click() {
     press(&mut session, "quiet");
     assert!(log(&session).contains("field clicked"), "{}", log(&session));
 }
+
+#[test]
+fn escape_asks_the_page_and_then_closes_the_last_panel_or_dialog() {
+    let html = b"<p id=log></p><div id=menu role=menu>Item</div><div id=panel popover>Panel</div>\
+        <dialog id=box>Box<button>Inside</button></dialog><script>const seen=[],item=menu;\
+        const say=text=>{seen.push(text);log.textContent=seen.join(' ');};\
+        addEventListener('keyup',e=>say('up:'+e.key));\
+        addEventListener('keydown',e=>{if(e.key!=='Escape' || e.keyCode!==27 || !e.isTrusted)throw new Error('key');\
+          if(item.isConnected){item.remove();e.preventDefault();say('menu');}});\
+        let keep=true;box.oncancel=e=>{if(keep){keep=false;e.preventDefault();say('kept');}};\
+        box.onclose=()=>say('closed');\
+        box.showModal();panel.showPopover();</script>";
+    let mut session = Session::new(html, &Default::default()).unwrap();
+    let state = |session: &Session| {
+        let html = String::from_utf8(session.snapshot().unwrap()).unwrap();
+        let open = html.contains("<dialog") && html.contains(" open=");
+        (html.contains("data-metis-popover"), open)
+    };
+    assert_eq!(state(&session), (true, true));
+    assert!(
+        session.event(0, "escape", None).unwrap(),
+        "the page took it"
+    );
+    assert_eq!(state(&session), (true, true));
+    assert!(!session.event(0, "escape", None).unwrap());
+    assert_eq!(state(&session), (false, true));
+    session.event(0, "escape", None).unwrap();
+    assert_eq!(state(&session), (false, true));
+    session.event(0, "escape", None).unwrap();
+    session.tick(50).unwrap();
+    assert_eq!(state(&session), (false, false));
+    // Nothing is open any more.
+    session.event(0, "escape", None).unwrap();
+    assert!(session.warnings.is_empty(), "{:?}", session.warnings);
+    let page = crate::engine::render(&session.snapshot().unwrap(), 200).unwrap();
+    let text = page.text();
+    assert!(
+        text.contains("menu up:Escape up:Escape kept up:Escape")
+            && text.matches("closed").count() == 1,
+        "{text}"
+    );
+}

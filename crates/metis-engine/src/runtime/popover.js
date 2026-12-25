@@ -108,5 +108,11 @@
     else if(action!=='hide')show(panel,button);
     return true;
   }
-  return {ToggleEvent,isOpen,press,dismiss};
+  // The Escape key closes the panel that opened last.
+  function escape(){
+    const node=[...stack].reverse().find(other=>isOpen(other) && kind(other)!=='manual');
+    if(node)hide(node);
+    return !!node;
+  }
+  return {ToggleEvent,isOpen,press,dismiss,escape};
 }

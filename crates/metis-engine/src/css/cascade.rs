@@ -401,7 +401,10 @@ impl Sheet {
         // Laid unseen over the box or dot that the page draws in its place.
         style.tucked |= clear && element.value().name() == "input";
         let icons = values.get("font-family").is_some_and(|v| icon_font(v));
-        let offscreen = is_offscreen(&values);
+        style.spot = script_spot(&values, element.value().attr("style"));
+        let offscreen = style.spot.is_none() && is_offscreen(&values);
+        style.holds_positioned = values.get("position").is_some_and(|v| v != "static")
+            || values.get("transform").is_some_and(|v| v != "none");
         // Text of no size is a label for assistive technology. The box was measured for the icon
         // that covers it, so the words would wrap one by one in there.
         let sizeless = values.get("font-size").is_some_and(|v| {

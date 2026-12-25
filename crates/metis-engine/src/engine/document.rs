@@ -75,6 +75,8 @@ pub struct ParsedDocument {
     pub new_layout: bool,
     /// See `Layout::pictures`.
     pub pictures: Option<std::rc::Rc<Pictures>>,
+    /// The row at the top of the screen, as far as the page's scripts know.
+    pub row: usize,
     pub(super) bytes: usize,
     pub(super) nodes: usize,
 }
@@ -119,6 +121,7 @@ impl ParsedDocument {
             // `METIS_LAYOUT=new cargo test` runs the layout tests against the new layout.
             new_layout: cfg!(test) && std::env::var_os("METIS_LAYOUT").is_some_and(|v| v == "new"),
             pictures: None,
+            row: 0,
             dialog: text.contains("dialog"),
             // Limit both markup size and expansion from many small elements.
             bytes: html.len(),
@@ -462,6 +465,7 @@ pub fn render_parsed_view(
             links: &parsed.link_index,
             pictures: parsed.pictures.clone(),
             live: parsed.live,
+            row: parsed.row,
         };
         return flow::render(tree, std::mem::take(&mut survey.page), width);
     }

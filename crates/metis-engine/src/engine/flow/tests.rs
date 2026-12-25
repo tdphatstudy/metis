@@ -1719,3 +1719,54 @@ fn a_badge_over_a_picture_is_as_wide_as_its_words() {
         [(0, 10)]
     );
 }
+
+#[test]
+fn a_panel_stands_where_a_script_put_it() {
+    let page = |position: &str, style: &str, row: usize| {
+        let html = format!(
+            "<style>body{{margin:0}}.p{{position:{position};left:0;top:0}}</style>\
+             <p>one<p>two<p>three<p>four<p>five<p>six<p>seven\
+             <div class=p style='{style}'><div role=menu><a href=/x>Copy</a></div></div>"
+        );
+        let mut parsed =
+            ParsedDocument::parse(html.as_bytes(), crate::limits::ResourceMode::Standard).unwrap();
+        parsed.new_layout = true;
+        parsed.live = true;
+        parsed.row = row;
+        let none = Default::default();
+        let sources = crate::css_import::Sources {
+            raw: &none,
+            expanded: &none,
+        };
+        let page = render_parsed(&parsed, 60, sources, "https://metis.invalid/", &[]).unwrap();
+        page.validate().unwrap();
+        page
+    };
+    let at = |page: &Page| {
+        assert!(page.text().contains("Copy"));
+        page.layers.first().map(|layer| (layer.column, layer.line))
+    };
+    let moved = "transform: translate(200px, 48px)";
+    assert_eq!(at(&page("fixed", moved, 0)), Some((20, 3)));
+    assert_eq!(at(&page("fixed", moved, 4)), Some((20, 7)));
+    assert_eq!(at(&page("absolute", moved, 4)), Some((20, 3)));
+    assert_eq!(
+        at(&page("absolute", "left:100px;top:32px", 0)),
+        Some((10, 2))
+    );
+    assert_eq!(
+        at(&page("fixed", "transform:translate3d(1500px,9000px,0)", 0)).map(|(x, _)| x < 60),
+        Some(true)
+    );
+    // A column held at both ends belongs to the page.
+    let column = page("fixed", "left:200px;top:48px;bottom:0", 0);
+    assert!(column.layers.is_empty() && column.text().contains("Copy"));
+    // Not one of these: a share of its own size, a turn, no place at all.
+    for style in [
+        "transform:translate(-50%,20px)",
+        "transform:rotate(3deg)",
+        "color:red",
+    ] {
+        assert_eq!(at(&page("absolute", style, 0)), None, "{style}");
+    }
+}
