@@ -1496,3 +1496,32 @@ fn a_positioned_link_in_a_column_stays_in_that_column() {
     assert!(at("Powered by it") + "Powered by it".len() <= 40, "{text}");
     assert!(at("Log in") >= 40, "{text}");
 }
+
+#[test]
+fn a_row_with_too_little_room_beside_floats_goes_below_them() {
+    let html = |left: u32| {
+        format!(
+            "<style>.l{{float:left;width:{left}px}}.r{{display:flex;justify-content:flex-end;overflow:hidden}}</style>\
+             <div style='overflow:hidden'><div class=l>Left part</div>\
+             <div class=r><a href=/1>Paid courses</a><a href=/2>Spaces for you</a><a href=/3>Sign in</a></div></div>"
+        )
+    };
+    let rows = |left| {
+        let page = lay_as(&html(left), 80, None, true);
+        let row = |word: &str| {
+            page.lines
+                .iter()
+                .position(|line| line.contains(word))
+                .unwrap()
+        };
+        (row("Left"), row("Paid"), row("Spaces"), row("Sign in"))
+    };
+    let (left, paid, spaces, sign) = rows(680);
+    assert!(
+        paid > left && paid == spaces && spaces == sign,
+        "{left} {paid} {spaces} {sign}"
+    );
+    // With room enough they share the row.
+    let (left, paid, spaces, sign) = rows(200);
+    assert!(paid == left && paid == spaces && spaces == sign);
+}

@@ -36,6 +36,7 @@ pub(super) fn uncover(tree: &mut Tree, touched: &mut HashSet<usize>) -> bool {
 fn part(tree: &mut Tree, touched: &mut HashSet<usize>, around: Option<HashSet<usize>>) -> bool {
     let grown = fit_words(tree);
     let mut changed = !grown.is_empty();
+    let parents = parents(tree);
     touched.extend(grown.keys());
     for index in 0..tree.nodes.len() {
         let node = &tree.nodes[index];
@@ -47,7 +48,7 @@ fn part(tree: &mut Tree, touched: &mut HashSet<usize>, around: Option<HashSet<us
         if !row && !matches!(node.kind, Kind::Grid) {
             continue;
         }
-        let width = node.layout.size.width;
+        let mut width = node.layout.size.width;
         if around
             .as_ref()
             .is_some_and(|around| !around.contains(&index))
@@ -75,6 +76,12 @@ fn part(tree: &mut Tree, touched: &mut HashSet<usize>, around: Option<HashSet<us
         }
         changed = true;
         touched.insert(index);
+        if row && around.is_none() {
+            if let Some(whole) = beside_floats(tree, parents[index], index) {
+                tree.nodes[index].style.clear = taffy::Clear::Both;
+                width = whole;
+            }
+        }
         if row {
             let mut least = 0.0_f32;
             let reach: Vec<usize> = match around {
@@ -118,6 +125,26 @@ fn part(tree: &mut Tree, touched: &mut HashSet<usize>, around: Option<HashSet<us
         }
     }
     changed
+}
+
+/// The width a row would have below the floats it stands beside, when they leave it less than
+/// half of that. A browser moves a row down too when its items do not fit beside them.
+fn beside_floats(tree: &Tree, parent: usize, index: usize) -> Option<f32> {
+    let around = tree.nodes.get(parent)?;
+    let row = &tree.nodes[index];
+    let whole = around.layout.content_box_width();
+    let floats = around
+        .children
+        .iter()
+        .take_while(|&&child| child != index)
+        .any(|&child| {
+            let style = &tree.nodes[child].style;
+            style.float != taffy::Float::None && style.position != taffy::Position::Absolute
+        });
+    let free = row.style.float == taffy::Float::None
+        && row.style.size.width == taffy::Dimension::auto()
+        && matches!(around.kind, Kind::Block);
+    (free && floats && row.layout.size.width * 2.0 < whole).then_some(whole)
 }
 
 /// A link's number is wider than the picture or the icon it stands for, and one broken in two
