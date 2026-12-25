@@ -1100,3 +1100,80 @@ fn popovers_open_from_scripts_and_buttons_and_close_again() {
     }
     assert!(session.warnings.is_empty(), "{:?}", session.warnings);
 }
+
+#[test]
+fn members_stand_on_the_interfaces_that_the_standard_gives_them() {
+    let source = br#"<p id=p>one<i>two</i></p><pre id=out>pending</pre><script>
+      const check=(value,message)=>{if(!value)throw new Error(message);};
+      const own=(Type,name)=>Object.getOwnPropertyDescriptor(Type.prototype,name);
+      for(const name of ['previousElementSibling','nextElementSibling'])check(own(Element,name).get && own(CharacterData,name).get && !own(Node,name),name);
+      for(const name of ['before','after','replaceWith','remove'])check(own(Element,name) && own(CharacterData,name) && own(DocumentType,name) && !(name in document),name);
+      for(const name of ['append','prepend','replaceChildren'])check(own(Element,name) && own(Document,name) && own(DocumentFragment,name) && !(name in p.firstChild),name);
+      check(own(HTMLElement,'style').get.call(p)===p.style && 'style' in document.createElementNS('http://www.w3.org/2000/svg','g'),'style');
+      check(own(Element,'nextElementSibling').get.call(p)===out && p.firstChild.nextElementSibling===p.lastChild,'siblings');
+      p.firstChild.remove();check(p.textContent==='two','remove');p.append('three');check(p.textContent==='twothree','append');
+      check(window.event===undefined,'no event outside a dispatch');let inner;
+      p.addEventListener('mousedown',e=>{check(window.event===e && e.which===3 && e.pageX===7 && e.offsetX===7 && e.movementY===0,'mouse '+e.which+' '+e.pageX);
+        p.dispatchEvent(new Event('inner'));check(window.event===e,'outer event is back');});
+      p.addEventListener('inner',e=>{inner=window.event===e;});
+      p.dispatchEvent(new MouseEvent('mousedown',{button:2,clientX:7}));
+      check(inner && window.event===undefined,'nested');
+      check(new MouseEvent('mousemove').which===0 && new UIEvent('x').which===0 && new KeyboardEvent('keydown',{keyCode:13}).which===13,'which');
+      window.event=5;check(window.event===5,'replaceable');
+      out.textContent='members verified';
+      </script>"#;
+    let session = Session::new(source, &Default::default()).unwrap();
+    assert!(session.warnings.is_empty(), "{:?}", session.warnings);
+    let page = crate::engine::render(&session.snapshot().unwrap(), 80).unwrap();
+    assert!(page.text().contains("members verified"), "{}", page.text());
+}
+
+#[test]
+fn a_request_tells_about_its_upload_and_its_progress() {
+    let source = br#"<pre id=out></pre><script>
+      const seen=[],x=new XMLHttpRequest();
+      const say=(who,e)=>seen.push(who+e.type+(e instanceof ProgressEvent?':'+e.loaded+'/'+e.total:''));
+      for(const type of ['loadstart','progress','load','loadend','error'])x['on'+type]=e=>say('',e);
+      for(const type of ['loadstart','progress','load','loadend','error'])x.upload['on'+type]=e=>say('up-',e);
+      if(x.upload!==x.upload)throw new Error('one upload');
+      x.addEventListener('loadend',()=>{seen.push(x.response instanceof Blob,x.response?.size+x.response?.type);
+        try{x.responseXML;}catch(e){seen.push(e.name);}
+        const y=new XMLHttpRequest();y.open('GET','/feed');y.onload=()=>{seen.push(y.responseXML.documentElement.tagName);out.textContent=seen.join(' ');};
+        y.onerror=()=>{out.textContent=seen.join(' ')+' failed';};y.upload.onload=()=>seen.push('nothing went up');y.send();});
+      x.open('POST','/up');x.responseType='blob';x.send('12345');
+      </script>"#;
+    let mut session = Session::new(source, &Default::default()).unwrap();
+    for step in 0..6 {
+        session.tick(step * 100).unwrap();
+        while let Some(request) = session.take_script_http().unwrap() {
+            request.validate().unwrap();
+            let mut result = crate::protocol::ScriptHttpResult {
+                id: request.id,
+                status: 200,
+                url: request.target.clone(),
+                ..Default::default()
+            };
+            if request.target.ends_with("/up") {
+                assert!(request.binary);
+                result.bytes_base64 = Some("AAEC".into());
+                result
+                    .headers
+                    .insert("content-type".into(), "image/png".into());
+            } else {
+                result.text = "<feed><a/></feed>".into();
+                result.headers.insert(
+                    "content-type".into(),
+                    "application/atom+xml; charset=utf-8".into(),
+                );
+            }
+            session.complete_script_http(&result).unwrap();
+        }
+    }
+    assert!(session.warnings.is_empty(), "{:?}", session.warnings);
+    let page = crate::engine::render(&session.snapshot().unwrap(), 400).unwrap();
+    assert_eq!(
+        page.text().trim(),
+        "loadstart:0/0 up-loadstart:0/5 up-progress:5/5 up-load:5/5 up-loadend:5/5 progress:3/0 \
+         load:3/0 loadend:3/0 true 3image/png InvalidStateError feed"
+    );
+}

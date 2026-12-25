@@ -2278,6 +2278,12 @@
   const xhr=xhrFactory(DOMException,events,{
     string:domString,requestURL:value=>requestURL(value),bodyBytes:value=>fetchPlatform.bodyBytes(value),
     encodedBody:value=>queryParams.encodedBody(value),
+    progress:(type,loaded,total=0)=>new ProgressEventInterface(type,{lengthComputable:total>0,loaded,total}),
+    blob:(bytes,type)=>new blobs.classes.Blob([bytes],{type}),
+    parseXML:text=>{
+      const parsed=new XMLParser().parseFromString(text,'text/xml');
+      return parsed.getElementsByTagName('parsererror').length?null:parsed;
+    },
   });
   const mediaStates=new PrivateWeakMap(), pendingMedia=new PrivateMap();
   let activeMedia=null;
@@ -2360,7 +2366,8 @@
     }
     return true;
   }
-  globalThis.XMLHttpRequest=xhr.XMLHttpRequest;
+  let ProgressEventInterface=Event,XMLParser=null;
+  globalThis.XMLHttpRequest=xhr.XMLHttpRequest;globalThis.XMLHttpRequestUpload=xhr.XMLHttpRequestUpload;
   const fetchPlatform=fetchFactory(xhr.XMLHttpRequest,xhr.wasRedirected,xhr.isCors,xhr.decodedText,xhr.restrictOrigin,xhr.omitCredentials,domString,DOMException,events,{
     requestURL:value=>requestURL(value),open:xhr.openCaptured,unread:xhr.unread,isOpaque:xhr.isOpaque,timeout:(callback,delay)=>scheduleTimeout(callback,delay),
     encodedBody:value=>queryParams.encodedBody(value),
@@ -2433,6 +2440,28 @@
   globalThis.CanvasGradient=canvas.CanvasGradient;globalThis.CanvasPattern=canvas.CanvasPattern;globalThis.Path2D=canvas.Path2D;
   globalThis.Document=Document;globalThis.DocumentType=DocumentType;globalThis.DOMImplementation=DOMImplementation;
   globalThis.DOMParser=fragments.DOMParser;
+  // Written once for every kind of node; a script finds them where the standard has them.
+  const {getOwnPropertyDescriptor}=Object;
+  const relocate=(names,from,to)=>{
+    for(const name of names){
+      const descriptor=getOwnPropertyDescriptor(from,name);
+      for(const Type of to)defineProperty(Type.prototype,name,descriptor);
+      delete from[name];
+    }
+  };
+  relocate(['before','after','replaceWith','remove'],Node.prototype,[Element,CharacterData,DocumentType]);
+  relocate(['append','prepend','replaceChildren'],Node.prototype,[Element,Document,DocumentFragment]);
+  relocate(['previousElementSibling','nextElementSibling'],Node.prototype,[Element,CharacterData]);
+  relocate(['style'],Element.prototype,[HTMLElement,SVGElement]);
+  // Where a press was, on the page and in the element it met.
+  const mouseX=getOwnPropertyDescriptor(MouseEvent.prototype,'clientX').get,mouseY=getOwnPropertyDescriptor(MouseEvent.prototype,'clientY').get;
+  const eventTarget=getOwnPropertyDescriptor(Event.prototype,'target').get;
+  const inTarget=(event,side)=>{const target=apply(eventTarget,event,[]);return target instanceof Element?view(target)[side]:0;};
+  for(const [name,value] of [['pageX',event=>apply(mouseX,event,[])],['pageY',event=>apply(mouseY,event,[])+scrolledTo*ROW],
+    ['offsetX',event=>apply(mouseX,event,[])-inTarget(event,'x')],['offsetY',event=>apply(mouseY,event,[])-inTarget(event,'y')],
+    ['movementX',event=>apply(mouseX,event,[])*0],['movementY',event=>apply(mouseY,event,[])*0]])
+    defineProperty(MouseEvent.prototype,name,{get(){return value(this);},enumerable:true,configurable:true});
+  defineProperty(globalThis,'event',{get:events.current,set(value){defineProperty(globalThis,'event',{value,writable:true,enumerable:true,configurable:true});},enumerable:true,configurable:true});
   globalThis.CharacterData=CharacterData;globalThis.Text=Text;globalThis.CDATASection=CDATASection;globalThis.Comment=Comment;globalThis.ProcessingInstruction=ProcessingInstruction;
   globalThis.DocumentFragment=DocumentFragment;globalThis.DOMException=DOMException;
   Object.assign(globalThis,events.bind(globalThis));
@@ -2954,6 +2983,7 @@
       apply(insertNode,parent,[fragment,script]);
     },
   },globalThis,document);
+  ProgressEventInterface=globalThis.ProgressEvent;XMLParser=globalThis.DOMParser;
   // Record built-in prototypes before the first page script. A class instance
   // can be copied as data, but an unsupported built-in must not become {}.
   for(const name of Object.getOwnPropertyNames(globalThis)){

@@ -380,6 +380,7 @@
     }
     get view() { return uiData(this).view; }
     get detail() { return uiData(this).detail; }
+    get which() { uiData(this);return 0; }
     initUIEvent(type, bubbles = false, cancelable = false, view = null, detail = 0) {
       if (arguments.length < 1) throw new TypeError('initUIEvent requires a type');
       const ui = uiData(this), nextType = eventType(type), nextView = viewValue(view), nextDetail = long(detail);
@@ -497,6 +498,11 @@
   for (const [field, source] of [['x', 'clientX'], ['y', 'clientY']]) {
     defineProperty(MouseEvent.prototype, field, {get() { return mouseData(this)[source]; }, enumerable: true, configurable: true});
   }
+  // The older name for the button, counted from one.
+  defineProperty(MouseEvent.prototype, 'which', {get() {
+    const state = mouseData(this), type = eventData(this).type;
+    return state.buttons === 0 && (type === 'mousemove' || type === 'pointermove') ? 0 : state.button + 1;
+  }, enumerable: true, configurable: true});
   const wheelEvents = new NativeWeakMap();
   class WheelEvent extends MouseEvent {
     constructor(type, options = {}) {
@@ -668,11 +674,14 @@
       } catch (error) { report(error); }
     }
   }
+  // What `window.event` answers.
+  let current;
   function dispatch(target, event, trusted = false) {
     targetData(target);
     const data = eventData(event);
     if (data.dispatching || !data.initialized) throw new DOMException('Event is uninitialized or already being dispatched', 'InvalidStateError');
     data.dispatching = true; data.target = target; data.trusted = !!trusted;
+    const outer = current; current = event;
     try {
       const path = [target], targets = [target], seen = new Set(path);
       // Freeze retargeting along with the path before a listener can move a
@@ -708,6 +717,7 @@
       data.target = visible;
       return !data.canceled;
     } finally {
+      current = outer;
       data.currentTarget = null; data.phase = 0; data.path = [];
       data.dispatching = data.stop = data.immediate = data.passive = false;
     }
@@ -757,6 +767,6 @@
     messageOf,
     hasClick: target => weakGet(targets,target)?.clicks > 0,
     awaitsLoad: target => !!weakGet(targets,target)?.listeners.some(record => record.type === 'load' || record.type === 'error'),
-    clickVersion: () => clickVersion, followsScroll: () => followsScroll,
+    current: () => current, clickVersion: () => clickVersion, followsScroll: () => followsScroll,
     eventObject: (Type,type,init) => {const event=createObject(Type.prototype);initialize(event,eventType(type),dictionary(init));return event;}, isPlatform: value => weakHas(targets,value) || weakHas(events,value), Event, CustomEvent, UIEvent, MouseEvent, KeyboardEvent, FocusEvent, AnimationEvent, TransitionEvent, WheelEvent, PointerEvent, ErrorEvent, emitError, PromiseRejectionEvent, promiseRejection, MessageEvent, messageEvent: (data, origin = '', source = null) => {const event=makeMessage(MessageEvent, 'message', createObject(null));const state=messageData(event);state.data=data;state.origin=origin;state.source=source;return event;}, EventTarget, createEvent, bind, register, dispatch, dispatchTrusted, defineHandlers, takeErrors, reportError: report, note};
 })

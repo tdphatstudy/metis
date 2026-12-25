@@ -249,7 +249,7 @@ fn element_properties_do_not_throw_during_non_element_ancestor_walks() {
           }
         }
         for(const key of ['id','className','tagName','style']){
-          const descriptor=Object.getOwnPropertyDescriptor(Element.prototype,key);
+          const descriptor=Object.getOwnPropertyDescriptor((key==='style'?HTMLElement:Element).prototype,key);
           reject(()=>descriptor.get.call(document),'TypeError');
           if(descriptor.set)reject(()=>descriptor.set.call(text,'ignored'),'TypeError');
         }

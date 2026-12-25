@@ -36,14 +36,25 @@
     return state;
   }
   function fail(message,name) { throw new DOMException(message,name); }
-  function fire(xhr,type) { dispatchTrusted(xhr,new Event(type)); }
+  function fire(xhr,type,loaded=0) { dispatchTrusted(xhr,type==='readystatechange'?new Event(type):adapters.progress(type,loaded)); }
+  // What went up is known once an answer came. Only a request with a body tells its `upload`.
+  const uploads = new WeakMap();
+  class XMLHttpRequestUpload extends EventTarget {}
+  events.defineHandlers(XMLHttpRequestUpload.prototype,['loadstart','progress','load','error','abort','timeout','loadend']);
+  define(XMLHttpRequestUpload.prototype,Symbol.toStringTag,{value:'XMLHttpRequestUpload',configurable:true});
+  function sent(state,types) {
+    const upload = apply(weakGet,uploads,[state]);
+    if (!upload || !state.sending) return;
+    for (let i = 0; i < types.length; i++) dispatchTrusted(upload,adapters.progress(types[i],types[i] === 'loadstart' ? 0 : state.sending,state.sending));
+  }
+  const binary = type => type === 'arraybuffer' || type === 'blob';
   function invalidate(state) {
     if (state.id) apply(remove,active,[state.id]);
     state.id = 0;
   }
   function clear(state) {
     state.status = 0; state.statusText = ''; state.url = ''; state.redirected = false; state.cors = false;
-    state.text = ''; state.response = null; state.decoded = null; state.headers = create(null);
+    state.text = ''; state.response = null; state.decoded = null; state.xml = undefined; state.headers = create(null);
   }
   function openCaptured(xhr,method,address) {
     const state=data(xhr);
@@ -55,12 +66,29 @@
   class XMLHttpRequest extends EventTarget {
     constructor() {
       super();
-      const state = {ready:0,id:0,type:'',timeout:0,credentials:false};
+      const state = {ready:0,id:0,type:'',timeout:0,credentials:false,sending:0};
       clear(state);
       apply(weakSet,states,[this,state]);
     }
     get readyState() { return data(this).ready; }
     get status() { return data(this).status; }
+    get upload() {
+      const state = data(this);
+      let upload = apply(weakGet,uploads,[state]);
+      if (!upload) { upload = new XMLHttpRequestUpload();apply(weakSet,uploads,[state,upload]); }
+      return upload;
+    }
+    get responseXML() {
+      const state = data(this);
+      if (state.type !== '') fail('Response is not a document','InvalidStateError');
+      return state.ready === 4 && /^(?:text|application)\/(?:[\w.-]+\+)?xml\b/i.test(state.headers['content-type'] ?? '') ? state.xml ??= adapters.parseXML(state.text) : null;
+    }
+    overrideMimeType(type) {
+      const state = data(this);
+      if (!arguments.length) throw new TypeError('overrideMimeType requires a type');
+      if (state.ready >= 3) fail('Response already loading','InvalidStateError');
+      state.mime = string(type);
+    }
     get statusText() { return data(this).statusText; }
     get responseURL() { return data(this).url; }
     get responseType() { return data(this).type; }
@@ -68,9 +96,9 @@
       const state = data(this);
       if (state.ready >= 3) fail('Response already loading','InvalidStateError');
       type = string(type);
-      if (state.id && (type === 'arraybuffer') !== (state.type === 'arraybuffer'))
+      if (state.id && binary(type) !== binary(state.type))
         fail('Request already committed to a body format','InvalidStateError');
-      if (type === '' || type === 'text' || type === 'json' || type === 'arraybuffer') state.type = type;
+      if (type === '' || type === 'text' || type === 'json' || binary(type)) state.type = type;
       else fail('Unsupported response type','NotSupportedError');
     }
     get responseText() {
@@ -164,23 +192,26 @@
       apply(set,active,[id,this]);
       define(queue,queue.length,{value:{
         id,method:state.method,target,base,document_url,headers:state.requestHeaders,body,body_is_base64:bytes!==null,
-        timeout_ms:state.timeout,interactive,binary:state.type==='arraybuffer',
+        timeout_ms:state.timeout,interactive,binary:binary(state.type),
         allow_cors:!state.sameOrigin && !state.noCors,no_cors:!!state.noCors,redirect:state.redirect ?? 'follow',omit_credentials:state.omitCredentials===true,include_credentials:state.credentials
       },writable:true,configurable:true});
+      state.sending = body === null ? 0 : bytes === null ? body.length : apply(lengthOf,bytes,[]);
       fire(this,'loadstart');
+      if (state.id === id) sent(state,['loadstart']);
     }
     abort() {
       const state = data(this), sending = state.id !== 0;
       invalidate(state);clear(state);state.ready = sending ? 4 : 0;
       if (sending) {
         fire(this,'readystatechange');
+        if (state.ready === 4) sent(state,['abort','loadend']);
         if (state.ready === 4) fire(this,'abort');
         if (state.ready === 4) fire(this,'loadend');
         if (state.ready === 4) state.ready = 0;
       }
     }
   }
-  events.defineHandlers(XMLHttpRequest.prototype,['readystatechange','loadstart','load','error','abort','timeout','loadend']);
+  events.defineHandlers(XMLHttpRequest.prototype,['readystatechange','loadstart','progress','load','error','abort','timeout','loadend']);
   const openRequest=XMLHttpRequest.prototype.open;
   const setHeader=XMLHttpRequest.prototype.setRequestHeader;
   const sendRequest=XMLHttpRequest.prototype.send;
@@ -201,7 +232,11 @@
     const xhr = apply(get,active,[result.id]);
     if (!xhr) return;
     const state = data(xhr);
-    if (result.status || result.opaque) {
+    const answered = result.status || result.opaque, failure = result.timed_out ? 'timeout' : 'error';
+    sent(state,answered ? ['progress','load','loadend'] : [failure,'loadend']);
+    if (state.id !== result.id) return;
+    const loaded = result.bytes ? result.bytes.byteLength : result.text.length;
+    if (answered) {
       state.opaque = !!result.opaque;
       state.status = result.status; state.statusText = result.status_text; state.url = result.url; state.redirected = result.redirected;
       state.cors = result.cors;
@@ -214,17 +249,20 @@
       }
       if (state.type === 'json') {
         try { state.response = parse(state.text); } catch (_) { state.response = null; }
-      } else if (state.type === 'arraybuffer' && result.bytes !== null) {
-        state.response = result.bytes;state.decoded = result.decoded;
+      } else if (binary(state.type) && result.bytes !== null) {
+        state.response = state.type === 'blob' ? adapters.blob(result.bytes,state.mime ?? state.headers['content-type'] ?? '') : result.bytes;
+        state.decoded = result.decoded;
       }
+      if (loaded) fire(xhr,'progress',loaded);
+      if (state.id !== result.id) return;
     }
     invalidate(state);state.ready = 4;fire(xhr,'readystatechange');
     if (state.ready !== 4 || state.id) return;
-    fire(xhr,result.status || result.opaque ? 'load' : result.timed_out ? 'timeout' : 'error');
-    if (state.ready === 4 && !state.id) fire(xhr,'loadend');
+    fire(xhr,answered ? 'load' : failure,loaded);
+    if (state.ready === 4 && !state.id) fire(xhr,'loadend',loaded);
   }
   return {
-    XMLHttpRequest,openCaptured,wasRedirected:request=>data(request).redirected,isCors:request=>data(request).cors,
+    XMLHttpRequest,XMLHttpRequestUpload,openCaptured,wasRedirected:request=>data(request).redirected,isCors:request=>data(request).cors,
     // The body as text, decoded outside the page. Only for a caller that never shares the bytes.
     decodedText:request=>data(request).decoded,
     unread:(request,noCors,redirect)=>{const state=data(request);state.noCors=noCors;state.redirect=redirect;},
