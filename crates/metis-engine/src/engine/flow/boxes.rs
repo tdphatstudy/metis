@@ -57,6 +57,8 @@ struct Flow {
     /// A flex or grid container: every element child is a box of its own.
     items: bool,
     areas: Vec<Vec<String>>,
+    /// The named lines between its columns.
+    lines: Vec<(String, i32)>,
     /// Whether the waiting text has words that stay on their line, and words that may wrap.
     held: bool,
     free: bool,
@@ -76,6 +78,10 @@ impl Flow {
             align: css.text_align,
             items: css.flex || css.flex_column || css.grid,
             areas: css.grid_areas.clone(),
+            lines: css
+                .named_columns
+                .as_ref()
+                .map_or_else(Vec::new, |named| named.lines.clone()),
             ..Self::default()
         }
     }
@@ -830,7 +836,7 @@ impl<'a> Builder<'a> {
     ) -> Result<()> {
         let el = element.value();
         let tag = el.name();
-        let mut taffy_style = style::element(css, &flow.areas, &mut self.tree.calc);
+        let mut taffy_style = style::element(css, &flow.areas, &flow.lines, &mut self.tree.calc);
         if tag == "hr" && css.borders.iter().all(|side| side.cells() == 0) {
             taffy_style.border.top = taffy::LengthPercentage::length(1.0);
         }
@@ -1964,7 +1970,7 @@ impl<'a> Builder<'a> {
             cell_style.margin = [0; 4];
             cell_style.fixed = false;
             cell_style.align_items = Align::Stretch;
-            let mut node_style = style::element(&cell_style, &[], &mut self.tree.calc);
+            let mut node_style = style::element(&cell_style, &[], &[], &mut self.tree.calc);
             node_style.display = taffy::Display::Block;
             node_style.grid_row = taffy::Line {
                 start: taffy::prelude::line((row + 1) as i16),

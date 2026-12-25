@@ -793,3 +793,79 @@ fn the_slides_a_carousel_cuts_off_do_not_cover_what_is_beside_it() {
     let text = rows(words, 60).join("\n");
     assert!(text.contains("first") && text.contains("second"), "{text}");
 }
+
+#[test]
+fn a_grid_share_that_may_shrink_keeps_its_part_of_the_row() {
+    let side = |columns: &str| {
+        let page = rows(
+            &format!(
+                "<style>body{{margin:0}}</style><div style='display:grid;grid-template-columns:{columns}'>\
+                 <div>main words</div><div><div style='width:500px'>side words</div></div></div>"
+            ),
+            100,
+        );
+        page[0].find("side").unwrap()
+    };
+    assert_eq!(side("minmax(0,7fr) minmax(0,3fr)"), 70);
+    assert_eq!(side("minmax(0px, 1fr) minmax(0, 1fr)"), 50);
+    // A plain share grows to hold what stands in it.
+    assert_eq!(side("7fr 3fr"), 50);
+}
+
+#[test]
+fn columns_with_named_lines_are_columns() {
+    let column = |page: &[String], word: &str| {
+        let row = page.iter().find(|row| row.contains(word));
+        row.unwrap_or_else(|| panic!("{word}: {page:?}"))
+            .find(word)
+            .unwrap()
+    };
+    // A page with two sidebars, its places named by areas and written in another order.
+    let page = rows(
+        "<style>body{margin:0}.page{display:grid;--side:minmax(10rem,1fr);\
+         grid-template-columns:[full-start left-start] var(--side) [left-end] 2rem [content-start] minmax(0,48rem) [content-end] 2rem [right-start] var(--side) [full-end];\
+         grid-template-areas:'left . header . right' 'left . body . right'}</style>\
+         <div class=page><div style='grid-area:header'>HEADER</div><div style='grid-area:right'>RIGHT</div>\
+         <div style='grid-area:body'>BODY</div><div style='grid-area:left'>LEFT</div></div>",
+        120,
+    );
+    let at: Vec<_> = ["LEFT", "HEADER", "BODY", "RIGHT"]
+        .iter()
+        .map(|word| column(&page, word))
+        .collect();
+    assert_eq!(at[0], 0, "{page:?}");
+    assert!(
+        at[1] > 15 && at[1] == at[2] && at[3] >= at[1] + 70,
+        "{at:?} {page:?}"
+    );
+
+    // An article whose pictures leave its column: places are named by lines alone.
+    let page = rows(
+        "<style>body{margin:0}.page{display:grid;grid-template-columns:[full-start] 1fr [text-start] 400px [text-end] 1fr [full-end]}\
+         .page>*{grid-column:text}.page>.full{grid-column:full}.page>.end{grid-column:text-end/full-end}</style>\
+         <div class=page><p>words</p><p class=full>wide</p><p class=end>aside</p><p style='grid-column:nowhere'>lost</p></div>",
+        100,
+    );
+    assert_eq!(
+        [
+            column(&page, "words"),
+            column(&page, "wide"),
+            column(&page, "aside")
+        ],
+        [30, 0, 70]
+    );
+    assert!(page.iter().any(|row| row.contains("lost")), "{page:?}");
+
+    // Repeated names count on, and a list that never ends is given up without an error.
+    let page = rows(
+        "<style>body{margin:0}</style><div style='display:grid;grid-template-columns:repeat(4,[c] 1fr) [end]'><p style='grid-column:c'>first</p><p style='grid-column-start:end;grid-column-end:auto'>x</p></div>",
+        80,
+    );
+    assert_eq!(column(&page, "first"), 0, "{page:?}");
+    let endless = format!(
+        "<div style='display:grid;grid-template-columns:{}1fr'><p>kept</p></div><div style='display:grid;grid-template-columns:[open 1fr'><p>also</p></div>",
+        "[a] 1fr ".repeat(400)
+    );
+    let page = rows(&endless, 80).join("\n");
+    assert!(page.contains("kept") && page.contains("also"), "{page}");
+}

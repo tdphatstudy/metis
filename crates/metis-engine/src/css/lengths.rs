@@ -404,19 +404,24 @@ pub(super) fn tracks(value: &str) -> Option<Vec<Track>> {
     track_list(value, &mut names)?;
     let shares: Vec<Option<f32>> = names
         .iter()
-        .map(|name| name.strip_suffix("fr").and_then(|share| share.parse().ok()))
+        .map(|(name, _)| name.strip_suffix("fr").and_then(|share| share.parse().ok()))
         .collect();
     let fractional = shares.iter().flatten().any(|share| share.fract() != 0.0);
     let flexible = shares.iter().any(Option::is_some);
     let mut result = Vec::new();
-    for (name, share) in names.iter().zip(shares) {
+    for ((name, shrinks), share) in names.iter().zip(shares) {
         result.push(if let Some(share) = share {
             // Whole numbers are weights as they are; `1.5fr 1fr` becomes 15 to 10.
             let share = if fractional { share * 10.0 } else { share };
             if !share.is_finite() || share < 0.0 {
                 return None;
             }
-            Track::Fraction((share.round() as usize).clamp(1, 1000))
+            let share = (share.round() as usize).clamp(1, 1000);
+            if *shrinks {
+                Track::Share(share)
+            } else {
+                Track::Fraction(share)
+            }
         } else if *name == "min-content" {
             Track::Content
         } else if *name == "max-content"
@@ -433,6 +438,86 @@ pub(super) fn tracks(value: &str) -> Option<Vec<Track>> {
     }
     (!result.is_empty()).then_some(result)
 }
+/// Columns written with names for their lines. `None` without names, or when it cannot be read.
+pub(super) fn named_tracks(value: &str) -> Option<NamedColumns> {
+    let mut plain = String::new();
+    let mut lines = Vec::new();
+    unname(value, &mut plain, &mut lines, 0)?;
+    (!lines.is_empty()).then_some(NamedColumns {
+        tracks: tracks(&plain)?,
+        lines,
+    })
+}
+/// Copies a track list without its `[names]`, which it notes. Returns how many tracks it has.
+fn unname(
+    value: &str,
+    plain: &mut String,
+    lines: &mut Vec<(String, i32)>,
+    depth: usize,
+) -> Option<usize> {
+    let mut count = 0;
+    let mut rest = value.trim_start();
+    while !rest.is_empty() {
+        if let Some(names) = rest.strip_prefix('[') {
+            let (names, after) = names.split_once(']')?;
+            for name in names.split_whitespace() {
+                if lines.len() >= 256 {
+                    return None;
+                }
+                lines.push((name.to_owned(), count as i32 + 1));
+            }
+            rest = after.trim_start();
+            continue;
+        }
+        let mut open = 0usize;
+        let end = rest
+            .find(|c: char| {
+                match c {
+                    '(' => open += 1,
+                    ')' => open = open.saturating_sub(1),
+                    _ => {}
+                }
+                open == 0 && (c.is_whitespace() || c == '[')
+            })
+            .unwrap_or(rest.len());
+        let token = &rest[..end];
+        rest = rest[end..].trim_start();
+        if !plain.is_empty() {
+            plain.push(' ');
+        }
+        // How many times `auto-fill` repeats is not known yet, so names inside it are not either.
+        let repeat = repeated(token).filter(|_| token.contains('['));
+        let Some((times, inner)) = repeat else {
+            plain.push_str(token);
+            count += repeated(token)
+                .and_then(|(times, inner)| {
+                    Some(times.parse::<usize>().ok()?.min(MAX_TRACKS) * border_words(inner).len())
+                })
+                .unwrap_or(1);
+            continue;
+        };
+        if depth > 0 {
+            return None;
+        }
+        let (mut once, mut names) = (String::new(), Vec::new());
+        let tracks = unname(inner, &mut once, &mut names, depth + 1)?;
+        plain.push_str(&format!("repeat({times}, {once})"));
+        let Ok(times) = times.parse::<usize>() else {
+            count += 1;
+            continue;
+        };
+        for _ in 0..times.min(MAX_TRACKS) {
+            for (name, line) in &names {
+                if lines.len() >= 256 {
+                    return None;
+                }
+                lines.push((name.clone(), count as i32 + line));
+            }
+            count += tracks;
+        }
+    }
+    Some(count)
+}
 /// The count and the tracks of a value that is one `repeat()`.
 fn repeated(value: &str) -> Option<(&str, &str)> {
     let (count, track) = value
@@ -441,9 +526,10 @@ fn repeated(value: &str) -> Option<(&str, &str)> {
         .split_once(',')?;
     Some((count.trim(), track))
 }
-/// The size of every column in a list, with `repeat()` written out. Lines with names place the
-/// items by them, which is not supported: such a grid keeps the order of the document.
-fn track_list<'a>(value: &'a str, names: &mut Vec<&'a str>) -> Option<()> {
+/// The size of every column in a list, with `repeat()` written out. Lists with named lines are
+/// read by `named_tracks`; the first layout leaves such a grid in the order of the document.
+/// Each comes with whether it may shrink to nothing (`minmax(0, …)`).
+fn track_list<'a>(value: &'a str, names: &mut Vec<(&'a str, bool)>) -> Option<()> {
     if value.contains('[') {
         return None;
     }
@@ -470,10 +556,11 @@ fn track_list<'a>(value: &'a str, names: &mut Vec<&'a str>) -> Option<()> {
                 .and_then(|s| s.strip_suffix(')'))
             {
                 Some(inner) => {
-                    let split = split_argument(inner)?;
-                    split.trim()
+                    let largest = split_argument(inner)?;
+                    let least = &inner[..inner.len() - largest.len() - 1];
+                    (largest.trim(), fixed_pixels(least) == Some(0.0))
                 }
-                None => part,
+                None => (part, false),
             },
         );
     }

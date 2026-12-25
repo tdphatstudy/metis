@@ -16,7 +16,7 @@ use borders::{
 use declarations::{declarations, valid_keyword, Value};
 pub(crate) use heuristics::is_launcher;
 use heuristics::{has_visible_twin, icon_font, is_decorative_copy, is_offscreen, is_row_in_card};
-use lengths::{box_length, flex_parts, length, spacing, spacing_capped, tracks};
+use lengths::{box_length, flex_parts, length, named_tracks, spacing, spacing_capped, tracks};
 use scraper::{ElementRef, Selector};
 use serde::{Deserialize, Serialize};
 pub(crate) use shadow::Context as ShadowContext;
@@ -51,6 +51,10 @@ pub struct Style {
     pub max_width: Option<Length>,
     pub height: Option<usize>,
     pub columns: Option<Vec<Track>>,
+    /// Columns whose lines have names (`[content-start] minmax(0, 48rem) [content-end]`).
+    pub named_columns: Option<Box<NamedColumns>>,
+    /// The names in `grid-column`, of the line an item starts at and the one it ends at.
+    pub grid_column_names: [Option<String>; 2],
     /// Tracks of `grid-template-rows`; `0` when the rows are implicit.
     pub grid_rows: usize,
     /// Rows this grid item spans; `0` is the default of one, `usize::MAX` is `1 / -1`.
@@ -287,6 +291,18 @@ fn grid_line(text: &str) -> i32 {
 }
 /// `grid-column` forms that only widen an item: `span 2`, `1 / span 2`,
 /// `1 / -1`, `2 / 4`. Explicit start lines are not honored.
+/// The name of a grid line, where the value is nothing else.
+fn line_name(value: &str) -> Option<String> {
+    let name = value.trim();
+    (!name.is_empty()
+        && !matches!(name, "auto" | "span")
+        && !name.starts_with(|c: char| c.is_ascii_digit())
+        && name
+            .chars()
+            .all(|c| c.is_alphanumeric() || c == '-' || c == '_')
+        && name.parse::<i32>().is_err())
+    .then(|| name.to_owned())
+}
 fn grid_span(value: &str) -> Option<usize> {
     let span = |text: &str| -> Option<usize> {
         text.trim()
@@ -370,6 +386,8 @@ impl BorderSide {
 pub enum Track {
     Fixed(Length),
     Fraction(usize),
+    /// `minmax(0, <share>fr)`: a share that does not grow for what stands in it.
+    Share(usize),
     /// `min-content`: as wide as the widest item that states a width, and an equal share when
     /// none does.
     Content,
@@ -377,6 +395,12 @@ pub enum Track {
     Fit,
     /// `repeat(auto-fit | auto-fill, minmax(<min>, 1fr))`: as many equal tracks as fit.
     Auto(Length),
+}
+/// A list of columns and where its named lines are, counted from one.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NamedColumns {
+    pub tracks: Vec<Track>,
+    pub lines: Vec<(String, i32)>,
 }
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Length {

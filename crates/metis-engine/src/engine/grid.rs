@@ -280,7 +280,7 @@ impl Layout {
         let fractions: usize = tracks
             .iter()
             .map(|t| match t {
-                Track::Fraction(n) => *n,
+                Track::Fraction(n) | Track::Share(n) => *n,
                 _ => 0,
             })
             .sum();
@@ -289,7 +289,7 @@ impl Layout {
             .iter()
             .map(|t| match t {
                 Track::Fixed(n) => n.resolve(content).max(1),
-                Track::Fraction(n) => (remaining * n / fractions.max(1)).max(1),
+                Track::Fraction(n) | Track::Share(n) => (remaining * n / fractions.max(1)).max(1),
                 Track::Auto(_) | Track::Content | Track::Fit => 1,
             })
             .collect();

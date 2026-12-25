@@ -190,6 +190,7 @@ pub(super) fn apply_declarations(
                 if let Some(parsed) = tracks(&value) {
                     style.columns = Some(parsed);
                 }
+                style.named_columns = named_tracks(&value).map(Box::new);
             }
             "grid-template-rows" => {
                 if let Some(parsed) = tracks(&value) {
@@ -230,6 +231,7 @@ pub(super) fn apply_declarations(
                 if let Some(parsed) = tracks(columns) {
                     style.columns = Some(parsed);
                 }
+                style.named_columns = named_tracks(columns).map(Box::new);
                 if !has_areas {
                     if let Some(parsed) = tracks(rows) {
                         style.grid_rows = parsed.len();
@@ -268,6 +270,14 @@ pub(super) fn apply_declarations(
                 let (start, end) = value.split_once('/').unwrap_or((&value, ""));
                 style.grid_start = grid_line(start);
                 style.grid_end = grid_line(end);
+                // One name alone is both: the area between `name-start` and `name-end`.
+                let start = line_name(start);
+                let end = if value.contains('/') {
+                    line_name(end)
+                } else {
+                    start.clone()
+                };
+                style.grid_column_names = [start, end];
             }
             "grid-column-start" | "grid-column-end" => {
                 if let Some(n) = grid_span(&value) {
@@ -275,8 +285,10 @@ pub(super) fn apply_declarations(
                 }
                 if name == "grid-column-start" {
                     style.grid_start = grid_line(&value);
+                    style.grid_column_names[0] = line_name(&value);
                 } else {
                     style.grid_end = grid_line(&value);
+                    style.grid_column_names[1] = line_name(&value);
                 }
             }
             "flex-direction" if value.starts_with("column") => style.flex = false,

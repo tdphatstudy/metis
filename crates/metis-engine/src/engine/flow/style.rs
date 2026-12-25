@@ -90,6 +90,10 @@ fn track(source: &Track, calc: &mut Calc) -> Vec<GridTemplateComponent<String>> 
     match source {
         Track::Fixed(length) => single(fixed(calc, *length)),
         Track::Fraction(share) => single(fr((*share).clamp(1, 1000) as f32)),
+        Track::Share(share) => single(minmax(
+            MinTrackSizingFunction::length(0.0),
+            MaxTrackSizingFunction::fr((*share).clamp(1, 1000) as f32),
+        )),
         Track::Content | Track::Fit => single(auto()),
         Track::Auto(minimum) => {
             let minimum = match minimum {
@@ -159,8 +163,32 @@ fn area(areas: &[Vec<String>], name: &str) -> Option<[i32; 4]> {
     })
 }
 
-/// The style of the box an element makes. `areas` are the named areas of its parent grid.
-pub(super) fn element(css: &Style, areas: &[Vec<String>], calc: &mut Calc) -> taffy::Style<String> {
+/// The column an item placed by a name starts at, or ends at for `end`; zero when nothing in
+/// the grid is called that.
+fn named_column(areas: &[Vec<String>], lines: &[(String, i32)], name: &str, end: bool) -> i32 {
+    let edge = if end { "-end" } else { "-start" };
+    let line = |wanted: &str| {
+        let found = lines.iter().find(|(name, _)| name == wanted);
+        found.map(|(_, line)| *line)
+    };
+    // An area has a line on each side, called after it.
+    let of_area = |name: &str, end: bool| area(areas, name).map(|at| at[if end { 3 } else { 2 }]);
+    line(&format!("{name}{edge}"))
+        .or_else(|| of_area(name, end))
+        .or_else(|| line(name))
+        .or_else(|| of_area(name.strip_suffix("-start")?, false))
+        .or_else(|| of_area(name.strip_suffix("-end")?, true))
+        .unwrap_or(0)
+}
+
+/// The style of the box an element makes. `areas` are the named areas of its parent grid, and
+/// `lines` that grid's named lines.
+pub(super) fn element(
+    css: &Style,
+    areas: &[Vec<String>],
+    lines: &[(String, i32)],
+    calc: &mut Calc,
+) -> taffy::Style<String> {
     let mut style = taffy::Style::<String> {
         display: if css.grid {
             Display::Grid
@@ -265,9 +293,12 @@ pub(super) fn element(css: &Style, areas: &[Vec<String>], calc: &mut Calc) -> ta
         // all the room for the first.
         let implicit =
             css.grid_flow_column && matches!(css.columns.as_deref(), Some([Track::Fraction(1)]));
-        style.grid_template_columns = css
-            .columns
-            .iter()
+        let columns = match &css.named_columns {
+            Some(named) => Some(&named.tracks),
+            None => css.columns.as_ref(),
+        };
+        style.grid_template_columns = columns
+            .into_iter()
             .flatten()
             .filter(|_| !implicit)
             .take(64)
@@ -302,7 +333,21 @@ pub(super) fn element(css: &Style, areas: &[Vec<String>], calc: &mut Calc) -> ta
         }
         None => {
             style.grid_row = placement(css.grid_row_start, css.grid_row_end, css.grid_row_span);
-            style.grid_column = placement(css.grid_start, css.grid_end, css.grid_span);
+            let names = match &css.grid_area {
+                Some(area) => [Some(area.clone()), Some(area.clone())],
+                None => css.grid_column_names.clone(),
+            };
+            let mut ends = [css.grid_start, css.grid_end];
+            for (index, name) in names.iter().enumerate() {
+                if let Some(name) = name {
+                    ends[index] = named_column(areas, lines, name, index == 1);
+                }
+            }
+            // One line names both sides: the item starts there.
+            if ends[0] == ends[1] {
+                ends[1] = 0;
+            }
+            style.grid_column = placement(ends[0], ends[1], css.grid_span);
         }
     }
     // Text never touches the float it flows around.
@@ -338,7 +383,7 @@ mod tests {
             auto_margin_left: true,
             ..Style::default()
         };
-        let style = element(&css, &[], &mut calc);
+        let style = element(&css, &[], &[], &mut calc);
         assert!(!style.size.width.is_auto());
         assert_eq!(style.min_size.width, LengthPercentageAuto::length(4.0));
         assert_eq!(style.max_size.width, LengthPercentageAuto::percent(0.8));
