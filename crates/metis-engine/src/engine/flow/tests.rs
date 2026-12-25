@@ -1623,3 +1623,28 @@ fn the_field_behind_a_drawn_control_is_not_drawn_again() {
     let shown = page("").join("\n");
     assert_eq!(shown.matches("latest").count(), 2, "{shown}");
 }
+
+#[test]
+fn a_row_too_long_for_the_line_it_was_given_wraps_too() {
+    let page = rows(
+        "<style>body{margin:0}.o{display:flex;justify-content:space-between}\
+         .b{display:flex;flex-grow:1;justify-content:flex-end}.n{display:flex}\
+         .n a,.s{white-space:nowrap;padding:0 12px;flex:none}</style>\
+         <div class=o><a href=/>Site</a><div class=b><div class=s>Search here</div>\
+         <nav class=n><a href=/1>Documents</a><a href=/2>Playground</a><a href=/3>Ecosystem</a>\
+         <a href=/4>About</a><a href=/5>Support</a></nav><div class=s>Theme</div></div></div>",
+        78,
+    )
+    .join("\n");
+    for word in [
+        "Site",
+        "Search here",
+        "Documents",
+        "Playground",
+        "About",
+        "Support",
+        "Theme",
+    ] {
+        assert!(page.contains(word), "{word} is lost:\n{page}");
+    }
+}

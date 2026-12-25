@@ -20,7 +20,8 @@ pub(super) fn make_readable(tree: &mut Tree, touched: &mut HashSet<usize>) -> bo
 }
 
 /// Room given inside a row can push the row around it over its neighbours: those whose words
-/// now cover each other are parted too.
+/// now cover each other are parted too. A row that got a line of its own can still be wider
+/// than that line, and would leave the page on one side or the other.
 pub(super) fn uncover(tree: &mut Tree, touched: &mut HashSet<usize>) -> bool {
     let parents = parents(tree);
     let mut around = HashSet::new();
@@ -29,6 +30,7 @@ pub(super) fn uncover(tree: &mut Tree, touched: &mut HashSet<usize>) -> bool {
         while at != usize::MAX && around.insert(at) {
             at = parents[at];
         }
+        around.extend(&tree.nodes[index].children);
     }
     !around.is_empty() && part(tree, touched, Some(around))
 }
@@ -55,19 +57,27 @@ fn part(tree: &mut Tree, touched: &mut HashSet<usize>, around: Option<HashSet<us
         {
             continue;
         }
+        // Content pushed past either edge cannot be scrolled to.
+        let outside = |child: &super::tree::Node| {
+            child.decor.chars > 0
+                && (child.layout.location.x + child.layout.size.width > width + 1.0
+                    || child.layout.location.x < -0.5)
+        };
         let unreadable = if around.is_some() {
             covers_itself(tree, &node.children)
+                || row
+                    && !touched.contains(&index)
+                    && node
+                        .children
+                        .iter()
+                        .any(|&child| outside(&tree.nodes[child]))
         } else {
             node.children.iter().any(|&child| {
                 let child = &tree.nodes[child];
                 let size = child.layout.size.width;
                 let squeezed = child.decor.chars > PROSE && size < SQUEEZED
                     || !node.decor.divided && child.decor.chars > 8 && size < SQUEEZED * 0.6;
-                // Content pushed past either edge cannot be scrolled to.
-                let outside = child.decor.chars > 0
-                    && (child.layout.location.x + size > width + 1.0
-                        || child.layout.location.x < -0.5);
-                squeezed || outside
+                squeezed || outside(child)
             })
         };
         // A table keeps its columns: rows that came apart could not be read at all.
