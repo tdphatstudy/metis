@@ -103,6 +103,8 @@ pub(super) struct Builder<'a> {
     labels: Option<crate::forms::Labels>,
     /// Markers waiting for the content they belong to.
     pending: Vec<Item>,
+    /// A box whose words the waiting number of the link laid over it goes to.
+    card: Option<ego_tree::NodeId>,
     /// How many boxes there were when each link was listed.
     linked_at: Vec<usize>,
     last_item: Option<(ego_tree::NodeId, i32)>,
@@ -273,6 +275,7 @@ impl<'a> Builder<'a> {
             seen: 0,
             labels: None,
             pending: Vec::new(),
+            card: None,
             linked_at: Vec::new(),
             last_item: None,
             top: Vec::new(),
@@ -773,10 +776,25 @@ impl<'a> Builder<'a> {
             "select" => {}
             _ => self.children(element, css, flow, depth)?,
         }
+        if self.card == Some(element.id()) {
+            // The words the number waited for were out of sight.
+            self.card = None;
+            flow.run.append(&mut self.pending);
+        }
         self.generated(element, css, flow, true)?;
         let in_icon_column = self.narrow > 0;
         self.narrow -= usize::from(icon_column);
         if let Some(label) = label {
+            if seen == self.seen && css.positioned_outside_flow {
+                if let Some((card, ahead)) = covered_card(element, label) {
+                    if ahead {
+                        self.card = Some(card);
+                    } else {
+                        flow.run.append(&mut self.pending);
+                    }
+                    return Ok(());
+                }
+            }
             if seen == self.seen {
                 let invented = label.is_empty();
                 let mut label = safe_text(&painted_label(label, *element));
@@ -2035,4 +2053,29 @@ impl<'a> Builder<'a> {
         flow.children.push(grid);
         Ok(())
     }
+}
+
+/// The box that an empty link is laid over, when that box already says the link's name: naming
+/// the link too would print a headline twice. Also whether those words are still to come.
+fn covered_card(link: ElementRef<'_>, name: &str) -> Option<(ego_tree::NodeId, bool)> {
+    let card = link.parent().and_then(ElementRef::wrap)?;
+    // Without spaces: the words of two boxes that follow each other have none between them.
+    let bare = |text: &str| -> String {
+        text.chars()
+            .filter(|c| !c.is_whitespace())
+            .take(20_000)
+            .flat_map(char::to_lowercase)
+            .collect()
+    };
+    let name = bare(name);
+    let says = |text: &str| !name.is_empty() && bare(text).contains(&name);
+    let ahead: String = link
+        .next_siblings()
+        .filter_map(ElementRef::wrap)
+        .map(crate::html_tree::text)
+        .collect();
+    if says(&ahead) {
+        return Some((card.id(), true));
+    }
+    says(&crate::html_tree::text(card)).then(|| (card.id(), false))
 }

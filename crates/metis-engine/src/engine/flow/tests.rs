@@ -971,3 +971,30 @@ fn an_icon_button_in_a_row_has_room_for_its_name_whatever_its_padding_leaves() {
         );
     }
 }
+
+#[test]
+fn a_link_laid_over_a_card_does_not_repeat_the_cards_headline() {
+    let card = |before: &str, after: &str| {
+        format!(
+            "<style>body{{margin:0}}.card{{position:relative;display:flex}}.over{{position:absolute;inset:0}}.gone{{display:none}}</style>\
+             <div class=card>{before}<a class=over href=/a aria-label='New embassy alarm'></a>{after}</div><p>Next story</p>"
+        )
+    };
+    let words = "<div><h3>New embassy alarm</h3><p>Families fear change</p></div>";
+    let first = lay(&card("", words), 60).lines.join("\n");
+    assert_eq!(first.matches("New embassy alarm").count(), 1, "{first}");
+    assert!(first.contains("[1]New embassy alarm"), "{first}");
+    let last = lay(&card(words, ""), 60).lines.join("\n");
+    assert_eq!(last.matches("New embassy alarm").count(), 1, "{last}");
+    assert!(last.contains("[1]"), "{last}");
+    // A name the card does not say is still needed, and words out of sight take no number along.
+    let other = lay(&card("", "<p>Watch now</p>"), 60).lines.join("\n");
+    assert!(other.contains("New embassy alarm"), "{other}");
+    let hidden = lay(&card("", "<p class=gone>New embassy alarm</p>"), 60)
+        .lines
+        .join("\n");
+    assert!(
+        hidden.contains("[1]") && !hidden.contains("[1]Next"),
+        "{hidden}"
+    );
+}
