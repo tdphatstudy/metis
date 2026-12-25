@@ -57,6 +57,8 @@ struct Flow {
     chars: usize,
     /// How much of it was there before the waiting text.
     earlier: usize,
+    /// How many of the words so far have a letter in them.
+    spoken: usize,
     action: bool,
     /// A video stands somewhere in it.
     player: bool,
@@ -96,6 +98,10 @@ impl Flow {
         }
     }
 }
+
+/// The longest name, with its number and a space after each word, that stays on one line in a
+/// control made for an icon.
+const ICON_NAME: usize = 25;
 
 pub(super) struct Builder<'a> {
     pub(super) page: Page,
@@ -262,6 +268,22 @@ fn repeats_words(element: ElementRef<'_>, label: &str) -> bool {
     !said.is_empty()
         && control_of(element)
             .is_some_and(|control| words(&crate::html_tree::text(control)) == said)
+}
+
+/// A picture without a name that is at most 20px on one side and outside of any control: old pages
+/// push things apart with them, and a mark in its place would only look like a list.
+fn is_spacer(element: ElementRef<'_>, css: &Style, known: Option<&(u32, u32)>) -> bool {
+    let small = |side: Option<Option<Length>>| matches!(side.flatten(), Some(Length::Cells(cells)) if cells <= 2);
+    let unnamed = ["alt", "title", "aria-label"].iter().all(|name| {
+        let name = element.value().attr(name);
+        name.is_none_or(|name| name.trim().is_empty())
+    });
+    let tiny = known.is_some_and(|&(w, h)| {
+        (1..=20).contains(&w.min(h)) && css.picture.width.flatten().is_none()
+    });
+    unnamed
+        && (small(css.picture.width) || small(css.picture.height) || tiny)
+        && control_of(element).is_none()
 }
 
 /// A picture at most 32px or three cells wide inside a link or button that also has words.
@@ -455,6 +477,7 @@ impl<'a> Builder<'a> {
                         let unit = width + if index == 0 { lead } else { 0 };
                         flow.longest = flow.longest.max(unit.min(WORD_FLOOR));
                         flow.chars += unit + 1;
+                        flow.spoken += usize::from(word.contains(char::is_alphabetic));
                     }
                 }
                 words || !matches!(space, WhiteSpace::Normal | WhiteSpace::PreserveLines)
@@ -1043,6 +1066,12 @@ impl<'a> Builder<'a> {
         if tag == "hr" && css.borders.iter().all(|side| side.cells() == 0) {
             taffy_style.border.top = taffy::LengthPercentage::length(1.0);
         }
+        // A frame around an icon would take three rows for the one it is drawn in.
+        let small = |side: Option<Option<Length>>| matches!(side.flatten(), Some(Length::Cells(cells)) if cells <= 3);
+        let framed_icon = tag == "img" && small(css.picture.width) && small(css.picture.height);
+        if framed_icon {
+            taffy_style.border = taffy::Rect::length(0.0);
+        }
         // A grid without tracks, or a table inside it, lays out its own children.
         if tag == "table" {
             taffy_style.display = taffy::Display::Block;
@@ -1078,7 +1107,16 @@ impl<'a> Builder<'a> {
             } else {
                 0
             };
-            let least = inner.longest + around.min(240);
+            let named_icon = matches!(css.width, Some(Length::Cells(n)) if n < inner.longest)
+                && node.decor.action
+                && inner.spoken > 1
+                && inner.chars <= ICON_NAME;
+            let content = if named_icon {
+                inner.chars.saturating_sub(1).max(inner.longest)
+            } else {
+                inner.longest
+            };
+            let least = content + around.min(240);
             node.style.min_size.width = taffy::LengthPercentageAuto::length(least as f32);
             // A box of some size keeps the limit it states and breaks the word instead.
             if let Some(Length::Cells(n)) = css.max_width {
@@ -1095,7 +1133,11 @@ impl<'a> Builder<'a> {
                 .as_deref()
                 .filter(|color| crate::colors::rgb(color).is_some())
                 .map(crate::colors::compact);
-            let mut sides = css.borders.clone();
+            let mut sides = if framed_icon {
+                Default::default()
+            } else {
+                css.borders.clone()
+            };
             if tag == "hr" && sides.iter().all(|side| side.cells() == 0) {
                 sides[0] = crate::css::BorderSide {
                     style: crate::css::BorderStyle::Solid,
@@ -1242,6 +1284,7 @@ impl<'a> Builder<'a> {
             .max(inner.longest)
             .max((inner.longest + beside).min(WORD_FLOOR));
         flow.chars += inner.chars;
+        flow.spoken += inner.spoken;
         flow.earlier = flow.chars;
         // An empty box with nothing to draw takes no room.
         let bare = css.height.is_none()
@@ -1893,7 +1936,9 @@ impl<'a> Builder<'a> {
             let page = self.width.max(2);
             ask || picture_cells(known, &self.page.images[index].target, css, None, page).is_some()
         });
-        if !drawn && icon_beside_words(element, css) {
+        let known = self.source.pictures.as_deref();
+        let known = known.and_then(|known| known.get(&self.page.images[index].target));
+        if !drawn && (icon_beside_words(element, css) || is_spacer(element, css, known)) {
             flow.run.push(Item::Anchor(Anchor::Image(index)));
             return;
         }
@@ -2488,6 +2533,7 @@ impl<'a> Builder<'a> {
             }
             flow.longest = flow.longest.max(inner.longest);
             flow.chars += inner.chars;
+            flow.spoken += inner.spoken;
             flow.earlier = flow.chars;
             let node = self.add(node)?;
             grid.children.push(node);

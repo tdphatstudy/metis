@@ -1942,3 +1942,117 @@ fn a_drawing_cannot_smuggle_markup_or_addresses_into_its_file() {
     }
     assert_eq!(colors_of(file), [[0x12, 0x34, 0x56, 255]]);
 }
+
+#[test]
+fn the_name_of_a_button_made_for_an_icon_stays_on_one_line() {
+    let page = |inside: &str| {
+        let html = format!("<style>body{{margin:0}}.b{{width:28px;display:block}}</style>{inside}");
+        lay_as(&html, 60, None, true).lines
+    };
+    let icon =
+        "<button class=b data-metis-node-id=1 aria-label='Open commit details'><svg width=16 height=16></svg></button>";
+    assert!(
+        page(icon)
+            .iter()
+            .any(|row| row.contains("Open commit details")),
+        "{:?}",
+        page(icon)
+    );
+    // A longer one, and words in a narrow box that is no control, still break.
+    let long = icon.replace(
+        "Open commit details",
+        "Open the details of this commit in a panel",
+    );
+    assert!(
+        page(&long)
+            .iter()
+            .filter(|row| !row.trim().is_empty())
+            .count()
+            > 2
+    );
+    let words = "<div class=b>Some words here</div>";
+    assert!(
+        page(words)
+            .iter()
+            .filter(|row| !row.trim().is_empty())
+            .count()
+            > 1
+    );
+    // A column wide enough for its words wraps them as before.
+    let column = "<a href=/x style='display:block;width:120px'>Open commit details</a>";
+    assert!(
+        page(column)
+            .iter()
+            .filter(|row| !row.trim().is_empty())
+            .count()
+            > 1
+    );
+}
+
+#[test]
+fn a_frame_around_an_icon_takes_no_rows() {
+    let row = |size: usize| {
+        lay(
+            &format!(
+                "<style>body{{margin:0}}</style><table><tr><td><a href=/>\
+                 <img src=/i.png width={size} height={size} style='border:1px solid white;display:block'></a>\
+                 <td><b>Company</b></table>"
+            ),
+            40,
+        )
+    };
+    let small = row(18);
+    assert!(small.borders.is_empty());
+    let line = small
+        .lines
+        .iter()
+        .find(|line| line.contains("Company"))
+        .unwrap();
+    assert!(line.contains("[1]"), "{:?}", small.lines);
+    assert_eq!(row(100).borders.len(), 1);
+}
+
+#[test]
+fn colours_in_the_attributes_of_old_markup_are_used() {
+    let page = lay(
+        "<style>.r{background:#00ff00}body{margin:0}</style>\
+         <body bgcolor=white><table width=100% bgcolor='#f6f6ef'><tr><td bgcolor=cc1010><font color=yellow>Bar</font></table>\
+         <table class=r bgcolor=red><tr><td>Rule wins</table>\
+         <table bgcolor='url(x)'><tr><td>Not a colour</table>",
+        40,
+    );
+    let seen: Vec<_> = page.backgrounds.iter().map(|b| b.color.as_str()).collect();
+    for color in ["#f6f6ef", "#cc1010", "#00ff00"] {
+        assert!(seen.contains(&color), "{color}: {seen:?}");
+    }
+    assert!(
+        !seen
+            .iter()
+            .any(|color| color.contains("red") || color.contains("url")),
+        "{seen:?}"
+    );
+    let styles = format!("{:?}", page.runs);
+    assert!(styles.contains("yellow"), "{styles}");
+}
+
+#[test]
+fn a_spacer_picture_leaves_no_mark() {
+    let page = |inside: &str| {
+        let known = [("/dot.gif".to_owned(), (1, 1))].into_iter().collect();
+        let html = format!("<style>body{{margin:0}}</style><p>Before {inside} after</p>");
+        let page = lay_with(&html, 60, Some(known));
+        let line = page.lines.join(" ");
+        line.split_whitespace().collect::<Vec<_>>().join(" ")
+    };
+    for spacer in [
+        "<img src=/a.gif width=1 height=5>",
+        "<img src=/a.gif width=12 height=14 alt=''>",
+        "<img src=/a.gif width=300 height=1>",
+        "<img src=/dot.gif>",
+    ] {
+        assert_eq!(page(spacer), "Before after", "{spacer}");
+    }
+    // One with a name says it, and one that is all a link shows keeps its mark and number.
+    assert!(page("<img src=/a.gif width=12 height=12 alt=Star>").contains("Star"));
+    assert!(page("<a href=/x><img src=/a.gif width=12 height=12></a>").contains("[1]"));
+}

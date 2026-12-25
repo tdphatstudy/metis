@@ -349,6 +349,16 @@ emulated terminal on stripe.com, edition.cnn.com, github.com/features and
 vercel.com. The mean layout score stayed at 88.2 and no page's score changed.
 Not seen in a real terminal window.
 
+### Old markup and icon names (2026-12-26)
+
+`bgcolor`, `<font color>` and `<body text>` give colours, below any rule. In the
+box layout an unnamed picture of at most 20 pixels on a side, outside of a
+control, leaves no mark; a frame around an icon takes no rows; and a control made
+for an icon keeps a name of two or more words on one line, up to 24 cells. Seen on
+news.ycombinator.com, paulgraham.com, vnexpress.net and lobste.rs. The mean layout
+score went from 88.2 to 88.3 (ycombinator 86.7 to 89.3, mozilla 90.3 to 91.7,
+reactdev 87.7 to 87.6).
+
 ### Video test (2026-12-25)
 
 `tests/videos.py` "old pictures pile up" (task 0.6, 2026-12-25) was a test fault:

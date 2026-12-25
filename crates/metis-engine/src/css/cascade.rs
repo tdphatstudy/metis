@@ -169,7 +169,12 @@ impl Sheet {
             hidden: hidden.is_some()
                 || element.value().attr("popover").is_some() && !popped
                 || (element.value().name() == "dialog" && element.value().attr("open").is_none()),
-            color: parent.color.clone(),
+            color: match element.value().name() {
+                "font" => attribute_color(element, "color"),
+                "body" => attribute_color(element, "text"),
+                _ => None,
+            }
+            .or_else(|| parent.color.clone()),
             paints: parent.paints.clone(),
             invisible: parent.invisible,
             pointer: parent.pointer,
@@ -213,7 +218,13 @@ impl Sheet {
                 _ => parent.white_space,
             },
             nowrap: parent.nowrap && !matches!(element.value().name(), "pre" | "textarea"),
-            background: parent.background.clone(),
+            background: match element.value().name() {
+                "body" | "table" | "thead" | "tbody" | "tfoot" | "tr" | "td" | "th" => {
+                    attribute_color(element, "bgcolor")
+                }
+                _ => None,
+            }
+            .or_else(|| parent.background.clone()),
             // The browser's own indents, at half their width.
             margin: match element.value().name() {
                 "blockquote" | "dd" => [0, 0, 0, 2],
@@ -621,4 +632,19 @@ fn spoken_only(element: ElementRef<'_>) -> bool {
     let for_nobody = el.attr("aria-hidden") == Some("true")
         || matches!(el.attr("role"), Some("presentation" | "none"));
     jump || heading || names_region || for_nobody
+}
+
+/// A colour given by an attribute of old markup, where the `#` may be missing.
+fn attribute_color(element: ElementRef<'_>, name: &str) -> Option<String> {
+    let value = element.value().attr(name)?.trim();
+    if value.len() > 40 {
+        return None;
+    }
+    let bare = value.len() == 6 && value.bytes().all(|b| b.is_ascii_hexdigit());
+    let value = if bare {
+        format!("#{value}")
+    } else {
+        value.to_ascii_lowercase()
+    };
+    crate::colors::rgb(&value).is_some().then_some(value)
 }
