@@ -19,6 +19,7 @@ mod http;
 mod input;
 mod jobs;
 mod modules;
+pub(crate) use modules::is_data_address;
 mod snapshot;
 mod url_parser;
 mod warm;
@@ -325,6 +326,7 @@ impl Session {
             let attrs = script.value();
             let src = attrs.attr("src");
             let source = if let Some(src) = src {
+                let own = modules::is_data_address(src);
                 let allowed = resource_base.join(src).is_ok_and(|u| {
                     if attrs
                         .attr("crossorigin")
@@ -340,15 +342,18 @@ impl Session {
                         attrs.attr("integrity"),
                     )
                 });
-                resources
-                    .get(src)
-                    .filter(|body| {
-                        allowed
-                            && attrs
-                                .attr("integrity")
-                                .is_none_or(|s| crate::csp::integrity_matches(s, body))
-                    })
-                    .map(|body| Cow::Borrowed(body.as_str()))
+                // A script written into its own address is here already.
+                let body = match own {
+                    true if allowed => modules::data_script(src).map(Cow::Owned),
+                    true => None,
+                    false => resources.get(src).map(|body| Cow::Borrowed(body.as_str())),
+                };
+                body.filter(|body| {
+                    allowed
+                        && attrs
+                            .attr("integrity")
+                            .is_none_or(|s| crate::csp::integrity_matches(s, body))
+                })
             } else {
                 let source = script.text().collect::<String>();
                 if !policy.inline(&source, true, false, attrs.attr("nonce")) {

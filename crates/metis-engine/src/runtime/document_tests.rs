@@ -1224,3 +1224,47 @@ fn repeated_document_scans_do_not_share_arrays_or_retain_detached_elements() {
         "#,
     );
 }
+
+#[test]
+fn a_classic_script_can_be_written_into_its_own_address() {
+    // `out.textContent+=' two'`
+    let two = "b3V0LnRleHRDb250ZW50Kz0nIHR3byc=";
+    let digest = {
+        use base64::Engine as _;
+        use sha2::Digest as _;
+        let sum = sha2::Sha256::digest(b"out.textContent+=' three'");
+        base64::engine::general_purpose::STANDARD.encode(sum)
+    };
+    let html = format!(
+        "<p id=out>one</p>\
+         <script src=\"data:application/x-javascript; charset=utf-8;base64,{two}\" crossorigin></script>\
+         <script src=\"data:text/javascript,out.textContent%2B=' three'\" integrity='sha256-{digest}'></script>\
+         <script src=\"data:text/javascript,out.textContent%2B=' forged'\" integrity='sha256-{digest}'></script>\
+         <script src=\"data:text/html,out.textContent%2B=' markup'\"></script>\
+         <script nonce=n src=\"data:text/javascript,out.textContent%2B=' four'\"></script>\
+         <script src=\"data:text/javascript,/*{}*/out.textContent%2B=' huge'\"></script>",
+        "x".repeat(300 * 1024)
+    );
+    let run = |policy: &[&str]| {
+        let headers: Vec<String> = policy.iter().map(|value| value.to_string()).collect();
+        let session = Session::new_policy(
+            html.as_bytes(),
+            &Default::default(),
+            "https://a.test/",
+            &headers,
+            &Default::default(),
+        )
+        .unwrap();
+        let page = crate::engine::render(&session.snapshot().unwrap(), 100).unwrap();
+        (page.text(), session.warnings.len())
+    };
+    let (text, warnings) = run(&[]);
+    assert_eq!(text.trim(), "one two three four");
+    assert_eq!(warnings, 3);
+    // The page's policy decides about them as about any other file.
+    assert_eq!(run(&["script-src 'self'"]).0.trim(), "one");
+    assert_eq!(run(&["script-src 'nonce-n'"]).0.trim(), "one four");
+    // They are not files to fetch.
+    let page = crate::engine::render(html.as_bytes(), 100).unwrap();
+    assert!(page.resources.is_empty(), "{:?}", page.resources.len());
+}

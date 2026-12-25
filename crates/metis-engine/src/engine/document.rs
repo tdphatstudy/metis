@@ -335,7 +335,8 @@ fn survey(
                 }
             }
             "script" if crate::html_tree::script_kind(node.value()).is_some() => {
-                if let Some(src) = node.value().attr("src") {
+                let fetched = |src: &&str| !crate::runtime::is_data_address(src);
+                if let Some(src) = node.value().attr("src").filter(fetched) {
                     let module = node
                         .value()
                         .attr("type")

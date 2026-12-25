@@ -64,9 +64,19 @@ const MAX_GRANTS: usize = 4096;
 const MAX_DATA_MODULES: usize = 64;
 const MAX_DATA_ADDRESS: usize = 256 * 1024;
 
+/// Whether an address holds its own content, so that nothing is asked of the network.
+pub(crate) fn is_data_address(address: &str) -> bool {
+    let scheme = address.trim_start().as_bytes().get(..5);
+    scheme.is_some_and(|scheme| scheme.eq_ignore_ascii_case(b"data:"))
+}
+
 /// The script a `data:` address holds, if it says it is one.
-fn data_script(address: &str) -> Option<String> {
+pub(super) fn data_script(address: &str) -> Option<String> {
     use base64::Engine as _;
+    let address = address.trim().split('#').next()?;
+    if address.len() > MAX_DATA_ADDRESS {
+        return None;
+    }
     let rest = address.get(5..)?;
     let (kind, body) = rest.split_once(',')?;
     let (kind, encoded) = match kind.rsplit_once(';') {
