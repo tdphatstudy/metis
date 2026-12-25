@@ -169,6 +169,17 @@ Box layout:
 - A box whose stated width is narrower than a word or a link number in it grows to it. A launcher in the corner takes one row.
 - `b1184c8` broke long lines of code at the edge of their box, on the wrong ground that a screen cannot be scrolled sideways. `tests/borders.py` and `tests/ux.py` failed for it. Since `c4103ea` code is broken only where another box stands to its right, and the unit test that had been changed with it has its old expectation back.
 
+Since then, commits `03a2a62` to `70bd635`, for the box layout unless noted:
+
+- Pages that wait for `load` or `error` on their pictures get it once the picture arrives, in both layouts (`tests/pictures.py`, `/fade`). Entries of IntersectionObserver keep their fields on the prototype. YouTube search shows its thumbnails for both reasons.
+- Boxes in a line inside an `overflow: hidden` block share a row, and its columns stand side by side.
+- An icon button keeps the width its name needs when its row is rearranged.
+- An empty link laid over a card gives its number to the words of the card instead of repeating the headline.
+- `justify-items`, `justify-self`, `place-items` and `place-self` are read.
+- Items of one grid cell whose words would cover each other are stacked. This is a terminal rule in `adapt.rs`; it changes vnexpress and tailwindcss among the saved pages, and the Guardian's menu.
+- A checkbox or radio button hidden behind its label is numbered at the label, so menus and tabs made with CSS alone can be used. `[ ]` is never cut in two.
+- A closed `<details>` set in a line stays in it.
+
 The mean layout score over 45 saved pages is 87.8 for the box layout and 85.5 for the first one. That is short of the 10 points task 3.9 asks for, so the first layout stays the default.
 
 Expectations changed because they contradicted the standard: `performance` is no longer frozen; a module browser never runs `nomodule` scripts; a selector may end inside an open bracket or quote; `XMLSerializer` writes the namespace.

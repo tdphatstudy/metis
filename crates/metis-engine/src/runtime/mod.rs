@@ -31,7 +31,10 @@ pub use warm::prepare;
 use warm::WARM_HITS;
 use warm::{take_warm, Warm};
 
-const MAX_CLASSIC_SCRIPTS: usize = 100;
+/// Scripts of a page that run. Streamed pages carry their data in hundreds of small inline ones
+/// and break when the last are missing; time, memory and page size have limits of their own.
+const MAX_CLASSIC_SCRIPTS: usize = 1024;
+const MAX_UNAVAILABLE_SCRIPTS: usize = 100;
 
 type BuildContext = (
     crate::Viewport,
@@ -354,12 +357,16 @@ impl Session {
             };
             if source.is_some() {
                 if executable == MAX_CLASSIC_SCRIPTS {
+                    let left_out = "Script limit: some scripts of this page did not run";
+                    if warnings.last().is_none_or(|last| last != left_out) {
+                        warnings.push(left_out.into());
+                    }
                     continue;
                 }
                 executable += 1;
             } else {
                 warnings.push("External script unavailable or blocked".into());
-                if unavailable == MAX_CLASSIC_SCRIPTS {
+                if unavailable == MAX_UNAVAILABLE_SCRIPTS {
                     continue;
                 }
                 unavailable += 1;
@@ -1383,6 +1390,26 @@ mod tests {
             warnings.iter().any(|w| w.contains("Error loading module")),
             "{warnings:?}"
         );
+    }
+
+    #[test]
+    fn a_page_that_streams_its_data_in_many_scripts_gets_all_of_it() {
+        let page = |count: usize| {
+            let mut html = String::from("<p id=out>none</p><script>var parts=0</script>");
+            for _ in 0..count {
+                html.push_str("<script>parts++;out.textContent=parts+' parts'</script>");
+            }
+            let (html, warnings) = execute(html.as_bytes()).unwrap();
+            (String::from_utf8(html).unwrap(), warnings)
+        };
+        let (html, warnings) = page(400);
+        assert!(html.contains("400 parts"), "{html}");
+        assert!(warnings.is_empty(), "{warnings:?}");
+        // Beyond the limit the page is told apart from one that ran whole.
+        let (html, warnings) = page(MAX_CLASSIC_SCRIPTS + 20);
+        assert!(html.contains(&format!("{} parts", MAX_CLASSIC_SCRIPTS - 1)));
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(warnings[0].contains("Script limit"));
     }
 
     #[test]
