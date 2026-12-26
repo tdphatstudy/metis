@@ -8,8 +8,6 @@ pub(crate) const SCRIPT_REFUSED: &str =
     "A script was refused: its server does not allow this site to use it";
 /// Added to a page for each script of another server that may not be asked for.
 const SCRIPT_BLOCKED: &str = "Cross-origin script blocked";
-/// Files a document may ask for before it is shown; more are left out.
-const FILES: usize = 32;
 /// Markup of the services that sit in front of a site to keep out automated clients.
 const CHALLENGES: [&str; 6] = [
     "cf-chl",
@@ -98,9 +96,9 @@ pub(crate) fn reason(page: &Page) -> Option<String> {
             metis_engine::protocol::MODULE_LOADS_PER_DOCUMENT
         ));
     }
-    if page.resources.len() >= FILES {
+    if let Some(limit) = warning(metis_engine::protocol::FILES_LEFT_OUT) {
         return Some(format!(
-            "the page is built from more script and style files than Metis loads ({FILES})"
+            "the page is built from more script and style files than Metis loads{limit}"
         ));
     }
     page.warnings
@@ -237,18 +235,8 @@ mod tests {
             let why = reason(&page(warnings)).unwrap();
             assert!(why.contains(said), "{warnings:?}: {why}");
         }
-        let mut many = page(&[]);
-        many.resources = (0..FILES)
-            .map(|i| crate::engine::Resource {
-                target: format!("{i}.js"),
-                script: true,
-                nonce: None,
-                integrity: None,
-                use_credentials: false,
-                cors: false,
-            })
-            .collect();
-        assert!(reason(&many).unwrap().contains("(32)"));
+        let many = page(&["Not all of the page's script and style files are loaded (limit 32)"]);
+        assert!(reason(&many).unwrap().contains("(limit 32)"));
         let mut thrown = page(&["JavaScript not executed yet"]);
         thrown.console = vec![
             "debug: Error: retrying".into(),

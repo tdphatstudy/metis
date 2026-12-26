@@ -2632,3 +2632,43 @@ fn a_page_that_hides_everything_is_shown_and_one_that_hides_a_part_is_not() {
         assert!(part.contains("Shown") && !part.contains("Secret"), "{part}");
     }
 }
+
+#[test]
+fn expanded_mode_loads_more_files_and_says_when_some_are_left_out() {
+    let named = |count: usize, mode| {
+        let html: String = (0..count)
+            .map(|i| format!("<script src=/{i}.js></script>"))
+            .collect();
+        discover(
+            html.as_bytes(),
+            crate::Viewport::new(80, 24),
+            "https://example.test/",
+            &[],
+            mode,
+        )
+        .unwrap()
+    };
+    let left_out =
+        |page: &Page| (page.warnings.iter()).any(|w| w == crate::protocol::FILES_LEFT_OUT);
+    use crate::limits::ResourceMode::{Expanded, Standard};
+    let page = named(70, Expanded);
+    assert_eq!((page.resources.len(), left_out(&page)), (70, false));
+    let page = named(70, Standard);
+    assert!(
+        page.resources.len() <= 32 && left_out(&page),
+        "{}",
+        page.resources.len()
+    );
+    let page = named(300, Expanded);
+    assert!(
+        page.resources.len() <= 128 && left_out(&page),
+        "{}",
+        page.resources.len()
+    );
+    let mut page = named(70, Expanded);
+    page.resources = [page.resources.clone(), page.resources].concat();
+    assert!(
+        page.validate().is_err(),
+        "a renderer may not name more files than any mode loads"
+    );
+}

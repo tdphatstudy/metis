@@ -430,6 +430,8 @@ pub const MODULE_HTTP_LAST_ID: u32 = SCRIPT_HTTP_IDS + MODULE_LOADS_PER_DOCUMENT
 pub const MODULE_LOADS_PER_DOCUMENT: usize = 128;
 /// The warning of a page that asked for more modules than that.
 pub const TOO_MANY_MODULES: &str = "Module limit reached: the page's later modules were not loaded";
+/// The warning of a document that names more script and style files than its mode loads.
+pub const FILES_LEFT_OUT: &str = "Not all of the page's script and style files are loaded";
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ScriptHttpRequest {

@@ -6,7 +6,7 @@ After renderer startup, a seccomp allowlist denies file opens, sockets, process 
 
 In standard mode (the default), the worker address space is capped at 192 MiB. A worker has a 60-second lifetime CPU cap, and each IPC operation has a six-second parent-observed wall deadline, including blocked stdin. JavaScript gets a default 24 MiB heap (configurable within 4–32 MiB), bounded stack and a 500 ms execution deadline per operation. DOM, source, resource, output and timer counts are bounded. Advanced per-profile TOML limits stay within validated hard ceilings. A failed worker is killed; the TUI can navigate again.
 
-An explicit experimental `--resource-mode expanded` session or saved expanded preset permits 4 MB of HTML, 24 MB of shared script/CSS resources, a 192 MiB JS heap, a 1 MiB JS stack, a 384 MiB worker address space and 600 seconds of lifetime CPU.
+An explicit experimental `--resource-mode expanded` session or saved expanded preset permits 4 MB of HTML, 128 script and style files (32 in Standard) with 24 MB of shared resources, a 192 MiB JS heap, a 1 MiB JS stack, a 384 MiB worker address space and 600 seconds of lifetime CPU.
 
 Before supplying any document data to QuickJS, the worker installs the embedded fragment and URL parsers, compiles the web API and DOM factories and compiles the DOM bridge. Each of these five fixed stages has its own ordinary JS deadline. DOM construction, page scripts, microtasks and initial events then share one document startup deadline. The broker deadline covers the whole request.
 

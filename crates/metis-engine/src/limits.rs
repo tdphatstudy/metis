@@ -52,6 +52,10 @@ impl std::str::FromStr for ResourceMode {
         }
     }
 }
+/// Script and style files of one page in Expanded mode, and the most any renderer may name.
+/// What they may weigh together is bounded apart, by `resource_bytes`.
+pub const MOST_FILES: usize = 128;
+
 /// Configurable budgets may tighten the ceilings of the selected capacity mode.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -94,6 +98,7 @@ impl Limits {
             mode: ResourceMode::Expanded,
             page_bytes: ResourceMode::Expanded.page_bytes_ceiling(),
             resource_bytes: 24_000_000,
+            resource_count: MOST_FILES,
             javascript_memory_mb: 192,
             javascript_timeout_ms: 2000,
             worker_memory_mb: 384,
@@ -126,7 +131,7 @@ impl Limits {
         if !(1..=5).contains(&self.max_tabs)
             || !(16_384..=ceiling.page_bytes).contains(&self.page_bytes)
             || !(65_536..=ceiling.resource_bytes).contains(&self.resource_bytes)
-            || self.resource_count > 32
+            || self.resource_count > ceiling.resource_count
             || !(4..=if self.mode == ResourceMode::Standard {
                 32
             } else {
@@ -147,7 +152,7 @@ impl Limits {
 mod tests {
     use super::*;
     #[test]
-    fn expanded_is_opt_in_and_keeps_resource_count_ceiling() {
+    fn expanded_is_opt_in_and_raises_the_file_count() {
         let standard = Limits::default();
         assert_eq!(standard.mode, ResourceMode::Standard);
         assert_eq!(standard.resource_bytes, 2_000_000);
@@ -161,7 +166,10 @@ mod tests {
         // its Polymer data flows complete; the worker ceiling must still cover it twice.
         assert_eq!(expanded.javascript_memory_mb, 192);
         assert!(expanded.javascript_memory_mb * 2 <= expanded.worker_memory_mb);
-        assert_eq!(expanded.resource_count, standard.resource_count);
+        assert_eq!(
+            (standard.resource_count, expanded.resource_count),
+            (32, 128)
+        );
         expanded.mode = ResourceMode::Standard;
         assert!(expanded.validate().is_err());
         for field in 0..7 {

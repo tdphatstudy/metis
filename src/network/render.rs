@@ -192,6 +192,18 @@ impl Broker {
         if status.is_client_error() || status.is_server_error() {
             warnings.push(format!("HTTP {}", status.as_u16()));
         }
+        if page.resources.len() > limits.resource_count
+            || page
+                .warnings
+                .iter()
+                .any(|w| w == metis_engine::protocol::FILES_LEFT_OUT)
+        {
+            warnings.push(format!(
+                "{} (limit {})",
+                metis_engine::protocol::FILES_LEFT_OUT,
+                limits.resource_count
+            ));
+        }
         let mut resources: Vec<_> = page.resources.iter().take(limits.resource_count).collect();
         let document_origin = final_url.origin().ascii_serialization();
         if javascript {

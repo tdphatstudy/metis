@@ -79,6 +79,8 @@ pub struct ParsedDocument {
     pub row: usize,
     pub(super) bytes: usize,
     pub(super) nodes: usize,
+    /// Script and style files a page of this mode may load.
+    files: usize,
 }
 
 impl ParsedDocument {
@@ -101,6 +103,7 @@ impl ParsedDocument {
             bail!("DOM node limit exceeded");
         }
         Ok(Self {
+            files: crate::limits::Limits::for_mode(mode).resource_count,
             link_index: std::rc::Rc::new(links::Index::new(&document)),
             text_cache: None,
             // Text-only snapshot updates cannot change style attributes.
@@ -173,6 +176,8 @@ struct Survey {
     page: Page,
     sheet: scopes::Sheets,
     policy: crate::csp::Policy,
+    /// The document names more files than it may load.
+    left_out: bool,
 }
 
 /// The policies, base address and resources of a document, without laying it out: what the
@@ -190,7 +195,11 @@ pub fn discover(
         raw: &none,
         expanded: &none,
     };
-    let page = survey(&parsed, viewport, sources, document_url, headers)?.page;
+    let survey = survey(&parsed, viewport, sources, document_url, headers)?;
+    let mut page = survey.page;
+    if survey.left_out {
+        page.warnings.push(crate::protocol::FILES_LEFT_OUT.into());
+    }
     page.validate()?;
     Ok(page)
 }
@@ -375,9 +384,11 @@ fn survey(
             _ => {}
         }
     }
-    let mut requested = share_places(requested, &idle);
+    let files = parsed.files;
+    let left_out = requested.len() > files;
+    let mut requested = share_places(requested, &idle, files);
     for hint in hints {
-        if requested.len() < FILES {
+        if requested.len() < files {
             requested.push(hint);
         }
     }
@@ -403,11 +414,11 @@ fn survey(
         page,
         sheet,
         policy,
+        left_out,
     }))
 }
 
-/// Files a page may load, and how many of the ones it names are looked at to choose them.
-const FILES: usize = 32;
+/// How many of the files a page names are looked at to choose those it loads.
 const LISTED: usize = 512;
 
 /// The files to load when a page names more than it may. Many small stylesheets must not leave
@@ -416,8 +427,12 @@ const LISTED: usize = 512;
 /// an application that cannot start without the rest, so then the stylesheets come first: the
 /// page the server wrote is read as it was meant to look. Those in `idle`, of no use as the page stands, get
 /// the places nobody else wants. The order of the page is kept.
-fn share_places(listed: Vec<Resource>, idle: &std::collections::HashSet<String>) -> Vec<Resource> {
-    if listed.len() <= FILES {
+fn share_places(
+    listed: Vec<Resource>,
+    idle: &std::collections::HashSet<String>,
+    files: usize,
+) -> Vec<Resource> {
+    if listed.len() <= files {
         return listed;
     }
     let waits = |file: &Resource| idle.contains(&file.target);
@@ -426,10 +441,14 @@ fn share_places(listed: Vec<Resource>, idle: &std::collections::HashSet<String>)
         files.filter(|file| file.script == script).count()
     };
     let (styles, scripts) = (ready(false), ready(true));
-    let kept = if scripts > FILES / 2 { 4 } else { scripts };
-    let styles = styles.min(FILES - kept);
-    let mut places = [styles, scripts.min(FILES - styles)];
-    let mut left = FILES - places[0] - places[1];
+    let kept = if scripts > files / 2 {
+        files / 8
+    } else {
+        scripts
+    };
+    let styles = styles.min(files.saturating_sub(kept));
+    let mut places = [styles, scripts.min(files - styles)];
+    let mut left = files - places[0] - places[1];
     let mut chosen = vec![false; listed.len()];
     for (file, chosen) in listed.iter().zip(&mut chosen) {
         let places = match waits(file) {

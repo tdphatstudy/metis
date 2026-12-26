@@ -155,7 +155,12 @@ pub fn load(path: &Path) -> Result<Settings> {
     if text.len() > 65_536 {
         bail!("Settings file too large");
     }
-    let settings: Settings = toml::from_str(&text).context("Invalid settings TOML")?;
+    let mut settings: Settings = toml::from_str(&text).context("Invalid settings TOML")?;
+    // Profiles written while 32 files was the only ceiling carry it in Expanded mode too.
+    let expanded = crate::limits::ResourceMode::Expanded;
+    if settings.limits.mode == expanded && settings.limits.resource_count == 32 {
+        settings.limits.resource_count = crate::limits::Limits::for_mode(expanded).resource_count;
+    }
     settings.validate()?;
     Ok(settings)
 }
@@ -220,6 +225,20 @@ mod tests {
             "https://github.com/"
         );
         assert!(settings.destination("file:///etc/passwd").is_err());
+    }
+    #[test]
+    fn a_saved_expanded_profile_gets_the_file_count_of_its_mode() {
+        let temp = crate::scratch::Scratch::new("config-files").unwrap();
+        let path = temp.path().join("config.toml");
+        let count = |limits: &str| {
+            std::fs::write(&path, format!("[limits]\n{limits}")).unwrap();
+            load(&path).unwrap().limits.resource_count
+        };
+        let expanded = "mode = \"expanded\"\nworker_memory_mb = 384\n";
+        assert_eq!(count(&format!("{expanded}resource_count = 32\n")), 128);
+        // One chosen by hand below that stays, and Standard keeps its ceiling.
+        assert_eq!(count(&format!("{expanded}resource_count = 20\n")), 20);
+        assert_eq!(count("resource_count = 32\n"), 32);
     }
     #[test]
     fn a_keyword_searches_its_own_site_and_only_with_words_after_it() {

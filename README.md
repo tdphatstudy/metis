@@ -63,6 +63,7 @@ With the default profile settings, Metis can give a site the Expanded budget whe
 | Default budget | Standard | Expanded |
 |---|---:|---:|
 | HTML / shared scripts and CSS | 2 MB / 2 MB | 4 MB / 24 MB |
+| Script and style files of one page | 32 | 128 |
 | Same-origin Fetch or XHR response | 1 MiB | 4 MiB |
 | JS heap / stack | 24 MiB / 256 KiB | 192 MiB / 1 MiB |
 | JS startup / ordinary callback | 500 ms / 500 ms | 5 s / 2 s |
@@ -174,7 +175,7 @@ The usual `http_proxy`, `https_proxy`, `all_proxy` and `no_proxy` variables are 
 - Basic CSS cascade, spacing/sizing, code and aligned tables are supported. Unsupported layouts fall back to readable document flow. Resize reflows the page.
 - Development block borders support solid/dashed/dotted/double lines, per-side colors/widths and live CSS variables, with terminal-cell limits and ASCII fallback. Inline borders and full CSS box sizing remain incomplete.
 - Supported CSP directives, script/style nonces and hashes, eval restrictions, form-action/base-uri and SRI are enforced. The development branch also supports bounded CSS imports, module loading and brokered fetch/XHR. Cross-origin forms, uploads and full SPA support remain outside v0.1.
-- Default limits: five tabs, 2 MB HTML, 32 resources / 2 MB total, 192 MiB worker address space, six-second IPC deadline, 24 MiB JS heap and 500 ms per JS operation. Advanced per-profile TOML settings configure validated resource budgets; JS heap accepts 4–32 MiB. JavaScript can be disabled in settings.
+- Default limits: five tabs, 2 MB HTML, 32 script and style files / 2 MB total (128 files / 24 MB in Expanded), 192 MiB worker address space, six-second IPC deadline, 24 MiB JS heap and 500 ms per JS operation. Advanced per-profile TOML settings configure validated resource budgets; JS heap accepts 4–32 MiB. JavaScript can be disabled in settings.
 - The broker can fetch main documents in parallel across tabs. Background documents wait for their tab to become active before rendering. Metis keeps one active sandbox worker. Per-operation failures recover without terminating the browser. No telemetry or automatic updates.
 
 See [the compatibility contract](docs/COMPATIBILITY.md), [security model](SECURITY.md), [completion evidence](docs/IMPLEMENTATION.md) and [release instructions](docs/RELEASE.md). This alpha does not imply compatibility with every modern website.

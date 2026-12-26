@@ -677,3 +677,18 @@ An absolutely positioned link or button with neither `top` nor `bottom` now stay
 its row, and a short one is not squeezed by the columns beside it (new layout). The
 "Log in" and "Apply" pair of one saved header is level with its menu again, as in
 Chromium; the page goes from 89.3 to 89.6 and the mean stays 88.3.
+
+### More files a page in Expanded mode, 2026-12-26
+
+The user approved raising the limit of 32 script and style files a page. Expanded mode
+now loads 128; Standard keeps 32, and the byte and memory ceilings are unchanged. A
+saved Expanded profile that still carries 32 is read as 128. A page that names more
+files than its mode loads says so.
+
+Measured on the live sites in Expanded mode: `pinterest.com` showed its 424 words in 5
+of 5 loads (1 of 4 before), after 10 to 18 seconds with 11 to 13 MB of files. Peak
+resident memory of the whole process tree was 229 MB there, 197 MB on `theverge.com`
+(12 s), 107 MB on a DigitalOcean listing and 94 MB on `vnexpress.net`.
+`tests/memory.py` passes with its 256,000 KiB limit.
+
+Still at their old values: 64 script requests and 128 modules a document.

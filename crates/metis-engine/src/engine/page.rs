@@ -385,7 +385,7 @@ impl Page {
         {
             bail!("Invalid document policy metadata");
         }
-        if self.resources.len() > 32
+        if self.resources.len() > crate::limits::MOST_FILES
             || self.resources.iter().any(|r| !r.admissible())
             || self.url.len() > 8192
             || unsafe_text(&self.url)
