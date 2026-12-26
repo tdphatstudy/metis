@@ -280,6 +280,70 @@
     }
     return view;
   }
+  // The functions of a `transform` as the one matrix they amount to, which is all that a script
+  // may read; null for what cannot be told here. Columns first, as `matrix3d()` lists them.
+  function matrix(value,node,result,state){
+    if(value.toLowerCase()==='none')return 'none';
+    const pattern=/\s*([a-z0-9]+)\(([^()]*)\)\s*/iy,turns={deg:1,grad:0.9,rad:180/Math.PI,turn:360};
+    let total=[1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1],flat=true,box=null;
+    const angle=text=>{
+      const match=/^([+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)(deg|grad|rad|turn)?$/i.exec(text);
+      return !match || !match[2] && +match[1]?NaN:match[1]*(turns[(match[2]??'deg').toLowerCase()])*Math.PI/180;
+    };
+    const factor=text=>text===''?NaN:text.endsWith('%')?+text.slice(0,-1)/100:+text;
+    const distance=(text,axis)=>{
+      const sign=text[0]==='-'?-1:1,size=sign<0 || text[0]==='+'?text.slice(1):text;
+      if(size.endsWith('%') && axis<2)box??=dom.box(node);
+      return sign*(length(size,result.font,result.root,axis<2 && box?box[axis]:null,state)??NaN);
+    };
+    for(let at=0;at<value.length;at=pattern.lastIndex){
+      pattern.lastIndex=at;
+      const match=pattern.exec(value);
+      if(!match)return null;
+      const name=match[1].toLowerCase(),given=match[2].trim().split(/\s*,\s*/);
+      const next=[1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1],axis='xyz'.indexOf(name.at(-1));
+      let most=1;
+      if(name==='matrix' || name==='matrix3d'){
+        const numbers=given.map(factor);most=name==='matrix'?6:16;
+        if(numbers.length!==most)return null;
+        const places=most===6?[0,1,4,5,12,13]:numbers.map((_,index)=>index);
+        numbers.forEach((number,index)=>{next[places[index]]=number;});
+        flat&&=most===6;
+      }else if(/^translate(?:[xyz]|3d)?$/.test(name)){
+        most=name==='translate'?2:name==='translate3d'?3:1;
+        if(axis>=0)next[12+axis]=distance(given[0],axis);
+        else given.forEach((text,index)=>{next[12+index]=distance(text,index);});
+        flat&&=name!=='translate3d' && axis!==2;
+      }else if(/^scale(?:[xyz]|3d)?$/.test(name)){
+        most=name==='scale'?2:name==='scale3d'?3:1;
+        if(axis>=0)next[axis*5]=factor(given[0]);
+        else{given.forEach((text,index)=>{next[index*5]=factor(text);});if(given.length===1)next[5]=next[0];}
+        flat&&=name!=='scale3d' && axis!==2;
+      }else if(/^rotate[xyz]?$/.test(name)){
+        const turn=angle(given[0]),sin=Math.sin(turn),cos=Math.cos(turn);
+        // The two axes that turn into each other.
+        const [from,to]=axis===0?[1,2]:axis===1?[2,0]:[0,1];
+        next[from*5]=next[to*5]=cos;next[from*4+to]=sin;next[to*4+from]=-sin;
+        flat&&=axis<0 || axis===2;
+      }else if(/^skew[xy]?$/.test(name)){
+        most=name==='skew'?2:1;
+        if(axis!==1)next[4]=Math.tan(angle(given[0]));
+        if(axis===1 || given.length>1)next[1]=Math.tan(angle(given[axis===1?0:1]));
+      }else if(name==='perspective'){
+        if(given[0]!=='none')next[11]=-1/Math.max(1,distance(given[0],2));
+        flat=false;
+      }else return null;
+      if(given.length>most)return null;
+      total=total.map((_,index)=>{
+        let sum=0;
+        for(let i=0;i<4;i++)sum+=total[index%4+i*4]*next[(index>>2)*4+i];
+        return sum;
+      });
+    }
+    if(!total.every(number))return null;
+    const shown=total.map(value=>String(+value.toFixed(6)+0));
+    return flat?'matrix('+[0,1,4,5,12,13].map(index=>shown[index]).join(', ')+')':'matrix3d('+shown.join(', ')+')';
+  }
   // Properties that nothing here computes ahead: what the cascade says, else the initial value.
   function winnersOf(node,pseudo,state){
     if(pseudo)return cascade(node,state.scope,pseudo,state);
@@ -310,6 +374,7 @@
         if(value==='inherit' || passedOn.has(name))continue;
         return initial;
       }
+      if(name==='transform')return matrix(value,node,result,state)??value;
       const size=length(value,result.font,result.root,null,state);
       return size===null || !/[a-z]$/i.test(value)?value:pxString(size);
     }

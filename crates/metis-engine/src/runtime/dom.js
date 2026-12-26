@@ -788,6 +788,7 @@
     isElement:node=>elementNames.has(node),attr:(node,name)=>ownProperty(node.attrs,name)?node.attrs[name]:null,
     tag:node=>elementName(node).localName,text:node=>apply(nativeTextContent,node,[]),
     parent:parentOf,version:()=>treeVersion,styleVersion:()=>styleVersion,document:()=>document,
+    box(node){const {width,height}=measuredRect(node);return [width,height];},
     // Where an element is in the document, as the index in each list of children down to it.
     route(node){
       const route=[];

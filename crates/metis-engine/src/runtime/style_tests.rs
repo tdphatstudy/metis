@@ -141,7 +141,7 @@ fn a_script_that_changes_one_property_keeps_the_others_and_reads_what_applies() 
         style.width='-3px';style.width='3bananas';check(style.width==='calc(100% - 2px)','invalid stays out');
         const read=getComputedStyle(target),inner=getComputedStyle(document.getElementById('in'));
         check(read.paddingLeft==='32px' && read.getPropertyValue('--deep')==='2rem' && read.paddingRight==='0px','variables');
-        check(read.transform==='translateX(-100%)' && read.zIndex==='3' && read.overflow==='hidden auto','own values');
+        check(read.transform.startsWith('matrix(1, 0, 0, 1, ') && read.zIndex==='3' && read.overflow==='hidden auto','own values');
         check(read.transitionDuration==='0s' && read.getPropertyValue('--none')==='','nothing to wait for');
         check(inner.textAlign==='center' && inner.transform==='none' && inner.getPropertyValue('--open')==='1','inherited');
         document.documentElement.style.setProperty('--a','var(--b)');document.documentElement.style.setProperty('--b','var(--a)');
@@ -659,6 +659,34 @@ fn what_has_found_is_looked_up_again_when_it_leaves_or_a_neighbour_empties() {
         for(let i=0;i<40;i++)document.createElement('div').append(document.createElement('i'));
         for(let i=0;i<40;i++){const box=document.createElement('div');document.querySelector('p').append(box);if(i===39)box.append(second);}
         second.className='mark';same('red,1,9px','among many changes');
+        "#,
+    );
+}
+
+#[test]
+fn a_transform_is_read_as_the_matrix_it_amounts_to() {
+    verify(
+        "<style>#x{width:200px;height:40px} .on{transform:translateX(-50%)}</style><div id=x></div>",
+        r#"
+        const x=document.getElementById('x'),is=(value,wanted)=>{
+          x.style.transform=value;const got=getComputedStyle(x).transform;
+          check(got===wanted,value+': '+got);
+        };
+        is('','none');is('none','none');
+        is('translate(10px, 2em)','matrix(1, 0, 0, 1, 10, 32)');
+        is('translate(-50%, 25%)','matrix(1, 0, 0, 1, -100, 10)');
+        is('rotate(90deg) translateX(10px)','matrix(0, 1, -1, 0, 0, 10)');
+        is('translateX(10px) rotate(.25turn)','matrix(0, 1, -1, 0, 10, 0)');
+        is('scale(2) scaleY(50%)','matrix(2, 0, 0, 1, 0, 0)');
+        is('skewX(45deg)','matrix(1, 0, 1, 1, 0, 0)');
+        is('matrix(1,2,3,4,5,6)','matrix(1, 2, 3, 4, 5, 6)');
+        is('translate3d(1px,2px,3px)','matrix3d(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 1, 2, 3, 1)');
+        is('rotateX(90deg)','matrix3d(1, 0, 0, 0, 0, 0, 1, 0, 0, -1, 0, 0, 0, 0, 0, 1)');
+        x.style.transform='';x.className='on';
+        check(getComputedStyle(x).getPropertyValue('transform')==='matrix(1, 0, 0, 1, -100, 0)','from a rule');
+        check(new DOMMatrix(getComputedStyle(x).transform).e===-100,'read back');
+        // What cannot be told stays as it was written.
+        is('translateX(calc(10px + 1em))','translateX(calc(10px + 1em))');
         "#,
     );
 }

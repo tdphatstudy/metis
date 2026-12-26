@@ -349,6 +349,16 @@ emulated terminal on stripe.com, edition.cnn.com, github.com/features and
 vercel.com. The mean layout score stayed at 88.2 and no page's score changed.
 Not seen in a real terminal window.
 
+### Transforms and refused requests as scripts expect them (2026-12-26)
+
+- `getComputedStyle(…).transform` is the matrix the functions amount to, as the
+  standard says. It used to be the text of the rule, on which animation
+  libraries stop (gsap.com). One older test expected that text and was changed.
+  A `calc()` inside a transform is still returned as written.
+- `fetch` rejects with a `TypeError` when a request may not be made, not with the
+  `QuotaExceededError` of Metis's own limit. remix.run writes to the message of
+  that error, which an exception of the other kind does not allow.
+
 ### Packed streams, and less memory for every page (2026-12-26)
 
 - `CompressionStream` and `DecompressionStream` handle gzip, deflate and

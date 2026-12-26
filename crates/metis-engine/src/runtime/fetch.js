@@ -550,7 +550,9 @@
       xhr.onerror=xhr.ontimeout=xhr.onabort=()=>{cleanup();reject(new TypeError('Network request failed'));};
       if(signal.aborted){reject(signal.reason);return;}
       apply(addStep,signal.steps,[cancel]);
-      try { xhr.send(state.body); } catch(error) { cleanup(); reject(error); }
+      // Whatever keeps a request from being made is a TypeError to the one who asked.
+      try { xhr.send(state.body); }
+      catch(error) { cleanup(); reject(error instanceof DOMException ? new TypeError(error.message) : error); }
     });
   }
   for (const Type of [Headers,Request,Response,AbortSignal,AbortController,TextEncoder,TextDecoder])
