@@ -2579,3 +2579,38 @@ fn many_small_stylesheets_leave_room_for_scripts() {
         .2
         .contains(&"/print.css".to_owned()));
 }
+
+#[test]
+fn a_page_that_hides_everything_is_shown_and_one_that_hides_a_part_is_not() {
+    for new_layout in [false, true] {
+        let text = |html: &str| {
+            let mut parsed =
+                ParsedDocument::parse(html.as_bytes(), crate::limits::ResourceMode::Standard)
+                    .unwrap();
+            parsed.new_layout = new_layout;
+            let none = Default::default();
+            let sources = crate::css_import::Sources {
+                raw: &none,
+                expanded: &none,
+            };
+            render_parsed(&parsed, 60, sources, "https://example.com/", &[])
+                .unwrap()
+                .text()
+        };
+        let all = text(
+            "<body><div style='visibility:hidden'><h1>Courses</h1><a href=/c>Learn C</a>\
+             <div style='position:absolute;visibility:hidden'>Closed menu</div>\
+             <p style='display:none'>Never</p></div></body>",
+        );
+        assert!(
+            all.contains("Courses") && all.contains("Learn C"),
+            "{new_layout}: {all}"
+        );
+        assert!(
+            !all.contains("Closed menu") && !all.contains("Never"),
+            "{all}"
+        );
+        let part = text("<p>Shown</p><p style='visibility:hidden'>Secret</p>");
+        assert!(part.contains("Shown") && !part.contains("Secret"), "{part}");
+    }
+}

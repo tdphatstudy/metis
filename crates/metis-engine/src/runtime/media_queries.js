@@ -4,7 +4,7 @@
   const NativeWeakMap=WeakMap, weakGet=WeakMap.prototype.get, weakSet=WeakMap.prototype.set;
   const string=String, lower=String.prototype.toLowerCase, replace=String.prototype.replace, trim=String.prototype.trim;
   const add=events.EventTarget.prototype.addEventListener, remove=events.EventTarget.prototype.removeEventListener;
-  const lists=new NativeWeakMap(), changes=new NativeWeakMap(), tracked=[];
+  const lists=new NativeWeakMap(), changes=new NativeWeakMap(), tracked=[], compiled=create(null);
   let columns=initialColumns, rows=initialRows, textUnits=0;
   function get(map,key){return apply(weakGet,map,[key]);}
   function set(map,key,value){apply(weakSet,map,[key,value]);}
@@ -156,9 +156,12 @@
   function matchMedia(query){
     if(!arguments.length)throw new TypeError('matchMedia requires a query');
     query=domString(query);
-    if(query.length>4096 || tracked.length>=256 || textUnits+query.length>131072)throw new DOMException('Media query count or text limit','QuotaExceededError');
-    const evaluate=compile(query),object=create(MediaQueryList.prototype);events.register(object);
-    const record={object,media:query,evaluate,matches:evaluate(columns*10)};set(lists,object,record);append(tracked,record);textUnits+=query.length;return object;
+    if(query.length>4096 || tracked.length>=4096 || !compiled[query] && textUnits+query.length>131072)throw new DOMException('Media query count or text limit','QuotaExceededError');
+    // A component asks the same few questions each time it is made.
+    let evaluate=compiled[query];
+    if(!evaluate){evaluate=compile(query);compiled[query]=evaluate;textUnits+=query.length;}
+    const object=create(MediaQueryList.prototype);events.register(object);
+    const record={object,media:query,evaluate,matches:evaluate(columns*10)};set(lists,object,record);append(tracked,record);return object;
   }
   function update(value,height){
     if(height==null)height=rows;

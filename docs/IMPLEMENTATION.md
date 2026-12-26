@@ -349,6 +349,21 @@ emulated terminal on stripe.com, edition.cnn.com, github.com/features and
 vercel.com. The mean layout score stayed at 88.2 and no page's score changed.
 Not seen in a real terminal window.
 
+### Pages that came out empty (2026-12-26)
+
+Found by opening thirty popular sites; every cause has a test of its own.
+
+- A page that hides everything with `visibility` until a script has chosen its
+  colours is shown when nothing else is left to show. geeksforgeeks.org went
+  from 0 to 645 words. A page that hides only a part of itself is unchanged.
+- An empty list item beside an empty heading made the whole page invalid. The
+  random page test found it; it was there before.
+- The answer to a `HEAD` request that names an encoding no longer fails.
+- `matchMedia` gives up to 4096 lists instead of 256 and reads each question
+  once. paypal.com went from 0 to 1680 words with this.
+- Drawings have their own interfaces (`SVGSVGElement`, `SVGPathElement`…), and
+  the effect of an animation can be replaced. figma.com went from 313 to 688.
+
 ### Styles kept across changes of the tree (2026-12-26)
 
 Scripts often insert an element, measure and remove it. Every such change used to

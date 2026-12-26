@@ -52,5 +52,34 @@
     }
     return null;
   });
-  return SVGAnimatedString;
+  // The interface of every element, below the one it inherits from.
+  const interfaces={
+    SVGGraphicsElement:'SVGElement', SVGGeometryElement:'SVGGraphicsElement',
+    SVGTextContentElement:'SVGGraphicsElement', SVGTextPositioningElement:'SVGTextContentElement',
+    SVGGradientElement:'SVGElement', SVGAnimationElement:'SVGElement',
+  };
+  const families={
+    SVGGraphicsElement:'svg g defs symbol use image switch foreignObject a',
+    SVGGeometryElement:'path rect circle ellipse line polyline polygon',
+    SVGTextContentElement:'textPath', SVGTextPositioningElement:'text tspan',
+    SVGGradientElement:'linearGradient radialGradient',
+    SVGAnimationElement:'animate animateMotion animateTransform set',
+    SVGElement:'clipPath mask pattern marker stop filter title desc metadata style script view',
+  };
+  const types=create(null), byName=create(null);
+  types.SVGElement=SVGElement;
+  function add(name,parent) {
+    const Parent=types[parent];
+    const Type=class extends Parent {constructor(){throw new TypeError('Illegal constructor');}};
+    define(Type,'name',{value:name,configurable:true});
+    define(Type.prototype,Symbol.toStringTag,{value:name,configurable:true});
+    return types[name]=Type;
+  }
+  for(const name of Object.keys(interfaces))add(name,interfaces[name]);
+  for(const parent of Object.keys(families))for(const tag of families[parent].split(' ')){
+    const name=tag==='svg'?'SVG':tag==='tspan'?'TSpan':tag[0].toUpperCase()+tag.slice(1);
+    byName[tag]=add(`SVG${name}Element`,parent);
+  }
+  delete types.SVGElement;
+  return {SVGAnimatedString,types,type:name=>byName[name]??SVGElement};
 })

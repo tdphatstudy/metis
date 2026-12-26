@@ -367,6 +367,12 @@ fn parsed_and_created_nodes_use_distinct_document_and_namespace_interfaces() {
         check(document.createElement('section') instanceof HTMLElement,'created HTML interface');
         check(document.createElementNS('http://www.w3.org/2000/svg','g') instanceof SVGElement,'created SVG interface');
         check(document.createElementNS('http://www.w3.org/1998/Math/MathML','mi') instanceof MathMLElement,'created MathML interface');
+        const drawn=name=>document.createElementNS('http://www.w3.org/2000/svg',name);
+        check(svg instanceof SVGSVGElement && svg instanceof SVGGraphicsElement && String(svg)==='[object SVGSVGElement]','svg interface');
+        check(drawn('path') instanceof SVGGeometryElement && drawn('path') instanceof SVGPathElement && !(drawn('path') instanceof SVGSVGElement),'shape interfaces');
+        check(drawn('tspan') instanceof SVGTSpanElement && drawn('tspan') instanceof SVGTextContentElement && drawn('unknown').constructor===SVGElement,'text and unknown interfaces');
+        check(document.getElementById('gradient') instanceof SVGGradientElement && svg.cloneNode() instanceof SVGSVGElement,'gradient and copied interfaces');
+        reject(()=>new SVGSVGElement(),'TypeError');
         const other=document.createElementNS('urn:example','Card');
         check(other instanceof Element && !(other instanceof HTMLElement) && !(other instanceof SVGElement) && !(other instanceof MathMLElement),'other namespace generic Element');
         check(document.implementation instanceof DOMImplementation,'implementation interface');

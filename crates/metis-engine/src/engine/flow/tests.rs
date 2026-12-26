@@ -593,6 +593,17 @@ fn random_box_trees_always_make_a_valid_page() {
 }
 
 #[test]
+fn an_empty_heading_beside_an_empty_list_item_leaves_the_page_valid() {
+    for after in ["", "<p><br></p><p>Text</p>"] {
+        let page = lay(
+            &format!("<li></li><h2 style='float:left;width:40%'></h2>{after}"),
+            40,
+        );
+        assert!(page.headings.is_empty(), "{:?}", page.headings);
+    }
+}
+
+#[test]
 fn menu_items_whose_link_fills_them_share_a_row() {
     let page = rows(
         "<style>body{margin:0}li{display:inline-block;margin-right:2ch}li a{display:block}\

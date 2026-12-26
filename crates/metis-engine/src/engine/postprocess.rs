@@ -344,6 +344,10 @@ pub(super) fn drop_rows(page: &mut Page, keep: &[bool]) {
         *row = at(*row);
     }
     page.headings.dedup();
+    // The row of an empty heading may have been that of a bullet that is gone now.
+    let lines = &page.lines;
+    page.headings
+        .retain(|&row| lines.get(row).is_some_and(|line| !line.trim().is_empty()));
     page.main = page.main.map(at).filter(|&row| row < total);
     for link in &mut page.links {
         link.line = at(link.line);

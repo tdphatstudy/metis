@@ -290,6 +290,8 @@ fn element_animate_finishes_at_once_and_reports_it() {
         check(animation instanceof Animation,true);
         check(animation.effect instanceof KeyframeEffect,true);
         check(animation.effect.target,x);
+        const spare=x.animate([],10);spare.cancel();spare.effect=null;check(spare.effect,null);
+        try{{spare.effect={{}};check('accepted','refused');}}catch(error){{check(error.name,'TypeError');}}
         check(animation.effect.getKeyframes().length,2);
         check(animation.effect.getTiming().duration,300);
         check(animation.effect.getTiming().easing,'ease-out');

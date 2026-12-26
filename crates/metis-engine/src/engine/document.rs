@@ -454,9 +454,43 @@ pub fn render_parsed_view(
     headers: &[String],
     reader: bool,
 ) -> Result<Page> {
+    let read = || survey(parsed, viewport, sources, document_url, headers);
+    let lay_out = |survey| {
+        lay_out(
+            parsed,
+            viewport,
+            sources,
+            document_url,
+            headers,
+            reader,
+            survey,
+        )
+    };
+    let says = |page: &Page| (page.lines.iter()).any(|line| line.contains(char::is_alphanumeric));
+    let (page, veiled) = lay_out(read()?)?;
+    if !veiled || says(&page) || !page.images.is_empty() {
+        return Ok(page);
+    }
+    // Some pages hide everything until a script of theirs has chosen the colours. When that
+    // script did not run, the text is worth more than the flash it was meant to avoid.
+    let mut again = read()?;
+    again.sheet.reveal = true;
+    let (shown, _) = lay_out(again)?;
+    Ok(if says(&shown) { shown } else { page })
+}
+
+/// The page, and whether `visibility` hid something in it.
+fn lay_out(
+    parsed: &ParsedDocument,
+    viewport: crate::Viewport,
+    sources: crate::css_import::Sources<'_>,
+    document_url: &str,
+    headers: &[String],
+    reader: bool,
+    mut survey: Box<Survey>,
+) -> Result<(Page, bool)> {
     let width = viewport.columns;
     let document = &parsed.document;
-    let mut survey = survey(parsed, viewport, sources, document_url, headers)?;
     // The reading view still comes from the first layout.
     if parsed.new_layout && !reader {
         let tree = flow::Document {
@@ -468,7 +502,8 @@ pub fn render_parsed_view(
             live: parsed.live,
             row: parsed.row,
         };
-        return flow::render(tree, std::mem::take(&mut survey.page), width);
+        let page = flow::render(tree, std::mem::take(&mut survey.page), width)?;
+        return Ok((page, survey.sheet.veiled.get()));
     }
     let mut layout = Layout {
         page: survey.page,
@@ -513,7 +548,8 @@ pub fn render_parsed_view(
         layout.walk(*root, depth, &parent)?;
         if layout.visible_glyphs == 0 {
             drop(layout);
-            return render_parsed(parsed, viewport, sources, document_url, headers);
+            let page = render_parsed(parsed, viewport, sources, document_url, headers)?;
+            return Ok((page, false));
         }
     } else {
         if parsed.inline_position || parsed.dialog || layout.sheet.may_have_fixed() {
@@ -583,5 +619,6 @@ pub fn render_parsed_view(
     compact_blank_runs(&mut layout.page);
     drop_invisible_text_colors(&mut layout.page);
     layout.page.validate()?;
-    Ok(layout.page)
+    let veiled = layout.sheet.veiled.get();
+    Ok((layout.page, veiled))
 }

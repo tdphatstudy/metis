@@ -20,6 +20,7 @@ await step('manual',()=>fetch('/moved?manual',{redirect:'manual'}).then(told));
 await step('still',()=>fetch('/own?still',{redirect:'error'}).then(told));
 await step('opaque',()=>fetch(cross+'/opaque',{mode:'no-cors',headers:{RSC:'1',Accept:'text/x'}}).then(async r=>told(r)+'/'+(await r.text()).length+'/'+[...r.headers].length));
 await step('beacon',()=>fetch(cross+'/beacon',{mode:'no-cors',method:'POST',body:'hello',keepalive:true}).then(told));
+await step('head',()=>fetch('/packed',{method:'HEAD'}).then(async r=>[r.status,r.headers.get('content-type'),(await r.text()).length].join('/')));
 await step('put',()=>fetch(cross+'/put',{mode:'no-cors',method:'PUT'}).then(told));
 await step('cors',()=>fetch(cross+'/opaque?read').then(r=>r.text()));
 const q=new Request('/own',{cache:'no-store',keepalive:true,mode:'same-origin'});
@@ -61,6 +62,14 @@ class Handler(BaseHTTPRequestHandler):
 
     do_POST = do_PUT = do_GET
 
+    def do_HEAD(self):
+        self.note()
+        self.send_response(200)
+        self.send_header('Content-Type', 'text/javascript')
+        self.send_header('Content-Encoding', 'gzip')
+        self.send_header('Content-Length', '512')
+        self.end_headers()
+
     def do_OPTIONS(self):
         self.note()
         grant = [('Access-Control-Allow-Origin', '*'), ('Access-Control-Allow-Headers', 'rsc')]
@@ -93,6 +102,7 @@ with tempfile.TemporaryDirectory(prefix='metis-fetch-modes-') as data:
             'own=own ', 'denied=TypeError', 'granted=yes', 'follow=true/200', 'error=TypeError',
             'manual=0/opaqueredirect/false/true', 'still=200/basic/true/false',
             'opaque=0/opaque/false/true/0/0', 'beacon=0/opaque/false/true', 'put=TypeError',
+            'head=200/text/javascript/0',
             'cors=TypeError', 'request=no-store/true/same-origin/follow/true',
         ):
             assert expected.replace(' ', '') in text.replace(' ', ''), (expected, text)

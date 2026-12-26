@@ -134,7 +134,7 @@ fn media_interfaces_validate_receivers_callbacks_and_resource_admission() {
       const event=new MediaQueryListEvent('change',{matches:1,media:123});check(event instanceof Event && event.matches && event.media==='123' && !event.isTrusted,'public event fields');
       reject(()=>new MediaQueryListEvent(),'TypeError');reject(()=>new MediaQueryListEvent('x',{media:Symbol()}),'TypeError');reject(()=>Object.getOwnPropertyDescriptor(MediaQueryListEvent.prototype,'matches').get.call({}),'TypeError');
       reject(()=>matchMedia('x'.repeat(4097)),'QuotaExceededError');
-      for(let index=1;index<256;index++)matchMedia('screen');reject(()=>matchMedia('screen'),'QuotaExceededError');
+      for(let index=1;index<4096;index++)matchMedia('screen');reject(()=>matchMedia('screen'),'QuotaExceededError');
       check(typeof __metisMediaFactory==='undefined' && typeof __metisViewportColumns==='undefined','private bootstrap removed');
       document.getElementById('result').textContent='Media validation verified';
     "#,

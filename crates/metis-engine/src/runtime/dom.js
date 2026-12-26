@@ -1639,9 +1639,12 @@
     return state.templateDocument;
   }
   class SVGElement extends Element {constructor(){throw new TypeError('Illegal constructor');}}
-  globalThis.SVGAnimatedString=globalThis.__metisSVGFactory(SVGElement,Element,{
+  const svgElements=globalThis.__metisSVGFactory(SVGElement,Element,{
     WeakMap:PrivateWeakMap,parent:parentOf,name:elementName,element:node=>elementNames.get(node),
   });
+  globalThis.SVGAnimatedString=svgElements.SVGAnimatedString;
+  for(const name of Object.keys(svgElements.types))
+    Object.defineProperty(globalThis,name,{value:svgElements.types[name],writable:true,configurable:true});
   delete globalThis.__metisSVGFactory;
   class MathMLElement extends Element {constructor(){throw new TypeError('Illegal constructor');}}
   const focusableControls=new Set(['button','input','select','textarea','summary']);
@@ -1713,7 +1716,7 @@
       appendParsedChildren(content,data.template_content?.children,inert);
       return result;
     }
-    const Type=namespace===HTML_NS?htmlElements.type(data.tag):namespace==='http://www.w3.org/2000/svg'?SVGElement:namespace==='http://www.w3.org/1998/Math/MathML'?MathMLElement:Element;
+    const Type=namespace===HTML_NS?htmlElements.type(data.tag):namespace==='http://www.w3.org/2000/svg'?svgElements.type(data.tag):namespace==='http://www.w3.org/1998/Math/MathML'?MathMLElement:Element;
     return allocateNode(Type,data,owner);
   }
   class DocumentFragment extends Node {

@@ -69,6 +69,11 @@
     get id(){return stateOf(this).id;}
     set id(value){stateOf(this).id=String(value);}
     get effect(){return stateOf(this).effect;}
+    set effect(value){
+      const state=stateOf(this);
+      if(value!==null && !effects.has(value))throw new TypeError('Animation effect must be a KeyframeEffect');
+      state.effect=value;
+    }
     get timeline(){return stateOf(this).timeline;}
     get playState(){return stateOf(this).play;}
     get replaceState(){return 'active';}

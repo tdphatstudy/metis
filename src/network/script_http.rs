@@ -654,6 +654,10 @@ impl Job {
     /// and failed or truncated reads still spend it.
     fn read(&self, mut response: reqwest::blocking::Response, limit: usize) -> Result<Vec<u8>> {
         let mut bytes = Vec::new();
+        // An answer to HEAD names the encoding of a body that never comes.
+        if self.request.method == "HEAD" {
+            return Ok(bytes);
+        }
         let mut chunk = [0u8; 16_384];
         loop {
             let n = response.read(&mut chunk)?;

@@ -81,6 +81,10 @@ pub(super) struct Sheets {
     viewport: crate::Viewport,
     remaining: usize,
     cache: RefCell<StyleCache>,
+    /// Show what `visibility` hides; see `render_parsed_view`.
+    pub(super) reveal: bool,
+    /// `visibility` hid something.
+    pub(super) veiled: std::cell::Cell<bool>,
 }
 
 impl Sheets {
@@ -105,6 +109,8 @@ impl Sheets {
             viewport,
             remaining: MAX_RULES,
             cache: Default::default(),
+            reveal: false,
+            veiled: Default::default(),
         }
     }
 
@@ -157,7 +163,15 @@ impl Sheets {
                 .insert(element.id(), parent, &style, inline);
             return style;
         }
-        self.document.style_allowed(element, parent, inline)
+        self.unveiled(self.document.style_allowed(element, parent, inline))
+    }
+
+    fn unveiled(&self, mut style: Style) -> Style {
+        if style.invisible {
+            self.veiled.set(true);
+            style.invisible = !self.reveal;
+        }
+        style
     }
 
     /// Text that style sheets put before or after the content of an element.
@@ -180,7 +194,7 @@ impl Sheets {
 
     fn compute(&self, element: ElementRef<'_>, parent: &Style, inline: bool) -> Style {
         let Some(tree) = &self.selectors else {
-            return self.document.style_allowed(element, parent, inline);
+            return self.unveiled(self.document.style_allowed(element, parent, inline));
         };
         let lookup = |id| tree.tree.get(id).and_then(ElementRef::wrap);
         let sheet_for = |el| match scope(el) {
@@ -218,7 +232,7 @@ impl Sheets {
                 contexts.push((sheet_for(slot), ShadowContext::Slotted(original_slot)));
             }
         }
-        sheet.scoped_style(original, parent, inline, &contexts)
+        self.unveiled(sheet.scoped_style(original, parent, inline, &contexts))
     }
 }
 
