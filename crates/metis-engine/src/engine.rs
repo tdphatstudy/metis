@@ -940,6 +940,186 @@ impl Layout {
         }
         Ok(())
     }
+    /// Set up the box of a block before what it holds is walked. Kept out of `walk`, which
+    /// recurses once per level of the page and so must keep a small stack frame.
+    fn open_block(
+        &mut self,
+        element: ElementRef<'_>,
+        style: &mut crate::css::Style,
+        inherited: &crate::css::Style,
+        depth: usize,
+        old_left: usize,
+        old_width: usize,
+    ) -> Result<OpenedBlock> {
+        let el = element.value();
+        let (tag, node) = (el.name(), *element);
+        let mut opened = OpenedBlock::default();
+        // A block that opens right after a bare link marker (`<a><div>Label`)
+        // continues that row instead of starting a new one.
+        let joins_marker = self.marker_only_line() && style.borders[0].cells() == 0;
+        opened.marker_joined = joins_marker;
+        if joins_marker {
+            // Its top gutter would push the marker away from the label.
+            style.margin[0] = 0;
+            style.padding[0] = 0;
+            self.space = self.line.ends_with(['+', '-']);
+        } else {
+            self.boundary()?;
+            self.blank(style.margin[0])?;
+        }
+        // Pictures in the line before belong to that line.
+        self.clear_own(0, false)?;
+        let (mut base_left, mut base_width) = (old_left, old_width);
+        if !self.floats.is_empty()
+            && (style.flex
+                || style.grid
+                || style.contains_floats
+                || tag == "table"
+                || style.background != inherited.background
+                || style.borders.iter().any(|side| side.cells() > 0))
+        {
+            (base_left, base_width) = self.room_beside_floats()?;
+            self.left = base_left;
+            self.width = base_width;
+        }
+        let available = base_width.saturating_sub(base_left).max(1);
+        self.align = style.text_align;
+        opened.border_cells = std::array::from_fn(|side| style.borders[side].cells());
+        opened.border_cells[3] = opened.border_cells[3].min(available.saturating_sub(1));
+        opened.border_cells[1] =
+            opened.border_cells[1].min(available.saturating_sub(opened.border_cells[3] + 1));
+        let mut remaining = available - opened.border_cells[3] - opened.border_cells[1];
+        let margin_left = style.margin[3].min(remaining.saturating_sub(1));
+        remaining -= margin_left;
+        opened.padding = style.padding;
+        if tag == "body" {
+            // A top bar already occupies real rows in the terminal. Count
+            // them against the space the page reserved underneath it.
+            opened.padding[0] = opened.padding[0].saturating_sub(self.header_rows);
+        }
+        opened.padding[3] = opened.padding[3].min(remaining.saturating_sub(1));
+        remaining -= opened.padding[3];
+        let margin_right = style.margin[1].min(remaining.saturating_sub(1));
+        remaining -= margin_right;
+        opened.padding[1] = opened.padding[1].min(remaining.saturating_sub(1));
+        let content = remaining - opened.padding[1];
+        let horizontal_edges =
+            opened.border_cells[1] + opened.border_cells[3] + opened.padding[1] + opened.padding[3];
+        let resolve_width = |length: crate::css::Length| {
+            let width = length.resolve(available);
+            if style.border_box {
+                width.saturating_sub(horizontal_edges)
+            } else {
+                width
+            }
+        };
+        let fill = self.fill_items.contains(&node.id());
+        // `width:0` on a box with content (a slider script that measured 0 and wrote
+        // `width:0px`) is auto here: a browser lets the text overflow, a terminal cannot.
+        let mut width = if fill {
+            content
+        } else {
+            style
+                .width
+                .filter(|w| w.resolve(available) > 0)
+                .map(resolve_width)
+                .unwrap_or(content)
+        };
+        if !fill {
+            if let Some(max) = style.max_width {
+                width = width.min(resolve_width(max));
+            }
+            if let Some(min) = style.min_width {
+                width = width.max(resolve_width(min));
+            }
+        }
+        // An icon's CSS width can be smaller than the terminal's
+        // numbered text action. Fit the fallback in the available track.
+        let numbered_action = !style.invisible
+            && match tag {
+                "a" => el.attr("href").is_some_and(|href| href.len() <= 8192),
+                "summary" => self.summary_open(element).is_some(),
+                "button" => {
+                    el.attr("disabled").is_none() && el.attr("data-metis-node-id").is_some()
+                }
+                _ => false,
+            };
+        let label = numbered_action
+            .then(|| action_label_for(element))
+            .flatten()
+            .filter(|_| crate::html_tree::text(element).trim().is_empty());
+        if let Some(label) = label {
+            opened.terminal_icon_action = true;
+            let label = safe_text(&label.chars().take(160).collect::<String>());
+            let marker = format!("[{}] ", self.page.links.len() + 1);
+            width = width.max(UnicodeWidthStr::width(label.as_str()) + marker.len());
+        }
+        width = self.word_floor(element, &style, depth, width);
+        if matches!(tag, "img" | "video") {
+            width = self
+                .picture_width(element, &style, content)
+                .unwrap_or(width);
+        }
+        let width = width.clamp(1, content);
+        let spare = content - width;
+        let auto_left = if style.auto_margin_left {
+            spare / if style.auto_margin_right { 2 } else { 1 }
+        } else {
+            0
+        };
+        self.left =
+            base_left + margin_left + auto_left + opened.border_cells[3] + opened.padding[3];
+        self.width = self.left + width;
+        let box_column = self.left - opened.padding[3] - opened.border_cells[3];
+        let box_right = self.width + opened.padding[1] + opened.border_cells[1];
+        if !style.invisible && opened.border_cells.iter().any(|width| *width > 0) {
+            if self.page.borders.len() >= 10_000 {
+                bail!("Border complexity limit exceeded");
+            }
+            let mut sides = style.borders.clone();
+            for (index, side) in sides.iter_mut().enumerate() {
+                side.width = opened.border_cells[index];
+                if side.color.is_none() {
+                    side.color = style.color.clone();
+                }
+            }
+            opened.border = Some(self.page.borders.len());
+            self.page.borders.push(Border {
+                line: self.page.lines.len(),
+                column: box_column,
+                width: box_right - box_column,
+                height: 0,
+                sides,
+            });
+        }
+        if let Some((r, g, b)) = style
+            .background
+            .as_deref()
+            .filter(|_| !style.invisible)
+            .and_then(crate::colors::rgb)
+        {
+            if self.page.backgrounds.len() >= 10_000 {
+                bail!("Background complexity limit exceeded");
+            }
+            let column = box_column;
+            let right = box_right;
+            if right > column {
+                opened.background = Some(self.page.backgrounds.len());
+                self.page.backgrounds.push(Background {
+                    line: self.page.lines.len(),
+                    column,
+                    width: right - column,
+                    height: 0,
+                    color: format!("#{r:02x}{g:02x}{b:02x}"),
+                });
+            }
+        }
+        for _ in 0..opened.border_cells[0] + opened.padding[0] {
+            self.flush()?;
+        }
+        opened.content_start = self.page.lines.len();
+        Ok(opened)
+    }
     fn walk(
         &mut self,
         node: NodeRef<'_, Node>,
@@ -1044,170 +1224,17 @@ impl Layout {
                     matches!(tag, "td" | "th") && style.borders.iter().any(|side| side.cells() > 0);
                 block = style.block.unwrap_or(block);
                 if block {
-                    // A block that opens right after a bare link marker (`<a><div>Label`)
-                    // continues that row instead of starting a new one.
-                    let joins_marker = self.marker_only_line() && style.borders[0].cells() == 0;
-                    marker_joined = joins_marker;
-                    if joins_marker {
-                        // Its top gutter would push the marker away from the label.
-                        style.margin[0] = 0;
-                        style.padding[0] = 0;
-                        self.space = self.line.ends_with(['+', '-']);
-                    } else {
-                        self.boundary()?;
-                        self.blank(style.margin[0])?;
-                    }
-                    // Pictures in the line before belong to that line.
-                    self.clear_own(0, false)?;
-                    let (mut base_left, mut base_width) = (old_left, old_width);
-                    if !self.floats.is_empty()
-                        && (style.flex
-                            || style.grid
-                            || style.contains_floats
-                            || tag == "table"
-                            || style.background != inherited.background
-                            || style.borders.iter().any(|side| side.cells() > 0))
-                    {
-                        (base_left, base_width) = self.room_beside_floats()?;
-                        self.left = base_left;
-                        self.width = base_width;
-                    }
-                    let available = base_width.saturating_sub(base_left).max(1);
-                    self.align = style.text_align;
-                    border_cells = std::array::from_fn(|side| style.borders[side].cells());
-                    border_cells[3] = border_cells[3].min(available.saturating_sub(1));
-                    border_cells[1] =
-                        border_cells[1].min(available.saturating_sub(border_cells[3] + 1));
-                    let mut remaining = available - border_cells[3] - border_cells[1];
-                    let margin_left = style.margin[3].min(remaining.saturating_sub(1));
-                    remaining -= margin_left;
-                    padding = style.padding;
-                    if tag == "body" {
-                        // A top bar already occupies real rows in the terminal. Count
-                        // them against the space the page reserved underneath it.
-                        padding[0] = padding[0].saturating_sub(self.header_rows);
-                    }
-                    padding[3] = padding[3].min(remaining.saturating_sub(1));
-                    remaining -= padding[3];
-                    let margin_right = style.margin[1].min(remaining.saturating_sub(1));
-                    remaining -= margin_right;
-                    padding[1] = padding[1].min(remaining.saturating_sub(1));
-                    let content = remaining - padding[1];
-                    let horizontal_edges =
-                        border_cells[1] + border_cells[3] + padding[1] + padding[3];
-                    let resolve_width = |length: crate::css::Length| {
-                        let width = length.resolve(available);
-                        if style.border_box {
-                            width.saturating_sub(horizontal_edges)
-                        } else {
-                            width
-                        }
-                    };
-                    let fill = self.fill_items.contains(&node.id());
-                    // `width:0` on a box with content (a slider script that measured 0 and wrote
-                    // `width:0px`) is auto here: a browser lets the text overflow, a terminal cannot.
-                    let mut width = if fill {
-                        content
-                    } else {
-                        style
-                            .width
-                            .filter(|w| w.resolve(available) > 0)
-                            .map(resolve_width)
-                            .unwrap_or(content)
-                    };
-                    if !fill {
-                        if let Some(max) = style.max_width {
-                            width = width.min(resolve_width(max));
-                        }
-                        if let Some(min) = style.min_width {
-                            width = width.max(resolve_width(min));
-                        }
-                    }
-                    // An icon's CSS width can be smaller than the terminal's
-                    // numbered text action. Fit the fallback in the available track.
-                    let numbered_action = !style.invisible
-                        && match tag {
-                            "a" => el.attr("href").is_some_and(|href| href.len() <= 8192),
-                            "summary" => self.summary_open(element).is_some(),
-                            "button" => {
-                                el.attr("disabled").is_none()
-                                    && el.attr("data-metis-node-id").is_some()
-                            }
-                            _ => false,
-                        };
-                    let label = numbered_action
-                        .then(|| action_label_for(element))
-                        .flatten()
-                        .filter(|_| crate::html_tree::text(element).trim().is_empty());
-                    if let Some(label) = label {
-                        terminal_icon_action = true;
-                        let label = safe_text(&label.chars().take(160).collect::<String>());
-                        let marker = format!("[{}] ", self.page.links.len() + 1);
-                        width = width.max(UnicodeWidthStr::width(label.as_str()) + marker.len());
-                    }
-                    width = self.word_floor(element, &style, depth, width);
-                    if matches!(tag, "img" | "video") {
-                        width = self
-                            .picture_width(element, &style, content)
-                            .unwrap_or(width);
-                    }
-                    let width = width.clamp(1, content);
-                    let spare = content - width;
-                    let auto_left = if style.auto_margin_left {
-                        spare / if style.auto_margin_right { 2 } else { 1 }
-                    } else {
-                        0
-                    };
-                    self.left = base_left + margin_left + auto_left + border_cells[3] + padding[3];
-                    self.width = self.left + width;
-                    let box_column = self.left - padding[3] - border_cells[3];
-                    let box_right = self.width + padding[1] + border_cells[1];
-                    if !style.invisible && border_cells.iter().any(|width| *width > 0) {
-                        if self.page.borders.len() >= 10_000 {
-                            bail!("Border complexity limit exceeded");
-                        }
-                        let mut sides = style.borders.clone();
-                        for (index, side) in sides.iter_mut().enumerate() {
-                            side.width = border_cells[index];
-                            if side.color.is_none() {
-                                side.color = style.color.clone();
-                            }
-                        }
-                        border = Some(self.page.borders.len());
-                        self.page.borders.push(Border {
-                            line: self.page.lines.len(),
-                            column: box_column,
-                            width: box_right - box_column,
-                            height: 0,
-                            sides,
-                        });
-                    }
-                    if let Some((r, g, b)) = style
-                        .background
-                        .as_deref()
-                        .filter(|_| !style.invisible)
-                        .and_then(crate::colors::rgb)
-                    {
-                        if self.page.backgrounds.len() >= 10_000 {
-                            bail!("Background complexity limit exceeded");
-                        }
-                        let column = box_column;
-                        let right = box_right;
-                        if right > column {
-                            background = Some(self.page.backgrounds.len());
-                            self.page.backgrounds.push(Background {
-                                line: self.page.lines.len(),
-                                column,
-                                width: right - column,
-                                height: 0,
-                                color: format!("#{r:02x}{g:02x}{b:02x}"),
-                            });
-                        }
-                    }
-                    for _ in 0..border_cells[0] + padding[0] {
-                        self.flush()?;
-                    }
-                    content_start = self.page.lines.len();
+                    let opened = self
+                        .open_block(element, &mut style, inherited, depth, old_left, old_width)?;
+                    OpenedBlock {
+                        marker_joined,
+                        padding,
+                        border_cells,
+                        border,
+                        background,
+                        terminal_icon_action,
+                        content_start,
+                    } = opened;
                 }
 
                 if (matches!(tag, "h1" | "h2" | "h3" | "h4" | "h5" | "h6")
@@ -1349,6 +1376,17 @@ fn action_padding(node: NodeRef<'_, Node>, style: &crate::css::Style, side: usiz
         "a" => style.padding[side] > 0,
         _ => false,
     }
+}
+/// What `open_block` leaves for the end of the block.
+#[derive(Default)]
+struct OpenedBlock {
+    marker_joined: bool,
+    padding: [usize; 4],
+    border_cells: [usize; 4],
+    border: Option<usize>,
+    background: Option<usize>,
+    terminal_icon_action: bool,
+    content_start: usize,
 }
 /// What stands for a picture too small or too nameless to describe.
 pub(super) const ICON_MARK: &str = "▪";
