@@ -657,3 +657,10 @@ Found by following why one shopping page stayed blank once its scripts ran:
 
 The page draws its header after these. The rest waits behind the site's own bot
 check, which Metis does not try to pass.
+
+### An intermittently blank page and the file limit, 2026-12-26
+
+`pinterest.com` in Expanded mode: 1 of 4 loads showed text with the limit of 32 files a
+page. The page names 70 to 77 files. In a throwaway build allowing 128, all 6 loads
+showed the same 424 words, with no missing script, after 8 to 13 seconds and 11 to
+13 MB. Peak memory was not measured. The limit is unchanged.
