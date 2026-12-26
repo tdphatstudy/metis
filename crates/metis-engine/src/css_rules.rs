@@ -371,9 +371,13 @@ impl<'i> RuleBodyItemParser<'i, Item, ()> for Body {
         true
     }
 }
+/// Declarations and nested rules read from one block. Design systems declare thousands of
+/// variables in one `:root` block, and an element holds up to 4096 of them.
+const MAX_ITEMS: usize = 8192;
+
 fn items(text: &str) -> Vec<Item> {
     RuleBodyParser::new(&mut Parser::new(text), &mut Body)
-        .take(512)
+        .take(MAX_ITEMS)
         .filter_map(Result::ok)
         .collect()
 }

@@ -692,3 +692,17 @@ resident memory of the whole process tree was 229 MB there, 197 MB on `theverge.
 `tests/memory.py` passes with its 256,000 KiB limit.
 
 Still at their old values: 64 script requests and 128 modules a document.
+
+### Large CSS blocks, 2026-12-26
+
+A block of CSS was read only up to its first 512 declarations. Design systems put
+thousands of variables in one `:root` block (2,712 on `pinterest.com`), so rules that
+used later ones lost their sizes and colours; a hidden-for-sight label there was drawn
+on every page load. A block is now read up to 8,192 declarations and nested rules. On
+the saved pages the box layout keeps its mean of 88.3; `theverge` goes from 86.6 to 85.2
+(84.6 in the default layout, from 86.7), the lowest change being 1.4 to 2.1 points.
+
+Open: the saved YouTube page scores 78.0 in the default layout against a baseline of
+82.6. It has done so since its design variables are applied (`8f95e9b`, which raised
+the limit from 1,024 to 4,096 variables): the old layout then draws the coloured boxes
+of empty buttons as runs of rows. The box layout scores it 82.9.

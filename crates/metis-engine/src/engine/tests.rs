@@ -2672,3 +2672,22 @@ fn expanded_mode_loads_more_files_and_says_when_some_are_left_out() {
         "a renderer may not name more files than any mode loads"
     );
 }
+
+#[test]
+fn a_block_of_thousands_of_variables_is_read_to_its_end() {
+    let block = |count: usize| {
+        let filler: String = (0..count).map(|i| format!("--token-{i}:{i}px;")).collect();
+        let html = format!(
+            "<style>:root{{{filler}--last:none}}.gone{{display:var(--last)}}</style>\
+             <p>kept</p><p class=gone>hidden by the last variable</p>"
+        );
+        render(html.as_bytes(), 60).unwrap().text()
+    };
+    let text = block(3000);
+    assert!(
+        text.contains("kept") && !text.contains("hidden by"),
+        "{text}"
+    );
+    // Past what is read the page still draws.
+    assert!(block(20_000).contains("kept"));
+}
