@@ -1054,11 +1054,9 @@ impl Layout {
             let marker = format!("[{}] ", self.page.links.len() + 1);
             width = width.max(UnicodeWidthStr::width(label.as_str()) + marker.len());
         }
-        width = self.word_floor(element, &style, depth, width);
+        width = self.word_floor(element, style, depth, width);
         if matches!(tag, "img" | "video") {
-            width = self
-                .picture_width(element, &style, content)
-                .unwrap_or(width);
+            width = self.picture_width(element, style, content).unwrap_or(width);
         }
         let width = width.clamp(1, content);
         let spare = content - width;
