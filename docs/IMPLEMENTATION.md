@@ -361,6 +361,15 @@ Not seen in a real terminal window.
   two-row button without a frame is one row. No saved page lost more than 0.1 points;
   the mean of 45 stays 88.3.
 
+Seen on live sites the same day, not fixed:
+
+- translate.google.com draws its page, but choosing a language or typing does
+  nothing. F8 lists a blocked cross-origin script.
+- khanacademy.org and bsky.app stay blank for the same reason; web.telegram.org
+  stays blank without a message.
+- mastodon.social/explore shows posts and pictures after about 10 seconds;
+  `--dump` stops waiting before that.
+
 ### Closed and written shadow trees, and the interfaces around requests (2026-12-26)
 
 - `attachShadow` refused `closed`, `delegatesFocus` and `clonable`, so components
@@ -462,7 +471,8 @@ reactdev 87.7 to 87.6).
 it counted pictures while a new one was only half read. Under load it failed 2 of
 13 runs before the fix and 0 of 19 after it. A separate failure remains: the debug
 build can miss the Sixel rate of 3 pictures per second on a loaded machine (1 of
-20 runs).
+20 runs). Later the reader of the test proved to be the slow part and was fixed
+(see the 2026-12-26 entries).
 
 ### 2026-12-25
 
