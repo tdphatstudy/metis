@@ -34,8 +34,7 @@ pub(super) fn drop_invisible_text_colors(page: &mut Page) {
 /// Without this a faint grey over a white page had to be guessed, and came out black.
 pub(super) fn flatten_colors(page: &mut Page) {
     use unicode_width::UnicodeWidthStr;
-    // Each lookup reads the boxes below; past this the terminal's guess has to do.
-    const MAX_STEPS: usize = 4_000_000;
+    // Each lookup reads the boxes below; past the bound the terminal's guess has to do.
     let mut steps = 0;
     let canvas = (page.canvas.background.as_deref())
         .and_then(|color| crate::colors::over(color, (255, 255, 255)).or(crate::colors::rgb(color)))
@@ -43,7 +42,7 @@ pub(super) fn flatten_colors(page: &mut Page) {
     let hex = |(r, g, b): (u8, u8, u8)| format!("#{r:02x}{g:02x}{b:02x}");
     let mut under = |boxes: &[Background], line: usize, column: usize| {
         steps += boxes.len();
-        if steps > MAX_STEPS {
+        if steps > MAX_PAINT_STEPS {
             return None;
         }
         let below = boxes.iter().rposition(|paint| {
@@ -99,6 +98,8 @@ pub(super) fn flatten_colors(page: &mut Page) {
         }
     }
 }
+/// Boxes read to find what lies under other boxes, per page.
+const MAX_PAINT_STEPS: usize = 4_000_000;
 /// Stands in an empty row of preformatted text, where the row is part of the text (code, a poem)
 /// and not spacing. It never leaves the engine.
 pub(super) const KEPT_ROW: char = '\u{200a}';
@@ -134,9 +135,35 @@ pub(super) fn compact_blank_runs(page: &mut Page) {
     for (row, line) in page.lines.iter().enumerate() {
         texts[row + 1] = texts[row] + usize::from(!line.trim().is_empty());
     }
-    for paint in &page.backgrounds {
+    // An empty box is worth a row only where its colour shows against what is under it.
+    let canvas = (page.canvas.background.as_deref())
+        .and_then(crate::colors::rgb)
+        .or_else(|| {
+            // As the terminal draws it: white once the page names any text colour.
+            let coloured = page.canvas.color.is_some()
+                || page.runs.iter().any(|run| run.style.color.is_some());
+            coloured.then_some((255, 255, 255))
+        });
+    let mut steps = 0;
+    for (index, paint) in page.backgrounds.iter().enumerate() {
         let end = (paint.line + paint.height).min(count);
-        if texts[end] == texts[paint.line.min(end)] {
+        if texts[end] != texts[paint.line.min(end)] {
+            continue;
+        }
+        // Past the bound every empty box is kept, as if it showed.
+        steps += index;
+        let middle = paint.column + paint.width / 2;
+        let under = (steps <= MAX_PAINT_STEPS)
+            .then(|| {
+                (page.backgrounds[..index].iter().rev())
+                    .find(|below| {
+                        (below.line..below.line + below.height).contains(&paint.line)
+                            && (below.column..below.column + below.width).contains(&middle)
+                    })
+                    .map_or(canvas, |below| crate::colors::rgb(&below.color))
+            })
+            .flatten();
+        if under.is_none() || under != crate::colors::rgb(&paint.color) {
             pin(paint.line);
         }
     }

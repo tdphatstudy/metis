@@ -2691,3 +2691,60 @@ fn a_block_of_thousands_of_variables_is_read_to_its_end() {
     // Past what is read the page still draws.
     assert!(block(20_000).contains("kept"));
 }
+
+#[test]
+fn an_empty_box_of_the_colour_under_it_holds_no_row() {
+    let gap = |style: &str| {
+        let boxes = format!("<div style='height:48px;{style}'></div>").repeat(6);
+        let html = format!("<p style='color:#111'>above</p>{boxes}<p>below</p>");
+        let page = render(html.as_bytes(), 40).unwrap();
+        let row = |word: &str| {
+            page.lines
+                .iter()
+                .position(|line| line.contains(word))
+                .unwrap()
+        };
+        row("below") - row("above")
+    };
+    assert!(
+        gap("background:#ffffff") <= 3,
+        "{}",
+        gap("background:#ffffff")
+    );
+    // Boxes that show keep their rows.
+    assert!(
+        gap("background:#cc0000") > 6,
+        "{}",
+        gap("background:#cc0000")
+    );
+}
+
+#[test]
+fn a_see_through_box_draws_no_frame_and_keeps_its_row_level() {
+    let page = |overlay: &str| {
+        let html = format!(
+            "<style>#t{{display:flex;align-items:center}}.r{{flex:1}}.s{{{overlay}}}</style>\
+             <div id=t><span>Likes</span><div class=r>Reply<div class=s></div></div></div>"
+        );
+        render(html.as_bytes(), 60).unwrap()
+    };
+    let level = |page: &Page| {
+        let row = |word: &str| {
+            page.lines
+                .iter()
+                .position(|line| line.contains(word))
+                .unwrap()
+        };
+        row("Likes") == row("Reply")
+    };
+    let clear = page("border:1px solid red;background:#c00;opacity:0");
+    assert!(
+        level(&clear) && clear.borders.is_empty(),
+        "{:?}",
+        clear.lines
+    );
+    assert!(!page("border:1px solid red").borders.is_empty());
+    // Words that fade in are still there to read.
+    let faded = render(b"<p style='opacity:0'>fading in</p>", 40).unwrap();
+    assert!(faded.text().contains("fading in"));
+}

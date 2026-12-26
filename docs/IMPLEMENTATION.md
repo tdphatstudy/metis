@@ -702,7 +702,8 @@ on every page load. A block is now read up to 8,192 declarations and nested rule
 the saved pages the box layout keeps its mean of 88.3; `theverge` goes from 86.6 to 85.2
 (84.6 in the default layout, from 86.7), the lowest change being 1.4 to 2.1 points.
 
-Open: the saved YouTube page scores 78.0 in the default layout against a baseline of
-82.6. It has done so since its design variables are applied (`8f95e9b`, which raised
-the limit from 1,024 to 4,096 variables): the old layout then draws the coloured boxes
-of empty buttons as runs of rows. The box layout scores it 82.9.
+Fixed the same day: applying those variables gave the overlays of YouTube's buttons a
+visible border colour. A box with `opacity: 0` now draws no frame and no fill, and takes no
+rows for them (its words are still shown, for text that fades in). An empty box of the
+colour already under it no longer holds a row either. The saved page is back to 82.8 in
+the default layout (78.0 before, baseline 82.6); no saved page dropped in either layout.

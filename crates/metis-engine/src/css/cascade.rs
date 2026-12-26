@@ -408,10 +408,11 @@ impl Sheet {
                     .next()
                     .is_some_and(|first| first == "column-reverse")
             });
-        // A closed dialog or menu that a page only fades out: nothing to see, nothing to click.
-        let clear = values
+        let transparent = values
             .get("opacity")
-            .is_some_and(|v| v.trim().trim_end_matches('%').parse::<f32>() == Ok(0.0))
+            .is_some_and(|v| v.trim().trim_end_matches('%').parse::<f32>() == Ok(0.0));
+        // A closed dialog or menu that a page only fades out: nothing to see, nothing to click.
+        let clear = transparent
             && values
                 .get("position")
                 .is_some_and(|v| matches!(v.as_str(), "absolute" | "fixed"));
@@ -440,6 +441,12 @@ impl Sheet {
         let mut ordered: Vec<(String, String)> = values.into_iter().collect();
         ordered.sort();
         properties::apply_declarations(&mut style, ordered, parent, until_found);
+        // Words that fade in are still read; the frame and fill of a see-through box are not
+        // drawn, so they take no rows either.
+        if transparent {
+            style.borders = Default::default();
+            style.background.clone_from(&parent.background);
+        }
         // Icon fonts (Material Icons, Font Awesome...) draw glyphs from ligature text such as
         // "arrow_drop_down" that a terminal would print literally.
         if icons || offscreen || faded {
