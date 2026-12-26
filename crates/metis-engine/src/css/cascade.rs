@@ -441,6 +441,10 @@ impl Sheet {
         let mut ordered: Vec<(String, String)> = values.into_iter().collect();
         ordered.sort();
         properties::apply_declarations(&mut style, ordered, parent, until_found);
+        // A negative margin beside equal padding only widens what can be pressed: both layouts
+        // leave the two out.
+        style.padding[0] = style.padding[0].saturating_sub(style.pulled[0]);
+        style.padding[2] = style.padding[2].saturating_sub(style.pulled[1]);
         // Words that fade in are still read; the frame and fill of a see-through box are not
         // drawn, so they take no rows either.
         if transparent {

@@ -2782,3 +2782,24 @@ fn the_file_name_of_an_icon_is_not_read_as_its_description() {
         assert!(text.contains("[1]"), "{text}");
     }
 }
+
+#[test]
+fn the_default_layout_takes_back_padding_under_a_negative_margin_too() {
+    let level = |style: &str| {
+        let html = format!(
+            "<ul style='display:flex;margin:0;padding:0'><li style='{style}'>Resources</li>\
+             <li>Pricing</li></ul>"
+        );
+        let page = render(html.as_bytes(), 40).unwrap();
+        let row = |word: &str| {
+            page.lines
+                .iter()
+                .position(|line| line.contains(word))
+                .unwrap()
+        };
+        row("Resources") == row("Pricing")
+    };
+    assert!(level("margin-block:-20px;padding-block:20px"));
+    assert!(level("margin-top:-999999px;padding-top:20px"));
+    assert!(!level("margin-top:-20px;margin-top:0;padding-top:20px"));
+}
