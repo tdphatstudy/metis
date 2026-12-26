@@ -541,6 +541,19 @@ fn replace_page(page: &mut Option<Page>, newer: Option<Page>) {
     }
 }
 
+/// Where a script of another origin may come from, at first and after each redirect. The
+/// page's content security policy is checked besides.
+fn foreign_hop(document: &url::Url, next: &url::Url) -> Result<()> {
+    if http_url(next).is_err()
+        || (document.scheme() == "https" && next.scheme() != "https")
+        || private_network_blocked(document, next)
+        || crate::blocklist::blocked(next, true)
+    {
+        bail!("Cross-origin script target blocked");
+    }
+    crate::admin::policy().check(next)
+}
+
 fn same_origin_redirects(origin: &url::Origin) -> impl Fn(&url::Url) -> Result<()> + Send {
     let origin = origin.clone();
     move |next| {

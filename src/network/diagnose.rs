@@ -6,7 +6,7 @@ const WHY: &str = "Why: ";
 /// Added to a page when a script it inserted was not allowed to be used.
 pub(crate) const SCRIPT_REFUSED: &str =
     "A script was refused: its server does not allow this site to use it";
-/// Added to a page for each script it names on another server without `crossorigin`.
+/// Added to a page for each script of another server that may not be asked for.
 const SCRIPT_BLOCKED: &str = "Cross-origin script blocked";
 /// Files a document may ask for before it is shown; more are left out.
 const FILES: usize = 32;
@@ -83,8 +83,8 @@ pub(crate) fn reason(page: &Page) -> Option<String> {
     }
     if page.warnings.iter().any(|w| w == SCRIPT_BLOCKED) {
         return Some(
-            "the site's scripts come from another server and are not marked as open to other \
-             sites, so Metis does not run them"
+            "the site's scripts come from plain HTTP, a private address or a place that wants \
+             cookies, so Metis does not run them"
                 .into(),
         );
     }

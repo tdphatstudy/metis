@@ -51,6 +51,7 @@ jobs:
           python3 tests/history.py
           python3 tests/cookies.py
           python3 tests/page_cookies.py
+          python3 tests/foreign_scripts.py
           python3 tests/sso.py
           python3 tests/websocket.py
           python3 tests/downloads.py

@@ -628,3 +628,17 @@ Open: the "Pricing" link in GitHub's header is drawn one row above the menu
 buttons beside it. It appears only inside the page's `<header>`, not when the
 menu is laid out alone, and a plain list item in its place is misplaced too, so
 the link's own style is not the cause. `align-items: center` on the list hides it.
+
+### Scripts of other origins, 2026-12-26
+
+The user approved loading cross-origin classic scripts as other browsers do, which
+lifts the limit recorded above for pages whose scripts come from a content network.
+Kept: no cookies or Origin on those requests, no plain HTTP on an HTTPS page, no
+private address from a public page (checked at every redirect), the content security
+policy, `Cross-Origin-Resource-Policy`, the JavaScript MIME type, and muted errors.
+Scripts from advertising and telemetry hosts of another origin are now skipped at
+discovery, so they take none of the 32 places. `tests/foreign_scripts.py` covers
+scripts named in the page and added by a script, redirects, refusals and muting;
+`src/network/private_tests.rs` covers the private, plain HTTP and tracker refusals,
+which two local servers cannot show. Not changed: the limits on files, requests and
+modules per page.

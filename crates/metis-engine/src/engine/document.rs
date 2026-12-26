@@ -241,8 +241,7 @@ fn survey(
             list.push(resource);
         }
     };
-    // Styles whose media does not apply now, and scripts of another site that did not ask for
-    // its permission, which the broker refuses: the first to go when there are too many files.
+    // Styles whose media does not apply now: the first to go when there are too many files.
     let mut idle = std::collections::HashSet::new();
     let page_url = url::Url::parse(document_url).ok();
     // Styles that several shadow trees use are written once, in the first of them.
@@ -345,14 +344,17 @@ fn survey(
                         .attr("type")
                         .is_some_and(|v| v.eq_ignore_ascii_case("module"));
                     let cors = module || node.value().attr("crossorigin").is_some();
-                    let elsewhere = || {
-                        let target = url::Url::parse(&base_url).ok()?.join(src).ok()?;
-                        Some(target.origin() != page_url.as_ref()?.origin())
-                    };
-                    if !cors && elsewhere() == Some(true) {
-                        idle.insert(src.to_owned());
-                    }
-                    {
+                    // Another server's advertising or telemetry is never asked for, so it
+                    // takes none of the places for files.
+                    let tracker = url::Url::parse(&base_url)
+                        .and_then(|base| base.join(src))
+                        .is_ok_and(|target| {
+                            page_url
+                                .as_ref()
+                                .is_some_and(|page| target.origin() != page.origin())
+                                && crate::blocklist::blocked(&target, !cors)
+                        });
+                    if !tracker {
                         admit(
                             &mut requested,
                             Resource {

@@ -104,3 +104,73 @@ fn a_public_page_cannot_rebind_a_name_to_the_local_machine_but_a_local_page_can(
         .unwrap();
     assert_eq!(answer, "ok");
 }
+
+#[test]
+fn a_script_of_another_origin_stays_off_insecure_private_and_tracking_targets() {
+    let url = |text: &str| url::Url::parse(text).unwrap();
+    let document = url("https://example.com/page");
+    for allowed in [
+        "https://cdn.example.net/app.js",
+        "https://example.com/app.js",
+    ] {
+        assert!(
+            super::foreign_hop(&document, &url(allowed)).is_ok(),
+            "{allowed}"
+        );
+    }
+    // Each hop of a redirect is held to the same rules as the first address.
+    for refused in [
+        "http://cdn.example.net/app.js",
+        "ftp://cdn.example.net/app.js",
+        "https://127.0.0.1/app.js",
+        "https://10.0.0.1/app.js",
+        "https://localhost/app.js",
+        "https://www.google-analytics.com/analytics.js",
+    ] {
+        assert!(
+            super::foreign_hop(&document, &url(refused)).is_err(),
+            "{refused}"
+        );
+    }
+}
+
+#[test]
+fn a_server_may_keep_its_answers_to_its_own_origin_or_site() {
+    use reqwest::header::{HeaderMap, HeaderValue};
+    let url = |text: &str| url::Url::parse(text).unwrap();
+    let allows = |said: &[&str], document: &str, answer: &str| {
+        let mut headers = HeaderMap::new();
+        for value in said {
+            headers.append(
+                "cross-origin-resource-policy",
+                HeaderValue::from_str(value).unwrap(),
+            );
+        }
+        super::transfer::resource_policy_allows(&headers, &url(document), &url(answer))
+    };
+    let page = "https://www.example.com/";
+    let cdn = "https://cdn.example.com/a.js";
+    let other = "https://example.net/a.js";
+    assert!(allows(&[], page, other));
+    assert!(allows(&["cross-origin"], page, other));
+    assert!(allows(&["nonsense"], page, other));
+    assert!(allows(&["same-site"], page, cdn));
+    assert!(!allows(&["same-site"], page, other));
+    assert!(!allows(&["same-origin"], page, cdn));
+    // Said twice, or with something else, the narrower word still holds.
+    assert!(!allows(&["cross-origin", "same-origin"], page, other));
+    assert!(!allows(&["same-site, same-origin"], page, cdn));
+    // What arrived securely is not for a page that did not.
+    assert!(!allows(&["same-site"], "http://www.example.com/", cdn));
+    assert!(allows(
+        &["same-origin"],
+        page,
+        "https://www.example.com/a.js"
+    ));
+    // Addresses have no sites to share.
+    assert!(!allows(
+        &["same-site"],
+        "http://10.0.0.1/",
+        "http://127.0.0.1/a.js"
+    ));
+}

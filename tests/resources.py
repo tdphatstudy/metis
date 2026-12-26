@@ -208,6 +208,9 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header('Content-Security-Policy', "script-src 'nonce-boot'; connect-src 'none'")
         if self.path == '/embeddable.js':
             self.send_header('Cross-Origin-Resource-Policy', 'cross-origin')
+        # Another origin may use what it is given, unless the server says otherwise.
+        if self.path in ['/unshared-script.js', '/other.js']:
+            self.send_header('Cross-Origin-Resource-Policy', 'same-origin')
         if self.path == '/dynamic-style':
             self.send_header('Content-Security-Policy', "style-src 'self'; script-src 'nonce-boot'")
         if self.path == '/allowed-cross.js':
@@ -283,11 +286,11 @@ try:
                         assert 'Cross-origin stylesheet should hide this' not in s.screen_text()
                         assert 'Ungranted stylesheet should hide this' not in s.screen_text()
                         s.send(b'\x1b[19~')
-                        s.wait_for('Cross-origin script blocked')
+                        s.wait_for('Cross-origin script refused by its server')
                         s.wait_for('CORS stylesheet response denied')
                         s.wait_for('Cross-origin stylesheet blocked')
                         s.wait_for('Stylesheet MIME type blocked')
-                        assert server.requests[before] == '/other-origin' and sorted(server.requests[before + 1:]) == ['/allowed.css', '/denied.css', '/mislabeled.css', '/open.css'], server.requests[before:]
+                        assert server.requests[before] == '/other-origin' and sorted(server.requests[before + 1:]) == ['/allowed.css', '/denied.css', '/mislabeled.css', '/open.css', '/other.js'], server.requests[before:]
                         s.send(b'\x1b')
                         s.wait_for(expected)
                     if path == '/other-style-csp':

@@ -29,6 +29,7 @@ pub(super) struct FetchEnv<'a> {
     pub(super) allowed_origin: &'a url::Origin,
     pub(super) resource_bytes: usize,
     pub(super) limit_mode: crate::limits::ResourceMode,
+    pub(super) policy: &'a crate::csp::Policy,
 }
 
 /// Plan sequentially so policy decisions and warnings keep their order; the admitted
@@ -63,8 +64,7 @@ pub(super) fn plan(
         let cross_origin = target.origin() != final_url.origin();
         if http_url(&target).is_err()
             || (cross_origin
-                && ((resource.script && !resource.cors)
-                    || resource.use_credentials
+                && (resource.use_credentials
                     || (final_url.scheme() == "https" && target.scheme() != "https")
                     || private_network_blocked(final_url, &target)))
         {
@@ -74,6 +74,10 @@ pub(super) fn plan(
                 "stylesheet"
             };
             steps.push(Step::Warn(format!("Cross-origin {kind} blocked")));
+            continue;
+        }
+        // Said nothing about: a page has many of these and reads well without them.
+        if cross_origin && resource.script && crate::blocklist::blocked(&target, !resource.cors) {
             continue;
         }
         // Before the cache is asked: a stored copy must not outlive a new policy.
@@ -197,6 +201,7 @@ fn fetch_resource(
         document_origin,
         allowed_origin,
         resource_bytes,
+        policy,
         ..
     } = env;
     let (start, resource_bytes, cookies) = (*start, *resource_bytes, *cookies);
@@ -207,12 +212,13 @@ fn fetch_resource(
             bail!("Document resource deadline exceeded");
         }
         let now = crate::resource_cache::unix_now();
-        // Stylesheets linked without `crossorigin` load as on the web:
+        // Scripts and stylesheets named without `crossorigin` load as on the web:
         // no cookies, no Origin, and no permission needed, because page
         // scripts cannot read them. They are cached apart from responses
         // that did grant access.
-        let needs_grant =
-            cross_origin && (resource.script || resource.cors || resource.integrity.is_some());
+        let needs_grant = cross_origin && (resource.cors || resource.integrity.is_some());
+        // Such a script may be somewhere else than its address says.
+        let moves = cross_origin && !needs_grant && resource.script;
         let kind = if resource.script {
             "script"
         } else {
@@ -277,6 +283,17 @@ fn fetch_resource(
                 .logins((*logins).clone())
                 .follow(same_origin_redirects(allowed_origin));
         }
+        if moves {
+            let (document, policy) = ((*document).clone(), (*policy).clone());
+            let (nonce, integrity) = (resource.nonce.clone(), resource.integrity.clone());
+            outgoing = outgoing.follow(move |next| {
+                foreign_hop(&document, next)?;
+                if !policy.resource_integrity(next, true, nonce.as_deref(), integrity.as_deref()) {
+                    bail!("Resource blocked by CSP");
+                }
+                Ok(())
+            });
+        }
         if let Some(entry) = &stale {
             if let Some(etag) = &entry.meta.etag {
                 outgoing = outgoing.header(reqwest::header::IF_NONE_MATCH, etag)?;
@@ -311,8 +328,18 @@ fn fetch_resource(
             bail!("Resource revalidation failed");
         }
         let response = response.error_for_status()?;
-        if response.url().origin() != expected_origin {
+        if !moves && response.url().origin() != expected_origin {
             bail!("Cross-origin resource redirect blocked");
+        }
+        if cross_origin
+            && !needs_grant
+            && !super::transfer::resource_policy_allows(
+                response.headers(),
+                document,
+                response.url(),
+            )
+        {
+            bail!("Cross-origin {kind} refused by its server");
         }
         if cross_origin {
             if response.status().is_redirection() {
@@ -332,7 +359,8 @@ fn fetch_resource(
             .unwrap_or("")
             .trim();
         check_mime(mime)?;
-        let store_meta = (response.status() == reqwest::StatusCode::OK)
+        let store_meta = (response.status() == reqwest::StatusCode::OK
+            && !(moves && response.url() != target))
             .then(|| {
                 crate::resource_cache::policy(response.headers(), crate::resource_cache::unix_now())
             })

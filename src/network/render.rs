@@ -215,6 +215,7 @@ impl Broker {
             allowed_origin: &allowed_origin,
             resource_bytes,
             limit_mode: limits.mode,
+            policy: &policy,
         };
         // Stylesheets are small and block first paint; scripts start after them.
         let mut styles_ready = |styles: Vec<(usize, String)>| {

@@ -35,7 +35,7 @@ pub struct Jar {
 }
 /// The registrable domain. IP addresses have none: the suffix list would
 /// otherwise reduce 10.0.0.1 and 127.0.0.1 to the same "0.1".
-fn registrable(host: &str) -> &str {
+pub(crate) fn registrable(host: &str) -> &str {
     let address = host.trim_start_matches('[').trim_end_matches(']');
     if address.parse::<std::net::IpAddr>().is_ok() {
         return host;

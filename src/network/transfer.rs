@@ -15,6 +15,34 @@ pub(super) fn cors_grants_origin(headers: &reqwest::header::HeaderMap, origin: &
     let allowed = values.next().and_then(|value| value.to_str().ok());
     values.next().is_none() && allowed.is_some_and(|value| value == "*" || value == origin)
 }
+/// Whether the server lets a page of `document` use what it answered without being asked
+/// (`Cross-Origin-Resource-Policy`). Servers that say nothing allow it, as on the web.
+pub(super) fn resource_policy_allows(
+    headers: &reqwest::header::HeaderMap,
+    document: &url::Url,
+    answer: &url::Url,
+) -> bool {
+    if document.origin() == answer.origin() {
+        return true;
+    }
+    let said = |wanted: &str| {
+        headers
+            .get_all("cross-origin-resource-policy")
+            .iter()
+            .filter_map(|value| value.to_str().ok())
+            .flat_map(|value| value.split(','))
+            .any(|value| value.trim() == wanted)
+    };
+    let site = |url: &url::Url| {
+        url.host_str()
+            .map(crate::cookies::registrable)
+            .map(str::to_owned)
+    };
+    // What arrives securely is not for a page that did not.
+    let same_site = site(document) == site(answer)
+        && !(document.scheme() == "http" && answer.scheme() == "https");
+    !said("same-origin") && (!said("same-site") || same_site)
+}
 /// Credentialed requests need an exact origin and an explicit opt-in.
 pub(super) fn cors_grants(
     headers: &reqwest::header::HeaderMap,

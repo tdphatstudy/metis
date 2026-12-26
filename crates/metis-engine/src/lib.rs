@@ -1,4 +1,5 @@
 //! Bounded document layout, scripting and worker protocol for Metis.
+pub mod blocklist;
 pub mod colors;
 pub mod csp;
 pub mod css;

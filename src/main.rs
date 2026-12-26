@@ -1,6 +1,5 @@
 use metis_engine::{csp, engine, limits, protocol, runtime};
 mod admin;
-mod blocklist;
 mod browser;
 mod chrome;
 mod config;
@@ -28,6 +27,7 @@ mod video;
 mod worker;
 use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand};
+use metis_engine::blocklist;
 use ratatui::{backend::CrosstermBackend, Terminal};
 use rusqlite::Connection;
 use std::{io, path::PathBuf, process::Command};

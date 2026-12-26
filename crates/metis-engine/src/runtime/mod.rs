@@ -130,6 +130,8 @@ struct ClassicScript<'a> {
     slot: usize,
     index: usize,
     external: bool,
+    /// From another origin without asking it: what it throws stays unsaid to the page.
+    foreign: bool,
     deferred: bool,
     module: Option<String>,
 }
@@ -412,6 +414,14 @@ impl Session {
                 slot,
                 index: executable,
                 external: src.is_some(),
+                foreign: !module
+                    && attrs.attr("crossorigin").is_none()
+                    && src.is_some_and(|src| {
+                        !modules::is_data_address(src)
+                            && resource_base
+                                .join(src)
+                                .is_ok_and(|u| u.origin() != document_url.origin())
+                    }),
                 // Module scripts are deferred by default, whatever their attributes.
                 deferred: module
                     || (src.is_some()
@@ -682,8 +692,12 @@ impl Session {
                 if let Err(failure) = evaluation {
                     if !cpu_budget::overdue(&deadline) {
                         let (error, detail) = if matches!(failure, rquickjs::Error::Exception) {
-                            let error = ctx.catch();
-                            let detail = Self::thrown(&error);
+                            let mut error = ctx.catch();
+                            let mut detail = Self::thrown(&error);
+                            if script.foreign {
+                                error = rquickjs::Value::new_null(ctx.clone());
+                                detail = "Script error.".to_owned();
+                            }
                             (Some(error), detail)
                         } else {
                             (None, failure.to_string())

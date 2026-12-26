@@ -52,6 +52,9 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header('Content-Length', str(len(data)))
         for name, value in headers.items():
             self.send_header(name, value)
+        # A server that keeps its script to itself.
+        if self.path == '/app.js':
+            self.send_header('Cross-Origin-Resource-Policy', 'same-origin')
         self.end_headers()
         self.wfile.write(data)
 

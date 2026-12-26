@@ -1,7 +1,7 @@
 //! Requests made by page scripts. Admission happens on the broker's thread; the
 //! transfer runs on its own, so a slow answer holds up neither the page nor the UI.
 use super::{
-    cors_grants, http_url, needs_preflight, preflight_grants, private_network_blocked,
+    cors_grants, foreign_hop, http_url, needs_preflight, preflight_grants, private_network_blocked,
     request_base, resource_encoding, Broker, Exchange, ScriptPost,
 };
 use crate::protocol::{
@@ -106,6 +106,7 @@ struct Job {
     body: Option<Vec<u8>>,
     target: url::Url,
     origin: url::Origin,
+    document: url::Url,
     client: reqwest::blocking::Client,
     jar: Option<Arc<crate::cookies::Jar>>,
     logins: Arc<super::auth::Credentials>,
@@ -404,6 +405,7 @@ impl Broker {
             body,
             target,
             origin,
+            document,
             policy,
             allowance,
             abandoned: self.transfers.abandoned.clone(),
@@ -470,9 +472,37 @@ impl Job {
         let (policy, allowed) = (self.policy.clone(), self.origin.clone());
         let (redirects, moved) = (self.request.redirect, Arc::new(AtomicBool::new(false)));
         let noticed = moved.clone();
+        // A script of another origin may be somewhere else than its address says.
+        let foreign = self
+            .request
+            .script
+            .as_ref()
+            .filter(|_| self.embedding)
+            .map(|script| {
+                let (nonce, integrity) = (script.nonce.clone(), script.integrity.clone());
+                (
+                    self.document.clone(),
+                    nonce,
+                    integrity,
+                    script.parser_inserted,
+                )
+            });
         let answer = exchange
             .follow(move |next| {
                 noticed.store(true, Ordering::Release);
+                if let Some((document, nonce, integrity, parser_inserted)) = &foreign {
+                    foreign_hop(document, next)?;
+                    let (nonce, integrity) = (nonce.as_deref(), integrity.as_deref());
+                    let admitted = if *parser_inserted {
+                        policy.resource_integrity(next, true, nonce, integrity)
+                    } else {
+                        policy.added_script(next, nonce, integrity)
+                    };
+                    if !admitted || redirects != Redirects::Follow {
+                        bail!("Script HTTP redirect blocked");
+                    }
+                    return Ok(());
+                }
                 if !follows
                     || redirects != Redirects::Follow
                     || http_url(next).is_err()
@@ -491,7 +521,7 @@ impl Job {
         let answer = answer?;
         let (response, redirected) = (answer.response, answer.redirected);
         http_url(response.url())?;
-        if response.url().origin() != target_origin {
+        if !self.embedding && response.url().origin() != target_origin {
             bail!("Script HTTP response origin mismatch");
         }
         if self.opaque {
@@ -506,16 +536,24 @@ impl Job {
         {
             bail!("CORS response denied");
         }
-        if self.embedding {
-            let mut policy = response
-                .headers()
-                .get_all("cross-origin-resource-policy")
-                .iter();
-            if !policy.next().is_some_and(|value| value == "cross-origin")
-                || policy.next().is_some()
-            {
-                bail!(EMBEDDING_REFUSED);
-            }
+        if self.embedding
+            && !super::transfer::resource_policy_allows(
+                response.headers(),
+                &self.document,
+                response.url(),
+            )
+        {
+            bail!(EMBEDDING_REFUSED);
+        }
+        if loading_style
+            && !self.cors
+            && !super::transfer::resource_policy_allows(
+                response.headers(),
+                &self.document,
+                response.url(),
+            )
+        {
+            bail!("Dynamic stylesheet response rejected");
         }
         let status = response.status();
         if self.request.media_probe {
