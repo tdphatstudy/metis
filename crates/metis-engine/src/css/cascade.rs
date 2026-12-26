@@ -637,7 +637,16 @@ fn spoken_only(element: ElementRef<'_>) -> bool {
     // script measures.
     let for_nobody = el.attr("aria-hidden") == Some("true")
         || matches!(el.attr("role"), Some("presentation" | "none"));
-    jump || heading || names_region || for_nobody
+    // A clause hung on the label of a link for the voice alone ("; opens a new tab").
+    let clause = crate::html_tree::text(element)
+        .trim_start()
+        .starts_with([';', ','])
+        && element
+            .ancestors()
+            .filter_map(ElementRef::wrap)
+            .take(4)
+            .any(|parent| matches!(parent.value().name(), "a" | "button"));
+    jump || heading || names_region || for_nobody || clause
 }
 
 /// A colour given by an attribute of old markup, where the `#` may be missing.

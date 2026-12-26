@@ -697,6 +697,18 @@ fn large_sheets_index_rules_and_visually_hidden_text_stays_readable() {
     );
 }
 #[test]
+fn a_hidden_clause_after_a_link_label_is_for_the_voice_alone() {
+    let html = "<style>.vh{position:absolute;width:1px;height:1px;overflow:hidden}</style>\
+        <a href=/a><div>Help</div><div><div class=vh>; Opens a new tab</div></div></a>\
+        <a href=/b><div>Docs</div><div><div class=vh>Opens a new tab</div></div></a>\
+        <p><span class=vh>, and more</span></p>";
+    let text = render(html.as_bytes(), 60).unwrap().text();
+    assert_eq!(text.matches("Opens a new tab").count(), 1, "{text}");
+    // Outside a link or button it may be the only words there are.
+    assert!(text.contains("and more"), "{text}");
+}
+
+#[test]
 fn layer_and_supports_blocks_apply_and_unlayered_rules_win() {
     let html = "<style>\
         @layer reset, base;\
