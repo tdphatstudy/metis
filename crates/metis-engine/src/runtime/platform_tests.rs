@@ -577,6 +577,11 @@ fn intl_display_names_supply_labels_for_server_rendered_locale_switchers() {
       check(new Intl.DisplayNames('en',{type:'calendar'}).of('gregory'),'Gregorian Calendar');
       check(Intl.DisplayNames.supportedLocalesOf(['vi','en-GB','ja']).join(','),'vi,en-GB');
       check(Object.prototype.toString.call(region),'[object Intl.DisplayNames]');
+      const locale=tag=>new Intl.Locale(tag),direction=tag=>locale(tag).getTextInfo().direction;
+      check(String(locale('en').maximize()),'en-Latn-US');check(String(locale('zh-TW').maximize()),'zh-Hant-TW');
+      check(String(locale('zh-Hant-TW').minimize()),'zh-TW');check(String(locale('vi-Latn-VN').minimize()),'vi');
+      check(String(locale('qq').maximize()),'qq');check(String(locale('en-GB').maximize()),'en-Latn-GB');
+      check([direction('ar'),direction('he-IL'),direction('vi'),direction('qq'),locale('fa').textInfo.direction].join(),'rtl,rtl,ltr,ltr,rtl');
       fails('TypeError',()=>new Intl.DisplayNames('en'));
       fails('TypeError',()=>Intl.DisplayNames.prototype.of.call({},'us'));
       fails('RangeError',()=>new Intl.DisplayNames('en',{type:'bad'}));

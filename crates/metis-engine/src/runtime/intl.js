@@ -188,6 +188,14 @@
   }
   define(DisplayNames,'DisplayNames');
 
+  const rightToLeft=new Set(['Arab','Hebr','Syrc','Thaa','Nkoo','Adlm','Samr','Mand','Rohg']);
+  const likely={__proto__:null,
+    ar:'Arab-EG',bg:'Cyrl-BG',bn:'Beng-BD',ca:'Latn-ES',cs:'Latn-CZ',da:'Latn-DK',de:'Latn-DE',dv:'Thaa-MV',el:'Grek-GR',en:'Latn-US',
+    es:'Latn-ES',et:'Latn-EE',fa:'Arab-IR',fi:'Latn-FI',fil:'Latn-PH',fr:'Latn-FR',he:'Hebr-IL',hi:'Deva-IN',hr:'Latn-HR',hu:'Latn-HU',
+    id:'Latn-ID',it:'Latn-IT',ja:'Jpan-JP',km:'Khmr-KH',ko:'Kore-KR',lo:'Laoo-LA',lt:'Latn-LT',lv:'Latn-LV',ms:'Latn-MY',my:'Mymr-MM',
+    nb:'Latn-NO',nl:'Latn-NL',no:'Latn-NO',pl:'Latn-PL',ps:'Arab-AF',pt:'Latn-BR',ro:'Latn-RO',ru:'Cyrl-RU',sk:'Latn-SK',sl:'Latn-SI',
+    sr:'Cyrl-RS',sv:'Latn-SE',ta:'Taml-IN',th:'Thai-TH',tr:'Latn-TR',ug:'Arab-CN',uk:'Cyrl-UA',ur:'Arab-PK',vi:'Latn-VN',yi:'Hebr-UA',
+    zh:'Hans-CN','zh-Hant':'Hant-TW','zh-TW':'Hant-TW','zh-HK':'Hant-HK','zh-MO':'Hant-MO'};
   class Locale{
     #tag;
     constructor(tag,settings){
@@ -201,6 +209,22 @@
     get script(){return this.baseName.split('-').slice(1).find(part=>/^[A-Z][a-z]{3}$/.test(part));}
     get region(){return this.baseName.split('-').slice(1).find(part=>/^([A-Z]{2}|\d{3})$/.test(part));}
     toString(){return this.#tag;}
+    // The likely script and region of a language; one that is not listed stays as it is.
+    maximize(){
+      const {language,script,region}=this,known=likely[`${language}-${script??region}`]??likely[language];
+      if(!known)return new Locale(this.#tag);
+      const [likelyScript,likelyRegion]=known.split('-');
+      return new Locale([language,script??likelyScript,region??likelyRegion].join('-')+this.#tag.slice(this.baseName.length));
+    }
+    minimize(){
+      const {language,script,region}=this.maximize(),full=[language,script,region].join('-'),rest=this.#tag.slice(this.baseName.length);
+      if(!script || !region)return new Locale(this.#tag);
+      for(const short of [language,`${language}-${region}`,`${language}-${script}`])
+        if(new Locale(short).maximize().baseName===full)return new Locale(short+rest);
+      return new Locale(full+rest);
+    }
+    getTextInfo(){return {direction:rightToLeft.has(this.maximize().script)?'rtl':'ltr'};}
+    get textInfo(){return this.getTextInfo();}
   }
   Object.defineProperty(Locale.prototype,Symbol.toStringTag,{value:'Intl.Locale',configurable:true});
 
