@@ -1284,8 +1284,31 @@
     const record=attributeRecord(attr);
     record.owner=null;record.value=value;
   }
-  class Attr {
-    constructor(key){if(key!==attributeKeyToken)throw new TypeError('Illegal constructor');}
+  class Attr extends Node {
+    constructor(key){
+      if(key!==attributeKeyToken)throw new TypeError('Illegal constructor');
+      const attr=createObject(Attr.prototype);events.register(attr);return attr;
+    }
+    // What a node says about its place and contents: an attribute stands beside the tree.
+    get textContent(){return this.value;}
+    set textContent(value){this.value=value??'';}
+    get ownerDocument(){const {owner}=attributeRecord(this);return owner===null?document:nodeDocument(owner);}
+    get baseURI(){return baseAddress(this.ownerDocument);}
+    get isConnected(){attributeRecord(this);return false;}
+    get parentNode(){attributeRecord(this);return null;}
+    get parentElement(){return this.parentNode;}
+    get firstChild(){return this.parentNode;}
+    get lastChild(){return this.parentNode;}
+    get previousSibling(){return this.parentNode;}
+    get nextSibling(){return this.parentNode;}
+    get childNodes(){attributeRecord(this);return lists.keep(this,'childNodes',lists.NodeList,()=>[]);}
+    hasChildNodes(){attributeRecord(this);return false;}
+    getRootNode(){attributeRecord(this);return this;}
+    contains(other){attributeRecord(this);return other===this;}
+    cloneNode(){
+      const {name,local,namespace}=attributeRecord(this),copy=new Attr(attributeKeyToken);
+      attributeRecords.set(copy,{owner:null,name,local,namespace,value:this.value});return copy;
+    }
     get name(){return attributeRecord(this).name;}
     get localName(){return attributeRecord(this).local;}
     get namespaceURI(){return attributeRecord(this).namespace;}
@@ -2465,6 +2488,7 @@
   }
   let ProgressEventInterface=Event,XMLParser=null;
   globalThis.XMLHttpRequest=xhr.XMLHttpRequest;globalThis.XMLHttpRequestUpload=xhr.XMLHttpRequestUpload;
+  defineProperty(globalThis,'XMLHttpRequestEventTarget',{value:xhr.XMLHttpRequestEventTarget,writable:true,configurable:true});
   const fetchPlatform=fetchFactory(xhr.XMLHttpRequest,xhr.wasRedirected,xhr.isCors,xhr.decodedText,xhr.restrictOrigin,xhr.omitCredentials,domString,DOMException,events,{
     requestURL:value=>requestURL(value),open:xhr.openCaptured,unread:xhr.unread,isOpaque:xhr.isOpaque,timeout:(callback,delay)=>scheduleTimeout(callback,delay),
     encodedBody:value=>queryParams.encodedBody(value),

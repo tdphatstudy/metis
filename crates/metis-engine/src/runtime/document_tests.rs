@@ -1345,3 +1345,30 @@ fn scripts_that_keep_adding_scripts_leave_the_turn_and_end() {
     // The page's share of requests bounds them all.
     assert!(count(&session) <= 65, "{}", count(&session));
 }
+
+#[test]
+fn attributes_are_nodes_beside_the_tree() {
+    verify(
+        "<p id='held' title='first'>Text</p>",
+        r#"
+        const held=document.getElementById('held'),title=held.getAttributeNode('title');
+        check(title instanceof Attr && title instanceof Node && title instanceof EventTarget,'hierarchy');
+        check(title.nodeType===Node.ATTRIBUTE_NODE && title.nodeName==='title' && title.textContent==='first','what it says');
+        title.textContent='second';check(held.title==='second' && title.nodeValue==='second','written through');
+        check(title.parentNode===null && title.firstChild===null && title.nextSibling===null && title.childNodes.length===0 && !title.isConnected && !title.hasChildNodes(),'outside the tree');
+        check(title.ownerDocument===document && title.getRootNode()===title && title.contains(title) && !title.contains(held),'its document');
+        const copy=title.cloneNode();copy.value='third';
+        check(copy!==title && copy.ownerElement===null && copy.name==='title' && held.title==='second','a copy stands alone');
+        let heard=0;title.addEventListener('ping',()=>heard++);title.dispatchEvent(new Event('ping'));check(heard===1,'events');
+        for(const place of [()=>held.appendChild(title),()=>held.insertBefore(copy,held.firstChild),()=>document.body.replaceChild(copy,held)]){
+          let refused='';try{place();}catch(error){refused=error.name;}
+          check(refused==='HierarchyRequestError' || refused==='TypeError','not a child: '+refused);
+        }
+        check(held.isConnected && held.childNodes.length===1,'the tree is as it was');
+        reject(()=>new Attr(),'TypeError');
+        check(new XMLHttpRequest() instanceof XMLHttpRequestEventTarget && new XMLHttpRequest().upload instanceof XMLHttpRequestEventTarget,'requests');
+        check('onload' in XMLHttpRequestEventTarget.prototype && !('onreadystatechange' in XMLHttpRequestEventTarget.prototype),'their handlers');
+        reject(()=>new XMLHttpRequestEventTarget(),'TypeError');
+        "#,
+    );
+}

@@ -39,8 +39,15 @@
   function fire(xhr,type,loaded=0) { dispatchTrusted(xhr,type==='readystatechange'?new Event(type):adapters.progress(type,loaded)); }
   // What went up is known once an answer came. Only a request with a body tells its `upload`.
   const uploads = new WeakMap();
-  class XMLHttpRequestUpload extends EventTarget {}
-  events.defineHandlers(XMLHttpRequestUpload.prototype,['loadstart','progress','load','error','abort','timeout','loadend']);
+  class XMLHttpRequestEventTarget extends EventTarget {
+    constructor() {
+      if (new.target === XMLHttpRequestEventTarget) throw new TypeError('Illegal constructor');
+      super();
+    }
+  }
+  define(XMLHttpRequestEventTarget.prototype,Symbol.toStringTag,{value:'XMLHttpRequestEventTarget',configurable:true});
+  class XMLHttpRequestUpload extends XMLHttpRequestEventTarget {}
+  events.defineHandlers(XMLHttpRequestEventTarget.prototype,['loadstart','progress','load','error','abort','timeout','loadend']);
   define(XMLHttpRequestUpload.prototype,Symbol.toStringTag,{value:'XMLHttpRequestUpload',configurable:true});
   function sent(state,types) {
     const upload = apply(weakGet,uploads,[state]);
@@ -63,7 +70,7 @@
     state.ready=1;state.method=method;state.address=address;state.requestHeaders=create(null);
     if(changed)fire(xhr,'readystatechange');
   }
-  class XMLHttpRequest extends EventTarget {
+  class XMLHttpRequest extends XMLHttpRequestEventTarget {
     constructor() {
       super();
       const state = {ready:0,id:0,type:'',timeout:0,credentials:false,sending:0};
@@ -211,7 +218,7 @@
       }
     }
   }
-  events.defineHandlers(XMLHttpRequest.prototype,['readystatechange','loadstart','progress','load','error','abort','timeout','loadend']);
+  events.defineHandlers(XMLHttpRequest.prototype,['readystatechange']);
   const openRequest=XMLHttpRequest.prototype.open;
   const setHeader=XMLHttpRequest.prototype.setRequestHeader;
   const sendRequest=XMLHttpRequest.prototype.send;
@@ -262,7 +269,7 @@
     if (state.ready === 4 && !state.id) fire(xhr,'loadend',loaded);
   }
   return {
-    XMLHttpRequest,XMLHttpRequestUpload,openCaptured,wasRedirected:request=>data(request).redirected,isCors:request=>data(request).cors,
+    XMLHttpRequest,XMLHttpRequestUpload,XMLHttpRequestEventTarget,openCaptured,wasRedirected:request=>data(request).redirected,isCors:request=>data(request).cors,
     // The body as text, decoded outside the page. Only for a caller that never shares the bytes.
     decodedText:request=>data(request).decoded,
     unread:(request,noCors,redirect)=>{const state=data(request);state.noCors=noCors;state.redirect=redirect;},
