@@ -617,3 +617,14 @@ Found on 2026-12-18, from the live broker and a sandbox replay of the captured r
 2. With a token, the live request still gets `302` to the CAPTCHA page. The challenge stores the token in a script cookie and, when it cannot, puts it in the URL; Metis takes the second path because page scripts get no cookies. A one-off broker patch that sent the same token as the `SG_SS` cookie got the same 429, so script cookies would not have changed the answer in that run.
 
 **Unknown.** Whether Google rejects this client or this network address. Several automated queries, some with the broken token, had been sent from the same address that day, and no control query from another browser on that address was made. The CAPTCHA was not attempted, and the browser identifies itself as Metis; neither should change. To tell the two apart, run `tests/live_pages.py google` from an address with no recent automated queries, or compare with an ordinary browser on the same one. Results pages have not been reached, so their layout and link following are unverified.
+
+### Forms with one field, 2026-12-26
+
+In the box layout a form whose only field is one line of text is opened by the
+number in front of that field, without the words "open form" on a row of their
+own. Forms with more fields, or whose field is not drawn, keep those words.
+
+Open: the "Pricing" link in GitHub's header is drawn one row above the menu
+buttons beside it. It appears only inside the page's `<header>`, not when the
+menu is laid out alone, and a plain list item in its place is misplaced too, so
+the link's own style is not the cause. `align-items: center` on the list hides it.

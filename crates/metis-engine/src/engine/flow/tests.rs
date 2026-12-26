@@ -2173,3 +2173,32 @@ fn the_text_of_a_tall_button_is_in_its_middle() {
     );
     assert_eq!(page.lines.len(), 2, "{}", page.text());
 }
+
+#[test]
+fn a_form_with_one_field_is_opened_by_the_number_of_that_field() {
+    let page = lay(
+        "<form action=/find><input type=hidden name=a value=1><input name=q placeholder=Find><button>Go</button></form><p>After</p>",
+        80,
+    );
+    assert!(page.text().contains("[1][Find]"), "{}", page.text());
+    assert!(!page.text().contains("open form"), "{}", page.text());
+    let at = |text: &str| page.lines.iter().position(|line| line.contains(text));
+    assert_eq!(page.links[0].form, Some(0));
+    assert_eq!(Some(page.links[0].line), at("[1]"));
+    // With more to fill in, or a field that is not on the page, the form keeps its own words.
+    for fields in [
+        "<input name=user><input name=pass type=password>",
+        "<input name=q><select name=in><option>All</select>",
+        "<input name=q style='display:none'><b>Search</b>",
+        "<textarea name=text></textarea>",
+    ] {
+        let page = lay(&format!("<form action=/find>{fields}</form>"), 80);
+        assert_eq!(
+            page.text().matches("[1: open form]").count(),
+            1,
+            "{fields}\n{}",
+            page.text()
+        );
+        assert_eq!(page.links[0].form, Some(0), "{fields}");
+    }
+}

@@ -122,6 +122,8 @@ pub(super) struct Builder<'a> {
     labels: Option<crate::forms::Labels>,
     /// Markers waiting for the content they belong to.
     pending: Vec<Item>,
+    /// The number of a form that waits for the form's only field: the form and its link.
+    form_mark: Option<(ego_tree::NodeId, usize)>,
     /// The checkboxes and radio buttons that a label names, by their id.
     choices: Option<HashMap<String, ego_tree::NodeId>>,
     /// The words that links and buttons are named by, under the id of what holds them.
@@ -335,6 +337,7 @@ impl<'a> Builder<'a> {
             parts: None,
             labels: None,
             pending: Vec::new(),
+            form_mark: None,
             card: None,
             choices: None,
             names: None,
@@ -992,6 +995,10 @@ impl<'a> Builder<'a> {
             "svg" if self.drawing(element, css, flow) => {}
             _ if css.backdrop.is_some() && self.backdrop(element, css, flow) => {}
             _ => self.children(element, css, flow, depth)?,
+        }
+        if let Some((_, number)) = self.form_mark.take_if(|(form, _)| *form == element.id()) {
+            // Its field was out of sight.
+            self.open_form(number, css, flow);
         }
         if self.card == Some(element.id()) {
             // The words the number waited for were out of sight.
@@ -1670,6 +1677,17 @@ impl<'a> Builder<'a> {
         Ok(())
     }
 
+    fn open_form(&mut self, number: usize, css: &Style, flow: &mut Flow) {
+        let style = self.paint(css);
+        flow.run.push(Item::Marker {
+            text: format!("[{number}: open form]"),
+            style,
+            link: Some(number - 1),
+            space_after: false,
+        });
+        flow.run.push(Item::Break);
+    }
+
     /// The numbers, controls and media an element brings. Returns the name to show for an action
     /// whose content turns out to be empty.
     fn marks<'n>(
@@ -1704,19 +1722,24 @@ impl<'a> Builder<'a> {
                 .and_then(|u| u.join(&form.action))
                 .is_ok_and(|u| self.source.policy.form(&u));
             let index = self.page.forms.len();
+            let mut fields = form.fields.iter().filter(|field| {
+                !matches!(
+                    field.kind.as_str(),
+                    "hidden" | "submit" | "button" | "reset" | "image"
+                )
+            });
+            let sole_field = fields.next().is_some_and(|field| is_written(&field.kind))
+                && fields.next().is_none();
             self.page.forms.push(form);
             let number = self.link(Link {
                 form: Some(index),
                 ..plain(&format!("Form {}", index + 1))
             });
-            let style = self.paint(css);
-            flow.run.push(Item::Marker {
-                text: format!("[{number}: open form]"),
-                style,
-                link: Some(number - 1),
-                space_after: false,
-            });
-            flow.run.push(Item::Break);
+            if sole_field {
+                self.form_mark = Some((element.id(), number));
+            } else {
+                self.open_form(number, css, flow);
+            }
         }
         if tag == "li" && !css.no_marker && !css.flex && !css.grid && css.block != Some(false) {
             let number = match css.list_style {
@@ -1901,6 +1924,20 @@ impl<'a> Builder<'a> {
         };
         // Its brackets and value are one unit; a box to tick is never cut in two.
         let style = self.paint(css);
+        if is_written(&kind) && !css.invisible {
+            // A form with one field needs no words of its own: its number is the field's.
+            if let Some((_, number)) = self
+                .form_mark
+                .take_if(|(form, _)| element.ancestors().any(|up| up.id() == *form))
+            {
+                self.pending.push(Item::Marker {
+                    text: format!("[{number}]"),
+                    style,
+                    link: Some(number - 1),
+                    space_after: false,
+                });
+            }
+        }
         let space = if is_choice(element) {
             WhiteSpace::Preserve
         } else {
@@ -2659,6 +2696,14 @@ fn fixed_tracks(stated: &[Option<Length>]) -> Vec<taffy::GridTemplateComponent<S
             ))
         })
         .collect()
+}
+
+/// A field one line of text goes into.
+fn is_written(kind: &str) -> bool {
+    matches!(
+        kind,
+        "text" | "search" | "email" | "tel" | "url" | "password" | "number"
+    )
 }
 
 fn is_choice(input: ElementRef<'_>) -> bool {
