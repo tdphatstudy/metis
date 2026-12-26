@@ -496,3 +496,169 @@ fn constructed_style_sheets_apply_where_they_are_adopted() {
         if(refused!==4 || document.adoptedStyleSheets.length)throw new Error('refused '+refused);");
     assert!(text.contains("secret"), "{text}");
 }
+
+/// Styles that a change cannot reach are kept. Whatever is kept has to be what a fresh
+/// computation gives, so each step reads every element twice: as it is, and after starting over.
+#[test]
+fn styles_kept_across_changes_equal_styles_computed_afresh() {
+    for seed in 1..=45 {
+        let script = SCRIPT.replace("20261226", &(seed * 7919).to_string());
+        // Rules that look further make more start over; without them the others are on their own.
+        let fixture: String = FIXTURE
+            .lines()
+            .filter(|line| seed % 3 == 0 || !line.contains(":empty"))
+            .filter(|line| seed % 6 == 0 || !line.contains(":empty +"))
+            .filter(|line| seed % 3 != 2 || !line.contains(":has("))
+            .collect();
+        verify(&fixture, &script);
+    }
+}
+
+const FIXTURE: &str = r#"<style>
+        #root{color:black;--tone:navy}
+        .a{color:red}.b .c{color:blue}.a > .b{width:50%}.c + .a{opacity:.5}.b ~ .c{opacity:.25}
+        div:first-child{line-height:2}div:last-child > .a{white-space:pre}div:nth-child(2n+1) .b{display:grid}
+        .a:has(.c){font-weight:700}.b:has(> .a) .c{visibility:hidden}.c:has(.a) ~ div{direction:rtl}
+        .a:empty{height:20px}.b:not(:empty){height:3em}.c:only-child{position:absolute}
+        main:has(.b + .a) .c{letter-spacing:1px}main:has(.c > .a:last-child){font-size:18px}div:has(.b .c ~ div) > .a{z-index:3}
+        fieldset:has(input:placeholder-shown) .a{z-index:4}main:has([data-x="2"] > div) fieldset{text-indent:5px}body:has(.b > .c:first-child) .b{z-index:5}
+        main:has(.a:empty + .b) .a{letter-spacing:2px}
+        [data-x]{box-sizing:border-box}[data-x="1"] div{font-size:30px}.a .b{color:var(--tone)}.c{--tone:green}
+        input:checked + div{color:purple}input:placeholder-shown ~ .a{color:orange}:focus-within > .b{color:teal}
+        :target{width:77px}:target .c{width:55px}input:indeterminate ~ div{width:33px}fieldset:disabled .a{color:gray}
+        input:disabled ~ .b{opacity:.75}.a::before{content:"x";color:inherit}
+        </style>
+        <main id=root><div class=a></div><div class=b><div class=c>text</div></div><fieldset><input placeholder=p><input type=checkbox><div class=a></div></fieldset></main>"#;
+const SCRIPT: &str = r#"
+        let seed=20261226;const random=n=>{seed=Math.imul(seed^seed>>>15,2246822519)+0x9E3779B9|0;return (seed>>>1)%n;};
+        const root=document.getElementById('root'),spare=document.createElement('i');
+        const names=['color','width','height','opacity','line-height','white-space','display','font-weight','visibility','direction','position','box-sizing','font-size','--tone','letter-spacing','z-index','text-indent'];
+        const read=node=>{const own=getComputedStyle(node),before=getComputedStyle(node,'::before');
+          return names.map(name=>own.getPropertyValue(name)).join('|')+'|'+before.content+'|'+before.color;};
+        const elements=()=>[...root.querySelectorAll('*')],pick=list=>list[random(list.length)];
+        const classes=['a','b','c','a b','b c',''];let step=0,different=0;
+        const changes=[
+          ()=>{const made=document.createElement('div');made.className=pick(classes);if(random(2))made.append('t');pick([root,...root.querySelectorAll('div')]).insertBefore(made,null);},
+          ()=>{const made=document.createElement('div');made.className=pick(classes);pick(elements()).before(made);},
+          ()=>{const all=root.querySelectorAll('div');if(all.length>6)pick(all).remove();while(root.querySelectorAll('div').length>24)root.querySelector('div:last-of-type').remove();},
+          ()=>{const moved=pick(root.querySelectorAll('div')),to=pick(elements());if(!moved.contains(to) && to.localName==='div')to.prepend(moved);},
+          ()=>{pick(elements()).className=pick(classes);},
+          ()=>{pick(elements()).style.color=pick(['','lime','inherit']);},
+          ()=>{const node=pick(elements());if(random(2))node.setAttribute('data-x',random(3));else node.removeAttribute('data-x');},
+          ()=>{const node=pick(root.querySelectorAll('div'));if(node.firstChild?.nodeType===3)node.firstChild.data=random(2)?'':'t';else if(!node.firstChild)node.textContent='t';},
+          ()=>{const box=root.querySelector('[type=checkbox]');if(box)random(2)?box.checked=!box.checked:box.indeterminate=!box.indeterminate;},
+          ()=>{const field=root.querySelector('[placeholder]');if(field)field.value=random(2)?'':'v';},
+          ()=>{const field=root.querySelector('[placeholder]');if(field)random(2)?field.focus():field.blur();},
+          ()=>{const node=pick(elements());for(const old of root.querySelectorAll('[id]'))old.removeAttribute('id');node.id='spot';location.hash=random(2)?'#spot':'#none';},
+          ()=>{const set=root.querySelector('fieldset');if(set)set.disabled=!set.disabled;},
+          ()=>{root.style.setProperty('--tone',pick(['navy','olive']));},
+        ];
+        for(;step<30;step++){
+          const change=random(changes.length);changes[change]();
+          if(random(3)===0)changes[random(changes.length)]();
+          const list=elements(),some=list.filter(()=>random(3)>0),kept=some.map(read);
+          spare.setAttribute('name',step);
+          const fresh=some.map(read);
+          for(let at=0;at<some.length;at++)if(kept[at]!==fresh[at])throw new Error(`step ${step} change ${change} ${some[at].outerHTML.slice(0,90)}\n${kept[at]}\n${fresh[at]}`);
+          different+=new Set(fresh).size>3;
+        }
+        check(different>3,'the elements really differ');
+        "#;
+
+#[test]
+fn a_moved_or_edited_stylesheet_is_noticed_after_styles_were_kept() {
+    verify(
+        "<style id=first>p{color:red}</style><div id=holder><style id=second>p{color:blue}</style></div><section><p id=p>x</p></section>",
+        r#"
+        const p=document.getElementById('p'),view=getComputedStyle(p),holder=document.getElementById('holder');
+        const first=document.getElementById('first'),second=document.getElementById('second');
+        const stir=()=>{const extra=document.createElement('b');p.append(extra);view.color;extra.remove();};
+        check(view.color==='blue','order');stir();check(view.color==='blue','kept');
+        holder.after(first);check(view.color==='red','moved after');stir();
+        holder.remove();check(view.color==='red','one left');stir();
+        first.before(holder);first.media='print';check(view.color==='blue','media');stir();
+        second.firstChild.data='p{color:green}';check(view.color!=='blue','text edited');
+        first.removeAttribute('media');check(view.color==='red','back');
+        "#,
+    );
+}
+
+#[test]
+fn state_changes_reach_kept_styles_without_a_change_of_the_tree() {
+    verify(
+        r#"<style>p{color:black}
+        #name:placeholder-shown ~ .hint{color:red}#name:focus ~ .hint{width:10px}section:focus-within > .hint{height:20px}
+        #box:checked ~ .hint{opacity:.5}#box:indeterminate ~ .hint{white-space:pre}
+        #pick:has(option:checked[value=b]) ~ .hint{visibility:hidden}x-late:defined ~ .hint{direction:rtl}
+        </style><section><input id=name placeholder=p><input id=box type=checkbox><select id=pick><option value=a>a<option value=b>b</select><x-late></x-late><p class=hint>x</p></section>"#,
+        r##"
+        const get=id=>document.getElementById(id),hint=document.querySelector('.hint'),view=getComputedStyle(hint);
+        const name=get('name'),box=get('box'),all=()=>[view.color,view.width,view.height,view.opacity,view.whiteSpace,view.visibility,view.direction].join();
+        const expect=(wanted,step)=>{const seen=all();if(seen!==wanted)throw new Error(`${step}: ${seen}`);};
+        expect('red,auto,auto,1,normal,visible,ltr','start');
+        name.value='typed';expect('black,auto,auto,1,normal,visible,ltr','typed');
+        name.value='';expect('red,auto,auto,1,normal,visible,ltr','cleared');
+        name.focus();expect('red,10px,20px,1,normal,visible,ltr','focused');
+        box.focus();expect('red,auto,20px,1,normal,visible,ltr','focus moved');
+        box.blur();expect('red,auto,auto,1,normal,visible,ltr','blurred');
+        box.checked=true;expect('red,auto,auto,0.5,normal,visible,ltr','checked');
+        box.checked=false;box.indeterminate=true;expect('red,auto,auto,1,pre,visible,ltr','indeterminate');
+        box.indeterminate=false;get('pick').value='b';expect('red,auto,auto,1,normal,hidden,ltr','option');
+        get('pick').value='a';customElements.define('x-late',class extends HTMLElement{});expect('red,auto,auto,1,normal,visible,rtl','defined');
+        "##,
+    );
+}
+
+#[test]
+fn a_new_fragment_reaches_kept_styles() {
+    let mut session = Session::new_policy(
+        b"<style>:target ~ p{line-height:2}</style><b id=a></b><p>first</p><div><b id=c></b><p>second</p></div><i id=out></i>
+          <script>const views=[...document.querySelectorAll('p')].map(node=>getComputedStyle(node));
+          const show=()=>document.getElementById('out').textContent='now '+views.map(view=>view.lineHeight).join();
+          show();onhashchange=show;</script>",
+        &Default::default(),
+        "https://fixture.invalid/page",
+        &[],
+        &Default::default(),
+    )
+    .unwrap();
+    assert!(session.warnings.is_empty(), "{:?}", session.warnings);
+    let shown = |session: &Session| String::from_utf8(session.snapshot().unwrap()).unwrap();
+    assert!(shown(&session).contains("now normal,normal"));
+    for (target, wanted) in [
+        ("#a", "now 32px,normal"),
+        ("#c", "now normal,32px"),
+        ("#none", "now normal,normal"),
+    ] {
+        let parts =
+            crate::protocol::LocationParts::new(&format!("https://fixture.invalid/page{target}"))
+                .unwrap();
+        session.commit_location(&parts).unwrap();
+        assert!(shown(&session).contains(wanted), "{target}");
+    }
+}
+
+#[test]
+fn what_has_found_is_looked_up_again_when_it_leaves_or_a_neighbour_empties() {
+    verify(
+        "<style>main:has(i.mark){color:red}main:has(u:empty){opacity:.5}main:has(> s){width:9px}</style>
+         <main><section><i class=mark></i></section><div><u>x</u><b></b></div><p id=p>t</p></main>",
+        r#"
+        const view=getComputedStyle(document.querySelector('main')),mark=document.querySelector('.mark'),u=document.querySelector('u');
+        const seen=()=>[view.color,view.opacity,view.width].join(),same=(want,step)=>{if(seen()!==want)throw new Error(step+' '+seen());};
+        same('red,1,auto','start');
+        mark.remove();same('black,1,auto','witness removed');
+        document.querySelector('section').append(mark);same('red,1,auto','and back');
+        document.querySelector('section').remove();same('black,1,auto','removed with its parent');
+        u.firstChild.data='';same('black,0.5,auto','neighbour emptied');
+        u.append('y');same('black,1,auto','and filled');
+        const line=document.createElement('s');document.querySelector('p').append(line);same('black,1,auto','not a child');
+        document.querySelector('p').before(line);same('black,1,9px','a child');
+        const second=mark.cloneNode();document.querySelector('p').append(mark,second);same('red,1,9px','two');
+        mark.remove();same('red,1,9px','another one stands in');second.className='';same('black,1,9px','renamed');
+        for(let i=0;i<40;i++)document.createElement('div').append(document.createElement('i'));
+        for(let i=0;i<40;i++){const box=document.createElement('div');document.querySelector('p').append(box);if(i===39)box.append(second);}
+        second.className='mark';same('red,1,9px','among many changes');
+        "#,
+    );
+}

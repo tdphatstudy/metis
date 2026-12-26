@@ -1,4 +1,4 @@
-((DOMException, attribute, defined, states, isElement, nodes, elements) => {
+((DOMException, attribute, defined, states, isElement, nodes, elements, anchor, beside, hollow, version) => {
   'use strict';
   const lower = text => text.replace(/[A-Z]/g, c => c.toLowerCase());
   const space = c => c !== undefined && /[\t\n\f\r ]/.test(c);
@@ -24,7 +24,10 @@
   }
   const syntax = () => { throw new DOMException('Invalid selector', 'SyntaxError'); };
   const unsupported = feature => { throw new DOMException('Selector feature unsupported: ' + feature, 'NotSupportedError'); };
-  const cache = new Map(), sources = new Map();
+  // Nothing is pointed at or held in a terminal, so a selector that needs it finds nothing.
+  const impossible = ['hover', 'active', 'visited', 'fullscreen', 'autofill'];
+  const never = complex => complex.parts.some(part => part.tests.some(test => test.never));
+  const cache = new Map(), sources = new Map(), places = new WeakMap();
   // HTML's value-matching list; explicit i/s flags override these defaults.
   const insensitive = new Set(('accept accept-charset align alink axis bgcolor charset checked clear codetype color compact declare defer dir direction disabled enctype face frame hreflang http-equiv lang language link media method multiple nohref noresize noshade nowrap readonly rel rev rules scope scrolling selected shape target text type valign valuetype vlink').split(' '));
 
@@ -180,11 +183,21 @@
         if (formula[3]) b = BigInt(formula[2] + formula[3]);
       }
       const id = ++this.budget.positions, type = name.endsWith('of-type'), last = name.startsWith('nth-last');
-      return {match: (node, scope, state) => {
+      return {late: 1, match: (node, scope, state) => {
+        beside(node);
         const parent = node.parentNode || node;
-        let positions = (state.positions ??= new WeakMap()).get(parent);
-        if (!positions) { positions = new Map(); state.positions.set(parent, positions); }
-        const key = id + (type ? ':' + node.tag : '');
+        let positions;
+        if (filter) {
+          positions = (state.positions ??= new WeakMap()).get(parent);
+          if (!positions) { positions = new Map(); state.positions.set(parent, positions); }
+        } else {
+          // Places among all siblings are the same for every selector until the tree changes.
+          const now = version();
+          let known = places.get(parent);
+          if (known?.version !== now) places.set(parent, known = {version: now, positions: new Map()});
+          positions = known.positions;
+        }
+        const key = filter ? id : type ? node.tag : '';
         let group = positions.get(key);
         if (!group) {
           const siblings = node.parentNode ? elements(node.parentNode) : [node];
@@ -207,7 +220,7 @@
         const source = this.arguments();
         if (['not','is','where'].includes(name)) {
           const list = this.logical(source, name !== 'not');
-          return {virtual: name !== 'not', match: (node, scope, state) => name === 'not' ? !matchList(node, list, scope, state) : matchList(node, list, scope, state)};
+          return {late: Math.max(0, ...list.map(complex => Math.max(...complex.parts.map(part => part.tests.at(-1).late ?? 0)))), virtual: name !== 'not', never: name !== 'not' && list.every(never), match: (node, scope, state) => name === 'not' ? !matchList(node, list, scope, state) : matchList(node, list, scope, state)};
         }
         if (['nth-child','nth-last-child','nth-of-type','nth-last-of-type'].includes(name)) return this.nth(name, source);
         if (name === 'has') return this.has(source);
@@ -219,14 +232,26 @@
       if (name === 'root') return {match: node => node.parentNode?.nodeType === 9};
       // Keep interoperable :empty behavior: nonempty text, including whitespace,
       // affects emptiness, while comments and processing instructions do not.
-      if (name === 'empty') return {match: node => !nodes(node).some(child => child.nodeType === 1 || ((child.nodeType === 3 || child.nodeType === 4) && child.text.length > 0))};
+      if (name === 'empty') return {match: node => hollow(node) || !nodes(node).some(child => child.nodeType === 1 || ((child.nodeType === 3 || child.nodeType === 4) && child.text.length > 0))};
       if (['first-child','last-child','only-child','first-of-type','last-of-type','only-of-type'].includes(name)) {
         const type = name.endsWith('of-type');
-        const first = this.nth(type ? 'nth-of-type' : 'nth-child', '1');
-        const last = this.nth(type ? 'nth-last-of-type' : 'nth-last-child', '1');
-        return {match: (node, scope, state) => (name.startsWith('first') || name.startsWith('only') ? first.match(node, scope, state) : true) && (name.startsWith('last') || name.startsWith('only') ? last.match(node, scope, state) : true)};
+        const first = !name.startsWith('last'), last = !name.startsWith('first');
+        // The outermost sibling that counts is this one.
+        const outermost = (node, siblings, step) => {
+          for (let i = step > 0 ? 0 : siblings.length - 1; i >= 0 && i < siblings.length; i += step)
+            if (siblings[i] === node) return true;
+            else if (isElement(siblings[i]) && (!type || siblings[i].tag === node.tag)) return false;
+          return false;
+        };
+        return {late: 1, match: node => {
+          beside(node);
+          const parent = node.parentNode;
+          if (!parent) return true;
+          const siblings = nodes(parent);
+          return (!first || outermost(node, siblings, 1)) && (!last || outermost(node, siblings, -1));
+        }};
       }
-      if (Object.hasOwn(states,name)) return {match: states[name]};
+      if (Object.hasOwn(states,name)) return {match: states[name], never: impossible.includes(name)};
       if (['has','lang','dir','host','valid','invalid','user-valid','user-invalid','in-range','out-of-range','read-only','read-write','default','playing','paused'].includes(name)) unsupported(':' + name);
       syntax();
     }
@@ -250,7 +275,12 @@
         this.charge();
       }
       if (!tests.length) syntax();
-      this.charge(); return tests;
+      this.charge();
+      // What looks at the siblings of an element, or through the tree below it, comes last.
+      const early = tests.filter(test => !test.late);
+      const ordered = [...early, ...tests.filter(test => test.late).sort((a, b) => a.late - b.late)];
+      ordered.early = early.length;
+      return ordered;
     }
     // `:has(> a, + b)`: a selector that starts from the element itself.
     has(source) {
@@ -259,12 +289,18 @@
       let list;
       try { list = new Parser(source, this.budget, this.depth + 1).list(true); }
       finally { this.budget.inside = false; }
+      if (list.every(never)) return {never: true, match: () => false};
       const id = ++this.budget.positions;
-      return {match: (node, scope, state) => {
+      return {late: 2, match: (node, scope, state) => {
         let known = (state.has ??= new WeakMap()).get(node);
         if (!known) { known = new Map(); state.has.set(node, known); }
         let found = known.get(id);
-        if (found === undefined) known.set(id, found = list.some(complex => leads(node, complex, scope)));
+        if (found === undefined) {
+          let witness = null;
+          for (let i = 0; i < list.length && !witness; i++) witness = leads(node, list[i], scope);
+          anchor(node, list, witness, scope);
+          known.set(id, found = !!witness);
+        }
         return found;
       }};
     }
@@ -275,7 +311,7 @@
         if (relative) {
           let relation = ' ';
           if ('>+~'.includes(this.source[this.i] ?? ' ')) { relation = this.source[this.i++]; this.whitespace(); }
-          parts.push({tests: [{virtual: true, match: (node, scope, state) => node === state.anchor}], relation: null}, {tests: this.compound(), relation});
+          parts.push({tests: Object.assign([{virtual: true, match: (node, scope, state) => node === state.anchor}], {early: 1}), relation: null}, {tests: this.compound(), relation});
         } else parts.push({tests: this.compound(), relation: null});
         for (;;) {
           const separated = this.whitespace(), c = this.source[this.i];
@@ -292,22 +328,23 @@
       }
     }
   }
-  function matchAll(node, tests, scope, state) {
-    for (let i = 0; i < tests.length; i++) if (!tests[i].match(node, scope, state)) return false;
+  function matchSome(node, tests, from, to, scope, state) {
+    for (let i = from; i < to; i++) if (!tests[i].match(node, scope, state)) return false;
     return true;
   }
   function matchComplex(node, complex, index, scope, state) {
     if (!node) return false;
     const part = complex.parts[index];
     if (!isElement(node) && !(node === scope && node.nodeType === 11 && part.tests.every(test => test.virtual))) return false;
-    if (complex.parts.length === 1) return matchAll(node, part.tests, scope, state);
+    const {tests} = part, {early} = tests;
     // Most candidates already fail here; only the ones that go on to walk the tree are remembered.
-    if (!matchAll(node, part.tests, scope, state)) return false;
-    if (index === 0) return true;
+    if (!matchSome(node, tests, 0, early, scope, state)) return false;
+    if (index === 0) return matchSome(node, tests, early, tests.length, scope, state);
     let memo = (state.memo ??= new WeakMap()).get(node);
     const key = complex.id * 4096 + index;
     if (memo?.has(key)) return memo.get(key);
     let result = true;
+    if (part.relation === '+' || part.relation === '~') beside(node);
     {
       if (part.relation === '>') result = matchComplex(node.parentNode, complex, index - 1, scope, state);
       else if (part.relation === '+') result = matchComplex(node.previousElementSibling, complex, index - 1, scope, state);
@@ -320,26 +357,36 @@
         }
       }
     }
+    result &&= matchSome(node, tests, early, tests.length, scope, state);
     if (!memo) { memo = new Map(); state.memo.set(node, memo); }
     memo.set(key, result); return result;
   }
-  // Whether something below `anchor`, or after it, completes a selector that starts there.
+  // The first of these elements, or of what is in them, that completes a selector starting at
+  // `state.anchor`.
+  function search(first, complex, scope, state) {
+    const last = complex.parts.length - 1, pending = [...first].reverse();
+    while (pending.length) {
+      const node = pending.pop();
+      if (matchComplex(node, complex, last, scope, state)) return node;
+      const children = elements(node);
+      for (let i = children.length - 1; i >= 0; i--) pending.push(children[i]);
+    }
+    return null;
+  }
+  // The element below `anchor`, or after it, that completes a selector starting there.
   function leads(anchor, complex, scope) {
-    const state = {memo: null, positions: null, anchor}, last = complex.parts.length - 1;
-    const beside = complex.parts[1].relation === '+' || complex.parts[1].relation === '~';
-    const search = first => {
-      const pending = [...first].reverse();
-      while (pending.length) {
-        const node = pending.pop();
-        if (matchComplex(node, complex, last, scope, state)) return true;
-        const children = elements(node);
-        for (let i = children.length - 1; i >= 0; i--) pending.push(children[i]);
-      }
-      return false;
-    };
-    if (!beside) return search(elements(anchor));
-    for (let next = anchor.nextElementSibling; next; next = next.nextElementSibling) if (search([next])) return true;
-    return false;
+    const state = {memo: null, positions: null, anchor}, relation = complex.parts[1].relation;
+    if (relation !== '+' && relation !== '~') return search(elements(anchor), complex, scope, state);
+    for (let next = anchor.nextElementSibling; next; next = next.nextElementSibling) {
+      const found = search([next], complex, scope, state);
+      if (found) return found;
+    }
+    return null;
+  }
+  // The same, looking only at `changed` and what is in it.
+  function leadsWithin(anchor, list, changed, scope) {
+    const state = {memo: null, positions: null, anchor}, first = changed === anchor ? elements(changed) : [changed];
+    return list.some(complex => search(first, complex, scope, state));
   }
   function matchList(node, list, scope, state) {
     for (let i = 0; i < list.length; i++) if (matchComplex(node, list[i], list[i].parts.length - 1, scope, state)) return true;
@@ -386,10 +433,11 @@
       if (cache.size >= 256) cache.delete(cache.keys().next().value);
       cache.set(source, list);
     }
+    if (list.every(never)) return () => () => false;
     return scope => {
       const state = {memo: null, positions: null};
       return node => matchList(node, list, scope, state);
     };
   }
-  return {compile, hasWord, lower, words};
+  return {compile, hasWord, leadsWithin, lower, words};
 })

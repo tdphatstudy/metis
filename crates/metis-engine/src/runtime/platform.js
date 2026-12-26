@@ -269,7 +269,7 @@
   getter(input,'list',function(){const id=attr(this,'list');const found=id?this.getRootNode().querySelector('#'+CSS.escape(id)):null;return isHTML(found,'datalist')?found:null;});
   collection(classes.HTMLDataListElement.prototype,'options',owner=>[...owner.querySelectorAll('option')]);
   const mixed=new WeakSet();
-  getter(input,'indeterminate',function(){return mixed.has(this);},function(value){if(value)mixed.add(this);else mixed.delete(this);});
+  getter(input,'indeterminate',function(){return mixed.has(this);},function(value){if(!!value===mixed.has(this))return;if(value)mixed.add(this);else mixed.delete(this);env.stateChanged();});
   getter(area,'type',()=>'textarea');getter(area,'textLength',function(){return this.value.length;});
   getter(fieldset,'type',()=>'fieldset');collection(fieldset,'elements',owner=>[...owner.querySelectorAll('button,fieldset,input,object,output,select,textarea')]);
   getter(output,'type',()=>'output');getter(output,'value',function(){return this.textContent;},function(value){this.textContent=string(value);});

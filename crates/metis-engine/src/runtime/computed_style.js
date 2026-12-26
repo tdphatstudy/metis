@@ -1,7 +1,7 @@
 ((DOMException, styles, media, dom, allowInline) => {
   'use strict';
   const apply = Reflect.apply, get = WeakMap.prototype.get, set = WeakMap.prototype.set;
-  const sheets = new WeakMap(), admitted = new WeakMap(), views = new WeakMap();
+  const admitted = new WeakMap(), views = new WeakMap();
   const define = Object.defineProperty, number = Number.isFinite, NativeMap=Map, NativeWeakMap=WeakMap;
   const blocks=new Set('html body div p main article section nav aside header footer h1 h2 h3 h4 h5 h6 ul ol pre form fieldset figure figcaption blockquote details summary'.split(' '));
   const hidden=new Set(['script','style','head','template','link','meta','title']);
@@ -12,6 +12,7 @@
   const units = {px:1,pt:4/3,pc:16,in:96,cm:96/2.54,mm:96/25.4,q:96/101.6};
   const has = Object.hasOwn, MAX_DEPTH = 256;
   let ordered = [], version = -1, hasSheets = false;
+  const known = [];
   function append(list,value) { define(list,list.length,{value,writable:true,configurable:true}); }
   function remember(node,rules,inline) {
     if (inline && !allowInline) apply(set,admitted,[node,dom.attr(node,'style')]);
@@ -19,23 +20,36 @@
     const attrs = [];
     for (let i=0;i<names.length;i++) append(attrs,dom.attr(node,names[i]));
     const source = dom.tag(node)==='style' ? dom.text(node) : null;
-    apply(set,sheets,[node,{rules,attrs,source,compiled:null,mediaText:null,condition:null}]);
+    append(known,{node,sheet:{rules,attrs,source,compiled:null,mediaText:null,condition:null,at:-1,width:null,height:null,used:null}});
     hasSheets = true;
   }
+  // In the order of the document. Few elements are stylesheets, so where each of them is costs
+  // less to find out than going through the tree.
   function currentSheets() {
     if (!hasSheets) return ordered;
     const latest = dom.version();
     if (version===latest) return ordered;
-    const list=[],nodes=dom.sheets();
-    for(let i=0;i<nodes.length;i++){
-      const node=nodes[i],sheet=apply(get,sheets,[node]);
-      if(sheet)append(list,{node,sheet});
+    const list=[];
+    for(let i=0;i<known.length;i++){
+      const route=dom.route(known[i].node);
+      if(route)append(list,{node:known[i].node,sheet:known[i].sheet,route});
     }
+    list.sort((a,b)=>{
+      const shared=Math.min(a.route.length,b.route.length);
+      for(let i=0;i<shared;i++)if(a.route[i]!==b.route[i])return a.route[i]-b.route[i];
+      return a.route.length-b.route.length;
+    });
     version=latest;ordered=list;
     return ordered;
   }
   function sheetRules(record,width) {
     const {node,sheet}=record;
+    const height=media.height();
+    if(sheet.at>=0 && sheet.width===width && sheet.height===height && !dom.edited(node,sheet.at))return sheet.used;
+    sheet.used=readSheet(node,sheet,width);sheet.width=width;sheet.height=height;sheet.at=dom.now();
+    return sheet.used;
+  }
+  function readSheet(node,sheet,width) {
     for(let i=0;i<names.length;i++)if(dom.attr(node,names[i])!==sheet.attrs[i])return null;
     if(sheet.source===null ? dom.attr(node,'disabled')!==null : dom.text(node)!==sheet.source)return null;
     const query=dom.attr(node,'media');
@@ -57,23 +71,35 @@
     return sheet.compiled;
   }
   let generation=null;
+  // What the selectors of all the rules in use look at beyond an element and its surroundings.
+  // A sibling of an element that `:has()` or `:empty` tests, and `[style]`, are rare enough to
+  // start over at every change.
+  function reach(sheets){
+    const facts={relational:false,wide:false};
+    for(const rules of sheets)for(const {rule:{selector}} of rules){
+      if(selector.includes(':has(')){facts.relational=true;if(/:has\((?:[^()]|\([^()]*\))*?(?:^|[(,])\s*[+~]/i.test(selector) || /:has\(\s*[+~]/i.test(selector))facts.wide=true;}
+      if(/:empty[^,{]*[+~]/i.test(selector))facts.wide=true;
+      if(selector.includes('[style'))facts.wide=true;
+    }
+    return facts;
+  }
   // Compile only selectors whose rightmost key actually occurs on a queried
   // element. Preserve source order across buckets when breaking cascade ties.
   function current(){
     const tree=dom.version(),revision=dom.styleVersion(),width=media.width(),height=media.height();
-    if(generation && generation.tree===tree && generation.revision===revision &&
+    if(generation && generation.tree===tree && generation.revision===revision && generation.floor===dom.floor() &&
        generation.width===width && generation.height===height)return generation;
     const active=currentSheets(),sheets=[];
     for(let i=0;i<active.length;i++){
       const rules=sheetRules(active[i],width);
       if(rules)append(sheets,rules);
     }
-    let index;
+    let index,facts,kept=false;
     if(generation && width===generation.width && height===generation.height &&
        sheets.length===generation.sheets.length && sheets.every((s,i)=>s===generation.sheets[i])){
-      index=generation.index;
+      ({index,facts}=generation);kept=!facts.wide;
     }else{
-      index=new NativeMap();
+      index=new NativeMap();facts=reach(sheets);
       let order=0;
       for(const rules of sheets){
         for(const item of rules){
@@ -85,7 +111,10 @@
         }
       }
     }
-    generation={tree,revision,width,height,sheets,index,cache:new NativeWeakMap(),winners:new NativeWeakMap()};
+    if(!kept)dom.restart();
+    const at=dom.settle(facts.relational);
+    generation={tree,revision,width,height,sheets,index,facts,at,floor:dom.floor(),
+      cache:kept?generation.cache:new NativeWeakMap(),winners:kept?generation.winners:new NativeWeakMap()};
     return generation;
   }
   function cascade(element,scope,pseudo,state){
@@ -154,6 +183,7 @@
   }
   function compute(node,scope,parent,pseudo,state){
     const winners=cascade(node,scope,pseudo,state), tag=dom.tag(node);
+    if(!pseudo)state.winners.set(node,winners);
     const baseFont=parent?.font??16,baseRoot=parent?.root??16;
     const font=resolveSize(winners.get('font-size')?.value??'inherit',baseFont,baseRoot,state.width)??baseFont;
     const root=parent?baseRoot:font,records=new NativeMap();
@@ -208,7 +238,8 @@
     let at=node,result=null,scope=null;
     while(dom.isElement(at)){
       result=apply(get,state.cache,[at]);
-      if(result){scope=result.scope;break;}
+      if(result?.checked===state){scope=result.scope;break;}
+      result=null;
       if(chain.length>=MAX_DEPTH)throw new DOMException('CSS ancestor depth exceeded','QuotaExceededError');
       append(chain,at);at=dom.parent(at);
     }
@@ -218,9 +249,14 @@
     }
     state.scope=scope;
     for(let i=chain.length-1;i>=0;i--){
-      result=compute(chain[i],scope,result,'',state);
-      result.scope=scope;
-      apply(set,state.cache,[chain[i],result]);
+      const element=chain[i],from=result,above=i===chain.length-1?at:chain[i+1],earlier=apply(get,state.cache,[element]);
+      if(earlier && earlier.from===from && earlier.scope===scope && dom.fresh(element,above,earlier.at))result=earlier;
+      else{
+        result=compute(element,scope,from,'',state);
+        result.scope=scope;result.from=from;result.at=state.at;
+        apply(set,state.cache,[element,result]);
+      }
+      result.checked=state;
     }
     if(!result || !pseudo)return result;
     if(!result.pseudos)result.pseudos=new NativeMap();

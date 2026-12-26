@@ -177,7 +177,7 @@
     return node;
   }
   function focusIn(root){
-    if(focusedElement && !focusable(focusedElement)){focusedElement=null;focusGeneration++;}
+    if(focusedElement && !focusable(focusedElement)){focusedElement=null;focusGeneration++;restyleAll();}
     let node=focusedElement;
     while(node){
       const tree=rootOf(node);
@@ -208,6 +208,21 @@
   function elementName(node){const data=elementNames.get(node);if(!data)throw new TypeError('Illegal Element invocation');return data;}
   const nodeTypes=Object.assign(Object.create(null),{'#text':3,'#cdata-section':4,'#processing-instruction':7,'#comment':8,'#document':9,'#doctype':10,'#document-fragment':11});
   let treeVersion=0;
+  // Where the tree changed since styles were last read, so that a style that nothing around it
+  // touched is kept. A selector looks at an element, its ancestors, their siblings and, for
+  // `:has()`, below them. `anchored` holds what `:has()` found from an element, `placed` the
+  // elements a selector asked for their place among siblings, `hollow` those
+  // asked whether they are empty, `loose` holds elements whose tested state changes without a notice.
+  let changeStamp=0,styleFloor=0,watchingStyles=false,styleChanges=[],styledHash='';
+  const listStamps=new PrivateWeakMap(),ownStamps=new PrivateWeakMap(),textStamps=new PrivateWeakMap();
+  const anchored=new PrivateWeakMap(),placed=new PrivateWeakMap(),hollow=new PrivateWeakMap(),loose=new PrivateMap();
+  const unnoticed=node=>{loose.set(node,true);return true;};
+  function restyleAll(){styleFloor=++changeStamp;watchingStyles=false;styleChanges=[];}
+  function restyle(stamps,node){
+    if(!watchingStyles)return;
+    if(styleChanges.length>=256){restyleAll();return;}
+    stamps.set(node,++changeStamp);styleChanges[styleChanges.length]=node;
+  }
   const idIndexes=new PrivateWeakMap(),documentElements=new PrivateWeakMap();
   // Browsers expose the element with id `menu` as `window.menu`. The names live on an object
   // behind Window.prototype, where every real global and page variable hides them. A name
@@ -274,17 +289,17 @@
     }
     return isHTML(node,'option','optgroup')?ownProperty(node.attrs,'disabled'):excludedControl(node);
   }
-  const selectors=selectorFactory(DOMException,readSelectorAttribute,node=>customs.defined(node),{
+  const selectors=selectorFactory(DOMException,readSelectorAttribute,node=>{if(node.localName.includes('-'))unnoticed(node);return customs.defined(node);},{
     checked:node=>isHTML(node,'option')?node.selected:isHTML(node,'input') && ['checkbox','radio'].includes(selectors.lower(node.attrs.type??'')) && checkedOf(node),
     disabled:isDisabled,enabled:node=>canDisable(node) && !isDisabled(node),
     link:isLink,'any-link':isLink,
     'popover-open':node=>popovers.isOpen(node),modal:node=>isHTML(node,'dialog') && htmlElements.isModal(node),
     // Keys and clicks arrive one by one: nothing is pointed at or held between them.
     hover:()=>false,active:()=>false,visited:()=>false,fullscreen:()=>false,autofill:()=>false,
-    indeterminate:node=>isHTML(node,'input') && node.indeterminate===true || isHTML(node,'progress') && node.attrs.value===undefined,
+    indeterminate:node=>isHTML(node,'input') && unnoticed(node) && node.indeterminate===true || isHTML(node,'progress') && node.attrs.value===undefined,
     required:node=>isHTML(node,'input','select','textarea') && node.attrs.required!==undefined,
     optional:node=>isHTML(node,'input','select','textarea') && node.attrs.required===undefined,
-    'placeholder-shown':node=>isHTML(node,'input','textarea') && !!node.attrs.placeholder && node.value==='',
+    'placeholder-shown':node=>isHTML(node,'input','textarea') && unnoticed(node) && !!node.attrs.placeholder && node.value==='',
     focus:node=>focusedElement===node,'focus-visible':node=>focusedElement===node,
     'focus-within':node=>{for(let at=focusedElement;at;at=composedParent(at))if(at===node)return true;return false;},
     target:node=>{
@@ -292,9 +307,12 @@
       if(hash.length<2 || !id || rootOf(node)!==document)return false;
       let name=hash.slice(1);
       if(name!==id)try{name=decodeURIComponent(name);}catch{return false;}
-      return name===id && apply(elementById,document,[id])===node;
+      return name===id && unnoticed(node) && apply(elementById,document,[id])===node;
     },
-  },node=>elementNames.has(node),childrenOf,node=>childElements(node));
+  },node=>elementNames.has(node),childrenOf,node=>childElements(node),(node,list,witness,scope)=>{
+    let tests=anchored.get(node);if(!tests)anchored.set(node,tests=new PrivateMap());
+    tests.set(list,{witness,scope});
+  },node=>{placed.set(node,true);},node=>{hollow.set(node,true);},()=>treeVersion);
   const fail=name=>{throw new DOMException(name,name);};
   const snapshotName=/^[A-Za-z][A-Za-z0-9-]*$/;
   function snapshotSafe(node){return node.nodeType!==1 || snapshotName.test(node.localName) && (node.prefix===null || snapshotName.test(node.prefix));}
@@ -344,7 +362,7 @@
     const previous=childrenOf(parent)[index-1]||null,next=childrenOf(parent)[index+1]||null;
     if(hasLiveRanges)ranges.removed(parent,node,index);
     clearDetachedFocus(node);
-    apply(arraySplice,childrenOf(parent),[index,1]);treeVersion++;
+    apply(arraySplice,childrenOf(parent),[index,1]);treeVersion++;restyle(listStamps,parent);
     if(mutations.active())mutations.removed(node,parent);
     parents.set(node,null);if(node.nodeType!==3)invalidateIndexes(parent);
     if(!suppress)childChange(parent,[],[node],previous,next);
@@ -369,7 +387,7 @@
     if(node.nodeType===11){
       const targetDocument=nodeDocument(parent),adopt=owners.get(node)!==targetDocument;
       if(hasLiveRanges && childrenOf(node).length)ranges.cleared(node);
-      const moved=apply(arraySplice,childrenOf(node),[0]);if(moved.length)treeVersion++;
+      const moved=apply(arraySplice,childrenOf(node),[0]);if(moved.length){treeVersion++;restyle(listStamps,node);}
       for(let index=0;index<moved.length;index++){
         if(mutations.active())mutations.removed(moved[index],node);
         parents.set(moved[index],null);if(adopt)changeOwner(moved[index],targetDocument);
@@ -382,7 +400,7 @@
       siblings.length+=moved.length;
       for(let position=length-1;position>=index;position--)siblings[position+moved.length]=siblings[position];
       for(let position=0;position<moved.length;position++){siblings[index+position]=moved[position];parents.set(moved[position],parent);}
-      if(moved.length){invalidateIndexes(parent);treeVersion++;}
+      if(moved.length){invalidateIndexes(parent);treeVersion++;restyle(listStamps,parent);}
       if(moved.length && !suppress)childChange(parent,moved,[],previous,ref);
       return node;
     }
@@ -393,7 +411,7 @@
     const siblings=childrenOf(parent);
     if(ref===null)apply(arrayPush,siblings,[node]);
     else apply(arraySplice,siblings,[index,0,node]);
-    treeVersion++;parents.set(node,parent);if(node.nodeType!==3)invalidateIndexes(parent);
+    treeVersion++;restyle(listStamps,parent);parents.set(node,parent);if(node.nodeType!==3)invalidateIndexes(parent);
     if(!suppress)childChange(parent,[node],[],previous,ref);return node;
   }
   function replaceAll(parent,node){
@@ -415,7 +433,7 @@
       const child=removed[index];if(mutations.active())mutations.removed(child,parent);
       parents.set(child,null);if(child.nodeType!==3)elements=true;
     }
-    if(removed.length){treeVersion++;if(elements)invalidateIndexes(parent);}
+    if(removed.length){treeVersion++;restyle(listStamps,parent);if(elements)invalidateIndexes(parent);}
     if(node!==null)insertInternal(parent,node,null,true,false);
     if(removed.length || added.length)childChange(parent,added,removed);
   }
@@ -488,7 +506,7 @@
   function tagIndex(root,html){
     let index=documentElements.get(root);
     if(index)return index;
-    const all=[],sheets=[],tags=new PrivateMap();
+    const all=[],tags=new PrivateMap();
     function visit(node){
       const children=childrenOf(node);
       for(let i=0;i<children.length;i++){
@@ -503,12 +521,11 @@
         if(html && name.namespaceURI!==HTML_NS)bucket.foreign=true;
         bucket.elements[bucket.elements.length]=child;
         all[all.length]=child;
-        if(key==='style' || key==='link')sheets[sheets.length]=child;
         visit(child);
       }
     }
     visit(root);
-    index={all,tags,sheets};
+    index={all,tags};
     documentElements.set(root,index);
     return index;
   }
@@ -582,6 +599,7 @@
   function readTextValue(){if(!textValues.has(this))throw new TypeError('Illegal CharacterData invocation');return textValues.get(this);}
   function updateTextValue(node,value,offset,removed,inserted){
     const oldValue=textValues.get(node);textValues.set(node,value);styleVersion++;
+    const parent=parentOf(node);if(parent)restyle(textStamps,parent);
     if(hasLiveRanges)ranges.textChanged(node,offset,removed,inserted);
     if(mutations.active())mutations.queue({type:'characterData',target:node,oldValue});
   }
@@ -769,8 +787,55 @@
     isElement:node=>elementNames.has(node),attr:(node,name)=>ownProperty(node.attrs,name)?node.attrs[name]:null,
     tag:node=>elementName(node).localName,text:node=>apply(nativeTextContent,node,[]),
     parent:parentOf,version:()=>treeVersion,styleVersion:()=>styleVersion,document:()=>document,
-    sheets:()=>tagIndex(document,true).sheets,
+    // Where an element is in the document, as the index in each list of children down to it.
+    route(node){
+      const route=[];
+      for(let up=parentOf(node);up;node=up,up=parentOf(up))route[route.length]=apply(arrayIndexOf,childrenOf(up),[node]);
+      return node===document?route.reverse():null;
+    },
     compile:selectors.compile,string:domString,
+    // The page's fragment moves without touching the tree.
+    floor(){
+      const hash=locations.location.hash;
+      if(hash!==styledHash){styledHash=hash;restyleAll();}
+      return styleFloor;
+    },
+    restart:restyleAll,now:()=>changeStamp,
+    // Whether anything a rule can see of this element changed after `at`; its ancestors are asked apart.
+    fresh:(node,parent,at)=>styleFloor<=at && !(ownStamps.get(node)>at) && !(listStamps.get(parent)>at && placed.has(node)) &&
+      !(hollow.has(node) && (listStamps.get(node)>at || textStamps.get(node)>at)),
+    // Whether the text or attributes of a stylesheet's element changed after `at`.
+    edited:(node,at)=>styleFloor>at || ownStamps.get(node)>at || textStamps.get(node)>at || listStamps.get(node)>at,
+    // Closes the changes so far and gives the moment that a style computed now belongs to.
+    settle(relational){
+      if(watchingStyles){
+        const changes=styleChanges;
+        const again=node=>{const parent=parentOf(node);ownStamps.set(node,++changeStamp);if(parent)listStamps.set(parent,changeStamp);};
+        if(relational){
+          // What `:has()` found still stands unless it was in a part that changed; what it did
+          // not find can only have come there.
+          const holds=(outer,node)=>{for(let at=node;at;at=parentOf(at))if(at===outer)return true;return false;};
+          const places=new PrivateMap();
+          for(let index=0;index<changes.length;index++)places.set(changes[index],true);
+          loose.forEach((_,node)=>places.set(node,true));
+          const many=places.size>32,seen=new PrivateMap();
+          places.forEach((_,place)=>{
+            for(let at=place;at && !(many && seen.has(at));at=parentOf(at)){
+              if(many)seen.set(at,true);
+              const tests=anchored.get(at);if(!tests)continue;
+              let stands=!many;
+              if(stands)tests.forEach(({witness,scope},list)=>{
+                if(stands)stands=witness?holds(at,witness) && !holds(place,witness):!selectors.leadsWithin(at,list,place,scope);
+              });
+              if(!stands){anchored.set(at,null);again(at);}
+            }
+          });
+        }
+        loose.forEach((_,node)=>again(node));
+      }
+      loose.clear();styleChanges=[];watchingStyles=true;
+      return changeStamp;
+    },
   },styleAttributesAllowed);
   const ranges=rangeFactory(DOMException,{
     check:nodeCheck,type:node=>apply(nativeNodeType,node,[]),parent:parentOf,
@@ -785,9 +850,16 @@
     },
   });
   const traversal=traversalFactory(DOMException,{isNode:node=>ids.has(node),parent:parentOf,children:childrenOf,type:node=>apply(nativeNodeType,node,[]),version:()=>treeVersion});
+  // These decide which radio button, option or form owner another element sees.
+  const spreadingAttributes=new Set(['checked','selected','type','name','form','multiple','slot']);
   function attributeChanged(element,name,oldValue){
     const metadata=attributeNamespaces.get(element)?.[name],namespace=metadata?.[0] ?? null;
     styleVersion++;
+    restyle(ownStamps,element);
+    if(name!=='style'){
+      if(spreadingAttributes.has(name))restyleAll();
+      else{const parent=parentOf(element);if(parent)restyle(listStamps,parent);}
+    }
     if(!ownProperty(element.attrs,name))detachListedAttribute(element,name,oldValue);
     if(namespace===null && name==='id')invalidateIndexes(element,true);
     if(namespace===null && (name==='id'||name==='name') && owners.get(element)===document)exposeName(element);
@@ -1495,7 +1567,7 @@
     children:childrenOf,type:node=>apply(nativeNodeType,node,[]),text:node=>textValues.get(node),
   });
   const styleSheets=styleSheetFactory(DOMException,{
-    text:node=>apply(nativeTextContent,node,[]),string:domString,changed:()=>{styleVersion++;},
+    text:node=>apply(nativeTextContent,node,[]),string:domString,changed:()=>{styleVersion++;restyleAll();},
     connected:node=>rootOf(node,true)===document,
   });
   globalThis.CSSStyleSheet=styleSheets.CSSStyleSheet;globalThis.CSSRule=styleSheets.CSSRule;
@@ -1592,13 +1664,13 @@
     for(let current=focusedElement;current;current=composedParent(current)){
       // Replacing a host's light children leaves its shadow root attached.
       if(childrenOnly && shadowHosts.get(current)===removed)return;
-      if(current===removed){focusedElement=null;focusGeneration++;return;}
+      if(current===removed){focusedElement=null;focusGeneration++;restyleAll();return;}
     }
   }
   function changeFocus(next){
     if(focusedElement===next)return;
     const previous=focusedElement, generation=++focusGeneration;
-    focusedElement=null;
+    focusedElement=null;restyleAll();
     const emit=(node,type,relatedTarget,bubbles)=>events.dispatchTrusted(node,
       new events.FocusEvent(type,{view:globalThis,relatedTarget,bubbles,composed:true}));
     if(previous){
@@ -1608,7 +1680,7 @@
       if(focusGeneration!==generation)return;
     }
     if(next && focusable(next)){
-      focusedElement=next;
+      focusedElement=next;restyleAll();
       emit(next,'focus',previous,false);
       if(focusGeneration===generation)emit(next,'focusin',previous,true);
     }
@@ -1989,7 +2061,7 @@
     roots:shadowRoots,hosts:shadowHosts,children:childrenOf,parent:parentOf,rootOf,
     check:nodeCheck,type:node=>apply(nativeNodeType,node,[]),focus:focusIn,template:node=>templates.get(node),
     allocate:(Type,host)=>allocateNode(Type,{tag:'#document-fragment'},nodeDocument(host)),
-    map:PrivateMap,weakMap:PrivateWeakMap,changed:()=>{treeVersion++;},string:domString,fail,fragments,
+    map:PrivateMap,weakMap:PrivateWeakMap,changed:()=>{treeVersion++;restyleAll();},string:domString,fail,fragments,
     signal:mutations.signalSlots,dispatch:slot=>events.dispatchTrusted(slot,new Event('slotchange',{bubbles:true})),
   });
   globalThis.ShadowRoot=shadow.ShadowRoot;
@@ -2045,7 +2117,7 @@
   const noSelection=new PrivateWeakMap(),choiceState=new PrivateWeakMap();
   function setChoice(node,chosen){
     choiceState.set(node,chosen);
-    styleVersion++;
+    styleVersion++;restyleAll();
   }
   const optionValue=option=>option.attrs.value??option.textContent.replace(/[\t\n\f\r ]+/g,' ').replace(/^ | $/g,'');
   const enabledOption=option=>!ownProperty(option.attrs,'disabled') &&
@@ -2241,7 +2313,7 @@
     connected:node=>rootOf(node,true)===document,
     contains:(node,other)=>{for(let at=other;at;at=composedParent(at))if(at===node)return true;return false;},
     byId:(node,id)=>findId(rootOf(node),id),
-    changed:()=>{styleVersion++;},
+    changed:()=>{styleVersion++;restyleAll();},
     dispatch:(node,event)=>events.dispatchTrusted(node,event),
     later:callback=>scheduling.queueMicrotask(callback),
     hasAutofocus:node=>collectElements(node,child=>ownProperty(child.attrs,'autofocus')).length>0,
@@ -2570,7 +2642,8 @@
     consoleLines+=consoleSlice(line,0,consoleWidth)+'\u0000';
   };
   const quiet=()=>{};
-  globalThis.console=Object.freeze({
+  // Pages replace its methods to watch or silence the output, so it is an ordinary object.
+  const pageConsole={
     log(...values){writeConsole('log',values);},info(...values){writeConsole('info',values);},
     warn(...values){writeConsole('warn',values);},error(...values){writeConsole('error',values);},
     debug(...values){writeConsole('debug',values);},trace(...values){writeConsole('trace',values);},
@@ -2579,7 +2652,9 @@
     groupCollapsed(...values){writeConsole('log',values);},
     assert(...values){if(!values[0])writeConsole('assert',values,1);},
     groupEnd:quiet,count:quiet,countReset:quiet,time:quiet,timeEnd:quiet,timeLog:quiet,clear:quiet,
-  });
+  };
+  Object.defineProperty(pageConsole,Symbol.toStringTag,{value:'console',configurable:true});
+  Object.defineProperty(globalThis,'console',{value:pageConsole,writable:true,configurable:true});
   let id=0;const timers=new PrivateMap();
   const scheduleTimeout=(callback,delay=0,...args)=>{
     if(typeof callback!=='function')throw new TypeError('Timer callback must be a function');
@@ -2974,7 +3049,7 @@
   let lastUse=-Infinity;
   installPlatform({
     DOMException,events,lists,string:domString,lower:selectors.lower,isHTML,HTML:HTML_NS,collect:collectElements,fail,tokens:tokensOf,
-    pictureState,note:events.note,classes:htmlElements.classes,origin:locationParts.origin,secure:secureContext,active:()=>now-lastUse<5000,
+    pictureState,note:events.note,stateChanged:()=>{styleVersion++;restyleAll();},classes:htmlElements.classes,origin:locationParts.origin,secure:secureContext,active:()=>now-lastUse<5000,
     resolveURL:(node,value)=>resolveReflectedURL(node,value,false),
     blobs:{
       publish(blob,origin){if(blob===null || typeof blob!=='object' || !blobs.bytes(blob))throw new TypeError('createObjectURL requires a Blob');return blobs.publish(blob,origin);},

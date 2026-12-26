@@ -80,3 +80,21 @@ fn console_does_not_run_page_code_for_values() {
     let html = String::from_utf8(session.snapshot().unwrap()).unwrap();
     assert!(html.contains("ran 0"), "{html}");
 }
+
+#[test]
+fn a_page_can_replace_what_the_console_does() {
+    let session = session(
+        "'use strict';
+         const seen = [], original = console.log;
+         console.log = (...words) => { seen.push(words.join(' ')); original.apply(console, words); };
+         for (const name of ['debug', 'info']) console[name] = () => {};
+         console.log('kept', 1); console.debug('dropped');
+         console.extra = () => 'mine';
+         const whole = console; console = { log() {} }; console.log('nowhere'); console = whole;
+         document.getElementById('result').textContent =
+             seen.join() + '|' + console.extra() + '|' + Object.prototype.toString.call(console);",
+    );
+    assert_eq!(session.console, ["log: kept 1"]);
+    let html = String::from_utf8(session.snapshot().unwrap()).unwrap();
+    assert!(html.contains("kept 1|mine|[object console]"), "{html}");
+}

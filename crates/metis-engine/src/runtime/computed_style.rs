@@ -198,7 +198,9 @@ fn collect(
                 continue;
             }
             let (selector, pseudo) = pseudo_element(selector);
-            if Selector::parse(selector).is_err() {
+            if Selector::parse(selector).is_err()
+                && Selector::parse(&without_states(selector)).is_err()
+            {
                 continue;
             }
             // Only index mandatory, unambiguous keys. Rules without one, and attribute
@@ -227,6 +229,48 @@ fn collect(
             *bytes -= cost;
         }
     }
+}
+
+/// The selector with each state that only the script realm can test (see `selectors.js`)
+/// replaced by one the parser knows, to judge the rest of it.
+fn without_states(selector: &str) -> String {
+    let mut out = String::with_capacity(selector.len());
+    let mut rest = selector;
+    while let Some(at) = rest.find(':') {
+        let name_at = at + 1;
+        let end = rest[name_at..]
+            .find(|c: char| !c.is_ascii_alphanumeric() && c != '-')
+            .map_or(rest.len(), |length| name_at + length);
+        let escaped = rest[..at].ends_with('\\');
+        let state = matches!(
+            rest[name_at..end].to_ascii_lowercase().as_str(),
+            "checked"
+                | "disabled"
+                | "enabled"
+                | "required"
+                | "optional"
+                | "indeterminate"
+                | "placeholder-shown"
+                | "focus"
+                | "focus-visible"
+                | "focus-within"
+                | "target"
+                | "defined"
+                | "any-link"
+                | "link"
+                | "modal"
+                | "popover-open"
+        );
+        out.push_str(&rest[..at]);
+        out.push_str(if state && !escaped {
+            ":root"
+        } else {
+            &rest[at..end]
+        });
+        rest = &rest[end..];
+    }
+    out.push_str(rest);
+    out
 }
 
 fn pseudo_element(selector: &str) -> (&str, &str) {

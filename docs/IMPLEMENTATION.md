@@ -349,6 +349,26 @@ emulated terminal on stripe.com, edition.cnn.com, github.com/features and
 vercel.com. The mean layout score stayed at 88.2 and no page's score changed.
 Not seen in a real terminal window.
 
+### Styles kept across changes of the tree (2026-12-26)
+
+Scripts often insert an element, measure and remove it. Every such change used to
+drop all computed styles. Now a style is dropped only when its element, an
+ancestor, or a sibling that one of its selectors looked at changed; `:has()` is
+asked again only in the part that changed. `:has` with a sibling argument,
+`:empty` before a sibling combinator and `[style]` still start over.
+
+- On deno.com, reading `transform` through its animation library took 33 ms for
+  each element and takes 2 ms. Its scripts, which always met the 5 s limit,
+  finish in 2.3 s.
+- 45 random sequences of changes compare every kept style with a fresh one; each
+  rule was removed in turn to see a test fail. Focus, form states, a new
+  fragment and moved stylesheets have tests of their own.
+- State selectors (`:checked`, `:focus`, `:placeholder-shown`…) now reach
+  `getComputedStyle`; the parser used to drop those rules.
+- The methods of `console` can be replaced, as in browsers. vietnamworks.com
+  (168 words before, 6792 after) and coursera.org failed on this.
+- `Intl.Locale` has `maximize`, `minimize` and `getTextInfo` for common languages.
+
 ### Background pictures, captions and walls of logos (2026-12-26)
 
 Seen in the emulated terminal: the video previews on react.dev; svelte.dev, whose
