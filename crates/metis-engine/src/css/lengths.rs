@@ -345,6 +345,12 @@ pub(super) fn spacing_capped(value: &str, vertical: bool, cap: usize) -> Option<
         _ => None,
     }
 }
+/// Rows a negative vertical margin asks to take back.
+pub(super) fn pulled_rows(value: &str) -> Option<usize> {
+    let amount = amount(value)?;
+    let rows = -(amount.px / 24.0 + amount.em * 0.7 + amount.ch);
+    (!amount.relative && rows > 0.0).then(|| (rows.round() as usize).min(VERTICAL_SPACING_CAP))
+}
 /// The `flex` shorthand as its grow, shrink and basis longhands.
 pub(super) fn flex_parts(value: &str) -> Option<[String; 3]> {
     let parts = |grow: &str, shrink: &str, basis: &str| {

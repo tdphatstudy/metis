@@ -18,7 +18,9 @@ pub(crate) use heuristics::is_launcher;
 use heuristics::{
     has_visible_twin, icon_font, is_decorative_copy, is_offscreen, is_row_in_card, script_spot,
 };
-use lengths::{box_length, flex_parts, length, named_tracks, spacing, spacing_capped, tracks};
+use lengths::{
+    box_length, flex_parts, length, named_tracks, pulled_rows, spacing, spacing_capped, tracks,
+};
 use scraper::{ElementRef, Selector};
 use serde::{Deserialize, Serialize};
 pub(crate) use shadow::Context as ShadowContext;
@@ -58,6 +60,8 @@ pub struct Style {
     pub auto_margin_left: bool,
     pub auto_margin_right: bool,
     pub padding: [usize; 4],
+    /// Rows a negative top and bottom margin takes back.
+    pub pulled: [usize; 2],
     pub borders: [BorderSide; 4],
     pub border_box: bool,
     pub width: Option<Length>,

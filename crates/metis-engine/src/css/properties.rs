@@ -395,8 +395,16 @@ pub(super) fn apply_declarations(
                 } else if let Some(n) = spacing(&value, side % 2 == 0) {
                     if name.starts_with("margin-") {
                         style.margin[side] = n;
+                        if side % 2 == 0 {
+                            style.pulled[side / 2] = 0;
+                        }
                     } else {
                         style.padding[side] = n;
+                    }
+                } else if name.starts_with("margin-") && side % 2 == 0 {
+                    if let Some(rows) = pulled_rows(&value) {
+                        style.margin[side] = 0;
+                        style.pulled[side / 2] = rows;
                     }
                 }
             }

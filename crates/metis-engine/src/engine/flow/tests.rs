@@ -2202,3 +2202,28 @@ fn a_form_with_one_field_is_opened_by_the_number_of_that_field() {
         assert_eq!(page.links[0].form, Some(0), "{fields}");
     }
 }
+
+#[test]
+fn a_negative_margin_takes_back_the_padding_of_the_same_box() {
+    let bar = |style: &str| {
+        rows(
+            &format!(
+                "<ul style='display:flex;margin:0;padding:0'><li style='{style}'>Resources</li>\
+                 <li>Pricing</li></ul>"
+            ),
+            40,
+        )
+    };
+    let level = |lines: &[String]| {
+        let row = |word: &str| lines.iter().position(|line| line.contains(word)).unwrap();
+        row("Resources") == row("Pricing")
+    };
+    assert!(level(&bar("margin-block:-20px;padding-block:20px")));
+    assert!(level(&bar("margin:calc(-1 * 20px) 0;padding:20px 0")));
+    // Far more than there is to take back.
+    assert!(level(&bar("margin-top:-999999px;padding-top:20px")));
+    // A later margin that is not negative takes nothing back.
+    assert!(!level(&bar(
+        "margin-top:-20px;margin-top:0;padding-top:20px"
+    )));
+}

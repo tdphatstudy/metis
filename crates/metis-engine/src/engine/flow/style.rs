@@ -219,10 +219,12 @@ pub(super) fn element(
         bottom: side(css.margin[2], false),
         left: side(css.margin[3], css.auto_margin_left),
     };
+    // A negative margin over padding of its own gives a link a larger place to press
+    // without moving what is in it. Rows are never drawn over, so take both away.
     style.padding = Rect {
-        top: rows_or_cells(css.padding[0]),
+        top: rows_or_cells(css.padding[0].saturating_sub(css.pulled[0])),
         right: rows_or_cells(css.padding[1]),
-        bottom: rows_or_cells(css.padding[2]),
+        bottom: rows_or_cells(css.padding[2].saturating_sub(css.pulled[1])),
         left: rows_or_cells(css.padding[3]),
     };
     let edge = |index: usize| rows_or_cells(css.borders[index].cells());

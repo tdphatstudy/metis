@@ -624,10 +624,9 @@ In the box layout a form whose only field is one line of text is opened by the
 number in front of that field, without the words "open form" on a row of their
 own. Forms with more fields, or whose field is not drawn, keep those words.
 
-Open: the "Pricing" link in GitHub's header is drawn one row above the menu
-buttons beside it. It appears only inside the page's `<header>`, not when the
-menu is laid out alone, and a plain list item in its place is misplaced too, so
-the link's own style is not the cause. `align-items: center` on the list hides it.
+The "Pricing" link in GitHub's header sat one row above the menu buttons beside
+it. The buttons take a negative vertical margin that cancels their own padding,
+and only the padding was applied. See "Negative margins" below.
 
 ### Scripts of other origins, 2026-12-26
 
@@ -664,3 +663,10 @@ check, which Metis does not try to pass.
 page. The page names 70 to 77 files. In a throwaway build allowing 128, all 6 loads
 showed the same 424 words, with no missing script, after 8 to 13 seconds and 11 to
 13 MB. Peak memory was not measured. The limit is unchanged.
+
+### Negative margins, 2026-12-26
+
+A negative top or bottom margin now takes back that many rows of the same box's
+padding (new layout only); it still never draws one box over another. On the saved
+pages the mean stays 88.3; GitHub goes from 89.4 to 92.4, docs.rs from 91.1 to 93.8,
+the YouTube results from 84.6 to 88.0, and no page drops more than 0.6.
