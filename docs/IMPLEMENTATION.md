@@ -349,6 +349,18 @@ emulated terminal on stripe.com, edition.cnn.com, github.com/features and
 vercel.com. The mean layout score stayed at 88.2 and no page's score changed.
 Not seen in a real terminal window.
 
+### Ports that change hands, named script errors and centred buttons (2026-12-26)
+
+- `postMessage` and `structuredClone` transfer `MessagePort` and `ArrayBuffer`
+  objects; a refused message leaves them with the sender. netflix.com stopped on
+  the refusal. The older test that expected it was changed.
+- `iframe.sandbox.supports()` answers instead of throwing (trello.com, netflix.com).
+- A script a page adds reports its own error and place, not "Dynamic script raised
+  an exception", in the warnings and to `window.onerror`.
+- Box layout: the text of a tall button or centred link is in its middle, and a
+  two-row button without a frame is one row. No saved page lost more than 0.1 points;
+  the mean of 45 stays 88.3.
+
 ### Closed and written shadow trees, and the interfaces around requests (2026-12-26)
 
 - `attachShadow` refused `closed`, `delegatesFocus` and `clonable`, so components

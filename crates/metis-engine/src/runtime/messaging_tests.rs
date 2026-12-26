@@ -127,14 +127,14 @@ fn message_event_constructor_and_legacy_initialization_preserve_data_and_readonl
 }
 
 #[test]
-fn invalid_or_oversized_messages_and_unsupported_transfers_fail_without_enqueuing() {
+fn invalid_or_oversized_messages_and_transfers_fail_without_enqueuing() {
     let mut s = session(
         r#"
       const channel=new MessageChannel(),port=channel.port2,buffer=new ArrayBuffer(8);let received=0;
       channel.port1.onmessage=event=>{check(++received===1 && event.data==='valid','failed messages were not queued');document.getElementById('result').textContent='Clone failure recovery';};
       for(const value of [()=>{},Symbol(),document,channel.port1,new Event('x')])reject(()=>port.postMessage(value),'DataCloneError');
       reject(()=>port.postMessage(),'TypeError');reject(()=>port.postMessage(1,7),'TypeError');reject(()=>port.postMessage(1,{transfer:null}),'TypeError');
-      reject(()=>port.postMessage(1,[port]),'DataCloneError');reject(()=>port.postMessage(1,[buffer,buffer]),'DataCloneError');reject(()=>port.postMessage(buffer,[buffer]),'NotSupportedError');check(buffer.byteLength===8,'unsupported transfer does not detach');
+      reject(()=>port.postMessage(1,[port]),'DataCloneError');reject(()=>port.postMessage(1,[buffer,buffer]),'DataCloneError');reject(()=>port.postMessage(1,[{}]),'DataCloneError');reject(()=>port.postMessage([buffer,()=>1],[buffer]),'DataCloneError');reject(()=>port.postMessage(1,[new ArrayBuffer(300000)]),'QuotaExceededError');check(buffer.byteLength===8,'a refused transfer does not detach');
       reject(()=>port.postMessage('x'.repeat(140000)),'QuotaExceededError');reject(()=>port.postMessage(new RegExp('a'.repeat(131100))),'QuotaExceededError');reject(()=>port.postMessage(new Array(5000)),'QuotaExceededError');
       let deep={};for(let index=0;index<70;index++)deep={next:deep};reject(()=>port.postMessage(deep),'QuotaExceededError');
       class Unsupported extends WeakMap{}
@@ -329,4 +329,46 @@ fn application_state_is_copied_as_plain_data_without_the_prototype() {
     s.tick(1).unwrap();
     clean(&s);
     assert!(text(&s).contains("Copied application route"));
+}
+
+#[test]
+fn ports_and_buffers_change_hands_with_a_message() {
+    let mut s = session(
+        r#"
+      const main=new MessageChannel(),side=new MessageChannel(),done=[];
+      const buffer=new Uint8Array([1,2,3]).buffer,given=side.port2;
+      side.port1.postMessage('early');
+      main.port2.onmessage=event=>{
+        const {port,bytes}=event.data;
+        check(port instanceof MessagePort && port!==given && event.ports.length===1 && event.ports[0]===port,'the port arrives once');
+        check(new Uint8Array(bytes).join()==='1,2,3','so do the bytes');
+        port.onmessage=message=>{done.push(message.data);if(done.length===2)port.postMessage('answer');};
+      };
+      main.port1.postMessage({port:given,bytes:buffer},[given,buffer]);
+      check(buffer.byteLength===0,'the buffer is gone here');
+      given.onmessage=()=>{throw new Error('a port given away hears nothing');};
+      given.postMessage('lost');
+      reject(()=>main.port1.postMessage(0,[given]),'DataCloneError');reject(()=>main.port1.postMessage(0,[buffer]),'DataCloneError');
+      side.port1.postMessage('late');
+      side.port1.onmessage=event=>{check(event.data==='answer' && done.join()==='early,late','order '+done);seen();};
+      let ready=0;const seen=()=>{if(++ready===2)document.getElementById('result').textContent='Everything changed hands';};
+      const outer=new MessageChannel();
+      window.addEventListener('message',event=>{if(event.data!=='init')return;event.ports[0].postMessage('from the window');});
+      outer.port1.onmessage=event=>{check(event.data==='from the window','window');seen();};
+      window.postMessage('init','*',[outer.port2]);
+      const loop=new MessageChannel();loop.port1.postMessage('through itself',[loop.port2]);
+      const own=new ArrayBuffer(4),copy=structuredClone({own},{transfer:[own]});check(own.byteLength===0 && copy.own.byteLength===4,'structuredClone');
+      const frame=document.createElement('iframe');check(frame.sandbox.supports('allow-scripts') && !frame.sandbox.supports('allow-storage-access-by-user-activation'),'sandbox');
+      reject(()=>document.body.classList.supports('a'),'TypeError');
+    "#,
+    );
+    for _ in 0..12 {
+        s.tick(1).unwrap();
+    }
+    clean(&s);
+    assert!(
+        text(&s).contains("Everything changed hands"),
+        "{}",
+        text(&s)
+    );
 }

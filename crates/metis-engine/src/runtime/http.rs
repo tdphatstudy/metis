@@ -348,14 +348,17 @@ impl Session {
                             let mut value = ctx.catch();
                             Self::ensure_budget(&self.deadline)?;
                             let emit: rquickjs::Function = bridge.get("emitScriptError")?;
-                            let detail = if result.muted_script_errors {
+                            let (detail, warning) = if result.muted_script_errors {
                                 value = rquickjs::Value::new_null(ctx.clone());
-                                "Script error."
+                                ("Script error.".to_owned(), "Script error.".to_owned())
                             } else {
-                                "Dynamic script raised an exception"
+                                let detail = Self::failure_text(&Self::thrown(&value));
+                                let place = Self::failure_place(&value);
+                                let warning = format!("Added script: {detail}{place}");
+                                (detail, warning)
                             };
                             if !emit.call::<_, bool>((value, detail))? {
-                                self.warnings.push(detail.into());
+                                self.warnings.push(warning);
                             }
                         } else {
                             return Err(error.into());

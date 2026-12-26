@@ -682,30 +682,12 @@ impl Session {
                     if !cpu_budget::overdue(&deadline) {
                         let (error, detail) = if matches!(failure, rquickjs::Error::Exception) {
                             let error = ctx.catch();
-                            let detail = error
-                                .as_exception()
-                                .and_then(|e| e.message())
-                                .or_else(|| {
-                                    error.as_string().and_then(|value| value.to_string().ok())
-                                })
-                                .unwrap_or_else(|| {
-                                    if error.is_null() {
-                                        "threw null".into()
-                                    } else if error.is_undefined() {
-                                        "threw undefined".into()
-                                    } else {
-                                        "threw a value without an error message".into()
-                                    }
-                                });
+                            let detail = Self::thrown(&error);
                             (Some(error), detail)
                         } else {
                             (None, failure.to_string())
                         };
-                        let detail: String = crate::engine::safe_text(&detail)
-                            .replace(['\n', '\t'], " ")
-                            .chars()
-                            .take(180)
-                            .collect();
+                        let detail = Self::failure_text(&detail);
                         let place = error.as_ref().map(Self::failure_place).unwrap_or_default();
                         let canceled = if let Some(error) = error {
                             match emit_script_error.call::<_, bool>((error, detail.as_str())) {

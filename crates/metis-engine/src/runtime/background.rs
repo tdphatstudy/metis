@@ -247,6 +247,30 @@ impl Session {
             Ok(jobs || self.graph.busy() || pending.call::<_, bool>(())?)
         })
     }
+    /// What a thrown value says about itself, without running any code of the page.
+    pub(super) fn thrown(error: &rquickjs::Value<'_>) -> String {
+        error
+            .as_exception()
+            .and_then(|e| e.message())
+            .or_else(|| error.as_string().and_then(|value| value.to_string().ok()))
+            .unwrap_or_else(|| {
+                if error.is_null() {
+                    "threw null".into()
+                } else if error.is_undefined() {
+                    "threw undefined".into()
+                } else {
+                    "threw a value without an error message".into()
+                }
+            })
+    }
+    /// One bounded line of it.
+    pub(super) fn failure_text(detail: &str) -> String {
+        crate::engine::safe_text(detail)
+            .replace(['\n', '\t'], " ")
+            .chars()
+            .take(180)
+            .collect()
+    }
     /// Where a script failed, for messages as bare as "not a function".
     pub(super) fn failure_place(error: &rquickjs::Value<'_>) -> String {
         error

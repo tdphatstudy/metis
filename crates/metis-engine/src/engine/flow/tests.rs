@@ -2151,3 +2151,25 @@ fn a_wall_of_pictures_behind_the_page_is_not_put_above_it() {
     let links = page(&format!("<a href=/>{logos}</a>"));
     assert!(at(&links, "Acme") < at(&links, "Title"), "{links:?}");
 }
+
+#[test]
+fn the_text_of_a_tall_button_is_in_its_middle() {
+    for button in [
+        "<button style='height:64px;border:0;background:#06f'>Press</button>",
+        "<a href=/x style='display:inline-flex;align-items:center;height:64px;background:#06f'>Press</a>",
+        "<a href=/x style='display:flex;align-items:center;height:64px;background:#06f'><span>Press</span></a>",
+    ] {
+        let page = lay(&format!(
+            "<div style='display:flex;height:64px'><p>Top</p>{button}</div><p>Below</p>"
+        ), 80);
+        let row = |text: &str| page.lines.iter().position(|line| line.contains(text)).unwrap();
+        assert_eq!((row("Top"), row("Press")), (0, 1), "{button}\n{}", page.text());
+        assert!(row("Below") >= 3, "{button}\n{}", page.text());
+    }
+    // One line has no middle in two rows, so such a button is one row; a drawn frame stays.
+    let page = lay(
+        "<div><button style='height:40px;border:0'>Press</button></div><p>Below</p>",
+        80,
+    );
+    assert_eq!(page.lines.len(), 2, "{}", page.text());
+}

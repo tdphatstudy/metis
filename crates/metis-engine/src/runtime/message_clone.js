@@ -28,7 +28,8 @@
   function append(list,value){define(list,list.length,{value,writable:true,enumerable:true,configurable:true});}
   function failure(message){throw new DOMException(message,'DataCloneError');}
   function quota(){throw new DOMException('Message clone size or complexity limit','QuotaExceededError');}
-  function clone(input){
+  // `moved` lists [given, taken] pairs of transferred objects: the copy holds the second of each.
+  function clone(input,moved){
     const seen=new NativeWeakMap();let bytes=0,objects=0,steps=0;
     function charge(count){bytes+=count;if(bytes>262144)quota();}
     function copy(value,depth){
@@ -94,6 +95,12 @@
         }
       }
       return result;
+    }
+    // A buffer is copied before anything is taken from the sender, so a refused message leaves it whole.
+    if(moved)for(let index=0;index<moved.length;index++){
+      const pair=moved[index];
+      if(pair.taken===undefined)pair.taken=copy(pair.given,0);
+      else apply(weakSet,seen,[pair.given,pair.taken]);
     }
     const value=copy(input,0);return {value,bytes};
   }

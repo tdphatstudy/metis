@@ -1091,6 +1091,17 @@ impl<'a> Builder<'a> {
             taffy::Display::Grid => Kind::Grid,
             _ => Kind::Block,
         };
+        // The cascade makes a short flex link plain text; what it said of its middle still holds.
+        let centred = css.align_items == crate::css::Align::Center && (css.flex || tag == "a");
+        if tag == "button" || centred {
+            // Two rows have no middle for one line of text: it would stick to the upper edge.
+            if css.height == Some(2) && css.borders.iter().all(|side| side.cells() == 0) {
+                taffy_style.min_size.height = taffy::LengthPercentageAuto::auto();
+            }
+            if matches!(kind, Kind::Block) {
+                taffy_style.align_content = taffy::AlignContent::CENTER;
+            }
+        }
         // A player draws a row; the height its wrappers hold for it would be blank.
         if inner.player {
             taffy_style.min_size.height = taffy::LengthPercentageAuto::auto();

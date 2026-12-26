@@ -1492,6 +1492,8 @@
     }
     supports(value){
       tokenOwner(this);value=selectors.lower(domString(value));
+      // What a frame may be allowed. None of it is granted here: a frame opens as a page of its own.
+      if(tokenNames.get(this)==='sandbox')return ['allow-forms','allow-popups','allow-same-origin','allow-scripts','allow-top-navigation'].includes(value);
       if(tokenNames.get(this)!=='rel')throw new TypeError('No supported tokens defined');
       return ['stylesheet','modulepreload','noopener','noreferrer','opener','icon'].includes(value);
     }
@@ -2535,8 +2537,8 @@
   const blobs=blobFactory(DOMException,events,{encodeUtf8:fetchPlatform.encodeUtf8,decodeUtf8:fetchPlatform.decodeUtf8,string:domString});
   assignObject(globalThis,blobs.classes);
   defineProperty(globalThis,'structuredClone',{value:function structuredClone(value,options){
-    if(options?.transfer?.length)throw new DOMException('Transferable objects are unsupported','DataCloneError');
-    return cloneMessage(value).value;
+    if(!arguments.length)throw new TypeError('structuredClone requires a value');
+    return messaging.structured(value,options==null?undefined:{transfer:options.transfer});
   },writable:true,enumerable:true,configurable:true});
   const queryParams=urlSearchParamsFactory(domString,fetchPlatform.decodeUtf8,collectFormEntries,events,DOMException);
   globalThis.URLSearchParams=queryParams.URLSearchParams;
