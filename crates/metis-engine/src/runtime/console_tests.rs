@@ -98,3 +98,22 @@ fn a_page_can_replace_what_the_console_does() {
     let html = String::from_utf8(session.snapshot().unwrap()).unwrap();
     assert!(html.contains("kept 1|mine|[object console]"), "{html}");
 }
+
+#[test]
+fn a_rejection_nobody_claims_is_written_to_the_console() {
+    let session = session(
+        "Promise.reject(new TypeError('nobody waits'));
+         Promise.reject('claimed later').catch(()=>{});
+         addEventListener('unhandledrejection', event => {
+             if (event.reason === 'the page deals with it') event.preventDefault();
+         });
+         Promise.reject('the page deals with it');",
+    );
+    let lines = session.console.join("\n");
+    assert!(
+        lines.contains("error: Uncaught (in promise) TypeError: nobody waits"),
+        "{lines}"
+    );
+    assert!(!lines.contains("claimed later"), "{lines}");
+    assert!(!lines.contains("deals with it"), "{lines}");
+}

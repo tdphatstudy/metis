@@ -1008,3 +1008,25 @@ fn escape_asks_the_page_and_then_closes_the_last_panel_or_dialog() {
         "{text}"
     );
 }
+
+#[test]
+fn listener_methods_taken_off_their_object_act_on_the_window() {
+    let mut session = Session::new(
+        b"<p id=result>pending</p><script>
+          const add=EventTarget.prototype.addEventListener, remove=EventTarget.prototype.removeEventListener;
+          const fire=EventTarget.prototype.dispatchEvent;
+          let heard=0; const listen=()=>heard++;
+          add('ping',listen); add.call(null,'pong',listen);
+          fire(new Event('ping')); window.dispatchEvent(new Event('pong'));
+          remove('ping',listen); fire.call(undefined,new Event('ping'));
+          let refused=0;
+          for(const other of [{},1,'x'])try{add.call(other,'ping',listen)}catch(e){if(e instanceof TypeError)refused++}
+          document.getElementById('result').textContent='heard '+heard+' refused '+refused;
+        </script>",
+        &Default::default(),
+    )
+    .unwrap();
+    session.tick(100).unwrap();
+    let html = String::from_utf8(session.snapshot().unwrap()).unwrap();
+    assert!(html.contains("heard 2 refused 3"), "{html}");
+}

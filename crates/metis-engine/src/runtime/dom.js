@@ -3321,7 +3321,9 @@
       if(messageTask){messaging.tick();sessionHistory.tick();}
       return timers.size;
     },
-    promiseRejection:events.promiseRejection,
+    promiseRejection(promise,reason,handled){
+      if(events.promiseRejection(promise,reason,handled))writeConsole('error',['Uncaught (in promise)',reason]);
+    },
     emitScriptError(error,message){return events.emitError(error,message);},
     // Joined by hand: a page's `Array.prototype.toJSON` must not break diagnostics.
     takeErrors(){const list=events.takeErrors();let out='';for(let i=0;i<list.length;i++)out+=list[i]+'\u0000';return out;},

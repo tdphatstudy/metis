@@ -739,3 +739,36 @@ fn a_tick_rests_when_nothing_is_due_and_never_outlasts_its_slice() {
         assert!(session.has_timers().unwrap(), "{body}");
     }
 }
+
+#[test]
+fn fetch_does_not_go_through_what_a_page_put_on_xml_http_request() {
+    let mut session = Session::new(
+        br#"<title>-</title><script>
+        const broken=()=>{throw new Error('a page wrapper ran')};
+        for(const name of ['open','send','setRequestHeader','getAllResponseHeaders','abort'])XMLHttpRequest.prototype[name]=broken;
+        for(const name of ['status','statusText','response','responseURL','responseType','withCredentials','onload','onerror'])
+          Object.defineProperty(XMLHttpRequest.prototype,name,{get:broken,set:broken,configurable:true});
+        Headers.prototype.append=broken;
+        fetch('/data',{headers:{'x-test':'1'}})
+          .then(answer=>answer.text().then(text=>{document.title=answer.status+' '+answer.headers.get('content-type')+' '+text}))
+          .catch(error=>{document.title='failed '+error.message});
+        </script>"#,
+        &Default::default(),
+    )
+    .unwrap();
+    let request = session.take_script_http().unwrap().unwrap();
+    assert!(request.target.ends_with("/data"), "{}", request.target);
+    assert_eq!(request.headers.get("x-test").map(String::as_str), Some("1"));
+    let result = crate::protocol::ScriptHttpResult {
+        id: request.id,
+        status: 200,
+        url: "https://example.test/data".into(),
+        headers: [("content-type".to_owned(), "text/plain".to_owned())].into(),
+        bytes_base64: Some("cGF5bG9hZA==".into()),
+        ..Default::default()
+    };
+    session.complete_script_http(&result).unwrap();
+    session.tick(100).unwrap();
+    let page = crate::engine::render(&session.snapshot().unwrap(), 80).unwrap();
+    assert_eq!(page.title, "200 text/plain payload");
+}

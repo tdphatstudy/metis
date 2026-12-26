@@ -221,13 +221,14 @@
     },
   });
   defineProperty(PromiseRejectionEvent.prototype, Symbol.toStringTag, {value: 'PromiseRejectionEvent', configurable: true});
+  // True when nobody claimed the failure, so it belongs in the console.
   function promiseRejection(promise, reason, handled) {
     if (handled && !weakGet(reportedRejections, promise)) return;
     weakSet(reportedRejections, promise, !handled);
     const event = new PromiseRejectionEvent(handled ? 'rejectionhandled' : 'unhandledrejection', {
       promise, reason, cancelable: !handled,
     });
-    dispatch(adapters.window, event, true);
+    return dispatch(adapters.window, event, true) && !handled;
   }
   const cssEvents = new NativeWeakMap(), finiteElapsed = Number.isFinite;
   function initCssEvent(event, kind, init) {
@@ -612,11 +613,13 @@
     weakSet(targets, target, null);
     return target;
   }
+  // Called with no object, as when a page passes the method around, these act on the window.
+  const orWindow = value => value === undefined || value === null ? adapters.window : value;
   class EventTarget {
     constructor() { register(this); }
     addEventListener(type, callback, options = false) {
       if (arguments.length < 2) throw new TypeError('addEventListener requires type and callback');
-      const state = targetData(this), name = eventType(type), listener = callbackValue(callback);
+      const state = targetData(orWindow(this)), name = eventType(type), listener = callbackValue(callback);
       const capture = captureOption(options);
       const object = options !== null && (typeof options === 'object' || typeof options === 'function');
       const once = object && !!options.once;
@@ -628,7 +631,7 @@
       const passive = passiveValue === undefined ? (typeof adapters.defaultPassive === 'function' && !!adapters.defaultPassive(name, this)) : !!passiveValue;
       if (state.listeners.some(record => !record.handler && record.type === name && record.callback === listener && record.capture === capture)) return;
       if (listeners >= MAX_LISTENERS || state.listeners.length >= MAX_TARGET_LISTENERS) throw new RangeError('Event listener count limit');
-      const record = {type: name, callback: listener, capture, once, passive, removed: false, handler: false, shown: shown(name, this)};
+      const record = {type: name, callback: listener, capture, once, passive, removed: false, handler: false, shown: shown(name, orWindow(this))};
       state.listeners.push(record); listeners++;
       if (name === 'scroll') followsScroll = true;
       if (name === 'click') state.clicks++;
@@ -637,11 +640,11 @@
     }
     removeEventListener(type, callback, options = false) {
       if (arguments.length < 2) throw new TypeError('removeEventListener requires type and callback');
-      const state = targetData(this), name = eventType(type), listener = callbackValue(callback), capture = captureOption(options);
+      const state = targetData(orWindow(this)), name = eventType(type), listener = callbackValue(callback), capture = captureOption(options);
       const record = state.listeners.find(entry => !entry.handler && entry.type === name && entry.callback === listener && entry.capture === capture);
       if (record) removeRecord(state, record);
     }
-    dispatchEvent(event) { return dispatch(this, event); }
+    dispatchEvent(event) { return dispatch(orWindow(this), event); }
   }
   Object.defineProperty(EventTarget.prototype, Symbol.toStringTag, {value: 'EventTarget', configurable: true});
 

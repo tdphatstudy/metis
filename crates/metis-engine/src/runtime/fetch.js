@@ -25,7 +25,19 @@
   const setSize=Object.getOwnPropertyDescriptor(Set.prototype,'size').get;
   const signalStates = new WeakMap(), controllers = new WeakMap();
   const signalToken = Object.freeze({});
-  const abortRequest = XHR.prototype.abort;
+  // The page may replace what XMLHttpRequest offers it. A browser's fetch does not go
+  // through that, so the originals are taken before any script of the page runs.
+  const member = name => {
+    for (let proto = XHR.prototype; proto; proto = Object.getPrototypeOf(proto)) {
+      const found = Object.getOwnPropertyDescriptor(proto, name);
+      if (found) return found;
+    }
+  };
+  const abortRequest = member('abort').value, sendRequest = member('send').value;
+  const addHeader = member('setRequestHeader').value, allHeaders = member('getAllResponseHeaders').value;
+  const setters = {}, getters = {};
+  for (const name of ['withCredentials', 'responseType', 'onload', 'onerror', 'ontimeout', 'onabort']) setters[name] = member(name).set;
+  for (const name of ['status', 'statusText', 'response', 'responseURL']) getters[name] = member(name).get;
   class AbortSignal extends EventTarget {
     constructor(token) {
       super();
@@ -505,6 +517,7 @@
       return result;
     }
   }
+  const appendHeader = Headers.prototype.append;
   function fetch(input,init) {
     return new PromiseType((resolve,reject)=>{
       if (!arguments.length) throw new TypeError('fetch requires an input');
@@ -520,16 +533,17 @@
       if(state.mode==='same-origin')restrictOrigin(xhr);
       if(state.mode==='no-cors' || state.redirect!=='follow')adapters.unread(xhr,state.mode==='no-cors',state.redirect);
       if(state.credentials==='omit')omitCredentials(xhr);
-      if(state.credentials==='include')xhr.withCredentials=true;
-      xhr.responseType='arraybuffer';
-      for (const [name,value] of headers.get(state.headers).values) xhr.setRequestHeader(name,value);
-      xhr.onload=()=>{
+      const set=(name,value)=>apply(setters[name],xhr,[value]), read=name=>apply(getters[name],xhr,[]);
+      if(state.credentials==='include')set('withCredentials',true);
+      set('responseType','arraybuffer');
+      for (const [name,value] of headers.get(state.headers).values) apply(addHeader,xhr,[name,value]);
+      set('onload',()=>{
         cleanup();
         try {
           const list=new Headers();
-          for (const line of xhr.getAllResponseHeaders().split('\r\n')) {
+          for (const line of apply(allHeaders,xhr,[]).split('\r\n')) {
             const index=line.indexOf(':');
-            if (index>0) list.append(line.slice(0,index),line.slice(index+1));
+            if (index>0) apply(appendHeader,list,[line.slice(0,index),line.slice(index+1)]);
           }
           headers.get(list).immutable=true;
           const result=Object.create(Response.prototype);
@@ -538,20 +552,22 @@
             resolve(result);
             return;
           }
-          const body=state.method==='HEAD'||[204,205,304].includes(xhr.status) ? null : xhr.response;
+          const status=read('status');
+          const body=state.method==='HEAD'||[204,205,304].includes(status) ? null : read('response');
           const decoded=body===null ? null : decodedText(xhr);
           if(decoded!==null)decodedTexts.set(body,decoded);
-          responses.set(result,{status:xhr.status,statusText:xhr.statusText,body,headers:list,url:xhr.responseURL,type:isCors(xhr)?'cors':'basic',redirected:wasRedirected(xhr),used:false});
+          responses.set(result,{status,statusText:read('statusText'),body,headers:list,url:read('responseURL'),type:isCors(xhr)?'cors':'basic',redirected:wasRedirected(xhr),used:false});
           resolve(result);
         } catch(error) { reject(error); }
-      };
+      });
       const cancel=()=>{cleanup();reject(signal.reason);apply(abortRequest,xhr,[]);};
       const cleanup=()=>apply(removeStep,signal.steps,[cancel]);
-      xhr.onerror=xhr.ontimeout=xhr.onabort=()=>{cleanup();reject(new TypeError('Network request failed'));};
+      const failed=()=>{cleanup();reject(new TypeError('Network request failed'));};
+      set('onerror',failed);set('ontimeout',failed);set('onabort',failed);
       if(signal.aborted){reject(signal.reason);return;}
       apply(addStep,signal.steps,[cancel]);
       // Whatever keeps a request from being made is a TypeError to the one who asked.
-      try { xhr.send(state.body); }
+      try { apply(sendRequest,xhr,[state.body]); }
       catch(error) { cleanup(); reject(error instanceof DOMException ? new TypeError(error.message) : error); }
     });
   }

@@ -642,3 +642,18 @@ scripts named in the page and added by a script, redirects, refusals and muting;
 `src/network/private_tests.rs` covers the private, plain HTTP and tracker refusals,
 which two local servers cannot show. Not changed: the limits on files, requests and
 modules per page.
+
+### Unbound listeners, unclaimed rejections and `fetch`, 2026-12-26
+
+Found by following why one shopping page stayed blank once its scripts ran:
+
+- `addEventListener`, `removeEventListener` and `dispatchEvent` threw when called with
+  no object. They now act on the window, as Web IDL says.
+- A promise rejection that nobody handled was recorded nowhere. It is written to the
+  console, so it shows in F8 and `--trace`.
+- `fetch` called the page's `XMLHttpRequest.prototype`, so a page that wraps those
+  methods saw its own wrappers run from inside `fetch` and fail. It now takes the
+  originals before any page script runs.
+
+The page draws its header after these. The rest waits behind the site's own bot
+check, which Metis does not try to pass.
