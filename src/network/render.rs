@@ -511,9 +511,14 @@ impl Broker {
         // Stylesheets come out of the same allowance as the scripts a page adds.
         let loaded = request.resource_size() + added;
         let failed = page.is_some_and(|page| page.script_failed) && scripts >= LARGE_SITE;
+        // Nothing to read, and files of the page were not asked for at all.
+        let short = page.is_some_and(|page| {
+            let left = metis_engine::protocol::FILES_LEFT_OUT;
+            super::diagnose::blank(page) && page.warnings.iter().any(|w| w.starts_with(left))
+        });
         cached.method == reqwest::Method::GET
             && request.limits.mode == crate::limits::ResourceMode::Standard
-            && (failed || cached.outgrown || loaded > request.limits.resource_bytes)
+            && (failed || short || cached.outgrown || loaded > request.limits.resource_bytes)
             && url::Url::parse(&cached.url).is_ok_and(|url| crate::admin::raise(&url, &self.limits))
     }
 }

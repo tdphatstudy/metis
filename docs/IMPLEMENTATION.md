@@ -707,3 +707,13 @@ visible border colour. A box with `opacity: 0` now draws no frame and no fill, a
 rows for them (its words are still shown, for text that fades in). An empty box of the
 colour already under it no longer holds a row either. The saved page is back to 82.8 in
 the default layout (78.0 before, baseline 82.6); no saved page dropped in either layout.
+
+### Reopening a page that does not fit, 2026-12-26
+
+- `metis --dump` now does what the terminal does when no `--resource-mode` is given: a
+  blank page that was over the Standard budget is loaded once more in Expanded mode.
+- A blank page that names more files than Standard loads is reopened the same way, in the
+  terminal and in `--dump`. A page with something to read is left as it is.
+- Seen on the live sites: `x.com/i/flow/login` showed nothing from `--dump` and now shows
+  its sign-in form. `discord.com/login` is reopened and still blank: it needs WebAssembly.
+  Covered by `tests/blank_reasons.py`.

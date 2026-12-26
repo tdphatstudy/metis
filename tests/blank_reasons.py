@@ -26,6 +26,9 @@ def site(other_port):
         '/styled': (200, {}, '<title>Styled</title><link rel=stylesheet href="/big.css"><p id=r></p><script>'
                     'const s=document.createElement("script");s.src="/late.js";document.body.append(s);</script>'),
         '/ordinary': (403, {}, '<h1>Forbidden</h1><p>Members only</p>'),
+        # More files than Standard asks for; the last one writes the page.
+        '/many': (200, {}, '<title>Many</title><p id=r></p>'
+                  + ''.join(f'<script src="/part{n}.js"></script>' for n in range(40))),
     }
 
 
@@ -47,6 +50,8 @@ class Handler(BaseHTTPRequestHandler):
                 kind = 'text/css'
         if self.path == '/app.js':
             data = b'document.body.textContent = "the app ran"'
+        if self.path.startswith('/part'):
+            data = b'document.getElementById("r").textContent="last part ran"' if self.path == '/part39.js' else b''
         self.send_response(status)
         self.send_header('Content-Type', kind)
         self.send_header('Content-Length', str(len(data)))
@@ -62,9 +67,9 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
 
-def dump(url, home):
+def dump(url, home, *options):
     environment = {**os.environ, 'XDG_DATA_HOME': home, 'XDG_CONFIG_HOME': home}
-    return subprocess.run([BINARY, '--dump', url], capture_output=True, text=True,
+    return subprocess.run([BINARY, '--dump', *options, url], capture_output=True, text=True,
                           timeout=60, env=environment)
 
 
@@ -104,8 +109,15 @@ with tempfile.TemporaryDirectory(prefix='metis-why-') as data, \
         finally:
             session.close()
 
-        # A page that only fits the larger budget gets it without being asked, once.
-        for path, shown in [('/big', 'big script ran'), ('/styled', 'late script ran')]:
+        # A page that only fits the larger budget gets it without being asked, once; a budget
+        # that was chosen is kept.
+        for path, shown in [('/big', 'big script ran'), ('/styled', 'late script ran'), ('/many', 'last part ran')]:
+            result = dump(base + path, data)
+            assert result.returncode == 0 and shown in result.stdout, (path, result.stderr)
+            result = dump(base + path, data, '--resource-mode', 'standard')
+            assert shown not in result.stdout, (path, result.stdout)
+        # The terminal does the same.
+        for path, shown in [('/big', 'big script ran'), ('/styled', 'late script ran'), ('/many', 'last part ran')]:
             with tempfile.TemporaryDirectory(prefix='metis-why-') as fresh:
                 session = Session(fresh, extra_args=['--profile', 'auto', base + path])
                 try:

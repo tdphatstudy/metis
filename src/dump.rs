@@ -50,6 +50,26 @@ fn settle(
     page
 }
 
+/// One load of the address, run until it is quiet.
+fn load(broker: &mut network::Broker, url: &str, width: usize) -> Result<Box<crate::engine::Page>> {
+    let outcome = match broker.begin_load(url, width, 24, None, None, None)? {
+        network::Load::Fetch(transfer) => {
+            let answer = transfer.run(None).map_err(|error| {
+                match network::diagnose::explain(&format!("{error:#}")) {
+                    Some(plain) => error.context(plain),
+                    None => error,
+                }
+            });
+            broker.finish_load(answer, width, 24, true)?
+        }
+        network::Load::Fragment(page) => network::Outcome::Page(page),
+    };
+    let network::Outcome::Page(page) = outcome else {
+        bail!("Only documents can be dumped");
+    };
+    Ok(settle(broker, page, width))
+}
+
 /// What the page reported about itself, for `--trace`.
 fn report(page: &crate::engine::Page) {
     if let Some((script, layout)) = page.timing {
@@ -85,22 +105,14 @@ pub fn run(address: &str, width: usize, mode: Option<ResourceMode>) -> Result<()
     let limits = crate::limits::Limits::for_mode(mode.unwrap_or_default());
     let mut broker = network::Broker::new(scratch.path(), limits)?;
     broker.select((1, 1));
-    let outcome = match broker.begin_load(&url, width, 24, None, None, None)? {
-        network::Load::Fetch(transfer) => {
-            let answer = transfer.run(None).map_err(|error| {
-                match network::diagnose::explain(&format!("{error:#}")) {
-                    Some(plain) => error.context(plain),
-                    None => error,
-                }
-            });
-            broker.finish_load(answer, width, 24, true)?
-        }
-        network::Load::Fragment(page) => network::Outcome::Page(page),
-    };
-    let network::Outcome::Page(page) = outcome else {
-        bail!("Only documents can be dumped");
-    };
-    let page = settle(&mut broker, page, width);
+    // As in the browser, unless the budget was chosen: a page that does not fit the Standard
+    // one is opened once more with the larger.
+    crate::admin::set_auto_expand(mode.is_none());
+    let mut page = load(&mut broker, &url, width)?;
+    if network::diagnose::blank(&page) && broker.raise_outgrown(Some(&page)) {
+        crate::trace::line(|| "over the budget; loading once more in Expanded mode".to_owned());
+        page = load(&mut broker, &url, width)?;
+    }
     if crate::trace::enabled() {
         report(&page);
     }
