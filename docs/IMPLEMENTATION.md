@@ -670,3 +670,10 @@ A negative top or bottom margin now takes back that many rows of the same box's
 padding (new layout only); it still never draws one box over another. On the saved
 pages the mean stays 88.3; GitHub goes from 89.4 to 92.4, docs.rs from 91.1 to 93.8,
 the YouTube results from 84.6 to 88.0, and no page drops more than 0.6.
+
+### Boxes pinned to a side of a bar, 2026-12-26
+
+An absolutely positioned link or button with neither `top` nor `bottom` now stays in
+its row, and a short one is not squeezed by the columns beside it (new layout). The
+"Log in" and "Apply" pair of one saved header is level with its menu again, as in
+Chromium; the page goes from 89.3 to 89.6 and the mean stays 88.3.

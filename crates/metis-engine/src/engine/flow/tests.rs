@@ -2227,3 +2227,34 @@ fn a_negative_margin_takes_back_the_padding_of_the_same_box() {
         "margin-top:-20px;margin-top:0;padding-top:20px"
     )));
 }
+
+#[test]
+fn a_positioned_link_without_top_or_bottom_stays_level_with_its_row() {
+    let bar = |place: &str| {
+        let lines = rows(
+            &format!(
+                "<nav style='position:relative;display:flex;align-items:center'>\
+                 <div style='width:100%'>Jobs</div>\
+                 <div style='position:absolute;{place}'><a href=/a style='display:flex;\
+                 align-items:center;height:40px'>Apply</a></div></nav>"
+            ),
+            60,
+        );
+        let row = |word: &str| lines.iter().position(|line| line.contains(word)).unwrap();
+        row("Jobs") == row("Apply")
+    };
+    assert!(bar("right:20px"));
+    // Its own two links are not squeezed onto two rows by the column beside it.
+    let pair = rows(
+        "<nav style='display:flex;align-items:center'><div style='width:100%'>Jobs</div>\
+         <div style='position:absolute;right:0;display:flex'><a href=/l>Log in</a>\
+         <a href=/a>Apply</a></div></nav>",
+        60,
+    );
+    assert!(
+        pair[0].contains("Jobs") && pair[0].contains("Apply"),
+        "{pair:?}"
+    );
+    // One placed by its top may be anywhere: it keeps a line to itself.
+    assert!(!bar("right:0;top:0"));
+}

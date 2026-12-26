@@ -1217,7 +1217,12 @@ impl<'a> Builder<'a> {
         }
         node.children = inner.children;
         // A positioned button or link takes no track of a row: it gets a line to itself.
-        node.decor.positioned = css.positioned_outside_flow;
+        // With neither `top` nor `bottom` a browser leaves it level with the row, at a side.
+        node.decor.positioned = css.positioned_outside_flow && (css.has_top || css.has_bottom);
+        // Out of the flow it is as wide as what it holds: a row does not squeeze it.
+        if css.positioned_outside_flow && !node.decor.positioned && inner.chars <= 30 {
+            node.style.flex_shrink = 0.0;
+        }
         let column = matches!(
             node.style.flex_direction,
             taffy::FlexDirection::Column | taffy::FlexDirection::ColumnReverse
