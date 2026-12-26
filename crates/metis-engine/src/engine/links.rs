@@ -75,9 +75,13 @@ fn has_named_child(element: ElementRef<'_>) -> bool {
         .descendants()
         .filter_map(|d| d.value().as_element())
         .any(|e| {
-            ["alt", "aria-label", "title"]
-                .iter()
-                .any(|name| e.attr(name).is_some_and(|v| !v.trim().is_empty()))
+            [
+                super::alt_text(e).filter(|alt| *alt != super::ICON_MARK),
+                e.attr("aria-label"),
+                e.attr("title"),
+            ]
+            .iter()
+            .any(|name| name.is_some_and(|v| !v.trim().is_empty()))
         })
 }
 impl Layout {

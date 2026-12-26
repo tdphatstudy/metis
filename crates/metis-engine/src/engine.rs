@@ -610,7 +610,7 @@ impl Layout {
                     let place = if style.invisible {
                         None
                     } else {
-                        self.picture(&target, el.attr("alt").unwrap_or(""), style)?
+                        self.picture(&target, alt_text(el).unwrap_or(""), style)?
                     };
                     if awaited {
                         let node = el.attr("data-metis-node-id").and_then(|id| id.parse().ok());
@@ -1350,11 +1350,22 @@ fn action_padding(node: NodeRef<'_, Node>, style: &crate::css::Style, side: usiz
         _ => false,
     }
 }
+/// What stands for a picture too small or too nameless to describe.
+pub(super) const ICON_MARK: &str = "▪";
+/// The alt text of a picture, with the name of an icon file read as the mark of an unnamed one:
+/// a single word such as "icon", "icon-search" or "header_icon_location" tells a reader nothing.
+pub(super) fn alt_text(element: &scraper::node::Element) -> Option<&str> {
+    let alt = element.attr("alt")?;
+    let name = alt.trim();
+    let asset = !name.contains(char::is_whitespace)
+        && (name.split(['-', '_'])).any(|part| part.eq_ignore_ascii_case("icon"));
+    Some(if asset { ICON_MARK } else { alt })
+}
 /// What an image paints in a terminal: its alt text, or a placeholder. A small image with no alt
 /// text (a logo, spacer or tracking pixel) gets one cell instead of "[image]", which would otherwise
 /// widen it into a bordered box several times its own size.
 fn image_label<'a>(element: &'a scraper::node::Element, style: &crate::css::Style) -> &'a str {
-    if let Some(alt) = element.attr("alt") {
+    if let Some(alt) = alt_text(element) {
         return alt;
     }
     if matches!(style.width, Some(crate::css::Length::Cells(n)) if n <= 4) {

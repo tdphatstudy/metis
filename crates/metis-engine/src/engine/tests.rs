@@ -2748,3 +2748,37 @@ fn a_see_through_box_draws_no_frame_and_keeps_its_row_level() {
     let faded = render(b"<p style='opacity:0'>fading in</p>", 40).unwrap();
     assert!(faded.text().contains("fading in"));
 }
+
+#[test]
+fn the_file_name_of_an_icon_is_not_read_as_its_description() {
+    let html = b"<p><img alt=icon src=a.png> Free shipping</p>\
+        <p><a href=/find><img alt=icon-search src=b.png></a></p>\
+        <p><img alt=header_icon_location src=c.png> Deliver to</p>\
+        <p><img alt='Icon of the year' src=d.png> <img alt=iconic src=e.png></p>";
+    let none = Default::default();
+    let sources = || crate::css_import::Sources {
+        raw: &none,
+        expanded: &none,
+    };
+    for new in [false, true] {
+        let mut parsed =
+            ParsedDocument::parse(html, crate::limits::ResourceMode::Standard).unwrap();
+        parsed.new_layout = new;
+        let page = render_parsed(&parsed, 80, sources(), "https://site.test/", &[]).unwrap();
+        let text = page.text();
+        for junk in ["icon-search", "header_icon", "icon Free"] {
+            assert!(!text.contains(junk), "{new}: {text}");
+        }
+        assert!(
+            text.contains("Free shipping") && text.contains("Deliver to"),
+            "{text}"
+        );
+        // Words about icons are words, and the link that held only an icon still has a name.
+        assert!(
+            text.contains("Icon of the year") && text.contains("iconic"),
+            "{text}"
+        );
+        assert_eq!(page.links.len(), 1, "{text}");
+        assert!(text.contains("[1]"), "{text}");
+    }
+}

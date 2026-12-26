@@ -45,7 +45,7 @@ impl Layout {
                 );
             }
             "img" | "video" | "canvas" => {
-                let alt = element.value().attr("alt").unwrap_or("").trim();
+                let alt = alt_text(element.value()).unwrap_or("").trim();
                 let longest = alt.split_whitespace().map(word_width).max().unwrap_or(0);
                 (longest.min(12), word_width(alt).min(48))
             }

@@ -453,7 +453,7 @@ impl Layout {
                         return columns + 5;
                     }
                 }
-                let alt = image.value().attr("alt").unwrap_or("").trim();
+                let alt = alt_text(image.value()).unwrap_or("").trim();
                 UnicodeWidthStr::width(alt).clamp(1, 12) + 5
             })
             .max()

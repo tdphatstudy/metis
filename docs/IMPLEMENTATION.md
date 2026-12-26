@@ -717,3 +717,7 @@ the default layout (78.0 before, baseline 82.6); no saved page dropped in either
 - Seen on the live sites: `x.com/i/flow/login` showed nothing from `--dump` and now shows
   its sign-in form. `discord.com/login` is reopened and still blank: it needs WebAssembly.
   Covered by `tests/blank_reasons.py`.
+
+- Alt text that is only the file name of an icon (`icon`, `icon-search`,
+  `header_icon_location`, all seen on `tiki.vn`) is drawn as `▪`, and a link that holds
+  nothing else is named by its other attributes or address.
