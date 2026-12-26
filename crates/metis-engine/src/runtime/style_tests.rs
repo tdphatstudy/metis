@@ -501,7 +501,8 @@ fn constructed_style_sheets_apply_where_they_are_adopted() {
 /// computation gives, so each step reads every element twice: as it is, and after starting over.
 #[test]
 fn styles_kept_across_changes_equal_styles_computed_afresh() {
-    for seed in 1..=45 {
+    // Short runs with many seeds: one long run comes close to the time a script may take.
+    for seed in 1..=90 {
         let script = SCRIPT.replace("20261226", &(seed * 7919).to_string());
         // Rules that look further make more start over; without them the others are on their own.
         let fixture: String = FIXTURE
@@ -553,7 +554,7 @@ const SCRIPT: &str = r#"
           ()=>{const set=root.querySelector('fieldset');if(set)set.disabled=!set.disabled;},
           ()=>{root.style.setProperty('--tone',pick(['navy','olive']));},
         ];
-        for(;step<30;step++){
+        for(;step<15;step++){
           const change=random(changes.length);changes[change]();
           if(random(3)===0)changes[random(changes.length)]();
           const list=elements(),some=list.filter(()=>random(3)>0),kept=some.map(read);

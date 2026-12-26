@@ -159,7 +159,13 @@
     stopPropagation() { eventData(this).stop = true; }
     stopImmediatePropagation() { const state = eventData(this); state.stop = state.immediate = true; }
     preventDefault() { cancel(eventData(this)); }
-    composedPath() { return eventData(this).path.slice(); }
+    composedPath() {
+      const {path, currentTarget} = eventData(this), seen = [];
+      for (let index = 0; index < path.length; index++) {
+        if (!adapters.conceals?.(path[index], currentTarget)) defineProperty(seen, seen.length, {value: path[index], writable: true, enumerable: true, configurable: true});
+      }
+      return seen;
+    }
     initEvent(type, bubbles = false, cancelable = false) {
       if (arguments.length < 1) throw new TypeError('initEvent requires a type');
       const state = eventData(this), nextType = eventType(type);

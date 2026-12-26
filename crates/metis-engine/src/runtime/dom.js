@@ -584,6 +584,7 @@
       return shadow.assignedSlot(target)??parentOf(target);
     },
     crossesRoot:(node,target)=>shadowHosts.has(node) && rootOf(target)===node,
+    conceals:(node,listener)=>ids.has(node) && ids.has(listener)?shadow.concealed(node,listener):ids.has(node) && shadow.concealed(node,document),
     handler:(target,type)=>(target instanceof Node || target===globalThis)?target['on'+type]:null,
     defaultPassive:(type,target)=>['touchstart','touchmove','wheel','mousewheel'].includes(type) && (target===globalThis || target instanceof Node && [9].includes(target.nodeType) || target instanceof Node && ['html','body'].includes(target.tag))
   });
@@ -613,6 +614,10 @@
   function appendParsedChildren(parent,children,owner){
     if(!children)return;
     for(let i=0;i<children.length;i++){
+      if(buildingInitialTree && children[i].tag==='template' && children[i].attrs?.shadowrootmode!==undefined){
+        const root=shadow.written(parent,children[i].attrs);
+        if(root){appendParsedChildren(root,children[i].template_content?.children,owner);continue;}
+      }
       const child=makeNode(children[i],owner);
       // The initial tree is already constructed and bounded by the Rust HTML parser.
       // Fresh children have the final owner and no observable prior attachment.
@@ -1713,12 +1718,26 @@
       if(focusGeneration===generation)emit(next,'focusin',previous,true);
     }
   }
+  // A host that delegates its focus passes it to the first control inside.
+  function focusTarget(node,depth=0){
+    const root=shadow.delegates(node);
+    if(!root)return focusable(node)?node:null;
+    if(depth>=32 || focusIn(root))return null;
+    let first=null;
+    for(const inner of collectElements(root,()=>true)){
+      const target=focusTarget(inner,depth+1);
+      if(!target)continue;
+      if(ownProperty(inner.attrs,'autofocus'))return target;
+      first??=target;
+    }
+    return first;
+  }
   function checkFocusReceiver(node){
     if(![HTML_NS,'http://www.w3.org/2000/svg','http://www.w3.org/1998/Math/MathML'].includes(elementName(node).namespaceURI))
       throw new TypeError('Illegal focus invocation');
   }
   for(const Type of [HTMLElement,SVGElement,MathMLElement]){
-    defineProperty(Type.prototype,'focus',{value:function focus(){checkFocusReceiver(this);if(focusable(this))changeFocus(this);},configurable:true,writable:true});
+    defineProperty(Type.prototype,'focus',{value:function focus(){checkFocusReceiver(this);const target=focusTarget(this);if(target)changeFocus(target);},configurable:true,writable:true});
     defineProperty(Type.prototype,'blur',{value:function blur(){checkFocusReceiver(this);if(focusedElement===this)changeFocus(null);},configurable:true,writable:true});
   }
 
@@ -1839,6 +1858,8 @@
       const handlers=inlineHandlers.get(node);
       if(handlers)handlers.forEach((handler,name)=>{if(node.attrs[name]===handler.source){copy[name]=handler.callback;let copied=inlineHandlers.get(copy);if(!copied){copied=new PrivateMap();inlineHandlers.set(copy,copied);}copied.set(name,handler);}});
     }
+    const inner=elementNames.has(node)?shadow.cloned(node,copy):null;
+    if(inner)cloneChildren(shadowRoots.get(node),inner,owner,depth);
     if(deep){
       cloneChildren(node,copy,owner,depth);
       if(node.tag==='template'){
@@ -2088,7 +2109,7 @@
     html:HTML_NS,name:elementName,names:elementNames,validName:htmlElements.validName,lower:selectors.lower,id:node=>ids.get(node),
     roots:shadowRoots,hosts:shadowHosts,children:childrenOf,parent:parentOf,rootOf,
     check:nodeCheck,type:node=>apply(nativeNodeType,node,[]),focus:focusIn,template:node=>templates.get(node),
-    allocate:(Type,host)=>allocateNode(Type,{tag:'#document-fragment'},nodeDocument(host)),
+    allocate:(Type,host)=>allocateNode(Type,{tag:'#document-fragment'},nodeDocument(host)),empty:root=>replaceAll(root,null),
     map:PrivateMap,weakMap:PrivateWeakMap,changed:()=>{treeVersion++;restyleAll();},string:domString,fail,fragments,
     signal:mutations.signalSlots,dispatch:slot=>events.dispatchTrusted(slot,new Event('slotchange',{bubbles:true})),
   });

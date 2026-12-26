@@ -12,7 +12,7 @@
   const observers = new NativeWeakMap(), records = new NativeWeakMap(), targets = new NativeWeakMap();
   const get = (map, key) => apply(weakGet, map, [key]);
   const set = (map, key, value) => apply(weakSet, map, [key, value]);
-  const MAX_ACTIVE = 64, MAX_REGISTRATIONS = 256, MAX_TRANSIENTS = 256 * Math.min(multiplier, 4);
+  const MAX_ACTIVE = 512, MAX_REGISTRATIONS = 1024, MAX_TRANSIENTS = 256 * Math.min(multiplier, 4);
   const MAX_RECORDS = 1024 * multiplier, MAX_TEXT = 1_048_576, MAX_REFERENCES = 32_768;
   let active = 0, registrations = 0, subtrees = 0, transients = 0, queued = 0, retained = 0, references = 0, sequence = 0;
   let pending = privateList(), delivering = null, scheduled = false, ancestryWarning = false;

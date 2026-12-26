@@ -349,6 +349,22 @@ emulated terminal on stripe.com, edition.cnn.com, github.com/features and
 vercel.com. The mean layout score stayed at 88.2 and no page's score changed.
 Not seen in a real terminal window.
 
+### Closed and written shadow trees, and the interfaces around requests (2026-12-26)
+
+- `attachShadow` refused `closed`, `delegatesFocus` and `clonable`, so components
+  of archive.org were never drawn. All three work; a test holds that a closed
+  tree stays out of `shadowRoot`, `assignedSlot` and outside event paths.
+- `<template shadowrootmode>` builds the tree it describes. MDN shows its search
+  box and language menu (saved copy 6,262 to 6,318 words with scripts).
+  Not done: the same without JavaScript, and `slotAssignment: "manual"`.
+- `Attr` is a `Node`, and `XMLHttpRequestEventTarget` exists: whatsapp.com and
+  apnews.com walk those chains.
+- 512 active observers with 1,024 registrations instead of 64 and 256
+  (archive.org uses more than 64). The test of the limits was changed with them.
+- The test that compares kept styles with fresh ones ran close to the time a
+  script may take and failed once under load. It now runs 90 short sequences
+  instead of 45 long ones.
+
 ### Transforms and refused requests as scripts expect them (2026-12-26)
 
 - `getComputedStyle(…).transform` is the matrix the functions amount to, as the

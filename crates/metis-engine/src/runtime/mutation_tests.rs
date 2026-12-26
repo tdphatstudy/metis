@@ -321,13 +321,13 @@ fn observer_registration_limits_are_atomic_and_recover_after_disconnect() {
         "<div id='host'></div>",
         r#"
         const host=document.getElementById('host'),observers=[];
-        for(let index=0;index<64;index++){const observer=new MutationObserver(()=>{});observer.observe(host,{attributes:true});observers.push(observer);}
+        for(let index=0;index<512;index++){const observer=new MutationObserver(()=>{});observer.observe(host,{attributes:true});observers.push(observer);}
         const spare=new MutationObserver(()=>{});reject(()=>spare.observe(host,{attributes:true}),'QuotaExceededError');
         for(const observer of observers)observer.disconnect();spare.observe(host,{attributes:true});spare.disconnect();
         const observer=new MutationObserver(()=>{}),nodes=[];
-        for(let index=0;index<256;index++){const node=document.createElement('p');nodes.push(node);observer.observe(node,{attributes:true});}
+        for(let index=0;index<1024;index++){const node=document.createElement('p');nodes.push(node);observer.observe(node,{attributes:true});}
         reject(()=>observer.observe(host,{attributes:true}),'QuotaExceededError');
-        nodes[0].setAttribute('first','1');nodes[255].setAttribute('last','1');host.setAttribute('excluded','1');
+        nodes[0].setAttribute('first','1');nodes[1023].setAttribute('last','1');host.setAttribute('excluded','1');
         check(observer.takeRecords().length===2,'failed registration leaves earlier targets registered');observer.disconnect();
         observer.observe(host,{attributes:true});host.setAttribute('recovered','yes');check(observer.takeRecords().length===1,'registration budget recovered');observer.disconnect();
         let closed=false;const filter={*[Symbol.iterator](){try{for(let index=0;index<129;index++)yield 'data-'+index;}finally{closed=true;}}};

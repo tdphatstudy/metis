@@ -6,6 +6,9 @@
   const {roots,hosts,children,parent,rootOf,fragments}=dom;
   const allowed=new Set('article aside blockquote body div footer h1 h2 h3 h4 h5 h6 header main nav p section span'.split(' '));
   let active=false;
+  // How each root was asked for. A closed one is known only to who attached it.
+  const settings=dom.weakMap();
+  const closed=root=>settings.get(root)?.mode==='closed';
   const distributions=dom.weakMap(),dirty=dom.map();
   function changed(target){
     if(!active || !target)return;
@@ -37,7 +40,10 @@
   class ShadowRoot extends DocumentFragment {
     constructor(){throw new TypeErrorClass('Illegal constructor');}
     get host(){return hostOf(this);}
-    get mode(){hostOf(this);return 'open';}
+    get mode(){hostOf(this);return settings.get(this).mode;}
+    get delegatesFocus(){hostOf(this);return settings.get(this).delegatesFocus;}
+    get clonable(){hostOf(this);return settings.get(this).clonable;}
+    get serializable(){hostOf(this);return settings.get(this).serializable;}
     get slotAssignment(){hostOf(this);return 'named';}
     get innerHTML(){return fragments.get(hostOf(this),this);}
     set innerHTML(value){fragments.set(hostOf(this),value,this);}
@@ -48,19 +54,54 @@
   }
   define(ShadowRoot.prototype,Symbol.toStringTag,{value:'ShadowRoot',configurable:true});
   define(Element.prototype,'shadowRoot',{enumerable:true,configurable:true,get(){
-    dom.name(this);return roots.get(this)??null;
+    dom.name(this);const root=roots.get(this);return root && !closed(root)?root:null;
   }});
   define(Element.prototype,'attachShadow',{enumerable:true,configurable:true,writable:true,value:function attachShadow(init){
     const name=dom.name(this),mode=dom.string(init?.mode),assignment=init?.slotAssignment;
     if(mode!=='open' && mode!=='closed')throw new TypeErrorClass('Invalid shadow mode');
     if(assignment!==undefined && assignment!=='named' && assignment!=='manual')throw new TypeErrorClass('Invalid slot assignment');
-    if(mode!=='open' || assignment==='manual' || init.delegatesFocus || init.clonable || init.serializable ||
-       name.namespaceURI!==dom.html || !(allowed.has(name.localName) || dom.validName(name.localName)) || roots.has(this))
-      dom.fail('NotSupportedError');
-    const root=dom.allocate(ShadowRoot,this);
-    roots.set(this,root);hosts.set(root,this);active=true;dom.changed();
-    return root;
+    const present=roots.get(this);
+    if(present && settings.get(present).written && settings.get(present).mode===mode){
+      // The markup brought this root. Whoever asks for one takes it over, empty.
+      settings.get(present).written=false;
+      dom.empty(present);
+      return present;
+    }
+    if(assignment==='manual' || present || !mayHost(name))dom.fail('NotSupportedError');
+    return attach(this,{mode,delegatesFocus:!!init.delegatesFocus,clonable:!!init.clonable,serializable:!!init.serializable});
   }});
+  const mayHost=name=>name.namespaceURI===dom.html && (allowed.has(name.localName) || dom.validName(name.localName));
+  // The root that `<template shadowrootmode>` in the page's own markup gives its parent, or null.
+  function written(host,attrs){
+    const mode=dom.lower(attrs?.shadowrootmode??'');
+    if(mode!=='open' && mode!=='closed' || !dom.names.has(host) || roots.has(host) || !mayHost(dom.names.get(host)))return null;
+    const has=name=>attrs[name]!==undefined;
+    return attach(host,{mode,delegatesFocus:has('shadowrootdelegatesfocus'),clonable:has('shadowrootclonable'),serializable:has('shadowrootserializable'),written:true});
+  }
+  function attach(host,wanted){
+    const root=dom.allocate(ShadowRoot,host);
+    settings.set(root,wanted);roots.set(host,root);hosts.set(root,host);active=true;dom.changed();
+    return root;
+  }
+  // The root a copy of this host starts with, or null.
+  function cloned(host,copy){
+    const root=roots.get(host);
+    return root && settings.get(root).clonable ? attach(copy,{...settings.get(root)}) : null;
+  }
+  // Whether a listener on `listener` may not learn of `node`: it is inside a
+  // closed tree that the listener is not a part of.
+  function concealed(node,listener){
+    for(let root=rootOf(node);hosts.has(root);root=rootOf(hosts.get(root))){
+      if(!closed(root))continue;
+      let inside=false;
+      for(let own=listener;own;own=hosts.get(own)){
+        own=rootOf(own);
+        if(own===root){inside=true;break;}
+      }
+      if(!inside)return true;
+    }
+    return false;
+  }
   define(Element.prototype,'slot',{enumerable:true,configurable:true,
     get(){dom.name(this);return this.attrs.slot??'';},
     set(value){dom.name(this);this.setAttribute('slot',dom.string(value));}
@@ -110,7 +151,7 @@
     return root ? distribute(root).byChild.get(node)??null : null;
   }
   for(const Type of [Element,Text])define(Type.prototype,'assignedSlot',{enumerable:true,configurable:true,
-    get(){dom.check(this);return assignedSlot(this);}
+    get(){dom.check(this);const slot=assignedSlot(this);return slot && !closed(rootOf(slot))?slot:null;}
   });
   function assigned(node,flatten,depth=0){
     if(!slot(node))throw new TypeErrorClass('Illegal HTMLSlotElement invocation');
@@ -171,5 +212,5 @@
     }
     return {get:overrides.get,scope:scopes.get};
   }
-  return {ShadowRoot,projection,assignedSlot,changed};
+  return {ShadowRoot,projection,assignedSlot,changed,cloned,written,concealed,delegates:host=>{const root=roots.get(host);return root && settings.get(root).delegatesFocus?root:null;}};
 })

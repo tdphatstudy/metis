@@ -158,7 +158,7 @@ fn open_shadow_roots_are_separate_connected_trees_with_bounded_ownership() {
         same('in','upgrade through root');
         reject(()=>panel.attachShadow({mode:'open'}),'NotSupportedError');
         reject(()=>document.createElement('input').attachShadow({mode:'open'}),'NotSupportedError');
-        reject(()=>document.createElement('div').attachShadow({mode:'closed'}),'NotSupportedError');
+        reject(()=>document.createElement('div').attachShadow({mode:'open',slotAssignment:'manual'}),'NotSupportedError');
         reject(()=>document.createElement('span').attachShadow({mode:'bad'}),'TypeError');
         reject(()=>new ShadowRoot(),'TypeError');
         reject(()=>root.cloneNode(true),'NotSupportedError');
@@ -431,4 +431,66 @@ fn shadow_selector_restrictions_and_encapsulation_order_survive_reassignment() {
     assert!(render_snapshot(&vm.snapshot().unwrap(), 80, &[])
         .text()
         .contains("Move"));
+}
+
+#[test]
+fn a_closed_shadow_tree_is_drawn_and_kept_from_the_page() {
+    let warnings = run(
+        "<div id=host><b id=light>light</b></div><div id=field></div><div id=twin></div>",
+        r#"
+        const host=document.getElementById('host'),light=document.getElementById('light');
+        const root=host.attachShadow({mode:'closed'});
+        root.innerHTML='<p id=in>inside</p><slot></slot>';
+        const inner=root.getElementById('in'),slot=root.querySelector('slot');
+        check(root.mode==='closed' && host.shadowRoot===null && root.host===host,'not handed out');
+        check(light.assignedSlot===null && slot.assignedNodes()[0]===light,'nor is its slot');
+        let outside,within,target;
+        host.addEventListener('ping',event=>{outside=event.composedPath();target=event.target;});
+        root.addEventListener('ping',event=>{within=event.composedPath();});
+        inner.dispatchEvent(new Event('ping',{bubbles:true,composed:true}));
+        check(target===host && outside[0]===host && !outside.includes(inner) && !outside.includes(root) && outside.includes(document) && outside.includes(window),'path outside');
+        check(within[0]===inner && within.includes(root) && within.includes(host),'path inside');
+        let onLight;light.addEventListener('ping',event=>{onLight=event.composedPath();});
+        light.dispatchEvent(new Event('ping',{bubbles:true,composed:true}));
+        check(onLight[0]===light && !onLight.includes(slot) && onLight.includes(host),'slotted path');
+        const field=document.getElementById('field'),open=field.attachShadow({mode:'open',delegatesFocus:true});
+        open.innerHTML='<i>label</i><input id=a><input id=b>';
+        check(open.delegatesFocus && !open.clonable,'settings');
+        field.focus();check(open.activeElement===open.getElementById('a') && document.activeElement===field,'focus goes inside');
+        open.getElementById('b').focus();field.focus();check(open.activeElement===open.getElementById('b'),'and stays where it is');
+        const twin=document.getElementById('twin');
+        twin.attachShadow({mode:'open',clonable:true}).innerHTML='<em>copied</em>';
+        const copy=twin.cloneNode(false);
+        check(copy.shadowRoot!==twin.shadowRoot && copy.shadowRoot.innerHTML==='<em>copied</em>' && copy.shadowRoot.clonable,'clonable');
+        check(field.cloneNode(true).shadowRoot===null,'others are not copied');
+        "#,
+    );
+    assert!(warnings.is_empty(), "{warnings:?}");
+}
+
+#[test]
+fn markup_can_bring_its_own_shadow_trees() {
+    let page = "<!doctype html><x-card id=card><template shadowrootmode=open shadowrootdelegatesfocus><style>.t{display:none}</style><h2>Card title</h2><p class=t>Hidden inside</p><slot></slot></template><b class=t>Light text</b></x-card>\
+        <x-old id=old><template shadowrootmode=open><i>server copy</i></template></x-old>\
+        <img id=image><section id=twice><template shadowrootmode=closed>First tree</template><template shadowrootmode=open>second stays inert</template></section>\
+        <template id=plain shadowrootmode=wrong>Not a mode</template><script>\
+        const say=(value,what)=>{if(!value)throw new Error(what)};\
+        const card=document.getElementById('card'),old=document.getElementById('old');\
+        say(card.shadowRoot.querySelector('h2') && !card.querySelector('template') && card.shadowRoot.delegatesFocus && card.children.length===1,'root from markup');\
+        customElements.define('x-old',class extends HTMLElement{constructor(){super();say(this.shadowRoot.textContent==='server copy','ready before');\
+          const root=this.attachShadow({mode:'open'});say(root===this.shadowRoot && root.childNodes.length===0,'taken over');root.innerHTML='<u>Client copy</u>';}});\
+        let refused='';try{old.attachShadow({mode:'open'})}catch(error){refused=error.name}say(refused==='NotSupportedError','only once');\
+        const twice=document.getElementById('twice');say(twice.shadowRoot===null && twice.querySelector('template').content.textContent==='second stays inert','first one counts');\
+        say(document.getElementById('plain').content.textContent==='Not a mode','unknown mode');\
+        const made=document.createElement('div');made.innerHTML='<x-late><template shadowrootmode=open>late</template></x-late>';say(made.firstChild.shadowRoot===null,'not from innerHTML');\
+        </script>";
+    let (html, warnings) = execute(page.as_bytes()).unwrap();
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let text = render_snapshot(&html, 80, &[]).text();
+    for shown in ["Card title", "Light text", "Client copy", "First tree"] {
+        assert!(text.contains(shown), "{shown}: {text}");
+    }
+    for hidden in ["Hidden inside", "server copy", "stays inert", "Not a mode"] {
+        assert!(!text.contains(hidden), "{hidden}: {text}");
+    }
 }
