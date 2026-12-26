@@ -309,7 +309,7 @@
   class TransformStreamDefaultController{
     constructor(){throw new TypeError('Illegal constructor');}
     get desiredSize(){return check(this,'TransformStreamDefaultController').output().desiredSize;}
-    enqueue(chunk){check(this,'TransformStreamDefaultController').output().enqueue(chunk);}
+    enqueue(chunk){check(this,'TransformStreamDefaultController').send(chunk);}
     error(reason){check(this,'TransformStreamDefaultController').fail(reason);}
     terminate(){const state=check(this,'TransformStreamDefaultController');state.output().close();state.input.error(new TypeError('The stream was terminated'));}
   }
@@ -318,7 +318,10 @@
       const given=actions(transformer,['start','transform','flush','cancel']);
       const controller=Object.create(TransformStreamDefaultController.prototype);
       let output,wanted=deferred();
-      const state={kind:'TransformStreamDefaultController',output:()=>output,input:null,fail(reason){output.error(reason);state.input.error(reason);wanted.resolve();}};
+      // What was asked for is delivered once a chunk goes out, and not when a chunk comes in: one
+      // that only adds to what `transform` keeps leaves the reader waiting for the next.
+      const send=chunk=>{wanted=deferred();output.enqueue(chunk);};
+      const state={kind:'TransformStreamDefaultController',output:()=>output,input:null,send,fail(reason){output.error(reason);state.input.error(reason);wanted.resolve();}};
       states.set(controller,state);
       const call=(name,...values)=>given[name]?apply(given[name],transformer,[...values,controller]):undefined;
       let begin;const begun=new PromiseType(resolve=>{begin=resolve;});
@@ -330,9 +333,8 @@
       const writable=new WritableStream({
         start(value){state.input=value;return begun;},
         async write(chunk){
-          if(!(output.desiredSize>0)){await wanted.promise;}
-          wanted=deferred();if(output.desiredSize>0)wanted.resolve();
-          try{if(given.transform)await call('transform',chunk);else output.enqueue(chunk);}
+          await wanted.promise;
+          try{if(given.transform)await call('transform',chunk);else send(chunk);}
           catch(error){output.error(error);throw error;}
         },
         async close(){

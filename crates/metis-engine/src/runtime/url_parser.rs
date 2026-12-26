@@ -42,14 +42,12 @@ pub(super) fn install(ctx: rquickjs::Ctx<'_>) -> rquickjs::Result<()> {
         source.push_str(code);
         source.push_str("\n};\n");
     }
-    // Parse the trusted data as JSON instead of compiling thousands of array literals.
-    source.push_str("cache['tr46/lib/mappingTable.json'] = mappingTable;\n");
     source.push_str(include_str!("url_parser_bootstrap.js"));
     let factory: rquickjs::Function = ctx.eval(source)?;
     let globals = ctx.globals();
     globals.set(
         "__metisURLMappingTable",
-        ctx.json_parse(include_str!("vendor/tr46/lib/mappingTable.json"))?,
+        include_str!("vendor/tr46/lib/mappingTable.json"),
     )?;
     globals.set("__metisURLParserFactory", factory)
 }

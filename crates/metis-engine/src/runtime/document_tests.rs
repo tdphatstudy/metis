@@ -201,6 +201,10 @@ fn javascript_url_resolves_relative_inputs_and_keeps_a_live_query_view() {
         "",
         r#"
       check(!Object.hasOwn(globalThis,'__metisURLMappingTable'),'private URL mapping data');
+      const host=text=>new URL('http://'+text+'/').host;
+      check(host('Example.COM')==='example.com' && host('a--b.x_y')==='a--b.x_y','plain domains');
+      check(host('Bücher.Example')==='xn--bcher-kva.example' && host('ＡＢＣ.vn')==='abc.vn' && host('XN--bcher-KVA.example')==='xn--bcher-kva.example','international domains');
+      check(!URL.canParse('http://a b/') && !URL.canParse('http://xn--a/') && !URL.canParse('http://a%00b/'),'invalid domains');
       const url=new URL('../watch?v=1#top','https://BÜCHER.example:443/a/b/');
       check(url.href==='https://xn--bcher-kva.example/a/watch?v=1#top','relative IDNA URL');
       check(url.origin==='https://xn--bcher-kva.example' && url.port==='' && url.pathname==='/a/watch','components');

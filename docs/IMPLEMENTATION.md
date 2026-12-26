@@ -349,6 +349,21 @@ emulated terminal on stripe.com, edition.cnn.com, github.com/features and
 vercel.com. The mean layout score stayed at 88.2 and no page's score changed.
 Not seen in a real terminal window.
 
+### Packed streams, and less memory for every page (2026-12-26)
+
+- `CompressionStream` and `DecompressionStream` handle gzip, deflate and
+  deflate-raw inside the page's own virtual machine, up to 32 MB unpacked. They
+  were compared with zlib on 1200 generated inputs, cut at random places and
+  damaged; damaged, cut short and overlong data is refused. The code is compiled
+  only when a page uses it.
+- A `TransformStream` whose `transform` sent nothing on for a chunk used to stop
+  for good.
+- The table of international domain names is read when such a name first comes.
+  An empty page takes 6.8 MB of script memory instead of 9.1, and a small page
+  was ready in 197 ms instead of 300 (one run each).
+- A blank page whose scripts were blocked for coming from another server says so.
+- `HTMLScriptElement.supports` answers for classic, module and importmap.
+
 ### Pages that came out empty (2026-12-26)
 
 Found by opening thirty popular sites; every cause has a test of its own.

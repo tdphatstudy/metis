@@ -6,6 +6,8 @@ const WHY: &str = "Why: ";
 /// Added to a page when a script it inserted was not allowed to be used.
 pub(crate) const SCRIPT_REFUSED: &str =
     "A script was refused: its server does not allow this site to use it";
+/// Added to a page for each script it names on another server without `crossorigin`.
+const SCRIPT_BLOCKED: &str = "Cross-origin script blocked";
 /// Files a document may ask for before it is shown; more are left out.
 const FILES: usize = 32;
 /// Markup of the services that sit in front of a site to keep out automated clients.
@@ -76,6 +78,13 @@ pub(crate) fn reason(page: &Page) -> Option<String> {
     if page.warnings.iter().any(|w| w == SCRIPT_REFUSED) {
         return Some(
             "the site's scripts were refused: their server does not allow another site to use them"
+                .into(),
+        );
+    }
+    if page.warnings.iter().any(|w| w == SCRIPT_BLOCKED) {
+        return Some(
+            "the site's scripts come from another server and are not marked as open to other \
+             sites, so Metis does not run them"
                 .into(),
         );
     }
@@ -218,6 +227,7 @@ mod tests {
             (&["HTTP 502"], "server failed"),
             (&["HTTP 418"], "rejected the request (HTTP 418)"),
             (&[SCRIPT_REFUSED], "scripts were refused"),
+            (&["Cross-origin script blocked"], "Metis does not run them"),
             (
                 &[metis_engine::protocol::TOO_MANY_MODULES],
                 "more script modules than Metis loads (128)",

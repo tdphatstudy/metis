@@ -1,18 +1,35 @@
+  const {hasOwn}=Object, {apply}=Reflect, parseData=JSON.parse;
   function load(name) {
-    if (Object.hasOwn(cache,name)) return cache[name];
+    if (hasOwn(cache,name)) return cache[name];
     const module={exports:{}};
     const directory=name.slice(0,name.lastIndexOf('/')+1);
     modules[name](module, target => {
       if (target==='punycode/') return load('punycode/punycode.js');
       if (target==='tr46') return load('tr46/index.js');
       const path=directory+target.slice(2);
-      return load(Object.hasOwn(modules,path) || Object.hasOwn(cache,path) ? path : path+'.js');
+      return load(hasOwn(modules,path) || hasOwn(cache,path) ? path : path+'.js');
     });
     cache[name]=module.exports;
     return module.exports;
   }
+  // Nearly every domain is plain ASCII, which only changes case (the URL standard, “domain to
+  // ASCII”). The table for all others is thousands of entries, read when one of them comes.
+  const plain=/^[\0-\x7f]*$/, encoded=/(?:^|\.)xn--/i, test=RegExp.prototype.test, lower=String.prototype.toLowerCase;
+  let international;
+  cache['tr46/index.js']={toASCII(domain,options){
+    if(!options.verifyDNSLength && !options.useSTD3ASCIIRules &&
+       apply(test,plain,[domain]) && !apply(test,encoded,[domain]))return apply(lower,domain,[]);
+    if(!international){
+      const own=cache['tr46/index.js'];
+      delete cache['tr46/index.js'];
+      cache['tr46/lib/mappingTable.json']=parseData(mappingTable);mappingTable=null;
+      international=load('tr46/index.js');
+      cache['tr46/index.js']=own;
+    }
+    return international.toASCII(domain,options);
+  }};
   const core=load('whatwg-url/lib/url-state-machine.js');
-  const wellFormed=String.prototype.toWellFormed, apply=Reflect.apply;
+  const wellFormed=String.prototype.toWellFormed;
   const known=new Map(), MAX_KNOWN=1024, MAX_KEY=2048;
   // Pages resolve the same few addresses over and over (every read of `link.href`), and the
   // state machine takes one JavaScript step per character. Results are shared: never change them.

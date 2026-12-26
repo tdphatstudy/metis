@@ -62,6 +62,9 @@ pub(super) fn install<'js>(
     ctx.globals().set("__metisPlatform", platform)?;
     let streams: rquickjs::Function = ctx.eval(include_str!("streams.js"))?;
     ctx.globals().set("__metisStreams", streams)?;
+    // Few pages unpack anything, so this one is only compiled for those that ask for it.
+    ctx.globals()
+        .set("__metisCompression", include_str!("compression.js"))?;
     let fetch: rquickjs::Function = ctx.eval(include_str!("fetch.js"))?;
     ctx.globals().set("__metisFetchFactory", fetch)?;
     let animations: rquickjs::Function = ctx.eval(include_str!("animations.js"))?;

@@ -16,6 +16,7 @@
   // Taken before a policy may turn it off for the page: inline scripts have their own rule.
   const evaluateScript=globalThis.eval;
   const streamsFactory=globalThis.__metisStreams;delete globalThis.__metisStreams;
+  const compressionSource=globalThis.__metisCompression;delete globalThis.__metisCompression;
   const fetchFactory=globalThis.__metisFetchFactory;delete globalThis.__metisFetchFactory;
   const styleSheetFactory=globalThis.__metisStyleSheetFactory;delete globalThis.__metisStyleSheetFactory;
   const blobFactory=globalThis.__metisBlobFactory;delete globalThis.__metisBlobFactory;
@@ -2082,6 +2083,10 @@
   document=createDocument({tree:initial,html:true,view:globalThis});
   buildingInitialTree=false;
 
+  methodOf(htmlElements.classes.HTMLScriptElement,'supports',function supports(type){
+    if(!arguments.length)throw new TypeError('supports requires a type');
+    type=domString(type);return type==='classic' || type==='module' || type==='importmap';
+  });
   // Scripts made by a script are async unless the page says otherwise.
   defineProperty(htmlElements.classes.HTMLScriptElement.prototype,'async',{
     get(){elementName(this);return ownProperty(this.attrs,'async') || createdScripts.has(this) && !orderedScripts.get(this);},
@@ -2469,6 +2474,18 @@
     streams:text=>streamsFactory(domString,text),
   });
   assignObject(globalThis,fetchPlatform.globals);
+  {
+    const {TransformStream}=fetchPlatform.globals,names=['CompressionStream','DecompressionStream'];
+    const place=(name,value)=>defineProperty(globalThis,name,{value,writable:true,configurable:true});
+    let made;
+    for(const name of names)defineProperty(globalThis,name,{
+      get(){
+        made??=evaluateScript(compressionSource)(domString,TransformStream);
+        place(name,made[name]);return made[name];
+      },
+      set(value){place(name,value);},configurable:true,
+    });
+  }
   const blobs=blobFactory(DOMException,events,{encodeUtf8:fetchPlatform.encodeUtf8,decodeUtf8:fetchPlatform.decodeUtf8,string:domString});
   assignObject(globalThis,blobs.classes);
   defineProperty(globalThis,'structuredClone',{value:function structuredClone(value,options){

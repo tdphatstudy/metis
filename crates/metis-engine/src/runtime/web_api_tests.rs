@@ -28,7 +28,7 @@ fn visit(
         timing,
     )
     .unwrap();
-    for step in 1..=5 {
+    for step in 1..=40 {
         session.tick(step * 100).unwrap();
     }
     session
@@ -73,6 +73,11 @@ fn streams_read_pipe_tee_and_carry_errors() {
         same((await all(left)).join('')+(await all(right)).join(''),'abab');
         const upper=new TransformStream({transform(part,c){c.enqueue(part.toUpperCase());},flush(c){c.enqueue('!');}});
         same((await all(from('x','y').pipeThrough(upper))).join(''),'XY!');
+        let kept='';
+        const pairs=new TransformStream({transform(part,c){kept+=part;if(kept.length===3){c.enqueue(kept);kept='';}},flush(c){if(kept)c.enqueue(kept);}});
+        same((await all(from(...'abcdefgh').pipeThrough(pairs))).join(),'abc,def,gh');
+        const many=new TransformStream({transform(part,c){for(let i=0;i<part;i++)c.enqueue(i);}});
+        same((await all(from(3,0,2).pipeThrough(many))).join(),'0,1,2,0,1');
         const bytes=new TextEncoder().encode('Tiếng Việt');
         const halves=from(bytes.slice(0,4),bytes.slice(4)).pipeThrough(new TextDecoderStream());
         same((await all(halves)).join(''),'Tiếng Việt');
@@ -86,6 +91,36 @@ fn streams_read_pipe_tee_and_carry_errors() {
         await refuses('RangeError',broken.getReader().read());
         await refuses('RangeError',new ReadableStream({pull(){throw new RangeError('no');}}).getReader().read());
         await refuses('RangeError',from(1).pipeTo(new WritableStream({write(){throw new RangeError('full');}})));
+        done();
+        })().catch(error=>done(error.name+': '+error.message+' '+error.stack));"#,
+    );
+}
+
+#[test]
+fn packed_streams_are_read_and_written() {
+    verify(
+        "",
+        r#"(async()=>{
+        const bytes=text=>Uint8Array.from(atob(text),c=>c.charCodeAt(0)),want='Xin chào Metis! '.repeat(40);
+        const from=(...parts)=>new ReadableStream({start(c){for(const part of parts)c.enqueue(part);c.close();}});
+        const read=async(stream)=>new Response(stream).text();
+        const gzip=bytes('H4sIAAAAAAACA4vIzFNIzji8IF/BN7Uks1hRIWJUYFRg8AkAAA6YLMeoAgAA'),zlib=bytes('eJyLyMxTSM44vCBfwTe1JLNYUSFiVGBUYPAJAABAFPxZ');
+        const open=(kind,...parts)=>read(from(...parts).pipeThrough(new DecompressionStream(kind)));
+        same(await open('gzip',gzip),want);same(await open('deflate',zlib),want);
+        same(await open('deflate-raw',zlib.slice(2,-4)),want);
+        // One byte at a time, as a slow connection could deliver it.
+        same(await open('gzip',...Array.from(gzip,byte=>Uint8Array.of(byte))),want);
+        for(const kind of ['gzip','deflate','deflate-raw']){
+          const packed=await new Response(from(new TextEncoder().encode(want)).pipeThrough(new CompressionStream(kind))).arrayBuffer();
+          same(packed.byteLength<120,true);same(await open(kind,packed),want);
+        }
+        const damaged=gzip.slice();damaged[30]^=4;
+        await refuses('TypeError',open('gzip',damaged));
+        await refuses('TypeError',open('gzip',gzip.slice(0,-1)));
+        await refuses('TypeError',open('gzip',gzip,Uint8Array.of(0)));
+        await refuses('TypeError',open('gzip','text'));
+        fails('TypeError',()=>new DecompressionStream('brotli'));fails('TypeError',()=>DecompressionStream.prototype.readable);
+        same(HTMLScriptElement.supports('importmap')+','+HTMLScriptElement.supports('speculationrules'),'true,false');
         done();
         })().catch(error=>done(error.name+': '+error.message+' '+error.stack));"#,
     );
