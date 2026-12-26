@@ -349,6 +349,16 @@ emulated terminal on stripe.com, edition.cnn.com, github.com/features and
 vercel.com. The mean layout score stayed at 88.2 and no page's score changed.
 Not seen in a real terminal window.
 
+### Module failures that were silent, and text written from the head (2026-12-26)
+
+- A module that throws, at once or after an `await`, is reported as `Script N: …`
+  and to `window.onerror`. The failure sat in the promise of its evaluation, which
+  nothing looked at.
+- What a script of the head writes with `document.write` goes to the start of the
+  body from the first element that is not for the head. It was put in the head and
+  never drawn. web.telegram.org now shows its own message that it needs a newer
+  browser (Web Workers, which Metis does not have) instead of a blank page.
+
 ### Ports that change hands, named script errors and centred buttons (2026-12-26)
 
 - `postMessage` and `structuredClone` transfer `MessagePort` and `ArrayBuffer`
@@ -365,8 +375,7 @@ Seen on live sites the same day, not fixed:
 
 - translate.google.com draws its page, but choosing a language or typing does
   nothing. F8 lists a blocked cross-origin script.
-- khanacademy.org and bsky.app stay blank for the same reason; web.telegram.org
-  stays blank without a message.
+- khanacademy.org and bsky.app stay blank for the same reason.
 - mastodon.social/explore shows posts and pictures after about 10 seconds;
   `--dump` stops waiting before that.
 

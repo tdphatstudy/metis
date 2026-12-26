@@ -632,6 +632,7 @@ impl Session {
             // The embedded parser modules above were declared before the page's graph was reachable.
             modules.armed.set(true);
             let interactive: rquickjs::Function = bridge.get("interactive")?;
+            let watch_module: rquickjs::Function = bridge.get("watchModule")?;
             let mut is_interactive = false;
             for script in scripts {
                 if script.deferred && !is_interactive {
@@ -658,7 +659,7 @@ impl Session {
                     let outcome = modules
                         .declare(&ctx, name, &source)
                         .and_then(|module| module.eval())
-                        .map(|_| ());
+                        .and_then(|(_, done)| watch_module.call::<_, ()>((done, index)));
                     let miss = modules.missing.borrow_mut().pop();
                     match (outcome, miss) {
                         (Err(_), Some(needs)) => {

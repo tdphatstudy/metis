@@ -188,6 +188,8 @@
     return null;
   }
   const templates=new PrivateWeakMap(),templateHosts=new PrivateWeakMap();
+  // Where text that a script of the head writes for the body goes: before what the markup put there.
+  let bodyStart;
   let document=null,focusedElement=null,focusGeneration=0,hasLiveRanges=false,buildingInitialTree=true,styleVersion=0,customs=null;
   function nodeCheck(node){if(!ids.has(node))throw new TypeError('Expected Node');return node;}
   function documentData(node){const state=documents.get(node);if(!state)throw new TypeError('Illegal Document invocation');return state;}
@@ -3144,7 +3146,18 @@
     writeBefore(script,markup){
       const parent=parentOf(script),fragment=fragments.parseAt(parent,markup);
       for(const node of collectElements(fragment,child=>isHTML(child,'script')))rememberScript(node);
-      apply(insertNode,parent,[fragment,script]);
+      const body=document.body;
+      if(isHTML(parent,'head') && body){
+        // The first thing that is not for the head opens the body, with all that follows it.
+        const written=childrenOf(fragment).slice(),forHead=node=>node.nodeType===8 || node.nodeType===3 && !/[^\t\n\f\r ]/.test(node.text) ||
+          isHTML(node,'base','link','meta','noscript','script','style','template','title');
+        const first=written.findIndex(node=>!forHead(node));
+        if(first>=0){
+          if(bodyStart===undefined || bodyStart && parentOf(bodyStart)!==body)bodyStart=childrenOf(body)[0]??null;
+          for(let i=first;i<written.length;i++)apply(insertNode,body,[written[i],bodyStart]);
+        }
+      }
+      if(childrenOf(fragment).length)apply(insertNode,parent,[fragment,script]);
     },
   },globalThis,document);
   ProgressEventInterface=globalThis.ProgressEvent;XMLParser=globalThis.DOMParser;
@@ -3157,6 +3170,7 @@
     if(prototype && typeof prototype==='object')platformPrototypes.add(prototype);
   }
   let outboundScriptHttp=null;
+  const settled=Promise.prototype.then;
   // What a blank frame shares with this window, taken before page scripts can replace it.
   // Each of these works the same whichever realm calls it.
   frameGlobals=['navigator','clientInformation','Navigator','performance','console','crypto','Crypto','CryptoKey','SubtleCrypto','isSecureContext',
@@ -3164,6 +3178,8 @@
     .flatMap(name=>{const descriptor=Object.getOwnPropertyDescriptor(globalThis,name);return descriptor?[[name,descriptor]]:[];});
   return {
     scriptState,
+    // A module fails in the promise of its evaluation, at once or after an `await`.
+    watchModule(promise,label){apply(settled,promise,[undefined,error=>{events.reportError(error,label);}]);},
     scriptEvent(slot,type){
       const node=initialScripts.get(slot);
       if(node)events.dispatchTrusted(node,new Event(type));

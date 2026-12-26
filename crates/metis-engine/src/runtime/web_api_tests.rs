@@ -534,3 +534,43 @@ fn controls_a_script_puts_inside_each_other_leave_the_rest_of_the_page_in_place(
         assert_eq!(parsed.select_count(&query), 1, "{nested}");
     }
 }
+
+#[test]
+fn text_written_by_a_script_of_the_head_opens_the_body() {
+    let page = "<!doctype html><html><head><title>t</title><script>\
+        document.write('<meta name=a><style>.gone{display:none}</style><p id=one>First words</p><meta name=b>');\
+        document.write('<p>Second words</p><p class=gone>Styled away</p>');\
+        document.write('<link rel=x>');\
+        const say=(value,what)=>{if(!value)throw new Error(what)};\
+        say(document.head.querySelector('meta[name=a]') && document.head.querySelector('style') && document.head.querySelector('link'),'head');\
+        say(document.getElementById('one').parentNode===document.body && document.body.querySelector('meta[name=b]'),'body');\
+        </script></head><body><p>Own words</p></body></html>";
+    let (html, warnings) = execute(page.as_bytes()).unwrap();
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let text = crate::engine::render(&html, 80).unwrap().text();
+    let at = |words: &str| {
+        text.find(words)
+            .unwrap_or_else(|| panic!("{words}: {text}"))
+    };
+    assert!(at("First words") < at("Second words") && at("Second words") < at("Own words"));
+    assert!(!text.contains("Styled away"), "{text}");
+}
+
+#[test]
+fn a_module_that_fails_says_so() {
+    let page = "<!doctype html><p>Page</p><script>window.onerror=message=>{document.querySelector('p').title+=message+';'}</script>\
+        <script type=module>missing.thing();</script><script type=module>await 0;throw new Error('late')</script>\
+        <script type=module>document.querySelector('p').textContent='Third ran '+document.querySelector('p').title</script>";
+    let (html, warnings) = execute(page.as_bytes()).unwrap();
+    assert_eq!(warnings.len(), 2, "{warnings:?}");
+    assert!(
+        warnings[0].starts_with("Script 2: missing is not defined"),
+        "{warnings:?}"
+    );
+    assert!(warnings[1].starts_with("Script 3: late"), "{warnings:?}");
+    let text = crate::engine::render(&html, 80).unwrap().text();
+    assert!(
+        text.contains("Third ran missing is not defined;late;"),
+        "{text}"
+    );
+}

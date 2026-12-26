@@ -161,11 +161,13 @@ impl Session {
             shared.missing.borrow_mut().clear();
             let graph = &mut self.graph;
             let warnings = &mut self.warnings;
+            let bridge = self.bridge.clone();
             self.context.with(|ctx| -> Result<()> {
+                let watch: rquickjs::Function = bridge.restore(&ctx)?.get("watchModule")?;
                 let outcome = shared
                     .declare(&ctx, &entry.name, &entry.source)
                     .and_then(|module| module.eval())
-                    .map(|_| ());
+                    .and_then(|(_, done)| watch.call::<_, ()>((done, entry.label)));
                 if outcome.is_err() {
                     let error = ctx.catch();
                     if cpu_budget::overdue(&deadline) {
@@ -177,16 +179,7 @@ impl Session {
                         graph.waiting.push(modules::Waiting { needs, ..entry });
                     } else {
                         let place = Self::failure_place(&error);
-                        let detail = error
-                            .as_exception()
-                            .and_then(|e| e.message())
-                            .or_else(|| error.as_string().and_then(|value| value.to_string().ok()))
-                            .unwrap_or_else(|| "threw a value without an error message".into());
-                        let detail: String = crate::engine::safe_text(&detail)
-                            .replace(['\n', '\t'], " ")
-                            .chars()
-                            .take(180)
-                            .collect();
+                        let detail = Self::failure_text(&Self::thrown(&error));
                         if warnings.len() < 100 {
                             warnings.push(format!("Script {}: {detail}{place}", entry.label));
                         }
